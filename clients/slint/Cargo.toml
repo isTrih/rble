@@ -1,0 +1,39 @@
+[package]
+name = "rble"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+license = "BSD-3-Clause"
+
+[dependencies]
+rble-desktop = { path = "../desktop" }
+time = {version="0.3",features=["local-offset"]}
+webbrowser = "1"
+global-hotkey = "0.11"
+url = "2"
+slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "unstable-winit-030", "renderer-femtovg-wgpu", "system-tray"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-av-foundation = {version="0.3", default-features=false, features=["std","AVCaptureDevice","AVMediaFormat","block2"]}
+block2 = "0.6"
+objc2 = "0.6"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 4
+
+[build-dependencies]
+embed-resource = "3"
+slint-build = {version="=1.18.1",default-features=false,features=["compat-1-18"]}
+
+[features]
+preview = ["dep:png"]
+
+[dependencies.png]
+version="0.18"
+optional=true

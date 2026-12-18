@@ -1,0 +1,356 @@
+import AVFAudio
+import Foundation
+import Observation
+
+// The FFI buffer is borrowed for this call. The UI never receives PCM,
+// access tokens or recovery credentials.
+nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: Int) {
+    let copy = Data(bytes: bytes, count: count)
+    DispatchQueue.main.async { Model.shared.receive(copy) }
+}
+
+@Observable final class Model {
+    static let shared = Model()
+    var host = "chat.trih.top"
+    var busy = false
+    var resumable = false
+    var account: Account?
+    var online = false
+    var phase = "offline"
+    var room: Room?
+    var talking = Set<UInt32>()
+    var sound = Sound()
+    var quality: VoiceQuality?
+    var audio = AudioOptions()
+    var pressing = false
+    var speaker = true
+    var route = "系统默认"
+    var tunnel = false
+    var sessions = [LoginDevice]()
+    var history = [ConnectionRecord]()
+    var historyTarget: Int64?
+    var inventory = [Grant]()
+    var equipped = [Int64]()
+    var timeline: Timeline?
+    var draft = Draft()
+    var directory: Directory?
+    var channel: Channel?
+    var message = ""
+    var failed = false
+    var protected = false
+    @ObservationIgnored private let hardware = AudioSession()
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var interrupted = false
+    @ObservationIgnored private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }()
+
+    var connected: Bool { room != nil }
+    var status: String {
+        switch phase {
+        case "connecting": "正在连接"
+        case "connected": "语音已连接"
+        case "reconnecting": "正在重连"
+        default: "未加入语音"
+        }
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        do {
+            let base = try FileManager.default.url(for: .applicationSupportDirectory,
+                                                   in: .userDomainMask, appropriateFor: nil, create: true)
+            var store = base.appending(path: "Rble", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try store.setResourceValues(values)
+            if !store.path.withCString({ rble_start($0, receiveEvent) }) {
+                error("语音内核启动失败。")
+            }
+        } catch { self.error("无法打开本地数据目录。") }
+    }
+
+    func error(_ text: String) { failed = true; message = text }
+    func clearMessage() { failed = false; message = "" }
+
+    @discardableResult
+    func send(_ op: String, _ payload: [String: Any] = [:]) -> Bool {
+        var body = payload
+        body["op"] = op
+        guard JSONSerialization.isValidJSONObject(body), var data = try? JSONSerialization.data(withJSONObject: body) else {
+            error("提交内容有误。")
+            return false
+        }
+        defer { data.resetBytes(in: data.startIndex..<data.endIndex) }
+        let ok = data.withUnsafeBytes { buffer in
+            guard let bytes = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
+            return rble_send(bytes, buffer.count)
+        }
+        if !ok { error("操作未送出，请稍后重试。") }
+        return ok
+    }
+
+    func object<T: Encodable>(_ value: T) throws -> Any {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return try JSONSerialization.jsonObject(with: encoder.encode(value))
+    }
+
+    func join(_ id: UInt32? = nil) {
+        clearMessage()
+        release()
+        if let id, room?.current == id { return }
+        if !connected && !audio.deaf {
+            do { try hardware.activate(recording: false) }
+            catch { self.error("系统音频暂时不可用。"); return }
+        }
+        if !send("join", id.map { ["channel": $0] } ?? [:]), !connected { hardware.stop() }
+    }
+
+    func leave() {
+        release()
+        generation += 1
+        audio.muted = true
+        configure()
+        send("leave")
+    }
+
+    func setMuted(_ muted: Bool) {
+        generation += 1
+        let request = generation
+        release()
+        if muted {
+            audio.muted = true
+            configure()
+            return
+        }
+        Task {
+            let permitted = await AVAudioApplication.requestRecordPermission()
+            guard generation == request, connected, !interrupted, !protected else { return }
+            guard permitted else { error("请在系统设置中允许 Rble 使用麦克风。"); return }
+            do {
+                try hardware.activate(recording: true)
+                audio.muted = false
+                configure()
+            } catch { self.error("无法启用麦克风。") }
+        }
+    }
+
+    func setSpeaker(_ on: Bool) {
+        do {
+            try hardware.setSpeaker(on)
+            speaker = on
+            refreshRoute()
+        } catch { self.error("无法更改音频输出。") }
+    }
+
+    func configure() {
+        release()
+        do {
+            if connected && !interrupted && (!audio.deaf || !audio.muted) {
+                try hardware.activate(recording: !audio.muted)
+            }
+            var settings = audio
+            if interrupted { settings.muted = true; settings.deaf = true }
+            let options = try object(settings)
+            if !send("audio", ["options": options]) {
+                // A saturated command queue cannot be allowed to leave an open
+                // mic behind a muted UI.
+                if audio.muted { send("leave") }
+            }
+            refreshRoute()
+        } catch {
+            audio.muted = true
+            send("audio", ["options": ["muted": true, "deaf": true]])
+            self.error("请检查系统的音频输出和麦克风权限。")
+        }
+    }
+
+    func press() {
+        guard !pressing, connected, audio.pushToTalk, !audio.muted, !interrupted, !protected else { return }
+        pressing = send("press", ["down": true])
+    }
+    func release() {
+        if pressing { send("press", ["down": false]); pressing = false }
+    }
+
+    func protect(_ inactive: Bool) {
+        protected = inactive
+        if inactive {
+            release()
+            clearHistory()
+        }
+    }
+
+    func interruption(began: Bool) {
+        guard connected else { return }
+        if began {
+            generation += 1
+            audio.muted = true
+            interrupted = true
+            configure()
+            hardware.stop()
+        } else if interrupted {
+            interrupted = false
+            configure()
+            send("reopen_audio")
+        }
+    }
+
+    private func refreshRoute() {
+        route = hardware.description
+        if connected && !interrupted && hardware.changedRoute() {
+            release()
+            send("reopen_audio")
+        }
+    }
+
+    func routeChanged(disconnected: Bool) {
+        if disconnected && connected && !interrupted {
+            // Do not unexpectedly play a private conversation through the
+            // speaker when a headset disconnects.
+            audio.deaf = true
+            configure()
+        }
+        refreshRoute()
+    }
+
+    func loadHistory(_ id: Int64) {
+        guard !protected, id == account?.id || account?.canReadConnections == true else { return }
+        history = []
+        historyTarget = id
+        send("history", ["user_id": id])
+    }
+    func clearHistory() { history = []; historyTarget = nil }
+
+    func wear(_ item: Grant, move: Int = 0) {
+        var selected = equipped
+        if let i = selected.firstIndex(of: item.id) {
+            if move == 0 { selected.remove(at: i) }
+            else {
+                let ids = Set(inventory.filter { $0.kind == "badge" }.map(\.id))
+                let badges = selected.indices.filter { ids.contains(selected[$0]) }
+                guard let position = badges.firstIndex(of: i), badges.indices.contains(position + move) else { return }
+                selected.swapAt(i, badges[position + move])
+            }
+        } else {
+            if item.kind != "badge" {
+                let old = Set(inventory.filter { $0.kind == item.kind }.map(\.id))
+                selected.removeAll { old.contains($0) }
+            }
+            selected.append(item.id)
+        }
+        send("wear", ["grant_ids": selected])
+    }
+
+    func messageAction(_ action: [String: Any]) -> Bool {
+        guard let page = timeline, page.channel.id == room?.current else { return false }
+        let request: [String: Any] = ["channel": page.channel.id, "instance": page.channel.instance, "action": action]
+        return send("chat", ["request": request])
+    }
+
+    func submit() {
+        guard timeline?.access.send == true, draft.valid else { return }
+        var body: [String: Any] = ["text": draft.text.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if let card = draft.card {
+            do { body["card"] = try object(card) }
+            catch { self.error("无法发送这张卡片。"); return }
+        }
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let action: [String: Any]
+        if let id = draft.editing {
+            action = ["kind": "edit", "id": id, "nonce": nonce, "body": body]
+        } else {
+            var message: [String: Any] = ["body": body, "nonce": nonce]
+            if let id = draft.replyingTo { message["reply_to"] = id }
+            action = ["kind": "send", "message": message]
+        }
+        if messageAction(action) { draft.pending = nonce }
+    }
+
+    func receive(_ data: Data) {
+        guard let event = try? decoder.decode(NativeEvent.self, from: data) else {
+            error("应用与语音内核不兼容，请更新 Rble。")
+            return
+        }
+        switch event {
+        case .ready(let address, let resume):
+            host = address
+            resumable = resume
+        case .busy(let value): busy = value
+        case .account(let user):
+            account = user
+            if !user.canReadConnections && historyTarget != user.id { clearHistory() }
+            if !user.canManageChannels { directory = nil; channel = nil }
+        case .signedOut:
+            generation += 1
+            release()
+            account = nil
+            room = nil
+            online = false
+            phase = "offline"
+            timeline = nil
+            directory = nil
+            channel = nil
+            draft = Draft()
+            inventory = []
+            equipped = []
+            sessions = []
+            talking = []
+            sound = Sound()
+            quality = nil
+            audio = AudioOptions()
+            tunnel = false
+            interrupted = false
+            clearHistory()
+            hardware.stop()
+            clearMessage()
+            rble_discard_images()
+        case .quality(let data): if connected { quality = data }
+        case .voice(let state, let next):
+            if room?.udp != next?.udp || next == nil { quality = nil }
+            if next?.current != room?.current || next == nil {
+                generation += 1
+                release()
+                timeline = nil
+                draft = Draft()
+            }
+            phase = state
+            room = next
+            if state == "offline" {
+                audio.muted = true
+                interrupted = false
+                hardware.stop()
+            }
+            route = hardware.description
+        case .speaking(let ids): talking = ids
+        case .sound(let state): sound = state
+        case .preferences(let value): audio = value
+        case .devices(let devices): sessions = devices
+        case .history(let id, let values):
+            if id == historyTarget && (id == account?.id || account?.canReadConnections == true) {
+                history = values
+            }
+        case .inventory(let items, let worn): inventory = items; equipped = worn
+        case .messages(let view):
+            if view == nil || view?.channel.id == room?.current {
+                timeline = view
+                if view == nil { draft = Draft() }
+            }
+        case .submission(let nonce, let ok):
+            if draft.pending == nonce {
+                if ok { draft = Draft() } else { draft.pending = nil }
+            }
+        case .directory(let value): if account?.canManageChannels == true { directory = value }
+        case .channel(let value): if account?.canManageChannels == true { channel = value }
+        case .connectivity(let up): online = up
+        case .notice(let text, let isError): failed = isError; message = text
+        case .unknown: break
+        }
+    }
+}

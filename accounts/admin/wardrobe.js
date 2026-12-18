@@ -1,0 +1,118 @@
+import {
+  api, badge, box, button, confirm, date, edit, el, expand, field, group, hint, input,
+  jsonField, list, modal, number, object, run, select, t, table,
+} from "./ui.js"
+
+const kinds=()=>({
+  avatar:t("头像","Avatar"),avatar_frame:t("头像框","Avatar frame"),badge:t("徽章","Badge"),
+  title:t("头衔","Title"),chat_bubble:t("聊天气泡","Chat bubble"),
+  profile_background:t("资料卡背景","Profile background"),ui_background:t("界面背景","Interface background"),
+})
+const kindName=value=>kinds()[value]??value
+const names=items=>items.map(item=>[item,item])
+const staticFormats=names(["webp","avif","png","jpeg"])
+const animatedFormats=[["",t("无动效","None")],...names(["rive","dotlottie","animated_webp","animated_avif","hevc_alpha","webm_alpha"])]
+const compact=value=>Object.fromEntries(Object.entries(value??{}).filter(([,v])=>v!=null&&(!Array.isArray(v)||v.length)))
+function styleFields(kind,original) {
+  const {insets,padding,text_color,link_color,text,...more}=compact(original)
+  const controls=[]
+  if(kind==="title") controls.push(field(t("头衔文字","Title text"),input("text",text,{required:true,maxlength:64})))
+  if(kind==="chat_bubble") {
+    const sides=[t("上","Top"),t("右","Right"),t("下","Bottom"),t("左","Left")]
+    const edges=(label,name,values,max)=>el("fieldset",{},el("legend",{},label),
+      box("edges",sides.map((caption,i)=>field(caption,number(name+i,values?.[i]??8,0,max)))))
+    controls.push(edges(t("九宫格拉伸边距（像素）","Nine-slice insets (px)"),"inset",insets,8192),
+      edges(t("文字内边距（像素）","Text padding (px)"),"padding",padding,1024),
+      box("grid",field(t("文字颜色","Text color"),input("text_color",text_color??"#172148",{required:true})),
+        field(t("链接颜色","Link color"),input("link_color",link_color??"#3949C4",{required:true}))))
+  } else if(text && kind!=="title") more.text=text
+  if(kind!=="chat_bubble") Object.assign(more,compact({text_color,link_color}))
+  return box("stack",controls,expand(t("其他样式","Other styles"),jsonField("JSON","style",more)))
+}
+function descriptor(v,kind) {
+  const style=object(v.style)
+  if (kind==="title") style.text=v.text
+  if (kind==="chat_bubble") {
+    const edges=prefix=>[0,1,2,3].map(i=>+v[prefix+i])
+    Object.assign(style,{text_color:v.text_color,link_color:v.link_color,insets:edges("inset"),padding:edges("padding")})
+  }
+  return {
+    kind,name:v.name.trim(),description:v.description,sort_order:+v.sort_order,active:v.active==="yes",style,
+    asset:{static_key:v.static_key.trim(),static_format:v.static_format,animated_key:v.animated_key.trim()||null,
+      animated_format:v.animated_format||null,width:+v.width,height:+v.height,render:object(v.render)},
+  }
+}
+function editor(reload,r) {
+  const a=r?.asset
+  const kind=select("kind",r?.kind??"badge",Object.entries(kinds()),{disabled:!!r})
+  const styles=box("stack",styleFields(kind.value,r?.style))
+  kind.addEventListener("change",()=>styles.replaceChildren(styleFields(kind.value)))
+  const checked=input("active","yes",{type:"checkbox",checked:r?.active??true})
+  const sheet=edit(r?t("编辑装扮","Edit cosmetic"):t("新建装扮","New cosmetic"),[
+    box("grid",field(t("类型","Kind"),kind),field(t("名称","Name"),input("name",r?.name,{required:true,maxlength:64}))),
+    field(t("说明","Description"),input("description",r?.description,{maxlength:512})),
+    box("grid",
+      field(t("静态基图键","Static object key"),input("static_key",a?.static_key,{placeholder:"items/star.webp",required:true,maxlength:512}),
+        t("只填写对象存储中的相对路径。游戏模式和首帧使用这张图。","Enter a relative object key. Used on first frame and in game mode.")),
+      field(t("静态格式","Static format"),select("static_format",a?.static_format??"webp",staticFormats)),
+      field(t("宽度（像素）","Width (px)"),number("width",a?.width??128,1,8192)),
+      field(t("高度（像素）","Height (px)"),number("height",a?.height??128,1,8192)),
+      field(t("动态资产键","Animation key"),input("animated_key",a?.animated_key??"",{maxlength:512})),
+      field(t("动态格式","Animation format"),select("animated_format",a?.animated_format??"",animatedFormats))),
+    expand(t("渲染参数","Render settings"),jsonField("JSON","render",compact(a?.render))),
+    styles,box("grid",
+      field(t("排序","Sort order"),number("sort_order",r?.sort_order??0,-2147483648,2147483647)),
+      el("label",{class:"choice"},checked,t("上架","Available"))),
+    button(t("预览元数据","Preview metadata"),()=>{
+      const v=Object.fromEntries(new FormData(sheet.querySelector("form")))
+      modal(t("资产描述符","Asset descriptor"),el("pre",{},JSON.stringify(descriptor(v,kind.value),null,2)))
+    }),
+  ],async v=>{
+    const payload=descriptor(v,kind.value)
+    const save=async()=>{
+      await api("admin/cosmetics"+(r?"/"+r.id:""),r?"PUT":"POST",payload)
+      return reload
+    }
+    if (r?.active&&!payload.active) return ()=>confirm(t("下架装扮","Remove from catalog"),
+      t("所有已佩戴这件装扮的成员将立即卸下它。","This unequips the item for all members."),save)
+    return save()
+  })
+  sheet.classList.add("wide")
+}
+export async function wardrobe(panel,actions) {
+  const page=list("admin/cosmetics","items",(rows,reload)=>table([
+    t("名称","Name"),t("类型","Kind"),t("资产","Asset"),t("排序","Order"),t("状态","Status"),t("操作","Action"),
+  ],rows.map(r=>[box("name",el("strong",{},r.name),hint("#"+r.id+" · v"+r.revision)),kindName(r.kind),
+    expand(r.asset.static_format+" · "+r.asset.width+" × "+r.asset.height+(r.asset.animated_format?" + "+r.asset.animated_format:""),
+      el("pre",{},JSON.stringify({asset:r.asset,style:r.style},null,2))),r.sort_order,
+    r.active?badge(t("已上架","Active"),"good"):badge(t("已下架","Inactive")),
+    button(t("编辑","Edit"),()=>editor(reload,r))])))
+  actions.append(button(t("新建装扮","New cosmetic"),()=>editor(page.load),"primary"))
+  panel.append(page.view)
+  await page.load()
+}
+export async function grants(member) {
+  const path="admin/users/"+member.id+"/grants"
+  const page=list(path,"grants",(rows,reload)=>table([
+    t("名称","Name"),t("来源","Source"),t("到期时间","Expires"),t("操作","Action"),
+  ],rows.map(g=>[g.name,g.source,g.expires_at?date(g.expires_at):t("永久","Permanent"),
+    button(t("回收","Revoke"),()=>confirm(t("回收装扮","Revoke cosmetic"),member.nickname+" · "+g.name,async()=>{
+      await api("admin/grants/"+g.grant_id,"DELETE")
+      return reload
+    }),"danger")])),{cursor:"grant_id"})
+  const sheet=modal(t("发放与回收","Manage grants")+" · "+member.nickname,
+    box("stack",button(t("发放装扮","Grant cosmetic"),()=>{
+      const options=list("cosmetics","items",rows=>table([t("名称","Name"),t("类型","Kind"),t("操作","Action")],
+        rows.map(r=>[r.name,kindName(r.kind),button(t("发放","Grant"),()=>edit(r.name+" · "+member.nickname,
+          field(t("到期时间（留空为永久）","Expires (empty for permanent)"),input("until","",{type:"datetime-local"})),
+          async v=>{
+            const expires_at=v.until?Math.floor(Date.parse(v.until)/1000):null
+            if(v.until&&!Number.isFinite(expires_at)) throw new Error("invalid_expiry")
+            await api(path,"POST",{cosmetic_id:r.id,expires_at})
+            return ()=>{picker.close();return page.load()}
+          },t("发放","Grant")))])))
+      const picker=modal(t("选择装扮","Choose cosmetic"),options.view)
+      return run(picker,options.load)
+    },"primary"),page.view),"wide")
+  await run(sheet,page.load)
+}

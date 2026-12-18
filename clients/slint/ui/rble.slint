@@ -1,0 +1,19 @@
+import { Lounge } from "lounge.slint";
+import { Palette } from "std-widgets.slint";
+import { About, Confirm } from "overlays.slint";
+import { State } from "state.slint";
+export { LoginWindow } from "signin.slint";
+export { VoiceWindow } from "overlays.slint";
+export { Piece, Lane, Member, ListRow, Post, State } from "state.slint";
+
+export component MainWindow inherits Window {
+    title:"Rble";
+    icon:@image-url("../../assets/rble.svg");
+    min-width:964px; min-height:626px; preferred-width:1160px; preferred-height:744px;
+    background:white;
+    default-font-size:14px;
+    init=>{Palette.color-scheme=ColorScheme.light;}
+    if State.signed-in: Lounge {}
+    if State.about: About {}
+    if State.confirm-logout || State.removing!="" || State.discard!="" || State.archive!="" || State.pending-link!="": Confirm {}
+}

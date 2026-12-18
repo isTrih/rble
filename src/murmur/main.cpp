@@ -653,8 +653,12 @@ int main(int argc, char **argv) {
 
 	meta->bootAll();
 
+#ifdef Q_OS_WIN
 	signal(SIGTERM, cleanup);
 	signal(SIGINT, cleanup);
+#endif
+	// UnixMurmur already forwards TERM and INT to the main event loop.
+	// Calling cleanup in a signal handler can deadlock on Qt/SQLite locks.
 
 	res = a.exec();
 

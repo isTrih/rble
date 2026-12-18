@@ -704,7 +704,8 @@ bool Meta::reloadLiveSettings() {
 	// Validate all supplied values before updating any server. Omissions leave
 	// the previous value intact. Never clear a password on a reload.
 	QMap< QString, QString > changes;
-	const QStringList keys = { "registerName", "welcometext", "serverpassword", "timeout", "textmessagelength" };
+	const QStringList keys = { "registerName", "welcometext", "serverpassword",
+							   "timeout", "textmessagelength", "bandwidth" };
 	for (const QString &key : keys) {
 		if (!ini.contains(key))
 			continue;
@@ -714,7 +715,16 @@ bool Meta::reloadLiveSettings() {
 		const QString value = raw.toString();
 		if (value.trimmed().isEmpty() || value.contains(QChar::Null))
 			return false;
-		if (key == "timeout" || key == "textmessagelength") {
+		if (key == "bandwidth") {
+			bool ok         = false;
+			const int limit = value.toInt(&ok);
+			// Keep unrelated reloads working on legacy configurations.
+			if (ok && limit == mp.iMaxBandwidth)
+				continue;
+			// 40 ms Opus still needs payload and packet overhead at the low end.
+			if (!ok || limit < 16000 || limit > 558000)
+				return false;
+		} else if (key == "timeout" || key == "textmessagelength") {
 			bool ok      = false;
 			const int n  = value.toInt(&ok);
 			const int lo = key == "timeout" ? 5 : 1;
@@ -735,6 +745,7 @@ bool Meta::reloadLiveSettings() {
 	mp.qsRegName             = changes.value("registername", mp.qsRegName);
 	mp.qsWelcomeText         = changes.value("welcometext", mp.qsWelcomeText);
 	mp.iTimeout              = mp.qmConfig.value("timeout").toInt();
+	mp.iMaxBandwidth         = mp.qmConfig.value("bandwidth").toInt();
 	mp.iMaxTextMessageLength = mp.qmConfig.value("textmessagelength").toInt();
 	for (Server *server : qhServers) {
 		for (auto it = changes.cbegin(); it != changes.cend(); ++it) {

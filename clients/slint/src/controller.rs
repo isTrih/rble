@@ -1,0 +1,1093 @@
+use crate::{
+    ListRow, LoginWindow, MainWindow, State, VoiceWindow, messages, platform, tray::RbleTray, view,
+};
+use rble_desktop::{
+    ChatAction, ChatRequest, Command, ConnectionRecord, Desktop, Grant, Options, Room, Update, chat,
+};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+
+thread_local! {
+    static APP:RefCell<Option<Controller>>=const{RefCell::new(None)};
+}
+pub fn with_app(f: impl FnOnce(&mut Controller)) {
+    APP.with_borrow_mut(|app| {
+        if let Some(app) = app {
+            f(app)
+        }
+    })
+}
+pub fn shutdown() {
+    APP.with_borrow_mut(|app| {
+        app.take();
+    });
+}
+
+pub struct Controller {
+    desktop: Desktop,
+    window: MainWindow,
+    login: LoginWindow,
+    overlay: VoiceWindow,
+    shortcut: platform::Shortcut,
+    global_down: bool,
+    local_down: bool,
+    snapshot: Option<Box<chat::Snapshot>>,
+    reply: Option<i64>,
+    pending: Option<String>,
+    directory: Option<Box<chat::Directory>>,
+    channel: Option<Box<chat::Channel>>,
+    tray: RbleTray,
+    account_id: i64,
+    audio: Options,
+    history_target: Option<i64>,
+    history: Vec<ConnectionRecord>,
+    inventory: Vec<Grant>,
+    equipped: Vec<i64>,
+    active: Vec<u32>,
+    room: Option<Box<Room>>,
+    pub visible: bool,
+}
+impl Controller {
+    pub fn install(
+        desktop: Desktop,
+        login: &LoginWindow,
+        window: &MainWindow,
+        tray: &RbleTray,
+        overlay: &VoiceWindow,
+    ) {
+        window.global::<State>().set_emojis(messages::emoji_list());
+        let app = Self {
+            desktop,
+            window: window.clone_strong(),
+            login: login.clone_strong(),
+            overlay: overlay.clone_strong(),
+            global_down: false,
+            local_down: false,
+            shortcut: Default::default(),
+            snapshot: None,
+            reply: None,
+            pending: None,
+            directory: None,
+            channel: None,
+            tray: tray.clone_strong(),
+            account_id: 0,
+            audio: Options::listen_only(),
+            history_target: None,
+            history: vec![],
+            inventory: vec![],
+            equipped: vec![],
+            active: vec![],
+            room: None,
+            visible: false,
+        };
+        APP.with_borrow_mut(|slot| *slot = Some(app));
+    }
+    pub fn dispatch(&self, command: Command) {
+        if !self.desktop.dispatch(command) {
+            let ui = self.active_ui();
+            ui.set_error(true);
+            ui.set_message("客户端暂时不可用，请重试。".into());
+        }
+    }
+    pub fn show(&mut self) {
+        if self.account_id == 0 {
+            let _ = self.login.show();
+            return;
+        }
+        self.visible = true;
+        let ui = self.window.global::<State>();
+        if let Some(snapshot) = &self.snapshot {
+            messages::display(&ui, snapshot, self.account_id);
+        }
+        if let Some(room) = &self.room {
+            view::room(&ui, room, &self.active);
+        }
+        self.window.window().set_minimized(false);
+        if self.window.show().is_err() {
+            self.visible = false;
+        }
+    }
+    pub fn hide(&mut self) {
+        if !self.visible {
+            return;
+        }
+        self.press(false);
+        self.visible = false;
+        self.open(0, None);
+        let ui = self.window.global::<State>();
+        ui.set_members(ModelRc::default());
+        ui.set_lanes(ModelRc::default());
+        ui.set_posts(ModelRc::default());
+        ui.set_pins(ModelRc::default());
+        ui.set_picker(false);
+        ui.set_pending_link("".into());
+        ui.set_about(false);
+        ui.set_confirm_logout(false);
+        ui.set_removing("".into());
+        view::release_images();
+        let _ = self.window.hide();
+    }
+    fn active_ui(&self) -> State<'_> {
+        if self.account_id == 0 {
+            self.login.global::<State>()
+        } else {
+            self.window.global::<State>()
+        }
+    }
+    fn transmit(&self) {
+        let ui = self.window.global::<State>();
+        let down = (self.local_down || self.global_down)
+            && ui.get_ptt()
+            && !ui.get_muted()
+            && ui.get_connected();
+        if down != ui.get_pressing() {
+            ui.set_pressing(down);
+            self.dispatch(Command::Press { down });
+        }
+    }
+    pub fn press(&mut self, down: bool) {
+        self.local_down = down && self.visible;
+        self.transmit();
+    }
+    pub fn global_key(&mut self, id: u32, down: bool) {
+        if self.shortcut.matches(id) {
+            self.global_down = down;
+            self.transmit();
+        }
+    }
+    fn sync_shortcut(&mut self) {
+        let ui = self.window.global::<State>();
+        let wanted = ui.get_ptt() && ui.get_connected();
+        if !wanted || ui.get_muted() {
+            self.global_down = false;
+            self.transmit();
+        }
+        let ok = self.shortcut.set(wanted.then(|| ui.get_hotkey()));
+        ui.set_hotkey_ready(ok);
+    }
+    pub fn change_hotkey(&mut self, id: i32) {
+        self.global_down = false;
+        self.transmit();
+        if platform::CHOICES.get(id as usize).is_none() {
+            return;
+        }
+        self.window.global::<State>().set_hotkey(id);
+        self.configure();
+    }
+    pub fn permission(&mut self, user: i64, allowed: bool) {
+        let ui = self.window.global::<State>();
+        if user != self.account_id || !ui.get_connected() {
+            return;
+        }
+        if !allowed {
+            ui.set_audio_error("麦克风未获授权，请检查系统隐私设置".into());
+            return;
+        }
+        ui.set_audio_error("".into());
+        ui.set_muted(false);
+        self.configure();
+    }
+    pub fn float(&self, visible: bool) {
+        self.window.global::<State>().set_overlay(visible);
+        self.refresh_overlay();
+    }
+    #[cfg(windows)]
+    pub fn game(&self, enabled: bool) {
+        let ui = self.window.global::<State>();
+        if ui.get_fullscreen() != enabled {
+            ui.set_fullscreen(enabled);
+        }
+    }
+    fn refresh_overlay(&self) {
+        let ui = self.window.global::<State>();
+        let shown = ui.get_overlay() && ui.get_connected();
+        if !shown {
+            if self.overlay.window().is_visible() {
+                let _ = self.overlay.hide();
+            }
+            return;
+        }
+        let speaker = self.room.as_ref().and_then(|r| {
+            r.members
+                .iter()
+                .find(|m| self.active.contains(&m.member.session))
+        });
+        let label = speaker.map(|s| s.display.as_str()).unwrap_or("语音已连接");
+        self.overlay.set_active(speaker.is_some());
+        self.overlay.set_speaker(label.into());
+        self.overlay.set_muted(ui.get_muted());
+        self.overlay.set_deaf(ui.get_deaf());
+        if !self.overlay.window().is_visible() {
+            let _ = self.overlay.show();
+        }
+    }
+    pub fn configure(&mut self) {
+        self.global_down = false;
+        self.press(false);
+        let ui = self.window.global::<State>();
+        fn device(model: ModelRc<SharedString>, index: i32) -> String {
+            if index <= 0 {
+                String::new()
+            } else {
+                model
+                    .row_data(index as usize)
+                    .unwrap_or_default()
+                    .to_string()
+            }
+        }
+        self.audio = Options {
+            input: device(ui.get_inputs(), ui.get_input_index()),
+            output: device(ui.get_outputs(), ui.get_output_index()),
+            muted: ui.get_muted(),
+            deaf: ui.get_deaf(),
+            push_to_talk: ui.get_ptt(),
+            ptt_key: platform::CHOICES
+                .get(ui.get_hotkey() as usize)
+                .copied()
+                .unwrap_or("F8")
+                .into(),
+            noise_suppression: ui.get_denoise(),
+            echo_cancellation: ui.get_echo(),
+            pressed: false,
+        };
+        self.tray.set_mic(!self.audio.muted);
+        self.sync_shortcut();
+        self.refresh_overlay();
+        self.dispatch(Command::Audio {
+            options: self.audio.clone(),
+        });
+    }
+    fn clear_admin(&mut self) {
+        self.directory = None;
+        self.channel = None;
+        let ui = self.window.global::<State>();
+        ui.set_admin_rows(ModelRc::default());
+        ui.set_managed("".into());
+        ui.set_new_channel("".into());
+        ui.set_new_section("".into());
+        ui.set_archive("".into());
+        ui.set_channel_avatar("".into());
+        ui.set_channel_nick("".into());
+        ui.set_channel_description("".into());
+        ui.set_channel_notice("".into());
+        ui.set_channel_voice_only(false);
+    }
+    pub fn open(&mut self, panel: i32, target: Option<i64>) {
+        self.press(false);
+        if panel != 6 && self.window.global::<State>().get_panel() == 6 {
+            self.clear_admin();
+        }
+        let ui = self.window.global::<State>();
+        self.history_target = None;
+        self.history.clear();
+        ui.set_history(ModelRc::default());
+        ui.set_history_title("".into());
+        ui.set_reveal(false);
+        ui.set_panel(panel);
+        ui.set_error(false);
+        ui.set_message("".into());
+        match panel {
+            1 => self.dispatch(Command::Refresh),
+            2 => self.dispatch(Command::Inventory),
+            3 => self.dispatch(Command::Devices),
+            4 => {
+                let id = target.unwrap_or(self.account_id);
+                if id != self.account_id && !ui.get_can_view_ip() {
+                    ui.set_panel(0);
+                    return;
+                }
+                self.history_target = Some(id);
+                ui.set_history_title(if id == self.account_id {
+                    "本账号最近 20 次连接".into()
+                } else {
+                    format!("成员 {id} · 管理员访问会记录到审计日志").into()
+                });
+                self.dispatch(Command::History { user_id: Some(id) });
+            }
+            5 => {
+                ui.set_audio_devices_loaded(false);
+                self.dispatch(Command::ListAudio);
+                if ui.get_connected() {
+                    self.dispatch(Command::Diagnostics);
+                }
+            }
+            6 => self.dispatch(Command::AdminDirectory),
+            _ => {}
+        }
+    }
+    pub fn action(&mut self, action: &str) {
+        let ui = self.window.global::<State>();
+        match action {
+            "logout" => {
+                self.press(false);
+                self.dispatch(Command::Logout);
+            }
+            "resume" => self.dispatch(Command::Resume {
+                host: self.login.global::<State>().get_host().into(),
+            }),
+            "refresh" => self.dispatch(Command::Refresh),
+            "leave" => {
+                ui.set_muted(true);
+                self.configure();
+                self.dispatch(Command::Leave);
+            }
+            "mute" => {
+                if ui.get_muted() {
+                    if let Some(granted) = platform::authorize_mic(self.account_id) {
+                        self.permission(self.account_id, granted);
+                    }
+                } else {
+                    ui.set_muted(true);
+                    self.configure();
+                }
+            }
+            "deaf" => {
+                ui.set_deaf(!ui.get_deaf());
+                self.configure();
+            }
+            "cancel-draft" => {
+                self.reply = None;
+                messages::reset(&ui);
+            }
+            "cancel-quote" => {
+                self.reply = None;
+                ui.set_reply("".into());
+            }
+            "reopen-audio" => {
+                self.global_down = false;
+                self.press(false);
+                self.dispatch(Command::ReopenAudio);
+            }
+            "tunnel" => self.dispatch(Command::Tunnel {
+                enabled: ui.get_tunnel(),
+            }),
+            "reload" => self.open(ui.get_panel(), self.history_target),
+            "reveal" => {
+                ui.set_reveal(!ui.get_reveal());
+                view::history(&ui, &self.history);
+            }
+            _ => {}
+        }
+    }
+    pub fn wear(&self, id: &str, direction: i32) {
+        if let Ok(id) = id.parse::<i64>()
+            && let Some(grant_ids) = view::equipment(&self.inventory, &self.equipped, id, direction)
+        {
+            self.dispatch(Command::Wear { grant_ids });
+        }
+    }
+    pub fn update(&mut self, event: Update) {
+        let window = self.window.clone_strong();
+        let ui = window.global::<State>();
+        match event {
+            Update::Ready { host, resumable } => {
+                let login = self.login.global::<State>();
+                login.set_host(host.into());
+                login.set_resumable(resumable);
+            }
+            Update::Busy { active } => self.login.global::<State>().set_busy(active),
+            Update::Account { user } => {
+                let opening = self.account_id == 0;
+                if opening {
+                    let login = self.login.global::<State>();
+                    ui.set_host(login.get_host());
+                    login.set_signed_in(true);
+                    login.set_about(false);
+                    login.set_message("".into());
+                    login.set_login_mode(0);
+                    ui.set_error(false);
+                    ui.set_message("".into());
+                }
+                self.account_id = user.id;
+                ui.set_username(user.username.into());
+                ui.set_nickname(user.nickname.into());
+                ui.set_bio(user.bio.into());
+                ui.set_level(format!("Lv.{} · {} XP", user.level, user.xp).into());
+                ui.set_can_view_ip(
+                    user.permissions
+                        .parse::<u64>()
+                        .is_ok_and(|n| n & (1 << 18) != 0),
+                );
+                ui.set_can_manage(
+                    user.permissions
+                        .parse::<u64>()
+                        .is_ok_and(|n| n & (1 << 19) != 0),
+                );
+                ui.set_signed_in(true);
+                if opening {
+                    self.show();
+                    let _ = self.login.hide();
+                }
+                if !ui.get_can_manage() && ui.get_panel() == 6 {
+                    self.open(0, None);
+                }
+                if !ui.get_can_view_ip()
+                    && self.history_target.is_some_and(|id| id != self.account_id)
+                {
+                    self.open(0, None);
+                }
+            }
+            Update::SignedOut => {
+                self.global_down = false;
+                self.local_down = false;
+                self.shortcut.set(None);
+                self.float(false);
+                self.clear_chat();
+                self.clear_admin();
+                ui.set_hotkey_ready(false);
+                ui.set_about(false);
+                ui.set_show_members(true);
+                ui.set_game(false);
+                ui.set_can_manage(false);
+                ui.set_signed_in(false);
+                ui.set_connected(false);
+                ui.set_online(false);
+                ui.set_phase("offline".into());
+                ui.set_tunnel(false);
+                ui.set_members(ModelRc::default());
+                ui.set_lanes(ModelRc::default());
+                ui.set_devices(ModelRc::default());
+                ui.set_wardrobe(ModelRc::default());
+                ui.set_can_view_ip(false);
+                ui.set_nickname("".into());
+                ui.set_bio("".into());
+                ui.set_username("".into());
+                ui.set_level("".into());
+                ui.set_audio_error("".into());
+                ui.set_channel_name("".into());
+                ui.set_ptt(false);
+                ui.set_muted(true);
+                ui.set_deaf(false);
+                ui.set_pressing(false);
+                ui.set_removing("".into());
+                ui.set_confirm_logout(false);
+                self.tray.set_connected(false);
+                self.tray.set_mic(false);
+                self.room = None;
+                self.active.clear();
+                self.inventory.clear();
+                self.equipped.clear();
+                self.account_id = 0;
+                self.audio = Options::listen_only();
+                self.open(0, None);
+                self.visible = false;
+                self.login.global::<State>().set_signed_in(false);
+                let _ = self.login.show();
+                let _ = self.window.hide();
+                view::release_images();
+            }
+            Update::Devices { items } => {
+                let rows = items
+                    .into_iter()
+                    .map(|device| ListRow {
+                        title: format!("{}  ·  {}", device.platform, device.app_version).into(),
+                        subtitle: format!(
+                            "图标库 {}  ·  登录于 {}",
+                            device.icon_pack_version,
+                            view::stamp(device.created_at)
+                        )
+                        .into(),
+                        key: device.id.into(),
+                        active: device.current,
+                        ..ListRow::default()
+                    })
+                    .collect::<Vec<_>>();
+                ui.set_devices(ModelRc::new(VecModel::from(rows)));
+            }
+            Update::Quality { state } => {
+                if ui.get_panel() == 5 && ui.get_connected() && self.visible {
+                    let playback = state.playback;
+                    let duration = playback.received_ms + playback.concealed_ms;
+                    let ratio = if duration == 0 {
+                        "—".to_string()
+                    } else {
+                        format!(
+                            "{:.2}%",
+                            100. * playback.concealed_ms as f64 / duration as f64
+                        )
+                    };
+                    ui.set_playback(
+                        format!(
+                            "接收端补帧 {ratio}     已回收积压 {} ms",
+                            playback.recovered_ms
+                        )
+                        .into(),
+                    );
+                    let ms = |us: Option<u64>| {
+                        us.map_or_else(
+                            || "—".to_string(),
+                            |us| format!("{:.1} ms", us as f64 / 1000.),
+                        )
+                    };
+                    ui.set_driver(
+                        format!(
+                            "采集 {}     播放 {}     设备缓冲异常 {} 次",
+                            ms(playback.input_us),
+                            ms(playback.output_us),
+                            playback.driver_xruns
+                        )
+                        .into(),
+                    );
+                    let state = state.network;
+                    let rtt = if ui.get_udp() {
+                        state.udp_rtt_ms
+                    } else {
+                        state.tcp_rtt_ms
+                    };
+                    let path = if ui.get_udp() { "UDP" } else { "TCP" };
+                    let delay = match rtt {
+                        None => "测量中".to_owned(),
+                        Some(0) => "< 1 ms".to_owned(),
+                        Some(n) => format!("{n} ms"),
+                    };
+                    let packets = u64::from(state.uplink_good) + u64::from(state.uplink_lost);
+                    let loss = if packets == 0 {
+                        "—".to_owned()
+                    } else {
+                        format!(
+                            "{:.1}%",
+                            100.0 * f64::from(state.uplink_lost) / packets as f64
+                        )
+                    };
+                    ui.set_quality(
+                        format!(
+                            "{path} 往返 {delay}     上行丢包 {loss}     自动回退 {} 次",
+                            state.udp_fallbacks
+                        )
+                        .into(),
+                    );
+                }
+            }
+            Update::AudioDevices { items } => {
+                ui.set_audio_devices_loaded(true);
+                let (inputs, first) = view::device_options(items.inputs, &self.audio.input);
+                let (outputs, second) = view::device_options(items.outputs, &self.audio.output);
+                ui.set_inputs(inputs);
+                ui.set_outputs(outputs);
+                ui.set_input_index(first);
+                ui.set_output_index(second);
+            }
+            Update::History { user_id, items } => {
+                if self.visible && self.history_target == Some(user_id) && ui.get_panel() == 4 {
+                    self.history = items;
+                    view::history(&ui, &self.history);
+                }
+            }
+            Update::Inventory { items, equipped } => {
+                self.inventory = items;
+                self.equipped = equipped;
+                view::wardrobe(&ui, &self.inventory, &self.equipped);
+            }
+            Update::Voice { phase, room } => {
+                let connected = room.is_some();
+                if !connected || self.room.as_ref().map(|r| r.udp) != room.as_ref().map(|r| r.udp) {
+                    ui.set_quality("".into());
+                    ui.set_playback("".into());
+                    ui.set_driver("".into());
+                    if connected && ui.get_panel() == 5 && self.visible {
+                        self.dispatch(Command::Diagnostics);
+                    }
+                }
+                if self.room.as_ref().map(|r| r.current) != room.as_ref().map(|r| r.current)
+                    || !connected
+                {
+                    self.clear_chat();
+                }
+                ui.set_phase(phase.into());
+                if phase == "offline" {
+                    self.audio.muted = true;
+                    ui.set_muted(true);
+                    self.tray.set_mic(false);
+                }
+                ui.set_connected(connected);
+                self.tray.set_connected(connected);
+                if let Some(r) = &room {
+                    if self.visible {
+                        view::room(&ui, r, &self.active);
+                    }
+                } else {
+                    self.press(false);
+                    ui.set_members(ModelRc::default());
+                    ui.set_lanes(ModelRc::default());
+                }
+                self.room = room;
+                self.sync_shortcut();
+                self.refresh_overlay();
+            }
+            Update::Speaking { sessions } => {
+                self.active = sessions;
+                self.refresh_overlay();
+                if self.visible {
+                    view::speakers(&ui, &self.active);
+                }
+            }
+            Update::Audio { state } => {
+                ui.set_audio_error(
+                    if state.input_error {
+                        "麦克风不可用，检查权限或选择输入设备"
+                    } else if state.output_error {
+                        "扬声器不可用，点击选择输出设备"
+                    } else {
+                        ""
+                    }
+                    .into(),
+                );
+            }
+            Update::Preferences { options } => {
+                ui.set_hotkey(
+                    platform::CHOICES
+                        .iter()
+                        .position(|s| *s == options.ptt_key)
+                        .unwrap_or(0) as i32,
+                );
+                ui.set_muted(options.muted);
+                ui.set_deaf(options.deaf);
+                ui.set_ptt(options.push_to_talk);
+                ui.set_echo(options.echo_cancellation);
+                ui.set_denoise(options.noise_suppression);
+                let (inputs, i) = view::device_options(Vec::new(), &options.input);
+                let (outputs, o) = view::device_options(Vec::new(), &options.output);
+                ui.set_inputs(inputs);
+                ui.set_outputs(outputs);
+                ui.set_input_index(i);
+                ui.set_output_index(o);
+                self.audio = options;
+            }
+            Update::Messages { snapshot } => {
+                if let Some(view) = snapshot {
+                    if self
+                        .room
+                        .as_ref()
+                        .is_some_and(|r| r.current == view.channel.id)
+                    {
+                        if self.visible {
+                            messages::display(&ui, &view, self.account_id);
+                        }
+                        self.snapshot = Some(view);
+                    }
+                } else {
+                    self.clear_chat();
+                }
+            }
+            Update::Submission { nonce, success } => {
+                if self.pending.as_deref() == Some(nonce.as_str()) {
+                    self.pending = None;
+                    ui.set_pending(false);
+                    if success {
+                        self.reply = None;
+                        messages::reset(&ui);
+                    }
+                }
+            }
+            Update::AdminDirectory { directory } => {
+                if ui.get_can_manage() && ui.get_panel() == 6 {
+                    if !directory
+                        .channels
+                        .iter()
+                        .any(|c| c.instance == ui.get_managed().as_str())
+                    {
+                        self.channel = None;
+                        ui.set_managed("".into());
+                        ui.set_archive("".into());
+                    }
+                    self.directory = Some(directory);
+                    self.render_admin();
+                }
+            }
+            Update::ChannelProfile { channel } => {
+                if ui.get_can_manage()
+                    && ui.get_panel() == 6
+                    && ui.get_managed() == channel.instance.as_str()
+                {
+                    ui.set_channel_nick(channel.profile.nickname.as_str().into());
+                    ui.set_channel_avatar(channel.profile.avatar.as_str().into());
+                    ui.set_channel_notice(channel.profile.announcement.as_str().into());
+                    ui.set_channel_description(channel.profile.description.as_str().into());
+                    ui.set_channel_voice_only(channel.profile.mode == chat::Mode::VoiceOnly);
+                    self.channel = Some(channel);
+                }
+            }
+            Update::Events { online } => ui.set_online(online),
+            Update::Notice { message } => {
+                let ui = self.active_ui();
+                ui.set_error(false);
+                ui.set_message(message.into());
+            }
+            Update::Failure { message } => {
+                let ui = self.active_ui();
+                ui.set_error(true);
+                ui.set_message(message.into());
+            }
+        }
+    }
+}
+
+impl Controller {
+    fn clear_chat(&mut self) {
+        self.snapshot = None;
+        self.reply = None;
+        self.pending = None;
+        messages::clear(&self.window.global::<State>());
+    }
+    fn chat(&self, action: ChatAction) -> bool {
+        let Some(view) = &self.snapshot else {
+            return false;
+        };
+        let request = ChatRequest {
+            channel: view.channel.id,
+            instance: view.channel.instance.clone(),
+            action,
+        };
+        let ok = self.desktop.dispatch(Command::Chat {
+            request: Box::new(request),
+        });
+        if !ok {
+            self.update_error("消息队列忙，请稍后重试。")
+        }
+        ok
+    }
+    fn update_error(&self, message: &str) {
+        let ui = self.active_ui();
+        ui.set_error(true);
+        ui.set_message(message.into());
+    }
+    pub fn send(&mut self) {
+        let ui = self.window.global::<State>();
+        if self.pending.is_some() || !ui.get_can_send() {
+            return;
+        }
+        let Some(body) = messages::draft(&ui) else {
+            return;
+        };
+        let nonce = chat::nonce();
+        let action = if let Ok(id) = ui.get_editing().parse::<i64>() {
+            ChatAction::Edit {
+                id,
+                nonce: nonce.clone(),
+                body,
+            }
+        } else {
+            ChatAction::Send {
+                message: chat::Send {
+                    nonce: nonce.clone(),
+                    body,
+                    reply_to: self.reply,
+                },
+            }
+        };
+        if self.chat(action) {
+            ui.set_pending(true);
+            ui.set_message("".into());
+            self.pending = Some(nonce);
+        }
+    }
+    pub fn post(&mut self, op: &str, key: &str) {
+        let ui = self.window.global::<State>();
+        match op {
+            "older" => {
+                self.chat(ChatAction::Older);
+                return;
+            }
+            "refresh" => {
+                self.chat(ChatAction::Reload);
+                return;
+            }
+            _ => {}
+        }
+        let Ok(id) = key.parse::<i64>() else { return };
+        let Some(view) = &self.snapshot else { return };
+        let Some(item) = view.messages.iter().chain(&view.pins).find(|m| m.id == id) else {
+            return;
+        };
+        let Some(content) = &item.content else { return };
+        match op {
+            "edit"
+                if self.account_id == item.author && view.access.send && self.pending.is_none() =>
+            {
+                self.reply = None;
+                messages::edit(&ui, item);
+            }
+            "reply" if view.access.send && self.pending.is_none() => {
+                if !ui.get_editing().is_empty() {
+                    messages::reset(&ui)
+                }
+                self.reply = Some(id);
+                let title = content
+                    .card
+                    .as_ref()
+                    .map_or(content.text.as_str(), |card| card.title.as_str());
+                ui.set_reply(
+                    format!(
+                        "{}  ·  {}",
+                        item.nickname,
+                        title.lines().next().unwrap_or_default()
+                    )
+                    .into(),
+                );
+                ui.set_pins_visible(false);
+            }
+            "pin" if view.access.pin => {
+                self.chat(ChatAction::Pin {
+                    id,
+                    pinned: !item.pinned,
+                });
+            }
+            "withdraw" if item.author == self.account_id || view.access.moderate => {
+                self.chat(ChatAction::Withdraw { id });
+            }
+            _ => {}
+        }
+    }
+    pub fn emoji(&self, value: &str) {
+        let ui = self.window.global::<State>();
+        ui.set_draft(format!("{}{value}", ui.get_draft()).into());
+        ui.set_picker(false);
+    }
+    fn render_admin(&self) {
+        let Some(dir) = self.directory.as_ref() else {
+            return;
+        };
+        let mut rows = Vec::new();
+        let mut remaining: std::collections::BTreeMap<_, _> = dir
+            .channels
+            .iter()
+            .map(|c| (c.instance.as_str(), c))
+            .collect();
+        let row = |c: &chat::Listing| ListRow {
+            key: c.instance.as_str().into(),
+            title: if c.nickname.is_empty() {
+                c.name.as_str().into()
+            } else {
+                c.nickname.as_str().into()
+            },
+            subtitle: if c.mode == chat::Mode::VoiceOnly {
+                "纯语音"
+            } else {
+                "语音与文字"
+            }
+            .into(),
+            active: dir.layout.default_channel.as_ref() == Some(&c.instance),
+            ..Default::default()
+        };
+        for (n, section) in dir.layout.sections.iter().enumerate() {
+            rows.push(ListRow {
+                key: format!("section-{n}").into(),
+                title: section.title.as_str().into(),
+                badge: true,
+                ..Default::default()
+            });
+            for key in &section.channels {
+                if let Some(c) = remaining.remove(key.as_str()) {
+                    rows.push(row(c));
+                }
+            }
+        }
+        if !remaining.is_empty() {
+            rows.push(ListRow {
+                badge: true,
+                title: "未分类".into(),
+                ..Default::default()
+            });
+            for c in &dir.channels {
+                if remaining.contains_key(c.instance.as_str()) {
+                    rows.push(row(c));
+                }
+            }
+        }
+        self.window
+            .global::<State>()
+            .set_admin_rows(ModelRc::new(VecModel::from(rows)));
+    }
+    pub fn manage(&mut self, op: &str, key: &str) {
+        let ui = self.window.global::<State>();
+        if !ui.get_can_manage() || ui.get_panel() != 6 {
+            return;
+        }
+        match op {
+            "edit" => {
+                self.channel = None;
+                ui.set_managed(key.into());
+                ui.set_channel_nick("".into());
+                ui.set_channel_avatar("".into());
+                ui.set_channel_description("".into());
+                ui.set_channel_notice("".into());
+                ui.set_channel_voice_only(false);
+                self.dispatch(Command::ChannelProfile {
+                    instance: key.into(),
+                });
+            }
+            "save" => {
+                let Some(c) = &self.channel else { return };
+                if ui.get_managed() != c.instance.as_str() {
+                    return;
+                }
+                let profile = chat::Profile {
+                    revision: c.profile.revision,
+                    nickname: ui.get_channel_nick().into(),
+                    avatar: ui.get_channel_avatar().into(),
+                    announcement: ui.get_channel_notice().into(),
+                    description: ui.get_channel_description().into(),
+                    mode: if ui.get_channel_voice_only() {
+                        chat::Mode::VoiceOnly
+                    } else {
+                        chat::Mode::Mixed
+                    },
+                };
+                self.dispatch(Command::ConfigureChannel {
+                    instance: c.instance.clone(),
+                    profile,
+                });
+            }
+            "create" => {
+                self.dispatch(Command::CreateChannel {
+                    name: key.to_owned(),
+                });
+                ui.set_new_channel("".into());
+            }
+            "archive" => self.dispatch(Command::ArchiveChannel {
+                instance: key.into(),
+            }),
+            _ => {
+                let Some(dir) = self.directory.as_ref() else {
+                    return;
+                };
+                let mut layout = dir.layout.clone();
+                if !arrange(&mut layout, op, key) {
+                    return;
+                }
+                if op == "section" {
+                    ui.set_new_section("".into());
+                }
+                self.dispatch(Command::Layout { layout });
+            }
+        }
+    }
+}
+
+fn arrange(layout: &mut chat::Layout, op: &str, key: &str) -> bool {
+    let sections = &mut layout.sections;
+    if op == "section" {
+        if key.trim().is_empty() || key.trim().chars().count() > 48 || sections.len() >= 64 {
+            return false;
+        }
+        sections.push(chat::Section {
+            title: key.trim().into(),
+            channels: vec![],
+        });
+        return true;
+    }
+    if key.is_empty() {
+        return false;
+    }
+    if op == "default" && !key.starts_with("section-") {
+        layout.default_channel =
+            (layout.default_channel.as_deref() != Some(key)).then(|| key.into());
+        return true;
+    }
+    if let Some(s) = key.strip_prefix("section-") {
+        let Ok(i) = s.parse::<usize>() else {
+            return false;
+        };
+        if i >= sections.len() {
+            return false;
+        }
+        match op {
+            "up" if i > 0 => sections.swap(i, i - 1),
+            "down" if i + 1 < sections.len() => sections.swap(i, i + 1),
+            "remove" => {
+                sections.remove(i);
+            }
+            _ => return false,
+        }
+        return true;
+    }
+    let pos = sections
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| s.channels.iter().position(|k| k == key).map(|j| (i, j)));
+    let Some((i, j)) = pos else {
+        if op == "up"
+            && let Some(last) = sections.last_mut()
+        {
+            last.channels.push(key.into());
+            return true;
+        }
+        return false;
+    };
+    match op {
+        "up" if j > 0 => sections[i].channels.swap(j, j - 1),
+        "down" if j + 1 < sections[i].channels.len() => sections[i].channels.swap(j, j + 1),
+        "up" if i > 0 => {
+            let channel = sections[i].channels.remove(j);
+            sections[i - 1].channels.push(channel);
+        }
+        "down" => {
+            let channel = sections[i].channels.remove(j);
+            if let Some(next) = sections.get_mut(i + 1) {
+                next.channels.insert(0, channel);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arrange;
+    use rble_desktop::chat::Layout;
+
+    #[test]
+    fn structural_sections_cannot_be_a_voice_default() {
+        let mut layout = Layout::default();
+        assert!(!arrange(&mut layout, "section", "   "));
+        assert!(arrange(&mut layout, "section", "  语音开黑  "));
+        assert_eq!(layout.sections[0].title, "语音开黑");
+        let saved = layout.clone();
+        for (op, key) in [
+            ("default", "section-0"),
+            ("default", ""),
+            ("up", "section-typo"),
+            ("remove", "section-1"),
+            ("down", "section-0"),
+            ("up", "section-0"),
+        ] {
+            assert!(!arrange(&mut layout, op, key));
+            assert!(layout == saved);
+        }
+        assert!(arrange(&mut layout, "default", "main"));
+        assert_eq!(layout.default_channel.as_deref(), Some("main"));
+        assert!(arrange(&mut layout, "default", "main"));
+        assert!(layout.default_channel.is_none());
+    }
+
+    #[test]
+    fn reorder_across_sections_and_unsorted_without_losing_rooms() {
+        let mut layout = Layout {
+            revision: 17,
+            ..Layout::default()
+        };
+        for title in ["游戏", "闲聊"] {
+            assert!(arrange(&mut layout, "section", title));
+        }
+        for room in ["a", "b"] {
+            assert!(arrange(&mut layout, "up", room));
+        }
+        assert!(arrange(&mut layout, "up", "b"));
+        assert_eq!(layout.sections[1].channels, ["b", "a"]);
+        assert!(arrange(&mut layout, "up", "b"));
+        assert_eq!(layout.sections[0].channels, ["b"]);
+        assert_eq!(layout.sections[1].channels, ["a"]);
+        assert!(!arrange(&mut layout, "up", "b"));
+        assert!(arrange(&mut layout, "default", "a"));
+        assert!(arrange(&mut layout, "down", "b"));
+        assert!(arrange(&mut layout, "down", "a"));
+        assert_eq!(layout.sections[1].channels, ["b"]);
+        assert!(arrange(&mut layout, "up", "section-1"));
+        assert_eq!(layout.sections[0].title, "闲聊");
+        assert!(arrange(&mut layout, "remove", "section-0"));
+        assert!(layout.sections[0].channels.is_empty());
+        assert_eq!(layout.default_channel.as_deref(), Some("a"));
+        assert_eq!(layout.revision, 17);
+    }
+}

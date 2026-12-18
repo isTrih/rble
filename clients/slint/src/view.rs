@@ -1,0 +1,271 @@
+use crate::{Lane, ListRow, Member, Piece, State};
+use rble_desktop::{ConnectionRecord, Grant, Room, emoji};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use std::cell::RefCell;
+use time::OffsetDateTime;
+
+thread_local! {
+    static GLYPHS:RefCell<emoji::Renderer>=RefCell::new(emoji::Renderer::default());
+}
+pub fn release_images() {
+    GLYPHS.with_borrow_mut(emoji::Renderer::clear);
+}
+pub fn pieces(text: SharedString) -> ModelRc<Piece> {
+    GLYPHS.with_borrow_mut(|font| {
+        emoji::runs(&text)
+            .into_iter()
+            .map(|(s, is_emoji)| {
+                if is_emoji && let Some(data) = font.render(s, 64) {
+                    let bitmap = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, 64, 64);
+                    Piece {
+                        text: s.into(),
+                        picture: Image::from_rgba8_premultiplied(bitmap),
+                        emoji: true,
+                    }
+                } else {
+                    Piece {
+                        text: s.into(),
+                        ..Piece::default()
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+            .as_slice()
+            .into()
+    })
+}
+pub fn stamp(t: i64) -> String {
+    let Ok(d) = OffsetDateTime::from_unix_timestamp(t) else {
+        return String::new();
+    };
+    let d = d.to_offset(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC));
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02}",
+        d.year(),
+        d.month() as u8,
+        d.day(),
+        d.hour(),
+        d.minute()
+    )
+}
+pub fn room(ui: &State, room: &Room, active: &[u32]) {
+    ui.set_current(room.current as i32);
+    ui.set_udp(room.udp);
+    ui.set_channel_name(
+        room.navigation
+            .iter()
+            .find(|l| l.id == Some(room.current))
+            .map_or("语音频道", |l| l.name.as_str())
+            .into(),
+    );
+    let mut counts = std::collections::HashMap::<u32, i32>::new();
+    for m in &room.members {
+        *counts.entry(m.member.channel).or_default() += 1;
+    }
+    let lanes = room
+        .navigation
+        .iter()
+        .map(|l| Lane {
+            id: l.id.map_or(-1, |id| id as i32),
+            label: l.name.as_str().into(),
+            heading: l.id.is_none(),
+            voice_only: l.voice_only,
+            avatar: l.avatar.as_str().into(),
+            depth: i32::from(l.depth),
+            count: l
+                .id
+                .and_then(|id| counts.get(&id).copied())
+                .unwrap_or_default(),
+            enter: l.can_enter,
+        })
+        .collect::<Vec<_>>();
+    ui.set_lanes(ModelRc::new(VecModel::from(lanes)));
+    let members = room
+        .members
+        .iter()
+        .filter(|m| m.member.channel == room.current)
+        .map(|m| {
+            let u = &m.member;
+            Member {
+                id: u.session as i32,
+                volume: i32::from(m.volume),
+                user_id: u.user_id.unwrap_or(0) as i32,
+                name: m.display.as_str().into(),
+                username: u.username.as_str().into(),
+                letter: emoji::initial(&m.display).into(),
+                location: format!("{} {}", m.flag, m.region).into(),
+                level: m
+                    .level
+                    .map(|n| format!("    Lv.{n}").into())
+                    .unwrap_or_default(),
+                muted: u.muted || u.suppressed || u.self_muted,
+                deaf: u.deafened || u.self_deafened,
+                mine: u.session == room.session,
+                talking: active.contains(&u.session),
+            }
+        })
+        .collect::<Vec<_>>();
+    ui.set_members(ModelRc::new(VecModel::from(members)));
+}
+pub fn speakers(ui: &State, active: &[u32]) {
+    let members = ui.get_members();
+    for i in 0..members.row_count() {
+        if let Some(mut row) = members.row_data(i) {
+            let now = active.contains(&(row.id as u32));
+            if row.talking != now {
+                row.talking = now;
+                members.set_row_data(i, row);
+            }
+        }
+    }
+}
+pub fn history(ui: &State, items: &[ConnectionRecord]) {
+    let rows = items
+        .iter()
+        .map(|r| {
+            let source = match r.source.as_str() {
+                "voice" => "语音",
+                "ws" => "事件连接",
+                "login" => "登录",
+                "register" => "注册",
+                _ => "连接",
+            };
+            let address = if ui.get_reveal() {
+                r.ip.as_str()
+            } else {
+                "••••••••"
+            };
+            ListRow {
+                title: format!("{source}    {address}").into(),
+                subtitle: format!(
+                    "{}   {}",
+                    stamp(r.at),
+                    r.region.as_deref().unwrap_or_default()
+                )
+                .into(),
+                ..ListRow::default()
+            }
+        })
+        .collect::<Vec<_>>();
+    ui.set_history(ModelRc::new(VecModel::from(rows)));
+}
+
+pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
+    let mut rows = items
+        .iter()
+        .map(|grant| {
+            let kind = match grant.kind.as_str() {
+                "avatar" => "头像",
+                "avatar_frame" => "头像框",
+                "title" => "头衔",
+                "badge" => "徽章",
+                "chat_bubble" => "聊天气泡",
+                "profile_background" => "资料卡背景",
+                "ui_background" => "界面背景",
+                _ => "装扮",
+            };
+            let expiry = grant
+                .expires_at
+                .map(|t| format!("  ·  {} 到期", stamp(t)))
+                .unwrap_or_default();
+            let rank = equipped.iter().position(|id| *id == grant.grant_id);
+            (
+                rank.unwrap_or(usize::MAX),
+                ListRow {
+                    key: grant.grant_id.to_string().into(),
+                    title: grant.name.as_str().into(),
+                    subtitle: format!("{kind}{expiry}").into(),
+                    badge: grant.kind == "badge",
+                    active: rank.is_some(),
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|(k, _)| *k);
+    ui.set_wardrobe(ModelRc::new(VecModel::from(
+        rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+    )));
+}
+pub fn equipment(items: &[Grant], equipped: &[i64], id: i64, direction: i32) -> Option<Vec<i64>> {
+    let item = items.iter().find(|g| g.grant_id == id)?;
+    let mut selected = equipped.to_vec();
+    if let Some(i) = selected.iter().position(|&n| n == id) {
+        if direction == 0 {
+            selected.remove(i);
+        } else if item.kind == "badge" {
+            let badges = selected
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| items.iter().any(|g| g.grant_id == **n && g.kind == "badge"))
+                .map(|(pos, _)| pos)
+                .collect::<Vec<_>>();
+            let at = badges.iter().position(|&pos| pos == i)?;
+            selected.swap(i, *badges.get(at.checked_add_signed(direction as isize)?)?);
+        }
+    } else if direction == 0 {
+        selected.retain(|&other| {
+            !items.iter().any(|g| {
+                g.grant_id == other
+                    && (g.cosmetic_id == item.cosmetic_id
+                        || g.kind == item.kind && g.kind != "badge")
+            })
+        });
+        selected.push(id);
+    } else {
+        return None;
+    }
+    Some(selected)
+}
+pub fn device_options(list: Vec<String>, selected: &str) -> (ModelRc<SharedString>, i32) {
+    let mut values = vec![SharedString::from("系统默认")];
+    values.extend(list.into_iter().map(Into::into));
+    let index = if selected.is_empty() {
+        0
+    } else {
+        values
+            .iter()
+            .position(|s| s == selected)
+            .unwrap_or_else(|| {
+                values.push(selected.into());
+                values.len() - 1
+            })
+    };
+    (ModelRc::new(VecModel::from(values)), index as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn grant(id: i64, kind: &str) -> Grant {
+        Grant {
+            grant_id: id,
+            cosmetic_id: id,
+            kind: kind.into(),
+            name: String::new(),
+            expires_at: None,
+            asset_id: 1,
+        }
+    }
+    #[test]
+    fn toggle_singles_and_move_only_badges() {
+        let items = [
+            grant(1, "badge"),
+            grant(2, "title"),
+            grant(3, "badge"),
+            grant(4, "title"),
+        ];
+        assert_eq!(equipment(&items, &[1, 2, 3], 4, 0), Some(vec![1, 3, 4]));
+        assert_eq!(equipment(&items, &[1, 2, 3], 1, 1), Some(vec![3, 2, 1]));
+        assert_eq!(equipment(&items, &[1, 2, 3], 1, -1), None);
+        assert_eq!(equipment(&items, &[1, 2, 3], 2, 0), Some(vec![1, 3]));
+    }
+    #[test]
+    fn chinese_and_color_emoji_in_one_row() {
+        let row = pieces("队友 🇨🇳 👩‍💻".into());
+        assert_eq!(row.row_count(), 4);
+        for n in [1, 3] {
+            let segment = row.row_data(n).unwrap();
+            assert!(segment.emoji && segment.picture.size().width == 64);
+        }
+    }
+}

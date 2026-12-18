@@ -1,0 +1,33 @@
+[package]
+name = "rble-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+rble-core = { path = "../../crates/rble-core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+emojis = "0.9"
+unicode-segmentation = "1.12"
+swash = "0.2"
+read-fonts = "0.47"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+keyring = {version="3.6", default-features=false,features=["apple-native"]}
+
+[target.'cfg(windows)'.dependencies]
+keyring = {version="3.6", default-features=false,features=["windows-native"]}
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true
+sha2.workspace = true

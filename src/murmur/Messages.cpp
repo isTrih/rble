@@ -4,6 +4,7 @@
 // Mumble source tree or at <https://www.mumble.info/LICENSE>.
 
 #include "ACL.h"
+#include "AccountRegistry.h"
 #include "Channel.h"
 #include "ChannelListenerManager.h"
 #include "ClientType.h"
@@ -216,23 +217,30 @@ void Server::msgAuthenticate(ServerUser *uSource, MumbleProto::Authenticate &msg
 		qhHostUsers[uSource->haAddress].insert(uSource);
 	}
 
+	uSource->qsName = u8(msg.username()).trimmed();
+	const QString pw = u8(msg.password());
+	if (AccountRegistry::enabled()) {
+		// Keep the continuation independent of the incoming protobuf frame.
+		// Never retain passwords in the copy queued for the next event loop tick.
+		msg.clear_password();
+		AccountRegistry::verify(this, uSource, pw, [this, uSource, pending = std::move(msg)](int id) mutable {
+			if (id > 0)
+				id = bindManagedAccount(uSource->qsName, id);
+			finishAuthentication(uSource, pending, id, QString());
+		});
+		return;
+	}
+	const int id = authenticate(uSource->qsName, pw, static_cast< int >(uSource->uiSession), uSource->qslEmail,
+								uSource->qsHash, uSource->bVerified, uSource->peerCertificateChain());
+	finishAuthentication(uSource, msg, id, pw);
+}
+
+void Server::finishAuthentication(ServerUser *uSource, MumbleProto::Authenticate &msg, int id, const QString &pw) {
 	Channel *root = qhChannels.value(0);
 	Channel *c;
-
-	uSource->qsName = u8(msg.username()).trimmed();
-
-	bool ok     = false;
-	bool nameok = validateUserName(uSource->qsName);
-	QString pw  = u8(msg.password());
-
-	// Fetch ID and stored username.
-	// Since this may call DBus, which may recall our dbus messages, this function needs
-	// to support re-entrancy, and also to support the fact that sessions may go away.
-	int id = authenticate(uSource->qsName, pw, static_cast< int >(uSource->uiSession), uSource->qslEmail,
-						  uSource->qsHash, uSource->bVerified, uSource->peerCertificateChain());
-
-	// No guest or certificate fallback if the managed account store is active.
-	if (qEnvironmentVariableIsSet("RBLE_ACCOUNTS_DB") && (id == -2 || (id > 0 && !uSource->accountRevision)))
+	bool ok = false;
+	const bool nameok = validateUserName(uSource->qsName);
+	if (AccountRegistry::enabled() && id != -3 && id < 1000000000)
 		id = -1;
 	uSource->iId = id >= 0 ? id : -1;
 
@@ -310,7 +318,17 @@ void Server::msgAuthenticate(ServerUser *uSource, MumbleProto::Authenticate &msg
 	}
 
 	Channel *lc       = nullptr;
-	int lastChannelID = readLastChannel(uSource->iId);
+	// The administrator chooses a real channel, never a visual heading.
+	// Resolve its persistent identity so a reused channel number is harmless.
+	if (!uSource->accountDefaultChannel.isEmpty()) {
+		for (auto *candidate : qhChannels) {
+			if (candidate->property("rbleInstance").toString() == uSource->accountDefaultChannel) {
+				lc = candidate;
+				break;
+			}
+		}
+	}
+	const int lastChannelID = lc ? -1 : readLastChannel(uSource->iId);
 	if (lastChannelID >= 0) {
 		lc = qhChannels.value(static_cast< unsigned int >(lastChannelID));
 	}
@@ -440,7 +458,8 @@ void Server::msgAuthenticate(ServerUser *uSource, MumbleProto::Authenticate &msg
 		}
 	}
 
-	loadChannelListenersOf(*uSource);
+	if (!AccountRegistry::enabled())
+		loadChannelListenersOf(*uSource);
 
 	// Transmit user profile
 	MumbleProto::UserState mpus;
@@ -449,6 +468,7 @@ void Server::msgAuthenticate(ServerUser *uSource, MumbleProto::Authenticate &msg
 
 	uSource->sState            = ServerUser::Authenticated;
 	uSource->was_authenticated = true;
+	AccountRegistry::entered(this, uSource);
 
 	mpus.set_session(uSource->uiSession);
 	mpus.set_name(u8(uSource->qsName));
@@ -669,7 +689,8 @@ void Server::msgBanList(ServerUser *uSource, MumbleProto::BanList &msg) {
 	MSG_SETUP(ServerUser::Authenticated);
 
 	QSet< Ban > previousBans, newBans;
-	if (!hasPermission(uSource, qhChannels.value(0), ChanACL::Ban)) {
+	if (!hasPermission(uSource, qhChannels.value(0), ChanACL::Ban)
+		|| (AccountRegistry::enabled() && !uSource->accountCanViewIp)) {
 		PERM_DENIED(uSource, qhChannels.value(0), ChanACL::Ban);
 		return;
 	}
@@ -799,6 +820,13 @@ void Server::msgUserState(ServerUser *uSource, MumbleProto::UserState &msg) {
 			PERM_DENIED_FALLBACK(ChannelFull, Version::fromComponents(1, 2, 1), QLatin1String("Channel is full"));
 			return;
 		}
+	}
+
+	// Managed accounts occupy exactly one voice channel. Do not allow
+	// legacy clients to attach invisible listeners in other rooms.
+	if (AccountRegistry::enabled() && msg.listening_channel_add_size() > 0) {
+		PERM_DENIED(uSource, uSource->cChannel, ChanACL::Listen);
+		return;
 	}
 
 	QList< Channel * > listeningChannelsAdd;
@@ -1553,6 +1581,12 @@ void Server::msgTextMessage(ServerUser *uSource, MumbleProto::TextMessage &msg) 
 	ZoneScoped;
 
 	MSG_SETUP(ServerUser::Authenticated);
+	// Managed chat is authenticated, moderated and stored by the Rust
+	// service. Legacy text frames cannot bypass voice-only rooms.
+	if (AccountRegistry::enabled()) {
+		PERM_DENIED(uSource, uSource->cChannel, ChanACL::TextMessage);
+		return;
+	}
 	QMutexLocker qml(&qmCache);
 
 	// For signal userTextMessage (RPC consumers)
@@ -2277,7 +2311,9 @@ void Server::msgUserStats(ServerUser *uSource, MumbleProto::UserStats &msg) {
 	const BandwidthRecord &bwr            = pDstServerUser->bwr;
 	const QList< QSslCertificate > &certs = pDstServerUser->peerCertificateChain();
 
-	bool extend = (uSource == pDstServerUser) || hasPermission(uSource, qhChannels.value(0), ChanACL::Ban);
+	bool extend = (uSource == pDstServerUser)
+		|| (hasPermission(uSource, qhChannels.value(0), ChanACL::Ban)
+			&& (!AccountRegistry::enabled() || uSource->accountCanViewIp));
 
 	if (!extend && !hasPermission(uSource, pDstServerUser->cChannel, ChanACL::Enter)) {
 		PERM_DENIED(uSource, pDstServerUser->cChannel, ChanACL::Enter);

@@ -1,0 +1,134 @@
+import {
+  api, badge, box, button, confirm, edit, el, field, group, hint, input, memo, select, t, table, toast, user,
+} from "./ui.js"
+
+const caption = c=>c.nickname||c.name
+const mode = value=>value==="voice_only"?t("纯语音","Voice only"):t("语音和消息","Voice and chat")
+const options = channels=>channels.map(c=>[c.instance,caption(c)+" · #"+c.id])
+async function changeRoom(c,reload) {
+  const path="admin/channels/"+c.instance
+  const {profile:p}=await api(path)
+  edit(c.name,[
+    box("grid",field(t("头像","Icon"),input("avatar",p.avatar,{placeholder:"🎧",maxlength:32}),t("一个 Emoji，可留空。","One optional emoji.")),
+      field(t("昵称","Display name"),input("nickname",p.nickname,{maxlength:48,placeholder:c.name}))),
+    field(t("频道模式","Channel mode"),select("mode",p.mode,["mixed","voice_only"].map(v=>[v,mode(v)]))),
+    field(t("公告","Announcement"),memo("announcement",p.announcement,{maxlength:512})),
+    field(t("说明","Description"),memo("description",p.description,{maxlength:1024})),
+  ],async values=>{
+    await api(path,"PUT",{...values,revision:p.revision})
+    return reload
+  })
+}
+
+// Reorder a copy and send one revision-checked layout. The original directory
+// remains usable on cancel and on a concurrent administrator's update.
+function arrange(directory,reload) {
+  const {layout,channels}=structuredClone(directory)
+  const sections=layout.sections
+  const all=new Map(channels.map(c=>[c.instance,c]))
+  const panel=box("stack")
+  const ungrouped=()=>channels.filter(c=>!sections.some(s=>s.channels.includes(c.instance))).map(c=>c.instance)
+  function move(items,from,to) {
+    if (to<0 || to>=items.length) return
+    items.splice(to,0,items.splice(from,1)[0])
+    draw()
+  }
+  function arrows(items,index,name) {
+    return group(...[-1,1].map(dir=>button(dir===1?"↓":"↑",()=>move(items,index,index+dir),"compact",{
+      "aria-label":(dir===1?t("下移 ","Move down "):t("上移 ","Move up "))+name,
+      disabled:dir===1?index===items.length-1:index===0,
+    })))
+  }
+  function room(key,index,section,position) {
+    const c=all.get(key)
+    const destination=select("destination",position,[
+      [-1,t("未分类","Unsorted")],...sections.map((s,i)=>[i,s.title||t("新分类","New section")]),
+    ],{"aria-label":t("归类 ","Move ")+caption(c)})
+    destination.addEventListener("change",()=>{
+      section?.channels.splice(index,1)
+      sections[+destination.value]?.channels.push(key)
+      draw()
+    })
+    return box("layout-row",el("span",{},caption(c)),destination,section&&arrows(section.channels,index,caption(c)))
+  }
+  function draw() {
+    panel.replaceChildren(...sections.map((s,i)=>{
+      const name=input("section_name",s.title,{required:true,maxlength:48,"aria-label":t("分类名","Section name")+" "+(i+1)})
+      name.addEventListener("input",()=>{s.title=name.value})
+      name.addEventListener("change",()=>{
+        for(const dropdown of panel.querySelectorAll("[name=destination]")) dropdown.options[i+1].text=s.title
+      })
+      return box("layout-section",group(name,arrows(sections,i,s.title),button(t("移除","Remove"),()=>{
+        sections.splice(i,1);draw()
+      },"danger compact")),s.channels.map((k,j)=>room(k,j,s,i)))
+    }))
+    const remainder=ungrouped()
+    if(remainder.length) panel.append(box("layout-section",hint(t("未分类","Unsorted")),remainder.map((k,j)=>room(k,j,null,-1))))
+  }
+  draw()
+  const sheet=edit(t("频道排版","Channel layout"),[
+    field(t("默认语音频道","Default voice channel"),select("default_channel",layout.default_channel??"",[
+      ["",t("沿用语音服务器设置","Voice server default")],...options(channels),
+    ])),
+    button(t("添加分类","Add section"),()=>{
+      if(sections.length>=64) throw new Error("invalid_section")
+      sections.push({title:t("新分类","New section"),channels:[]})
+      draw()
+      const next=Array.from(panel.querySelectorAll("[name=section_name]")).at(-1)
+      next.focus();next.select()
+    }),panel,
+  ],async v=>{
+    if (sections.some(s=>!s.title.trim())) throw new Error("invalid_section")
+    await api("admin/channels/layout","PUT",{...layout,default_channel:v.default_channel||null})
+    return reload
+  })
+  sheet.classList.add("wide")
+}
+
+async function commit(path,data,reload) {
+  const job=await api(path,"POST",data)
+  return async ()=>{
+    const owner=user()
+    toast(t("正在等待语音服务器确认…","Waiting for voice server…"))
+    for (let n=0;n<30;n++) {
+      await new Promise(resolve=>setTimeout(resolve,n<3?750:2100))
+      if (owner!==user()) return
+      const {state}=await api("admin/channels/jobs/"+job.id)
+      if(state==="pending") continue
+      if(state==="applied") toast(t("语音服务器已确认","Applied by voice server"))
+      else toast(t("语音服务器拒绝了这项更改。","Voice server rejected this change."),true)
+      await reload()
+      return
+    }
+    toast(t("确认超时，请刷新查看结果。","Timed out. Refresh to check the result."),true)
+  }
+}
+export async function rooms(panel,actions,refresh) {
+  const directory=await api("admin/channels")
+  const {layout,channels}=directory
+  const reload=()=>panel.isConnected&&refresh()
+  actions.append(button(t("频道排版","Channel layout"),()=>arrange(directory,reload)),
+    button(t("新建频道","New channel"),()=>edit(t("新建频道","New channel"),
+      field(t("频道名称","Channel name"),input("name","",{required:true,maxlength:48})),
+      v=>commit("admin/channels",v,reload),t("创建","Create")),"primary"))
+  const all=new Map(channels.map(c=>[c.instance,c]))
+  function rows(items) {
+    return table([t("频道","Channel"),"ID",t("模式","Mode"),t("操作","Action")],items.map(c=>{
+      const isDefault=c.instance===layout.default_channel
+      const canArchive=c.id!==0&&!isDefault
+      return [group(c.avatar||"♪",el("strong",{},caption(c)),isDefault&&badge(t("默认","Default"),"good")),
+        c.id,mode(c.mode),group(button(t("编辑","Edit"),()=>changeRoom(c,reload)),canArchive&&
+          button(t("归档","Archive"),()=>confirm(t("归档频道","Archive channel"),
+            caption(c)+t(" 将从语音和消息列表移除。"," will disappear from voice and chat."),
+            ()=>commit("admin/channels/"+c.instance+"/archive",undefined,reload)),"danger"))]
+    }),t("分类中没有频道","Empty section"))
+  }
+  for (const s of layout.sections) {
+    panel.append(el("h2",{},s.title),rows(s.channels.map(key=>all.get(key)).filter(Boolean)))
+    for(const key of s.channels) all.delete(key)
+  }
+  if (all.size||!layout.sections.length) {
+    if(layout.sections.length) panel.append(el("h2",{},t("未分类","Unsorted")))
+    panel.append(rows([...all.values()]))
+  }
+}

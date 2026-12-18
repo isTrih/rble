@@ -2,9 +2,30 @@
 
 [中文文档](https://istrih.github.io/rble-docs/) · [English documentation](https://istrih.github.io/rble-docs/en/) · [Docker Compose](https://github.com/isTrih/rble-docker)
 
-**Linux 语音服务端**。源自 [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939)，独立维护。只构建和部署服务端。PC 和手机应用独立开发，原桌面客户端、游戏插件和叠加层仅供参考。
+自建低延迟团队语音和频道消息。语音中继源于 [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939)。开发分支新增独立 Rust 身份服务、共享音频内核、Slint 桌面端和 SwiftUI 移动端。生产切换、桌面签名与 TestFlight 分发分别验证。
 
-**Linux voice server** independently maintained from [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939). This branch targets the server only. Desktop and mobile applications are separate projects. No client or client SDK ships here.
+Self-hosted low-latency voice and channel messaging. This development branch adds Rust identity and audio services to the Linux relay, with native desktop and iOS clients. Building a package does not deploy it.
+
+| 范围 · Component | 源码与说明 · Sources |
+|---|---|
+| 托管部署 · Managed deployment | [Compose](https://github.com/isTrih/rble-docker/tree/feat/identity-compose) · [Identity setup](accounts/README.md) · [OpenAPI 3.1](accounts/openapi.json) |
+| 语音转发 · Linux relay | [Server](src/murmur) · [1.5 control](src/Mumble.proto) · [Encrypted media](src/MumbleUDP.proto) |
+| 共享 Rust · Rust libraries | [Protocol](crates/rble-protocol) · [Audio and transport](crates/rble-core) · [Session and vault](clients/desktop) |
+| 原生端 · Native clients | [Build and test](clients/README.md) · [Windows x64 and macOS](clients/slint) · [iOS](clients/ios) |
+
+## 开发验证 · Development checks
+
+Use stable Rust, CMake, a C/C++ compiler, pkg-config and Bun. Linux builds of the audio core need ALSA development headers. The release checks use Rust 1.99.1. Run from the repository root with the Git submodules initialized.
+
+```sh
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+bun ops/openapi.ts --check
+cargo test --release --locked -p rble-core --test quality -- --ignored --test-threads=1
+cargo test --release --locked -p rble-core --test latency different_devices -- --ignored --test-threads=1
+```
+
+首版面向 Linux 服务端、Windows 10 22H2+ x64、macOS 26+ 和 iOS 26+。Web 管理台可选。没有 Web 成员端或 Android 安装包。音频回调、UDP 中继和账号服务互相独立。详见[语音测试](clients/README.md#voice-tests)。
 
 ### 上游参考源码 · Upstream source for reference
 
@@ -18,10 +39,10 @@ These paths preserve the upstream implementation for study. Rble excludes them f
 
 以上目录保留原版实现，便于本地查阅。服务端构建不会编译它们，也不会拉取客户端专用的第三方依赖。
 
-## Ubuntu 24.04 LTS
+## 独立语音服务 · Standalone relay on Ubuntu 24.04 LTS
 
 ```sh
-git clone --recurse-submodules https://github.com/isTrih/rble.git
+git clone --branch feat/rust-identity-core --recurse-submodules https://github.com/isTrih/rble.git
 cd rble
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends $(cat ops/build-packages.txt)
@@ -47,6 +68,7 @@ Edit `/etc/rble/rble.ini` and run `sudo systemctl reload rble` (SIGHUP). Check t
 | `welcometext` | 新登录欢迎语 · New logins (1–8192) |
 | `serverpassword` | 新访客密码 · New guests (1–512) |
 | `timeout` | 空闲超时秒数 · Inactivity timeout (5–3600 seconds) |
+| `bandwidth` | 每用户上限 · Per-user bit/s (16000–558000 for changes). Defaults to 558000. |
 | `textmessagelength` | 文本消息长度 · Text length (1–65535) |
 
 已配置的外部证书换新后使用 `SIGUSR1`。端口、数据库及二进制文件更新需要重启。Use `SIGUSR1` to refresh an already configured external certificate. Port, database and binary changes need a restart. Virtual server overrides take precedence.
@@ -65,9 +87,9 @@ sudo systemctl start rble
 
 ## 账号模式 · Managed accounts
 
-将 `RBLE_ACCOUNTS_DB` 设为账号服务创建的 SQLite 文件的绝对路径，进程会以只读方式打开账号库。无效路径会阻止启动。该模式下普通用户必须使用已注册的账号密码，访客密码和客户端证书不能代替账号认证。省略该变量时保留原生登录模式。可选的 `RBLE_PRESENCE_FILE` 只发布在线账号 ID 和会话号。
+托管模式通过 `RBLE_AUTH_SOCKET` 指定绝对路径的本机 Unix 套接字。使用部署时的独立共享目录，只允许服务身份访问。语音进程不读写账号 SQLite。旧的 `RBLE_ACCOUNTS_DB` 设置会阻止启动，升级前按[账号说明](accounts/README.md)迁移数据库副本与配置。
 
-Set `RBLE_ACCOUNTS_DB` to the absolute SQLite file produced by the account service. The voice process opens it read-only and refuses to start if it is unavailable. Regular logins require registered credentials, with no guest or certificate fallback. Omit the variable for standalone mode. The optional `RBLE_PRESENCE_FILE` publishes only online account IDs and session numbers.
+Set `RBLE_AUTH_SOCKET` for managed mode. New clients obtain one-time voice tickets over HTTPS. Existing protocol clients can submit account credentials over verified TLS. Guest passwords, SuperUser and certificate fallback are disabled in this mode. Loss of the private authentication service prevents admission and eventually expires active voice leases. Standalone deployments omit both registry variables.
 
 ## Protocol · 协议
 

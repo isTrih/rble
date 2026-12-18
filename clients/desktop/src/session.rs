@@ -1,0 +1,574 @@
+//! Session state is owned by one background runtime. Dropping an authenticated
+//! scope cancels the event stream, all pending requests and both voice sockets.
+use super::{
+    Command, Configuration, Emit, Update,
+    room::{self, Intent},
+    security, timeline,
+};
+use rble_core::{
+    Device, Error, Renewal, Result, ServerAddress, Session, audio,
+    cache::Cache,
+    chat::{ChannelJob, JobState},
+};
+use std::{
+    fs,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{sleep, timeout},
+};
+use zeroize::Zeroizing;
+
+pub(super) async fn run(
+    config: Configuration,
+    mut rx: mpsc::Receiver<Command>,
+    voice: watch::Sender<Intent>,
+    emit: &Emit,
+) -> Result<()> {
+    fs::create_dir_all(&config.directory).map_err(|_| Error::Cache)?;
+    let mut cache = Cache::open(&config.directory.join("client.sqlite"))?;
+    let local = config.loopback_ca.is_some();
+    let (recent, auto_resume) = if local {
+        (ServerAddress::new("127.0.0.1")?, false)
+    } else {
+        cache.recent()?.unwrap_or_default()
+    };
+    emit(Update::Ready {
+        host: recent.host().into(),
+        resumable: auto_resume,
+    });
+    let mut startup = auto_resume.then(|| Command::Resume {
+        host: recent.host().into(),
+    });
+    loop {
+        let command = if let Some(restore) = startup.take() {
+            restore
+        } else if let Some(c) = rx.recv().await {
+            c
+        } else {
+            return Ok(());
+        };
+        emit(Update::Busy { active: true });
+        let result = authenticate(command, &config, &mut cache, emit).await;
+        emit(Update::Busy { active: false });
+        let mut login = match result {
+            Ok(Some(account)) => account,
+            Ok(None) => continue,
+            Err(e) => {
+                emit(Update::failure(&e));
+                continue;
+            }
+        };
+        let result = signed_in(&mut login, &cache, &mut rx, &voice, emit).await;
+        voice.send_replace(Intent::default());
+        if rx.is_closed() && matches!(result, Err(Error::Disconnected)) {
+            // Closing the app keeps a remembered session. An explicit Logout
+            // queued before close still clears the vault and revokes the server.
+            return Ok(());
+        }
+        let Login {
+            session,
+            proof,
+            saved,
+            ..
+        } = login;
+        let host = session.server();
+        // Sleep or suspension may have outlived the access token. Only the
+        // installation-bound proof can restore the expired connection.
+        if saved
+            && matches!(result, Err(Error::Revoked))
+            && proof.is_some_and(|p| p.expires_at <= now() && p.until > now())
+        {
+            emit(Update::SignedOut);
+            emit(Update::Ready {
+                host: host.host().into(),
+                resumable: true,
+            });
+            startup = Some(Command::Resume {
+                host: host.host().into(),
+            });
+            continue;
+        }
+        let mut cleared = cache.remember(host, false).is_ok();
+        if saved {
+            cleared &= security::store(host, None).is_ok();
+        }
+        emit(Update::SignedOut);
+        emit(Update::Ready {
+            host: host.host().into(),
+            resumable: false,
+        });
+        if !cleared {
+            emit(Update::failure(&Error::Cache));
+        }
+        match result {
+            Ok(()) => {
+                if !matches!(
+                    timeout(Duration::from_secs(4), session.logout()).await,
+                    Ok(Ok(()) | Err(Error::Revoked))
+                ) {
+                    emit(Update::Failure {
+                        message: "已退出本机，未能确认服务器已撤销。可在其他设备的登录设备列表移除本次会话。",
+                    });
+                }
+            }
+            Err(e) => emit(Update::failure(&e)),
+        }
+    }
+}
+
+struct Login {
+    session: Session,
+    device: Device,
+    proof: Option<Renewal>,
+    saved: bool,
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+async fn authenticate(
+    command: Command,
+    config: &Configuration,
+    cache: &mut Cache,
+    emit: &Emit,
+) -> Result<Option<Login>> {
+    let (session, device, proof) = match command {
+        Command::Login {
+            host,
+            username,
+            password,
+            invite,
+            remember,
+        } => {
+            let password = Zeroizing::new(password);
+            let invite = invite.map(Zeroizing::new);
+            let client = config.client(&host)?;
+            let device = cache.device(client.server())?;
+            let (session, proof) = client
+                .sign_in(
+                    username.trim(),
+                    &password,
+                    invite.as_ref().map(|v| v.trim()),
+                    &device,
+                    remember && config.loopback_ca.is_none(),
+                )
+                .await?;
+            (session, device, proof)
+        }
+        Command::Resume { host } => {
+            let client = config.client(&host)?;
+            if config.loopback_ca.is_some()
+                || cache.recent()?.as_ref() != Some(&(client.server().clone(), true))
+            {
+                return Err(Error::Cache);
+            }
+            let device = cache.device(client.server())?;
+            let result = match security::read(client.server()) {
+                Ok(t) => client.resume(t, &device).await,
+                Err(e) => Err(e),
+            };
+            if matches!(result, Err(Error::Revoked)) {
+                cache.remember(client.server(), false)?;
+                let _ = security::store(client.server(), None);
+                emit(Update::Ready {
+                    host,
+                    resumable: false,
+                });
+            }
+            let (session, proof) = result?;
+            (session, device, Some(proof))
+        }
+        Command::Reset {
+            host,
+            code,
+            password,
+        } => {
+            let code = Zeroizing::new(code);
+            let password = Zeroizing::new(password);
+            config.client(&host)?.reset(code.trim(), &password).await?;
+            emit(Update::Notice {
+                message: "已重置密码，请使用新密码登录。",
+            });
+            return Ok(None);
+        }
+        _ => return Ok(None),
+    };
+    let server = session.server();
+    let mut saved = false;
+    if let Some(proof) = &proof {
+        saved = security::store(server, Some(proof.credential())).is_ok();
+        if !saved {
+            emit(Update::Failure {
+                message: "系统凭据存储不可用，本次仅临时登录。",
+            })
+        }
+    } else if config.loopback_ca.is_none()
+        && cache.recent()?.as_ref() == Some(&(server.clone(), true))
+        && security::store(server, None).is_err()
+    {
+        emit(Update::failure(&Error::Cache));
+    }
+    if cache.remember(server, saved).is_err() {
+        emit(Update::failure(&Error::Cache));
+    }
+    Ok(Some(Login {
+        session,
+        device,
+        proof,
+        saved,
+    }))
+}
+
+async fn maintain(
+    session: &Session,
+    device: &Device,
+    proof: &mut Option<Renewal>,
+    saved: &mut bool,
+    emit: &Emit,
+) -> Result<()> {
+    let Some(proof) = proof else {
+        return std::future::pending().await;
+    };
+    loop {
+        let remaining = proof.expires_at - now();
+        if remaining <= 0 {
+            return Err(Error::Revoked);
+        }
+        if remaining > 300 || proof.expires_at >= proof.until {
+            let seconds = if proof.expires_at >= proof.until {
+                remaining
+            } else {
+                remaining - 300
+            };
+            sleep(Duration::from_secs(seconds.min(300) as u64)).await;
+            continue;
+        }
+        match session.renew(proof, device).await {
+            Ok(rotated) => {
+                *proof = rotated;
+                if *saved && security::store(session.server(), Some(proof.credential())).is_err() {
+                    *saved = false;
+                    let _ = security::store(session.server(), None);
+                    emit(Update::Failure {
+                        message: "系统未能保存续期凭据，下次启动需重新登录。",
+                    });
+                }
+            }
+            Err(Error::Revoked) => return Err(Error::Revoked),
+            Err(_) => sleep(Duration::from_secs(15)).await,
+        }
+    }
+}
+
+async fn signed_in(
+    login: &mut Login,
+    cache: &Cache,
+    rx: &mut mpsc::Receiver<Command>,
+    voice: &watch::Sender<Intent>,
+    emit: &Emit,
+) -> Result<()> {
+    let session = &login.session;
+    let host = session.server();
+    let listener = session.user.id;
+    let intent = Intent {
+        levels: Arc::new(cache.levels(host, listener)?),
+        audio: cache.audio(host, listener)?,
+        ..Default::default()
+    };
+    let mut last_saved = intent.audio.clone();
+    voice.send_replace(intent);
+    let mut preferences = voice.subscribe();
+    emit(Update::Account {
+        user: Box::new(session.user.clone()),
+    });
+    emit(Update::Preferences {
+        options: last_saved.clone(),
+    });
+    let (tx, requests) = mpsc::channel(16);
+    let (active, current) = watch::channel(None);
+    let (notify, notifications) = watch::channel(timeline::Invalidation::default());
+    let (chat, commands) = mpsc::channel(16);
+    // Native voice observes the latest controls directly. SQLite writes can
+    // coalesce while locked, and key-down transitions are never persisted.
+    let mut driver = tokio::task::JoinSet::new();
+    let (identity, updates, controls) = (session.clone(), emit.clone(), voice.clone());
+    driver.spawn(async move { room::run(&identity, controls, active, &updates).await });
+    let actions = async {
+        // A slow audio driver may stall device enumeration. Coalesce duplicate
+        // requests, and never hold the account/management request queue behind it.
+        let mut scan = tokio::task::JoinSet::new();
+        loop {
+            let command = tokio::select! {
+                result = scan.join_next(), if !scan.is_empty() => {
+                    if let Some(Ok(items)) = result { emit(Update::AudioDevices { items }); }
+                    else { emit(Update::failure(&Error::AudioDevice)); }
+                    continue;
+                },
+                changed = preferences.changed() => {
+                    changed.map_err(|_| Error::Disconnected)?;
+                    let mut options = preferences.borrow_and_update().audio.clone();
+                    options.pressed = false;
+                    if options != last_saved {
+                        if let Err(e) = cache.set_audio(host, listener, &options) {
+                            emit(Update::failure(&e));
+                        }
+                        last_saved = options;
+                    }
+                    continue;
+                },
+                cmd = rx.recv() => cmd.ok_or(Error::Disconnected)?,
+            };
+            match command {
+                Command::Logout => return Ok(()),
+                Command::ListAudio => {
+                    if scan.is_empty() {
+                        scan.spawn_blocking(audio::devices);
+                    }
+                }
+                Command::Level { member, percent } => {
+                    match cache.set_level(host, listener, member, percent) {
+                        Ok(()) => voice.send_modify(|v| {
+                            let levels = Arc::make_mut(&mut v.levels);
+                            if percent == 100 {
+                                levels.remove(&member);
+                            } else {
+                                levels.insert(member, percent);
+                            }
+                        }),
+                        Err(e) => emit(Update::failure(&e)),
+                    }
+                }
+                Command::Chat { request } => {
+                    if let Err(e) = chat.try_send(request) {
+                        e.into_inner().action.acknowledge(false, emit);
+                        emit(Update::Failure {
+                            message: "消息发送队列已满，请稍后重试。",
+                        });
+                    }
+                }
+                other => {
+                    if tx.try_send(other).is_err() {
+                        emit(Update::Failure {
+                            message: "仍在处理上一个请求，请稍后再试。",
+                        });
+                    }
+                }
+            }
+        }
+    };
+    let result = tokio::select! {
+        result=actions=>result,
+        result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
+        result=stream(session,emit,&tx,&notify)=>result,
+        result=requests_loop(requests,session,emit,voice)=>result,
+        result=timeline::run(session,current,voice,notifications,commands,emit)=>result,
+        result=maintain(session,&login.device,&mut login.proof,&mut login.saved,emit)=>result,
+    };
+    driver.shutdown().await;
+    result
+}
+async fn admin_directory(session: &Session, emit: &Emit) -> Result<()> {
+    emit(Update::AdminDirectory {
+        directory: Box::new(session.admin_directory().await?),
+    });
+    Ok(())
+}
+async fn channel_job(session: &Session, mut job: ChannelJob, emit: &Emit) -> Result<()> {
+    for _ in 0..32 {
+        match job.state {
+            JobState::Applied => {
+                admin_directory(session, emit).await?;
+                emit(Update::Notice {
+                    message: "语音服务器已应用频道变更。",
+                });
+                return Ok(());
+            }
+            JobState::Expired | JobState::Rejected => {
+                emit(Update::Failure {
+                    message: "语音服务器未应用变更，请检查是否有人在线、受 ACL 保护或已设为默认。",
+                });
+                return Ok(());
+            }
+            JobState::Pending => {
+                sleep(Duration::from_millis(300)).await;
+                job = session.channel_job(job.id).await?;
+            }
+        }
+    }
+    Err(Error::Timeout)
+}
+async fn stream(
+    session: &Session,
+    emit: &Emit,
+    tx: &mpsc::Sender<Command>,
+    changes: &watch::Sender<timeline::Invalidation>,
+) -> Result<()> {
+    let mut cursor = None;
+    let mut delay = 1;
+    let mut online = None;
+    loop {
+        match session.events(cursor).await {
+            Ok(mut stream) => loop {
+                let event = match stream.next_event().await {
+                    Ok(e) => e,
+                    Err(Error::Revoked) => return Err(Error::Revoked),
+                    Err(_) => break,
+                };
+                if online != Some(true) {
+                    if online == Some(false) {
+                        let _ = tx.try_send(Command::Refresh);
+                    }
+                    changes.send_modify(|v| {
+                        v.online = true;
+                        v.full = v.full.wrapping_add(1);
+                    });
+                    online = Some(true);
+                    emit(Update::Events { online: true });
+                }
+                delay = 1;
+                cursor = event["cursor"].as_u64().or(cursor);
+                let kind = event["type"].as_str().unwrap_or("");
+                if kind == "directory.changed"
+                    || kind.starts_with("role.")
+                    || kind.starts_with("permission.")
+                {
+                    changes.send_modify(|v| v.full = v.full.wrapping_add(1));
+                } else if kind.starts_with("message.") {
+                    changes.send_modify(|_| {});
+                }
+                if kind.starts_with("cosmetics.") {
+                    let _ = tx.try_send(Command::Inventory);
+                }
+                if kind.starts_with("cosmetics.")
+                    || kind.starts_with("role.")
+                    || kind.starts_with("profile.")
+                {
+                    let _ = tx.try_send(Command::Refresh);
+                }
+                if kind.starts_with("session.") {
+                    let _ = tx.try_send(Command::Devices);
+                }
+            },
+            Err(Error::Revoked) => return Err(Error::Revoked),
+            Err(_) => {}
+        }
+        if online != Some(false) {
+            changes.send_modify(|v| v.online = false);
+            emit(Update::Events { online: false });
+            online = Some(false);
+        }
+        sleep(Duration::from_secs(delay)).await;
+        delay = (delay * 2).min(30);
+    }
+}
+
+async fn inventory(session: &Session, emit: &Emit) -> Result<()> {
+    let inventory = session.inventory().await?;
+    let equipped = inventory
+        .equipment
+        .as_object()
+        .ok_or(Error::Protocol)?
+        .values()
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .filter_map(|v| v["grant_id"].as_i64())
+        .collect();
+    emit(Update::Inventory {
+        items: inventory.grants,
+        equipped,
+    });
+    Ok(())
+}
+
+async fn requests_loop(
+    mut rx: mpsc::Receiver<Command>,
+    session: &Session,
+    emit: &Emit,
+    voice: &watch::Sender<Intent>,
+) -> Result<()> {
+    while let Some(command) = rx.recv().await {
+        let result = async {
+            match command {
+                Command::AdminDirectory => admin_directory(session, emit).await?,
+                Command::ChannelProfile { instance } => emit(Update::ChannelProfile {
+                    channel: Box::new(session.channel_profile(&instance).await?),
+                }),
+                Command::ConfigureChannel { instance, profile } => {
+                    let channel = session.configure_channel(&instance, &profile).await?;
+                    emit(Update::ChannelProfile {
+                        channel: Box::new(channel),
+                    });
+                    admin_directory(session, emit).await?;
+                    emit(Update::Notice {
+                        message: "频道设置已保存。",
+                    });
+                }
+                Command::Layout { layout } => {
+                    session.layout(&layout).await?;
+                    admin_directory(session, emit).await?;
+                    emit(Update::Notice {
+                        message: "频道排序和默认频道已保存。",
+                    });
+                }
+                Command::CreateChannel { name } => {
+                    channel_job(session, session.create_channel(&name).await?, emit).await?;
+                }
+                Command::ArchiveChannel { instance } => {
+                    channel_job(session, session.archive_channel(&instance).await?, emit).await?;
+                }
+                Command::Profile { nickname, bio } => {
+                    let profile = session.edit_profile(&nickname, &bio).await?;
+                    emit(Update::Account {
+                        user: Box::new(profile),
+                    });
+                    emit(Update::Notice {
+                        message: "个人资料已保存。",
+                    });
+                }
+                Command::Refresh => {
+                    emit(Update::Account {
+                        user: Box::new(session.profile().await?),
+                    });
+                    voice.send_modify(|v| v.refresh = v.refresh.wrapping_add(1));
+                }
+                Command::Devices => emit(Update::Devices {
+                    items: session.devices().await?,
+                }),
+                Command::Revoke { id } => {
+                    session.revoke(&id).await?;
+                    emit(Update::Devices {
+                        items: session.devices().await?,
+                    });
+                }
+                Command::History { user_id } => {
+                    let user_id = user_id.unwrap_or(session.user.id);
+                    let items = session.connection_history(user_id).await?;
+                    emit(Update::History { user_id, items });
+                }
+                Command::Inventory => inventory(session, emit).await?,
+                Command::Wear { grant_ids } => {
+                    session.wear(&grant_ids).await?;
+                    inventory(session, emit).await?;
+                    emit(Update::Notice {
+                        message: "装扮已更新。",
+                    });
+                }
+                _ => {}
+            }
+            Ok::<(), Error>(())
+        }
+        .await;
+        match result {
+            Err(Error::Revoked) => return Err(Error::Revoked),
+            Err(e) => emit(Update::failure(&e)),
+            Ok(()) => {}
+        }
+    }
+    Ok(())
+}

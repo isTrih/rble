@@ -1,0 +1,244 @@
+import Foundation
+
+struct Account: Decodable, Identifiable {
+    let id: Int64
+    let username, nickname, bio, permissions: String
+    let level, xp: Int64
+    var canReadConnections: Bool { ((UInt64(permissions) ?? 0) & (1 << 18)) != 0 }
+    var canManageChannels: Bool { ((UInt64(permissions) ?? 0) & (1 << 19)) != 0 }
+}
+
+struct AudioOptions: Codable {
+    var muted = true
+    var deaf = false
+    var pushToTalk = false
+    var noiseSuppression = true
+    var echoCancellation = true
+}
+
+struct VoiceQuality: Decodable {
+    let udpRttMs, tcpRttMs: UInt32?
+    let uplinkGood, uplinkLost, uplinkLate, udpFallbacks: UInt32
+    let playback: Playback
+
+    struct Playback: Decodable {
+        let receivedMs, concealedMs, recoveredMs, driverXruns: UInt64
+        let inputUs, outputUs: UInt64?
+
+        func driverDelay(_ microseconds: UInt64?) -> String {
+            guard let microseconds else { return "—" }
+            return (Double(microseconds) / 1000).formatted(.number.precision(.fractionLength(1))) + " ms"
+        }
+
+        var compensation: String {
+            let duration = Double(receivedMs) + Double(concealedMs)
+            guard duration > 0 else { return "—" }
+            return (Double(concealedMs) / duration).formatted(.percent.precision(.fractionLength(2)))
+        }
+    }
+
+    func delay(udp: Bool) -> String {
+        guard let ms = udp ? udpRttMs : tcpRttMs else { return "测量中" }
+        return ms == 0 ? "< 1 ms" : "\(ms) ms"
+    }
+    var loss: String {
+        let count = Double(uplinkGood) + Double(uplinkLost)
+        return count > 0 ? (Double(uplinkLost) / count).formatted(.percent.precision(.fractionLength(1))) : "—"
+    }
+}
+
+struct Sound: Decodable {
+    var speaking = false
+    var inputError = false
+    var outputError = false
+}
+
+struct Lane: Decodable {
+    let id: UInt32?
+    let name, avatar, instance: String
+    let depth: Int
+    let voiceOnly, canEnter: Bool
+}
+
+struct Peer: Decodable, Identifiable {
+    let session, channel: UInt32
+    let userId: Int64?
+    let username, display, flag, region: String
+    let level: Int64?
+    let muted, selfMuted, deafened, selfDeafened, suppressed: Bool
+    let volume: Int
+    var id: UInt32 { session }
+    var location: String { [flag, region].filter { !$0.isEmpty }.joined(separator: " ") }
+}
+
+struct Room: Decodable {
+    let session, current: UInt32
+    let udp: Bool
+    let navigation: [Lane]
+    let members: [Peer]
+    var name: String { navigation.first { $0.id == current }?.name ?? "语音频道" }
+    var participants: [Peer] { members.filter { $0.channel == current } }
+}
+
+struct LoginDevice: Decodable, Identifiable {
+    let id, platform, appVersion: String
+    let createdAt, expiresAt: Int64
+    let iconPackVersion: Int
+    let current: Bool
+}
+
+struct ConnectionRecord: Decodable, Identifiable {
+    let id, at: Int64
+    let source, ip: String
+    let region: String?
+}
+
+struct Grant: Decodable, Identifiable {
+    let grantId, cosmeticId: Int64
+    let kind, name: String
+    let expiresAt: Int64?
+    var id: Int64 { grantId }
+    var category: String {
+        ["badge": "徽章", "avatar": "头像", "avatar_frame": "头像框", "title": "头衔",
+         "chat_bubble": "气泡", "profile_background": "资料卡背景", "ui_background": "界面背景"][kind] ?? kind
+    }
+}
+
+struct ChannelProfile: Codable {
+    var revision: Int64
+    var nickname, avatar, announcement, description, mode: String
+    var voiceOnly: Bool {
+        get { mode == "voice_only" }
+        set { mode = newValue ? "voice_only" : "mixed" }
+    }
+}
+
+struct Channel: Decodable {
+    let id: UInt32
+    let instance: String
+    let profile: ChannelProfile
+}
+
+struct Listing: Decodable, Identifiable {
+    let id: UInt32
+    let instance, name, nickname, avatar, mode: String
+    var label: String { nickname.isEmpty ? name : nickname }
+}
+
+struct ChannelLayout: Codable {
+    struct Group: Codable {
+        var title: String
+        var channels: [String]
+    }
+    var revision: Int64
+    var defaultChannel: String?
+    var sections: [Group]
+}
+
+struct Directory: Decodable {
+    let layout: ChannelLayout
+    let channels: [Listing]
+}
+
+struct Card: Codable {
+    struct Field: Codable {
+        var label, value: String
+    }
+    var title = ""
+    var icon = ""
+    var fields = [Field]()
+    var url: String?
+}
+
+struct Post: Decodable, Identifiable {
+    struct Quote: Decodable {
+        let id: Int64
+        let nickname: String
+        let summary: String?
+    }
+    struct Run: Decodable {
+        let text: String
+        let bold, italic, strike, quote, code: Bool?
+        let url: String?
+    }
+    struct Content: Decodable {
+        let text: String
+        let runs: [Run]
+        let card: Card?
+    }
+    let id, author, createdAt: Int64
+    let nickname: String
+    let editedAt: Int64?
+    let content: Content?
+    let quote: Quote?
+    let pinned: Bool
+    var summary: String {
+        let brief = content?.card?.title ?? content?.runs.map(\.text).joined() ?? "消息已撤回"
+        return nickname + " · " + String(brief.prefix(80))
+    }
+}
+
+struct Timeline: Decodable {
+    struct Access: Decodable { let send, pin, moderate, configure: Bool }
+    let channel: Channel
+    let access: Access
+    let revision: Int64
+    let messages, pins: [Post]
+    let before: Int64?
+}
+
+struct Draft {
+    var text = ""
+    var replyingTo: Int64?
+    var editing: Int64?
+    var reference = ""
+    var card: Card?
+    var pending: String?
+    var valid: Bool {
+        pending == nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || card != nil)
+    }
+}
+
+// Discriminate the tagged Rust enum before decoding its payload. Unknown event
+// kinds are forward-compatible. Any malformed known event fails the entire read.
+enum NativeEvent: Decodable {
+    case ready(String, Bool), busy(Bool), account(Account), signedOut
+    case quality(VoiceQuality)
+    case voice(String, Room?), speaking(Set<UInt32>), sound(Sound), preferences(AudioOptions)
+    case devices([LoginDevice]), history(Int64, [ConnectionRecord]), inventory([Grant], [Int64])
+    case messages(Timeline?), submission(String, Bool)
+    case directory(Directory), channel(Channel)
+    case connectivity(Bool), notice(String, Bool), unknown
+
+    enum Key: String, CodingKey {
+        case type, active, host, resumable, user, items, userId, equipped, phase, room, state, options
+        case directory, channel, snapshot, sessions, success, nonce, online, message
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        func value<T: Decodable>(_ key: Key) throws -> T { try c.decode(T.self, forKey: key) }
+        let type: String = try value(.type)
+        self = switch type {
+        case "ready": try .ready(value(.host), value(.resumable))
+        case "busy": try .busy(value(.active))
+        case "account": try .account(value(.user))
+        case "signed_out": .signedOut
+        case "quality": try .quality(value(.state))
+        case "voice": try .voice(value(.phase), value(.room))
+        case "speaking": try .speaking(value(.sessions))
+        case "audio": try .sound(value(.state))
+        case "preferences": try .preferences(value(.options))
+        case "devices": try .devices(value(.items))
+        case "history": try .history(value(.userId), value(.items))
+        case "inventory": try .inventory(value(.items), value(.equipped))
+        case "messages": try .messages(value(.snapshot))
+        case "submission": try .submission(value(.nonce), value(.success))
+        case "admin_directory": try .directory(value(.directory))
+        case "channel_profile": try .channel(value(.channel))
+        case "events": try .connectivity(value(.online))
+        case "notice", "failure": try .notice(value(.message), type == "failure")
+        default: .unknown
+        }
+    }
+}

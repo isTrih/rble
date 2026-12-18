@@ -1,0 +1,89 @@
+import { About } from "overlays.slint";
+import { CheckBox, Palette } from "std-widgets.slint";
+import { Colors, Action, Field, H1, Brand, Banner, Rich, Tool } from "controls.slint";
+import { State } from "state.slint";
+
+component LoginForm inherits Rectangle {
+    in-out property <int> mode <=> State.login-mode;
+    private property <string> username;
+    private property <string> invite;
+    private property <bool> ready: !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
+    function choose(v:int) {
+        root.mode = v;
+        password.value = "";
+        root.invite = "";
+        State.message = "";
+    }
+    function submit() {
+        if root.ready {
+            State.login(root.username,password.value,root.invite,mode,remember.checked);
+            password.value = "";
+            root.invite = "";
+            if root.mode == 2 { root.mode = 0; }
+        }
+    }
+    private property <length> mast: root.mode == 1 || State.message != "" ? 110px : 174px;
+    Rectangle {
+        x: 0; y: 0; height: root.mast; clip:true;
+        background: @linear-gradient(138deg,#e4e8ff,#d8e4ff 60%,#d4f5fb);
+        for radius in [0.52,0.75,1.00,1.27]: Rectangle {
+            width: parent.width*radius; height:self.width;
+            border-radius:self.width/2; border-width:1px; border-color:#ffffff8c;
+        }
+        Image {source:@image-url("../../assets/rble.svg");width:root.mast*0.91;height:self.width;}
+        Rich {value:"🎵"; size:19px; x:root.width/2+root.mast*0.39; y:root.mast*0.28;width:26px;height:25px;}
+        Rich {value:"✨";size:18px; x:root.width/2-root.mast*0.52; y:root.mast*0.48;width:26px;height:25px;}
+        Text {x:22px;y:18px;text:"Rble";font-size:22px;font-weight:800;color:Colors.ink;}
+        Tool {x:parent.width - 48px; y:13px;icon:@image-url("../../assets/lucide/info.svg");label:"关于 Rble";clicked=>{State.about=true;}}
+    }
+    VerticalLayout {
+        y:root.mast; height:root.height - root.mast;
+        padding-left:32px; padding-right:32px; padding-top:18px; padding-bottom:21px;
+        spacing:11px;
+        HorizontalLayout {
+            height:34px;
+            H1 {font-size:23px;text:root.mode==1?"加入社区":root.mode==2?"重置密码":"欢迎回来";}
+            Rectangle {horizontal-stretch:1;}
+            Action {
+                label:root.mode==0?"注册账号":"返回登录"; light:true;
+                clicked=>{root.choose(root.mode==0?1:0);}
+            }
+        }
+        if State.message!="": Banner {}
+        Field {caption:"服务器"; value<=>State.host; placeholder:"chat.trih.top"; submit=>{root.submit();}}
+        if root.mode!=2: Field {
+            value<=>root.username; caption:"账号";
+            placeholder:root.mode==0?"输入账号":"3–32 个字符";submit=>{root.submit();}
+        }
+        if root.mode!=0: Field {
+            value<=>root.invite; caption:root.mode==1?"邀请码":"一次性重置码";
+            placeholder:"由管理员提供"; secret:true; submit=>{root.submit();}
+        }
+        password:=Field {
+            caption:root.mode==2?"新密码":"密码";secret:true;
+            placeholder:root.mode==0?"输入密码":"12–128 个字符"; submit=>{root.submit();}
+        }
+        HorizontalLayout {
+            height:34px;
+            remember:=CheckBox { text:"保持登录"; checked:true; visible: root.mode!=2; }
+            Rectangle {horizontal-stretch:1;}
+            if root.mode==0: Action { label:"忘记密码"; light:true; clicked=>{root.choose(2);} }
+        }
+        Rectangle { vertical-stretch:1; }
+        Action {
+            height:43px;size:16px;primary:true;enabled:root.ready;
+            label:State.busy?"正在连接…":root.mode==1?"注册并登录":root.mode==2?"重置密码":"登录";
+            clicked=>{root.submit();}
+        }
+        if State.resumable && root.mode==0 && !State.busy: Action {label:"恢复已保存的会话";light:true; clicked=>{State.action("resume");}}
+    }
+}
+
+export component LoginWindow inherits Window {
+    title:"Rble · 登录"; icon:@image-url("../../assets/rble.svg");
+    width:384px; height:640px; background:white;
+    default-font-size:14px;
+    init=>{Palette.color-scheme=ColorScheme.light;}
+    if !State.signed-in: LoginForm {}
+    if State.about: About {}
+}

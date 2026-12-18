@@ -39,6 +39,9 @@
 struct BandwidthRecord {
 	int iRecNum;
 	int iSum;
+	int lastLimit = -1;
+	int previousSlots = 0;
+	Timer limitChanged{ false };
 	Timer tFirst;
 	Timer tIdleControl;
 	unsigned short a_iBW[N_BANDWIDTH_SLOTS];
@@ -114,7 +117,11 @@ public:
 	enum State { Rejected, Connected, Authenticating, Authenticated };
 	std::atomic< State > sState;
 	std::atomic< bool > was_authenticated{ false };
-	qint64 accountRevision = 0;
+	QString accountConnection;
+	QString accountDefaultChannel;
+	QElapsedTimer accountLease;
+	bool accountCanViewIp = false;
+	quint64 accountRosterVersion = 0;
 	ClientType m_clientType;
 	operator QString() const;
 

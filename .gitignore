@@ -50,3 +50,15 @@ compile_commands.json
 .devcontainer/*
 __pycache__/
 CMakeSettings.json
+
+# Rust services and native client output
+/target/
+**/.build/
+**/.swiftpm/
+**/*.xcuserstate
+**/xcuserdata/
+.env
+.env.*
+*.sqlite*
+*.pem
+*.key

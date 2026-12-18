@@ -1,0 +1,475 @@
+//! Development-only snapshots using the actual Slint application and GPU renderer.
+use crate::{Lane, LoginWindow, MainWindow, Member, State, VoiceWindow};
+use slint::{ComponentHandle, ModelRc, Timer, VecModel};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+fn snapshot(app: &impl ComponentHandle, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let pixels = app.window().take_snapshot()?;
+    let mut png = png::Encoder::new(
+        std::fs::File::create(path)?,
+        pixels.width(),
+        pixels.height(),
+    );
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header()?.write_image_data(pixels.as_bytes())?;
+    Ok(())
+}
+pub fn render(
+    login: LoginWindow,
+    app: MainWindow,
+    overlay: VoiceWindow,
+    directory: PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(&directory)?;
+    app.show()?;
+    login.show()?;
+    overlay.set_speaker("摩卡 👩‍💻".into());
+    overlay.set_active(true);
+    overlay.set_muted(true);
+    overlay.show()?;
+    capture_when_ready(login, app, overlay, directory, 24);
+    slint::run_event_loop()?;
+    Ok(())
+}
+
+// On a cold GPU the first swapchain may not exist for several frames.
+// Only the preview tool retries. The application has no redraw timer.
+fn capture_when_ready(
+    login: LoginWindow,
+    app: MainWindow,
+    overlay: VoiceWindow,
+    directory: PathBuf,
+    retries: u8,
+) {
+    Timer::single_shot(Duration::from_millis(250), move || {
+        if retries > 0
+            && [app.window(), login.window(), overlay.window()]
+                .iter()
+                .any(|window| window.take_snapshot().is_err())
+        {
+            capture_when_ready(login, app, overlay, directory, retries - 1);
+            return;
+        }
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let ui = app.global::<State>();
+            snapshot(&overlay, &directory.join("windows-overlay.png"))?;
+            snapshot(&login, &directory.join("windows-login.png"))?;
+            let form = login.global::<State>();
+            form.set_login_mode(1);
+            snapshot(&login, &directory.join("windows-register.png"))?;
+            form.set_error(true);
+            form.set_message("邀请码无效、已过期或已用完。".into());
+            snapshot(&login, &directory.join("windows-register-error.png"))?;
+            form.set_login_mode(2);
+            snapshot(&login, &directory.join("windows-reset.png"))?;
+            ui.set_signed_in(true);
+            ui.set_connected(true);
+            ui.set_online(true);
+            ui.set_username("lark".into());
+            ui.set_nickname("云雀 🐣".into());
+            ui.set_level("Lv.7 · 52 XP".into());
+            ui.set_phase("connected".into());
+            ui.set_current(1);
+            ui.set_udp(true);
+            ui.set_playback("接收端补帧 0.12%     已回收积压 28 ms".into());
+            ui.set_driver("采集 5.3 ms     播放 10.7 ms     设备缓冲异常 0 次".into());
+            ui.set_quality("UDP 往返 21 ms     上行丢包 0.0%     自动回退 0 次".into());
+            ui.set_channel_name("一起打游戏 🎮".into());
+            ui.set_can_manage(true);
+            ui.set_emojis(crate::messages::emoji_list());
+            ui.set_lanes(ModelRc::new(VecModel::from(vec![
+                Lane {
+                    heading: true,
+                    label: "常用频道".into(),
+                    ..Default::default()
+                },
+                Lane {
+                    label: "主频道".into(),
+                    avatar: "🏠".into(),
+                    enter: true,
+                    ..Lane::default()
+                },
+                Lane {
+                    id: 1,
+                    label: "一起打游戏".into(),
+                    avatar: "🎮".into(),
+                    depth: 0,
+                    enter: true,
+                    count: 2,
+                    ..Default::default()
+                },
+                Lane {
+                    heading: true,
+                    label: "休闲时光".into(),
+                    ..Default::default()
+                },
+                Lane {
+                    id: 3,
+                    enter: true,
+                    label: "闲聊".into(),
+                    avatar: "☕".into(),
+                    ..Default::default()
+                },
+                Lane {
+                    id: 2,
+                    voice_only: true,
+                    label: "自习室".into(),
+                    depth: 0,
+                    enter: true,
+                    count: 0,
+                    ..Default::default()
+                },
+            ])));
+            ui.set_members(ModelRc::new(VecModel::from(vec![
+                Member {
+                    id: 1,
+                    user_id: 1,
+                    name: "云雀 🐣".into(),
+                    letter: "云".into(),
+                    username: "lark".into(),
+                    location: "🇨🇳 广东·广州".into(),
+                    muted: true,
+                    mine: true,
+                    level: "    Lv.7".into(),
+                    ..Member::default()
+                },
+                Member {
+                    id: 2,
+                    user_id: 2,
+                    name: "摩卡 👩‍💻".into(),
+                    letter: "摩".into(),
+                    username: "mocha".into(),
+                    location: "🇨🇳 北京市".into(),
+                    talking: true,
+                    level: "    Lv.4".into(),
+                    ..Member::default()
+                },
+            ])));
+            sample_chat(&ui);
+            snapshot(&app, &directory.join("windows-room.png"))?;
+            ui.set_picker(true);
+            snapshot(&app, &directory.join("windows-picker.png"))?;
+            ui.set_picker(false);
+            ui.set_attach_card(true);
+            ui.set_reply("摩卡 · 今天打几局？".into());
+            snapshot(&app, &directory.join("windows-card.png"))?;
+            ui.set_attach_card(false);
+            ui.set_reply("".into());
+            ui.set_voice_only(true);
+            snapshot(&app, &directory.join("windows-silent.png"))?;
+            ui.set_voice_only(false);
+            ui.set_panel(6);
+            ui.set_admin_rows(ModelRc::new(VecModel::from(vec![
+                crate::ListRow {
+                    badge: true,
+                    key: "section-0".into(),
+                    title: "常用频道".into(),
+                    ..Default::default()
+                },
+                crate::ListRow {
+                    key: "root".into(),
+                    title: "主频道".into(),
+                    subtitle: "语音与文字".into(),
+                    active: true,
+                    ..Default::default()
+                },
+                crate::ListRow {
+                    key: "sample".into(),
+                    title: "一起打游戏".into(),
+                    subtitle: "语音与文字".into(),
+                    ..Default::default()
+                },
+                crate::ListRow {
+                    badge: true,
+                    key: "section-1".into(),
+                    title: "休闲时光".into(),
+                    ..Default::default()
+                },
+                crate::ListRow {
+                    key: "quiet".into(),
+                    title: "自习室".into(),
+                    subtitle: "纯语音".into(),
+                    ..Default::default()
+                },
+            ])));
+            ui.set_managed("sample".into());
+            ui.set_channel_avatar("🎮".into());
+            ui.set_channel_nick("一起打游戏".into());
+            ui.set_channel_notice(ui.get_announcement());
+            ui.set_channel_description(ui.get_description());
+            snapshot(&app, &directory.join("windows-admin.png"))?;
+            ui.set_ptt(true);
+            ui.set_hotkey_ready(true);
+            ui.set_audio_devices_loaded(true);
+            ui.set_panel(5);
+            snapshot(&app, &directory.join("windows-emoji.png"))?;
+            ui.set_about(true);
+            snapshot(&app, &directory.join("windows-about.png"))?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("Preview failed: {error}");
+            std::process::exit(1);
+        }
+        let _ = slint::quit_event_loop();
+    });
+}
+
+// A bounded integration test of the same callbacks and tray lifecycle the
+// Windows executable uses. It refuses any host beyond the loopback sandbox.
+pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Timer>> {
+    use crate::controller::{Controller, with_app};
+    use slint::{Model, TimerMode};
+    if std::env::var("RBLE_SMOKE").as_deref() != Ok("1") {
+        return Ok(None);
+    }
+    let dir = std::env::var_os("RBLE_LOCAL_TEST").ok_or(std::io::ErrorKind::NotFound)?;
+    let dir = PathBuf::from(dir).join("private");
+    let invite = std::fs::read_to_string(dir.join("member.invite"))?;
+    let owner = std::env::var("RBLE_SMOKE_OWNER").as_deref() == Ok("1");
+    let mut original = slint::SharedString::new();
+    let mut reply_id = slint::SharedString::new();
+    let weak = app.as_weak();
+    let form = login.as_weak();
+    let mut destination = 0;
+    let mut step = 0;
+    let start = std::time::Instant::now();
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<State>();
+        let Some(login)=form.upgrade() else{return};
+        let auth=login.global::<State>();
+        let last=|| ui.get_posts().row_count().checked_sub(1).and_then(|i|ui.get_posts().row_data(i));
+        if start.elapsed() > Duration::from_secs(45) || ui.get_error() || auth.get_error(){
+            eprintln!("Slint test did not complete step {step}");
+            std::process::exit(1);
+        }
+        match step {
+            0 if auth.get_host() == "127.0.0.1" => {
+                let n = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                if owner {
+                    let secret=std::fs::read_to_string(dir.join("test-owner.local")).expect("sandbox owner missing");
+                    auth.invoke_login("local_test_owner".into(),secret.into(),"".into(),0,false);
+                }else{ auth.invoke_login(
+                    format!("win_{n:x}").into(),
+                    format!("{n:x}_test_only").into(),
+                    invite.clone().into(),
+                    1,
+                    false,
+                );}
+            }
+            1 if ui.get_signed_in() && ui.get_online() => {
+                if !owner {ui.invoke_edit("云雀 👩‍💻".into(), "私有联调".into());}
+            }
+            2 if owner || ui.get_nickname() == "云雀 👩‍💻" => {
+                ui.set_deaf(true);
+                ui.invoke_audio();
+                ui.invoke_join(-1);
+            }
+            3 if ui.get_connected()
+                && ui.get_udp()
+                && ui
+                    .get_members()
+                    .row_data(0)
+                    .is_some_and(|m| owner || m.name == "云雀 👩‍💻") =>
+            {
+                ui.invoke_open(4);
+            }
+            4 if ui.get_history().row_count() > 0 => {
+                assert!(
+                    ui.get_history()
+                        .row_data(0)
+                        .is_some_and(|v| v.title.contains('•'))
+                );
+                ui.invoke_action("reveal".into());
+                assert!(
+                    ui.get_history()
+                        .row_data(0)
+                        .is_some_and(|v| !v.title.contains('•'))
+                );
+                with_app(Controller::hide);
+            }
+            5 if ui.get_connected()
+                && ui.get_members().row_count() == 0
+                && ui.get_history().row_count() == 0 =>
+            {
+                with_app(Controller::show);
+            }
+            6 if ui.get_connected() && ui.get_members().row_count()==1 && ui.get_can_send() => {
+                assert!(ui.get_muted() && ui.get_deaf());
+                ui.set_ptt(true);ui.invoke_shortcut(3);
+                ui.invoke_float_window(true);
+                ui.set_draft("**回环语音**联调".into());
+                ui.invoke_emoji("🎮".into());
+                ui.set_attach_card(true);
+                ui.set_card_title("开黑小队".into());
+                ui.set_card_icon("🎧".into());
+                ui.set_card_body("时间：周五晚上".into());
+                ui.invoke_submit();
+                ui.invoke_submit();
+                assert!(ui.get_pending());
+            }
+            7 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain.contains("回环语音")&&!p.card_title.is_empty())=>{
+                assert!(ui.get_overlay()&&ui.get_draft().is_empty());
+                original=last().unwrap().key;
+                ui.invoke_post("reply".into(),original.clone());
+                assert!(!ui.get_reply().is_empty());
+                ui.set_draft("收到".into());ui.invoke_submit();
+            }
+            8 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain=="收到"&&!p.quote.is_empty())=>{
+                reply_id=last().unwrap().key;
+                ui.invoke_post("edit".into(),reply_id.clone());
+                assert_eq!(ui.get_draft(),"收到");
+                ui.set_draft("现在就来".into());ui.invoke_submit();
+            }
+            9 if !ui.get_pending() && last().is_some_and(|p|p.key==reply_id&&p.plain=="现在就来")=>{
+                if owner {
+                    assert!(ui.get_can_pin());ui.invoke_post("pin".into(),original.clone());
+                }
+            }
+            10 if !owner || ui.get_pins().iter().any(|p|p.key==original)=>{
+                if owner {ui.invoke_post("pin".into(),original.clone());}
+            }
+            11 if !ui.get_pins().iter().any(|p|p.key==original)=>{
+                ui.invoke_post("withdraw".into(),original.clone());
+            }
+            12 if last().is_some_and(|p|p.key==reply_id&&p.quote.contains("已撤回"))=>{
+                ui.invoke_post("withdraw".into(),reply_id.clone());
+            }
+            13 if last().is_some_and(|p|p.key==reply_id&&p.removed)=>{
+                ui.invoke_float_window(false);
+                destination=if ui.get_current()==101{0}else{101};
+                ui.set_draft("临时草稿".into());ui.invoke_join(destination);
+            }
+            14 if ui.get_current()==destination && ui.get_loaded() => {
+                assert!(ui.get_muted()&&ui.get_deaf()&&ui.get_ptt()&&ui.get_hotkey()==3);
+                assert!(ui.get_draft().is_empty());
+                assert!(!ui.get_posts().iter().any(|p|p.key==original));
+                ui.set_ptt(false);ui.invoke_audio();assert!(!ui.get_hotkey_ready());
+                if owner {ui.invoke_open(6);}
+            }
+            15 if !owner || ui.get_admin_rows().row_count()>0=>{
+                if owner {
+                    let channel=ui.get_admin_rows().iter().find(|r|!r.badge).unwrap();
+                    ui.invoke_manage("edit".into(),channel.key);
+                }
+                ui.invoke_open(5);
+            }
+            16 if ui.get_quality().contains("UDP 往返") && ui.get_playback().contains("接收端补帧") && ui.get_driver().contains("设备缓冲异常") && ui.get_audio_devices_loaded() => {
+                ui.invoke_action("reopen-audio".into());
+                assert!(ui.get_muted() && ui.get_deaf());
+                ui.invoke_open(3);
+            }
+            17 if ui.get_devices().row_count() > 0 => ui.invoke_action("logout".into()),
+            18 if !ui.get_signed_in()
+                && !ui.get_connected()
+                && ui.get_devices().row_count() == 0 =>
+            {
+                println!(
+                    "PASS Slint, TLS, UDP, diagnostics, history, tray, PTT, overlay, card, reply, edit, withdraw, move, logout (admin and pin: {owner})"
+                );
+                let _ = slint::quit_event_loop();
+            }
+            _ => return,
+        }
+        step += 1;
+    });
+    Ok(Some(timer))
+}
+
+fn sample_chat(ui: &State) {
+    use rble_desktop::chat::*;
+    let make = |id: i64, author, text: &str| Message {
+        id,
+        author,
+        nickname: if author == 1 {
+            "云雀 🐣".into()
+        } else {
+            "摩卡 👩‍💻".into()
+        },
+        equipment: Default::default(),
+        created_at: 1797595200 + id * 90,
+        edited_at: None,
+        pinned: false,
+        content: Some(Content {
+            text: text.into(),
+            runs: vec![Run {
+                text: text.into(),
+                ..Default::default()
+            }],
+            card: None,
+        }),
+        quote: None,
+    };
+    let mut one = make(1, 2, "今晚一起打几局？");
+    one.pinned = true;
+    let mut two = make(2, 1, "我来！等我两分钟，马上上线。");
+    two.quote = Some(Quote {
+        id: 1,
+        nickname: "摩卡".into(),
+        summary: Some("今晚一起打几局？".into()),
+    });
+    let mut three = make(3, 2, "");
+    three.content.as_mut().unwrap().card = Some(Card {
+        title: "周五小队".into(),
+        icon: "🎮".into(),
+        fields: vec![
+            Field {
+                label: "集合时间".into(),
+                value: "今晚 20:30".into(),
+            },
+            Field {
+                label: "队伍状态".into(),
+                value: "还缺一位，来就开！".into(),
+            },
+        ],
+        url: None,
+    });
+    let mut four = make(4, 1, "带上我，**语音**已经连好啦。");
+    four.content.as_mut().unwrap().runs = vec![
+        Run {
+            text: "带上我，".into(),
+            ..Default::default()
+        },
+        Run {
+            text: "语音".into(),
+            bold: true,
+            ..Default::default()
+        },
+        Run {
+            text: "已经连好啦。".into(),
+            ..Default::default()
+        },
+    ];
+    let snapshot = Snapshot {
+        channel: Channel {
+            id: 1,
+            instance: String::new(),
+            profile: Profile {
+                announcement: "周五晚 8 点半集合，记得先试一下麦克风。".into(),
+                description: "集合与组队".into(),
+                ..Default::default()
+            },
+        },
+        access: Access {
+            send: true,
+            pin: true,
+            moderate: true,
+            configure: true,
+        },
+        revision: 6,
+        pins: vec![one.clone()],
+        messages: vec![one, two, three, four, make(5, 2, "出发！🚀 🎉")],
+        before: None,
+        delta: false,
+    };
+    crate::messages::display(ui, &snapshot, 1);
+}

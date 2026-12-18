@@ -1,0 +1,74 @@
+import { LineEdit, TextEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
+import { State, ListRow } from "state.slint";
+import { Action, Caption, Field, Colors, Tool, Hint, Rich } from "controls.slint";
+
+component ChannelRow inherits Rectangle {
+    in property <ListRow> entry;
+    height:entry.badge?46px:61px;
+    border-radius:10px;
+    background:!entry.badge && entry.key==State.managed?Colors.lilac:transparent;
+    HorizontalLayout {
+        padding-left:9px;padding-right:6px;padding-top:5px;padding-bottom:5px;
+        if root.entry.badge: Caption {text:root.entry.title;horizontal-stretch:1;font-weight:650;}
+        if !root.entry.badge: Rectangle {
+            horizontal-stretch:1;
+            VerticalLayout {alignment:center;spacing:3px;
+                Rich {value:root.entry.title;weight:610;height:22px;}
+                Caption {text:(root.entry.active?"默认 · ":"")+root.entry.subtitle;font-size:12px;}
+            }
+            TouchArea {mouse-cursor:pointer;clicked=>{State.manage("edit",root.entry.key);}}
+        }
+        if root.entry.key!="": Rectangle {
+            width:90px;
+            HorizontalLayout {height:31px;
+                Tool {width:29px;height:30px;size:16px;label:"上移";icon:@image-url("../../assets/lucide/arrow-up.svg");clicked=>{State.manage("up",root.entry.key);}}
+                Tool {width:29px;height:30px;size:16px;label:"下移";icon:@image-url("../../assets/lucide/arrow-down.svg");clicked=>{State.manage("down",root.entry.key);}}
+                if root.entry.badge: Tool {width:29px;height:30px;size:15px;label:"移除分类，保留其中的频道";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.manage("remove",root.entry.key);}}
+                if !root.entry.badge: Tool {width:29px;height:30px;size:15px;label:root.entry.active?"取消默认频道":"设为默认频道";selected:root.entry.active;icon:@image-url("../../assets/lucide/pin.svg");clicked=>{State.manage("default",root.entry.key);}}
+            }
+        }
+    }
+}
+export component ChannelAdmin inherits HorizontalLayout {
+    spacing:22px;
+    VerticalLayout {
+        width:292px;spacing:10px;
+        HorizontalLayout {
+            height:33px;spacing:6px;
+            LineEdit {text<=>State.new-section;placeholder-text:"新分类";horizontal-stretch:1;}
+            Tool {label:"添加分类";enabled:State.new-section!="";icon:@image-url("../../assets/lucide/plus.svg");clicked=>{State.manage("section",State.new-section);}}
+        }
+        HorizontalLayout {
+            height:33px;spacing:6px;
+            LineEdit {text<=>State.new-channel;placeholder-text:"新语音频道";horizontal-stretch:1;}
+            Tool {label:"创建语音频道";enabled:State.new-channel!="";icon:@image-url("../../assets/lucide/plus.svg");clicked=>{State.manage("create",State.new-channel);}}
+        }
+        HorizontalLayout {
+            height:26px;spacing:6px;alignment:start;
+            Caption {text:"频道顺序";}
+            Hint {help:"上下箭头可以跨分类移动频道。图钉设置默认进入频道。";}
+        }
+        ListView {for r in State.admin-rows: ChannelRow {entry:r;}}
+    }
+    Rectangle {width:1px;background:#e9edf7;}
+    if State.managed=="": Caption {text:"选择一个频道来编辑";horizontal-stretch:1;horizontal-alignment:center;}
+    if State.managed!="": ScrollView {
+        VerticalLayout {
+            padding-right:8px;spacing:13px;alignment:start;
+            HorizontalLayout {spacing:10px;
+                Field {caption:"头像";placeholder:"🎧";width:74px;value<=>State.channel-avatar;}
+                Field {caption:"频道昵称";value<=>State.channel-nick;placeholder:"留空使用原名";horizontal-stretch:1;}
+            }
+            Caption {text:"公告";}
+            TextEdit {height:82px;wrap:word-wrap;text<=>State.channel-notice;}
+            Caption {text:"说明";}
+            TextEdit {height:108px;wrap:word-wrap;text<=>State.channel-description;}
+            CheckBox {text:"纯语音频道";checked<=>State.channel-voice-only;}
+            HorizontalLayout {height:40px;
+                Action {label:"归档";danger:true;light:true;clicked=>{State.archive=State.managed;}}
+                Rectangle {horizontal-stretch:1;}
+                Action {label:"保存设置";primary:true;clicked=>{State.manage("save",State.managed);}}
+            }
+        }
+    }
+}

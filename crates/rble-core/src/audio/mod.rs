@@ -1,0 +1,551 @@
+//! Native, bounded voice processing. A voice connection owns exactly one worker.
+//! The UI receives state changes only. No rendering loop is tied to audio.
+mod catch_up;
+mod devices;
+mod dsp;
+pub mod mixer;
+mod port;
+use crate::{Error, Result, media::Audio, voice::VoiceSender};
+pub use devices::{Devices, devices};
+use devices::{Input, Output};
+pub use dsp::Processor;
+use mixer::{Microphone, Mixer};
+use port::Port;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    pub input: String,
+    pub output: String,
+    pub muted: bool,
+    pub deaf: bool,
+    pub push_to_talk: bool,
+    /// Platform clients select only shortcuts from their local allowlist.
+    pub ptt_key: String,
+    pub noise_suppression: bool,
+    pub echo_cancellation: bool,
+    #[serde(skip)]
+    pub pressed: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            muted: true,
+            deaf: false,
+            input: String::new(),
+            output: String::new(),
+            push_to_talk: false,
+            ptt_key: String::new(),
+            pressed: false,
+            noise_suppression: true,
+            echo_cancellation: true,
+        }
+    }
+}
+impl Options {
+    pub fn listen_only() -> Self {
+        Self::default()
+    }
+    fn record(&self) -> bool {
+        !self.muted && (!self.push_to_talk || self.pressed)
+    }
+    /// The Mumble protocol couples self-deafening with self-mute.
+    /// Output-only mute stays local so a live microphone can still transmit.
+    pub fn wire_mute(&self) -> (bool, bool) {
+        (self.muted, self.muted && self.deaf)
+    }
+}
+/// Feed at least one native callback. A worker producing 10 ms ticks must
+/// not round a 10 or 20 ms device period up to a whole extra tick. Keep
+/// headroom for callbacks shorter than the worker scheduling budget.
+pub fn playback_target(rate: usize, callback: usize) -> usize {
+    callback.clamp(rate / 200, rate / 20)
+}
+/// Up to 2.5 ms of an existing hardware period may be used to receive an
+/// out-of-order frame before invoking PLC. Never increase the playout target
+/// or wait for a short callback. The actual deadline also depends on cadence.
+pub fn reorder_budget(rate: usize, callback: usize) -> Duration {
+    if rate > 0 && callback >= rate.div_ceil(100) {
+        Duration::from_micros(2500)
+    } else {
+        Duration::ZERO
+    }
+}
+const RECORD: u64 = 1;
+const DEAF: u64 = 2;
+const STOP: u64 = 4;
+const REFERENCE: u64 = 8;
+// The high word identifies a room. A PTT change invalidates capture only.
+const NEXT_ROOM: u64 = 1 << 32;
+// Device changes must also discard any samples queued for the previous
+// route, even when both device names are still "system default".
+const NEXT_ROUTE: u64 = 1 << 52;
+fn room(epoch: u64) -> u64 {
+    epoch >> 32
+}
+struct Gate(AtomicU64);
+impl Gate {
+    fn revision(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+    fn set(&self, opts: &Options) {
+        let mut flags = if opts.deaf { DEAF } else { 0 };
+        if opts.record() {
+            flags |= RECORD;
+            if !opts.deaf && opts.echo_cancellation {
+                flags |= REFERENCE;
+            }
+        }
+        // Writers hold Engine::settings. Invalidate pending playback as
+        // well as capture when the user toggles the output gate.
+        let old = self.revision();
+        let step = if (old ^ flags) & DEAF != 0 {
+            NEXT_ROOM
+        } else {
+            16
+        };
+        self.0
+            .store((old & !15).wrapping_add(step) | flags, Ordering::Release);
+    }
+    #[cfg(test)]
+    fn recording(&self) -> bool {
+        self.revision() & RECORD != 0
+    }
+    #[cfg(test)]
+    fn deaf(&self) -> bool {
+        self.revision() & DEAF != 0
+    }
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize)]
+pub struct Status {
+    pub speaking: bool,
+    pub input_error: bool,
+    pub output_error: bool,
+}
+
+/// Per-call software playout counters across all speakers. No input samples,
+/// peer addresses or device names are retained by the diagnostics layer.
+#[derive(Clone, Copy, Default, Debug, Serialize)]
+pub struct Playback {
+    pub received_ms: u64,
+    pub concealed_ms: u64,
+    pub recovered_ms: u64,
+    /// Driver timestamp estimates, independent of codec, mixer and network.
+    pub input_us: Option<u64>,
+    pub output_us: Option<u64>,
+    pub driver_xruns: u64,
+}
+#[derive(Default)]
+struct Meter {
+    received: AtomicU64,
+    concealed: AtomicU64,
+    shortened: AtomicU64,
+    input_us: AtomicU64,
+    output_us: AtomicU64,
+    driver_xruns: AtomicU64,
+}
+impl Meter {
+    fn record(&self, t: mixer::Totals) {
+        self.received.store(t.received, Ordering::Relaxed);
+        self.concealed.store(t.concealed, Ordering::Relaxed);
+        self.shortened.store(t.shortened, Ordering::Relaxed);
+    }
+    fn snapshot(&self) -> Playback {
+        let delay = |v: &AtomicU64| match v.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some(us),
+        };
+        Playback {
+            input_us: delay(&self.input_us),
+            output_us: delay(&self.output_us),
+            driver_xruns: self.driver_xruns.load(Ordering::Relaxed),
+            received_ms: self.received.load(Ordering::Relaxed) * 10,
+            concealed_ms: self.concealed.load(Ordering::Relaxed) * 10,
+            recovered_ms: self.shortened.load(Ordering::Relaxed) / (mixer::RATE as u64 / 1000),
+        }
+    }
+}
+
+pub struct Engine {
+    meter: Arc<Meter>,
+    sender: VoiceSender,
+    gate: Arc<Gate>,
+    settings: Arc<Mutex<Options>>,
+    packets: mpsc::SyncSender<(u64, Instant, Audio)>,
+    levels: watch::Sender<BTreeMap<u32, u16>>,
+    worker: thread::JoinHandle<()>,
+    status: watch::Receiver<Status>,
+}
+impl Engine {
+    pub fn start(sender: VoiceSender, initial: Options) -> Result<Self> {
+        let gate = Arc::new(Gate(AtomicU64::new(0)));
+        gate.set(&initial);
+        let settings = Arc::new(Mutex::new(initial));
+        let (packets, rx) = mpsc::sync_channel(96);
+        let (tx, status) = watch::channel(Status::default());
+        let (levels, changes) = watch::channel(BTreeMap::new());
+        let meter = Arc::new(Meter::default());
+        let run = Worker {
+            meter: meter.clone(),
+            levels: changes,
+            gate: gate.clone(),
+            settings: settings.clone(),
+            rx,
+            tx,
+            sender: sender.clone(),
+        };
+        let worker = thread::Builder::new()
+            .name("rble-audio".into())
+            .spawn(move || {
+                // Register only the dedicated mixer in the system's Audio
+                // scheduling class. CPAL handles its own WASAPI callbacks.
+                #[cfg(windows)]
+                let task = audio_thread_priority::promote_current_thread_to_real_time(
+                    mixer::TICK as u32,
+                    mixer::RATE,
+                );
+                run.run();
+                #[cfg(windows)]
+                if let Ok(handle) = task {
+                    let _ = audio_thread_priority::demote_current_thread_from_real_time(handle);
+                }
+            })
+            .map_err(|_| Error::AudioDevice)?;
+        Ok(Self {
+            meter,
+            sender,
+            gate,
+            settings,
+            packets,
+            levels,
+            worker,
+            status,
+        })
+    }
+    pub fn configure(&self, options: Options) {
+        if let Ok(mut current) = self.settings.lock() {
+            if *current == options {
+                return;
+            }
+            if current.output != options.output {
+                self.gate.0.fetch_add(NEXT_ROOM, Ordering::AcqRel);
+            }
+            *current = options;
+            self.gate.set(&current);
+            self.sender.invalidate_capture();
+            self.worker.thread().unpark();
+        }
+    }
+    pub fn switch_channel(&self) {
+        self.invalidate(NEXT_ROOM);
+    }
+    pub fn reopen_devices(&self) {
+        self.invalidate(NEXT_ROUTE);
+    }
+    fn invalidate(&self, step: u64) {
+        if let Ok(_guard) = self.settings.lock() {
+            self.gate.0.fetch_add(step, Ordering::AcqRel);
+            self.sender.invalidate_capture();
+            self.worker.thread().unpark();
+        }
+    }
+    pub fn set_levels(&self, levels: BTreeMap<u32, u16>) {
+        self.levels.send_replace(levels);
+        self.worker.thread().unpark();
+    }
+    pub fn receive(&self, packet: Audio) {
+        let epoch = self.gate.revision();
+        if epoch & DEAF == 0
+            && self
+                .packets
+                .try_send((room(epoch), Instant::now(), packet))
+                .is_ok()
+        {
+            self.worker.thread().unpark();
+        }
+    }
+    pub fn playback(&self) -> Playback {
+        let mut stats = self.meter.snapshot();
+        let revision = self.gate.revision();
+        let status = self.status.borrow();
+        if revision & RECORD == 0 || status.input_error {
+            stats.input_us = None;
+        }
+        if revision & DEAF != 0 || status.output_error {
+            stats.output_us = None;
+        }
+        stats
+    }
+    pub fn status(&self) -> watch::Receiver<Status> {
+        self.status.clone()
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Silence synchronously, tear down native streams on their owner thread.
+        self.gate.0.store(STOP | DEAF, Ordering::Release);
+        self.sender.invalidate_capture();
+        self.worker.thread().unpark();
+    }
+}
+
+struct Worker {
+    meter: Arc<Meter>,
+    gate: Arc<Gate>,
+    settings: Arc<Mutex<Options>>,
+    rx: mpsc::Receiver<(u64, Instant, Audio)>,
+    levels: watch::Receiver<BTreeMap<u32, u16>>,
+    tx: watch::Sender<Status>,
+    sender: VoiceSender,
+}
+
+impl Worker {
+    fn run(mut self) {
+        let mut mixer = Mixer::default();
+        let mut bandwidth = self.sender.max_bandwidth();
+        let mut mic = Microphone::with_bandwidth(bandwidth).ok();
+        let mut dsp = None;
+        let mut revision = 0;
+        let mut opts = Options::listen_only();
+        let listener = self.gate.clone();
+        let render_meter = self.meter.clone();
+        let mut output = Port::new("rble-output", move |name, worker| {
+            Output::open(name, listener.clone(), worker, render_meter.clone())
+        });
+        let recorder = self.gate.clone();
+        let capture_meter = self.meter.clone();
+        let mut input = Port::new("rble-input", move |name, worker| {
+            Input::open(name, recorder.clone(), worker, capture_meter.clone())
+        });
+        let mut seq = 0;
+        let mut status = Status::default();
+        loop {
+            let capture_epoch = self.sender.capture_epoch();
+            let next = self.gate.revision();
+            if next & STOP != 0 {
+                break;
+            }
+            let now = Instant::now();
+            let mut reset = next != revision;
+            let mut new_input = false;
+            let mut new_output = false;
+            if reset {
+                let Ok(settings) = self.settings.lock().map(|v| v.clone()) else {
+                    break;
+                };
+                if self.gate.revision() != next {
+                    continue;
+                }
+                if room(next) != room(revision) {
+                    mixer.clear();
+                    if let Some(playback) = &mut output.stream {
+                        playback.switch_channel();
+                    }
+                }
+                if settings.deaf {
+                    mixer.clear();
+                }
+                let reopen = revision == 0 || next / NEXT_ROUTE != revision / NEXT_ROUTE;
+                new_input = reopen || settings.input != opts.input || settings.muted != opts.muted;
+                new_output = reopen || settings.output != opts.output || settings.deaf != opts.deaf;
+                opts = settings;
+                revision = next;
+            }
+            if output.stream.as_ref().is_some_and(Output::failed) {
+                output.lost(now);
+                mixer.clear();
+                reset = true;
+            }
+            if input.stream.as_ref().is_some_and(Input::failed) {
+                input.lost(now);
+                reset = true;
+            }
+            reset |= output.update(now, !opts.deaf, new_output, &opts.output);
+            reset |= input.update(now, !opts.muted, new_input, &opts.input);
+            let limit = self.sender.max_bandwidth();
+            if reset || limit != bandwidth {
+                if mic.as_mut().is_some_and(Microphone::stop) {
+                    let _ = self.sender.send_opus(seq, Vec::new(), true);
+                    seq += 1;
+                }
+                if limit != bandwidth {
+                    bandwidth = limit;
+                    mic = Microphone::with_bandwidth(limit).ok();
+                }
+            }
+            // A codec budget change does not alter the device or echo path.
+            // Keep the adaptive filter converged while changing packet size.
+            if reset {
+                dsp = if opts.record() && input.stream.is_some() {
+                    dsp::Processor::new(
+                        opts.noise_suppression,
+                        opts.echo_cancellation && output.stream.is_some(),
+                    )
+                } else {
+                    None
+                };
+            }
+            if self.levels.has_changed().unwrap_or(false) {
+                mixer.set_levels(self.levels.borrow_and_update().clone());
+            }
+            for (channel, at, packet) in self.rx.try_iter().take(96) {
+                if output.stream.is_some()
+                    && channel == room(revision)
+                    && at.elapsed() <= Duration::from_millis(50)
+                {
+                    mixer.push(packet);
+                }
+            }
+            let mut retry_mix = None;
+            if let Some(playback) = output.stream.as_mut() {
+                while playback.needs_audio() && !mixer.silent() {
+                    if mixer.pending_packet()
+                        && let Some(until) = playback.deadline()
+                    {
+                        retry_mix = Some(until);
+                        break;
+                    }
+                    let block = mixer.mix();
+                    self.meter.record(mixer.totals);
+                    if playback.send(revision, &block).is_err() {
+                        output.lost(now);
+                        mixer.clear();
+                        break;
+                    }
+                }
+            }
+            if opts.record()
+                && let (Some(capture), Some(mic)) = (&mut input.stream, &mut mic)
+            {
+                let mut transmit = || -> Result<()> {
+                    // Limit each pass so an overloaded device cannot starve playback.
+                    for _ in 0..4 {
+                        if self.gate.revision() != revision {
+                            break;
+                        }
+                        let Some(mut frame) = capture.frame(revision)? else {
+                            break;
+                        };
+                        if let Some(processor) = &mut dsp {
+                            processor.process(&mut frame, || {
+                                output
+                                    .stream
+                                    .as_mut()
+                                    .map_or([0.; mixer::TICK], |playback| {
+                                        playback.reference(revision)
+                                    })
+                            })?;
+                        }
+                        if self.gate.revision() != revision {
+                            break;
+                        }
+                        if let Some(payload) = mic.encode(&mut frame, opts.push_to_talk)?
+                            && self.gate.revision() == revision
+                        {
+                            let last = payload.is_empty();
+                            self.sender
+                                .send_captured(capture_epoch, seq, payload, last)?;
+                            seq += if last { 1 } else { mic.packet_ticks() };
+                        }
+                    }
+                    Ok(())
+                };
+                if transmit().is_err() {
+                    input.lost(now);
+                    if mic.stop() {
+                        let _ = self.sender.send_opus(seq, Vec::new(), true);
+                        seq += 1;
+                    }
+                }
+            }
+            let new = Status {
+                speaking: opts.record() && mic.as_ref().is_some_and(Microphone::active),
+                input_error: !opts.muted && (input.unavailable() || mic.is_none()),
+                output_error: !opts.deaf && output.unavailable(),
+            };
+            if status != new {
+                status = new;
+                self.tx.send_replace(status);
+            }
+            if let Some(until) = retry_mix {
+                // Incoming packets, PTT and capture can wake us sooner.
+                // The next callback never blocks and capture runs first.
+                let remaining = until.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    thread::park_timeout(remaining);
+                }
+                if let Some(playback) = output.stream.as_mut() {
+                    playback.check_wakeup(until);
+                }
+            } else if !mixer.silent() {
+                // The output callback normally wakes us. This is a stalled-device watchdog.
+                thread::park_timeout(Duration::from_millis(100));
+            } else if let Some(deadline) = input.retry.into_iter().chain(output.retry).min() {
+                thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
+            } else {
+                // Device callbacks and incoming commands wake us on demand.
+                thread::park();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_period_is_enough_for_large_callbacks() {
+        for rate in [16_000, 44_100, 48_000, 96_000] {
+            for ms in [5, 10, 20] {
+                let callback = rate * ms / 1000;
+                assert_eq!(playback_target(rate, callback), callback);
+            }
+            assert_eq!(playback_target(rate, 1), rate / 200);
+            assert_eq!(playback_target(rate, rate), rate / 20);
+        }
+    }
+    #[test]
+    fn mute_and_ptt_never_share_capture_epochs() {
+        let gate = Gate(AtomicU64::new(0));
+        let mut opts = Options::listen_only();
+        gate.set(&opts);
+        assert!(!gate.recording());
+        opts.muted = false;
+        opts.push_to_talk = true;
+        gate.set(&opts);
+        assert!(!gate.recording());
+        opts.pressed = true;
+        gate.set(&opts);
+        let active = gate.revision();
+        assert!(gate.recording());
+        opts.pressed = false;
+        gate.set(&opts);
+        assert!(!gate.recording());
+        opts.pressed = true;
+        gate.set(&opts);
+        assert_ne!(gate.revision(), active);
+        assert_eq!(room(gate.revision()), room(active));
+        opts.deaf = true;
+        gate.set(&opts);
+        assert!(gate.deaf() && gate.recording());
+        assert_ne!(room(gate.revision()), room(active));
+        assert_eq!(opts.wire_mute(), (false, false));
+        assert_eq!(gate.revision() & REFERENCE, 0);
+        opts.muted = true;
+        gate.set(&opts);
+        assert!(gate.deaf() && !gate.recording());
+        assert_eq!(opts.wire_mute(), (true, true));
+    }
+}

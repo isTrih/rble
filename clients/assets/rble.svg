@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="384" height="384" viewBox="0 0 384 384">
+  <defs>
+    <linearGradient id="body" x1="0" x2="0.25" y1="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="0.65" stop-color="#FAFCFF"/><stop offset="1" stop-color="#D4E0FF"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#728BFF"/><stop offset="1" stop-color="#4052D9"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-6 192 192)">
+    <path d="M71 213C43 57 164 22 238 58c56 27 79 85 70 149" fill="none" stroke="#21284B" stroke-linecap="round" stroke-width="30"/>
+    <path d="M71 207C44 52 165 19 238 54c53 25 79 83 70 149" fill="none" stroke="url(#band)" stroke-linecap="round" stroke-width="18"/>
+    <path d="M87 110Q128 34 217 51" fill="none" stroke="#B9CAFF" stroke-linecap="round" stroke-width="5"/>
+    <rect x="249" y="159" width="79" height="116" rx="35" fill="#222A4B" stroke="#222A4B" stroke-width="9"/>
+    <rect x="264" y="166" width="63" height="99" rx="30" fill="url(#band)"/>
+    <path d="M186 110Q147 92 157 70Q180 64 198 99Q196 65 219 64Q239 77 210 107" stroke="#222A4B" stroke-width="8" stroke-linejoin="round" fill="white"/>
+    <path d="M102 197Q110 113 189 103Q262 94 285 153Q301 186 299 238C298 291 247 320 181 317Q95 313 58 263Q48 247 66 246L95 249Q100 230 102 197Z" stroke="#222A4B" stroke-width="9" fill="url(#body)" stroke-linejoin="round"/>
+    <path d="M129 249Q114 282 143 292Q180 301 200 260" fill="#DCE7FF" stroke="#242C50" stroke-width="7" stroke-linecap="round"/>
+    <ellipse cx="194" cy="185" rx="10" ry="14" fill="#192340"/>
+    <ellipse cx="267" cy="185" rx="10" ry="14" fill="#192340"/>
+    <circle cx="197" cy="180" r="3" fill="white"/><circle cx="270" cy="180" r="3" fill="white"/>
+    <ellipse cx="178" cy="208" rx="15" ry="8" fill="#FFB1A8"/>
+    <ellipse cx="280" cy="208" rx="12" ry="7" fill="#FFB1A8"/>
+    <path d="M215 207Q231 185 247 207Q232 229 215 207Z" fill="#FFC653" stroke="#242C50" stroke-width="6"/>
+    <path d="M215 207H247" stroke="#242C50" stroke-width="4"/>
+    <g transform="rotate(2 103 203)">
+      <rect x="72" y="151" width="81" height="126" rx="33" fill="#293357" stroke="#202846" stroke-width="8"/>
+      <rect x="52" y="155" width="77" height="114" rx="34" fill="url(#band)" stroke="#202846" stroke-width="8"/>
+      <path d="M65 198Q65 171 91 168" fill="none" stroke="#B7C7FF" stroke-width="5" stroke-linecap="round"/>
+      <path d="M76 211V223M90 198V235M104 205V227" stroke="#DDFEF5" stroke-width="7" stroke-linecap="round"/>
+      <path d="M108 259Q137 306 220 277" fill="none" stroke="#21284B" stroke-width="8" stroke-linecap="round"/>
+      <rect x="207" y="260" width="43" height="26" rx="13" fill="#7BE1C2" stroke="#222A4B" stroke-width="7" transform="rotate(-13 228 274)"/>
+    </g>
+  </g>
+</svg>

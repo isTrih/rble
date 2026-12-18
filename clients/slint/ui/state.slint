@@ -1,0 +1,165 @@
+export struct Piece {
+    text: string,
+    picture: image,
+    emoji: bool,
+}
+export struct Lane {
+    id: int,
+    label: string,
+    depth: int,
+    count: int,
+    enter: bool,
+    heading: bool,
+    voice-only: bool,
+    avatar: string,
+}
+export struct Member {
+    id: int,
+    user-id: int,
+    name: string,
+    letter: string,
+    username: string,
+    location: string,
+    level: string,
+    muted: bool,
+    deaf: bool,
+    mine: bool,
+    talking: bool,
+    volume: int,
+}
+export struct ListRow {
+    key: string,
+    title: string,
+    subtitle: string,
+    badge: bool,
+    active: bool,
+}
+export struct Post {
+    key: string,
+    author: string,
+    initial: string,
+    at: string,
+    body: styled-text,
+    emoji-line: string,
+    plain: string,
+    card-title: string,
+    card-fields: [ListRow],
+    card-url: string,
+    quote: string,
+    mine: bool,
+    removed: bool,
+    pinned: bool,
+}
+export global State {
+    // Account details are projected from rble-core. No session token is exposed.
+    in-out property <string> host: "chat.trih.top";
+    in-out property <bool> busy;
+    in-out property <bool> resumable;
+    in-out property <bool> signed-in;
+    in-out property <string> username;
+    in-out property <string> nickname;
+    in-out property <string> bio;
+    in-out property <string> level;
+    in-out property <bool> can-view-ip;
+    in-out property <string> message;
+    in-out property <bool> error;
+    in-out property <int> panel: 0;
+    in-out property <bool> about;
+    in-out property <bool> confirm-logout;
+    in-out property <string> removing;
+    in-out property <bool> reveal;
+    in-out property <bool> online;
+    in-out property <string> phase: "offline";
+    in-out property <bool> connected;
+    in-out property <int> current;
+    in-out property <string> channel-name;
+    in-out property <bool> udp;
+    in-out property <string> quality;
+    in-out property <string> playback;
+    in-out property <string> driver;
+    in-out property <[Lane]> lanes;
+    in-out property <[Member]> members;
+    in-out property <[ListRow]> devices;
+    in-out property <[ListRow]> history;
+    in-out property <[ListRow]> wardrobe;
+    in-out property <string> history-title;
+    in-out property <bool> audio-devices-loaded;
+    in-out property <[string]> inputs: ["系统默认"];
+    in-out property <[string]> outputs: ["系统默认"];
+    in-out property <int> input-index;
+    in-out property <int> output-index;
+    in-out property <bool> muted: true;
+    in-out property <bool> deaf;
+    in-out property <bool> ptt;
+    in-out property <bool> pressing;
+    in-out property <bool> tunnel;
+    in-out property <bool> denoise: true;
+    in-out property <bool> echo: true;
+    in-out property <int> hotkey;
+    in-out property <bool> hotkey-ready;
+    in-out property <bool> overlay;
+    in-out property <bool> game;
+    in-out property <bool> fullscreen;
+    in-out property <string> audio-error;
+    out property <bool> playing: game || fullscreen;
+    in-out property <bool> loaded;
+    in-out property <bool> voice-only;
+    in-out property <string> announcement;
+    in-out property <string> description;
+    in-out property <bool> can-send;
+    in-out property <bool> can-pin;
+    in-out property <bool> can-moderate;
+    in-out property <bool> can-manage;
+    in-out property <bool> older;
+    in-out property <bool> pins-visible;
+    in-out property <[Post]> posts;
+    in-out property <[Post]> pins;
+    in-out property <string> draft;
+    in-out property <string> reply;
+    in-out property <string> editing;
+    in-out property <string> discard;
+    in-out property <bool> attach-card;
+    in-out property <string> card-title;
+    in-out property <string> card-icon;
+    in-out property <string> card-body;
+    in-out property <string> card-url;
+    in-out property <bool> pending;
+    in-out property <string> pending-link;
+    in-out property <string> emoji-filter;
+    in-out property <[string]> emojis;
+    in-out property <bool> picker;
+    in-out property <bool> details;
+    in-out property <bool> show-members: true;
+    in-out property <string> server-label;
+    in-out property <[ListRow]> admin-rows;
+    in-out property <string> managed;
+    in-out property <string> channel-nick;
+    in-out property <string> channel-avatar;
+    in-out property <string> channel-notice;
+    in-out property <string> channel-description;
+    in-out property <bool> channel-voice-only;
+    in-out property <string> new-channel;
+    in-out property <string> new-section;
+    in-out property <string> archive;
+    in-out property <int> scroll-end;
+    in-out property <int> login-mode;
+    pure callback pieces(string) -> [Piece];
+    callback submit();
+    callback post(string,string);
+    callback volume(int,int);
+    callback launch(string);
+    callback manage(string,string);
+    callback shortcut(int);
+    callback emoji(string);
+    callback float-window(bool);
+    callback login(string, string, string, int, bool);
+    callback open(int);
+    callback join(int);
+    callback inspect(int);
+    callback action(string);
+    callback edit(string, string);
+    callback press(bool);
+    callback revoke(string);
+    callback wear(string,int);
+    callback audio();
+}

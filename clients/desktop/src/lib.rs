@@ -1,0 +1,350 @@
+//! Shared, event-driven native desktop session. Only commands and projected UI
+//! state cross the platform boundary. Secrets and audio frames never cross back.
+pub mod emoji;
+#[cfg(target_vendor = "apple")]
+mod ffi;
+mod room;
+mod security;
+mod session;
+mod timeline;
+
+pub use rble_core::{
+    ConnectionRecord, Grant, Identity, LoginDevice, MemberCard,
+    audio::{Devices, Options, Playback, Status},
+    chat, render,
+    voice::Quality,
+};
+use rble_core::{Error, Result, ServerAddress};
+pub use room::{Navigation, Peer, Room};
+use serde::{Deserialize, Serialize};
+use std::{path::PathBuf, sync::Arc, thread};
+pub use timeline::{ChatAction, ChatRequest};
+use tokio::sync::{mpsc, watch};
+
+#[derive(Clone, Copy, Serialize)]
+pub struct Diagnostics {
+    #[serde(flatten)]
+    pub network: Quality,
+    pub playback: Playback,
+}
+
+fn remember_default() -> bool {
+    true
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Login {
+        host: String,
+        username: String,
+        password: String,
+        invite: Option<String>,
+        #[serde(default = "remember_default")]
+        remember: bool,
+    },
+    Resume {
+        host: String,
+    },
+    Reset {
+        host: String,
+        code: String,
+        password: String,
+    },
+    Logout,
+    Profile {
+        nickname: String,
+        bio: String,
+    },
+    Devices,
+    Revoke {
+        id: String,
+    },
+    History {
+        user_id: Option<i64>,
+    },
+    Inventory,
+    Wear {
+        grant_ids: Vec<i64>,
+    },
+    Join {
+        channel: Option<u32>,
+    },
+    Leave,
+    Audio {
+        options: Options,
+    },
+    Press {
+        down: bool,
+    },
+    Tunnel {
+        enabled: bool,
+    },
+    Level {
+        member: u32,
+        percent: u16,
+    },
+    Chat {
+        request: Box<ChatRequest>,
+    },
+    AdminDirectory,
+    ChannelProfile {
+        instance: String,
+    },
+    Layout {
+        layout: chat::Layout,
+    },
+    ConfigureChannel {
+        instance: String,
+        profile: chat::Profile,
+    },
+    CreateChannel {
+        name: String,
+    },
+    ArchiveChannel {
+        instance: String,
+    },
+    ListAudio,
+    Diagnostics,
+    ReopenAudio,
+    Refresh,
+}
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Update {
+    Ready {
+        host: String,
+        resumable: bool,
+    },
+    Busy {
+        active: bool,
+    },
+    Account {
+        user: Box<Identity>,
+    },
+    SignedOut,
+    Devices {
+        items: Vec<LoginDevice>,
+    },
+    Quality {
+        state: Diagnostics,
+    },
+    AudioDevices {
+        items: Devices,
+    },
+    Preferences {
+        options: Options,
+    },
+    Messages {
+        snapshot: Option<Box<chat::Snapshot>>,
+    },
+    Submission {
+        nonce: String,
+        success: bool,
+    },
+    AdminDirectory {
+        directory: Box<chat::Directory>,
+    },
+    ChannelProfile {
+        channel: Box<chat::Channel>,
+    },
+    History {
+        user_id: i64,
+        items: Vec<ConnectionRecord>,
+    },
+    Inventory {
+        items: Vec<Grant>,
+        equipped: Vec<i64>,
+    },
+    Voice {
+        phase: &'static str,
+        room: Option<Box<Room>>,
+    },
+    Speaking {
+        sessions: Vec<u32>,
+    },
+    Audio {
+        state: Status,
+    },
+    Events {
+        online: bool,
+    },
+    Notice {
+        message: &'static str,
+    },
+    Failure {
+        message: &'static str,
+    },
+}
+impl Update {
+    fn failure(e: &Error) -> Self {
+        let message = match e {
+            Error::InvalidHost => "请只填域名或 IP，不需要端口。",
+            Error::Certificate => "证书校验失败，请检查服务器地址和证书。",
+            Error::Revoked => "会话已失效，请重新登录。",
+            Error::Api(401, _) => "账号、密码或验证码不正确。",
+            Error::Api(403, _) => "没有执行这项操作的权限。",
+            Error::Api(429, _) => "操作太频繁，请稍后再试。",
+            Error::Api(_, s) if s == "invalid_invite" || s == "invite_unavailable" => {
+                "邀请码无效、已过期或已用完。"
+            }
+            Error::Api(_, s) if s == "invalid_username" => {
+                "账号需 3–32 个字符，支持中文、字母、数字和下划线。"
+            }
+            Error::Api(_, s) if s == "invalid_password" => "请使用 12–128 个字符的密码。",
+            Error::Api(_, s) if s == "invalid_profile" => "请检查昵称和简介的长度。",
+            Error::Api(_, s) if s == "invalid_card" => "请检查卡片标题、字段和链接。",
+            Error::Api(_, s) if s == "invalid_message" || s == "unsupported_format" => {
+                "消息格式不支持，或内容过长。"
+            }
+            Error::Api(_, s) if s == "invalid_link" => "只允许不含登录信息的 HTTP 或 HTTPS 链接。",
+            Error::Api(_, s) if s == "pin_limit" => "当前频道最多保留 12 条公共置顶。",
+            Error::Api(_, s) if s == "voice_only" => "这是纯语音频道。",
+            Error::Api(_, s) if s == "voice_required" || s == "channel_changed" => {
+                "请先进入对应语音频道。"
+            }
+            Error::Api(409, _) => "当前内容有冲突，请刷新后重试。",
+            Error::Api(400, _) => "提交的内容不符合要求，请检查后重试。",
+            Error::Api(_, _) => "服务暂时不可用，请稍后再试。",
+            Error::Rejected(_) => "语音服务器拒绝了连接，请核对账号及权限。",
+            Error::Timeout => "连接超时，请检查网络后重试。",
+            Error::Protocol => "服务器返回的数据不符合 Rble 协议。",
+            Error::AudioDevice | Error::Codec => "音频设备不可用，请检查权限和设备设置。",
+            Error::Cache => "本地设置或系统凭据存储不可用。",
+            Error::Transport | Error::Disconnected => "无法建立安全连接，请检查网络、地址和证书。",
+        };
+        Self::Failure { message }
+    }
+}
+
+type Emit = Arc<dyn Fn(Update) + Send + Sync>;
+pub struct Desktop {
+    tx: mpsc::Sender<Command>,
+    voice: watch::Sender<room::Intent>,
+}
+
+pub struct Configuration {
+    pub directory: PathBuf,
+    /// Test trust is confined to the loopback endpoint and a separate cache.
+    pub loopback_ca: Option<Vec<u8>>,
+}
+impl Configuration {
+    pub fn local(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            loopback_ca: None,
+        }
+    }
+    fn client(&self, host: &str) -> Result<rble_core::Client> {
+        let server = ServerAddress::new(host)?;
+        if self.loopback_ca.is_some() && server.host() != "127.0.0.1" {
+            return Err(Error::InvalidHost);
+        }
+        rble_core::Client::new(server, self.loopback_ca.as_deref())
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.voice.send_modify(room::Intent::leave);
+    }
+}
+impl Desktop {
+    pub fn start(
+        config: Configuration,
+        send: impl Fn(Update) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let (tx, rx) = mpsc::channel(64);
+        let (voice, _) = watch::channel(room::Intent::default());
+        let state = voice.clone();
+        let emit: Emit = Arc::new(send);
+        // Socket tasks run independently of Keychain, SQLite and UI projection.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("rble-network")
+            .enable_all()
+            .build()?;
+        thread::Builder::new()
+            .name("rble-session".into())
+            .spawn(move || {
+                if let Err(e) = rt.block_on(session::run(config, rx, state, &emit)) {
+                    emit(Update::failure(&e));
+                }
+            })?;
+        Ok(Self { tx, voice })
+    }
+    /// Direct, level-triggered control. Neither disk access, network calls nor
+    /// the ordinary UI command queue can delay a mute, release or disconnect.
+    pub fn dispatch(&self, command: Command) -> bool {
+        if self.tx.is_closed() {
+            return false;
+        }
+        match command {
+            Command::Press { down } => self.voice.send_modify(|state| {
+                state.audio.pressed =
+                    down && state.enabled && state.audio.push_to_talk && !state.audio.muted;
+            }),
+            Command::Audio { mut options } => {
+                options.pressed = false;
+                self.voice.send_modify(|state| state.audio = options);
+            }
+            Command::Join { channel } => self.voice.send_modify(|state| {
+                state.enabled = true;
+                state.channel = channel;
+                state.audio.pressed = false;
+                state.attempt = state.attempt.wrapping_add(1);
+            }),
+            Command::Leave => self.voice.send_modify(room::Intent::leave),
+            Command::ReopenAudio => self.voice.send_modify(|state| {
+                state.audio.pressed = false;
+                state.route = state.route.wrapping_add(1);
+            }),
+            Command::Diagnostics => self.voice.send_modify(|state| {
+                state.diagnostics = state.diagnostics.wrapping_add(1);
+            }),
+            Command::Tunnel { enabled } => self.voice.send_modify(|state| state.tunnel = enabled),
+            other => {
+                if matches!(other, Command::Logout) {
+                    self.voice.send_modify(room::Intent::leave);
+                }
+                return self.tx.try_send(other).is_ok();
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn urgent_controls_bypass_a_full_session_queue() {
+        let (tx, _rx) = mpsc::channel(1);
+        let (voice, state) = watch::channel(room::Intent::default());
+        let app = Desktop { tx, voice };
+        assert!(app.dispatch(Command::Refresh));
+        assert!(!app.dispatch(Command::Refresh));
+        assert!(app.dispatch(Command::Join { channel: None }));
+        let mut options = Options {
+            muted: false,
+            push_to_talk: true,
+            deaf: true,
+            ..Default::default()
+        };
+        assert!(app.dispatch(Command::Audio {
+            options: options.clone()
+        }));
+        assert!(app.dispatch(Command::Press { down: true }));
+        assert!(state.borrow().audio.pressed);
+        assert!(app.dispatch(Command::Press { down: false }));
+        assert!(!state.borrow().audio.pressed);
+        assert!(app.dispatch(Command::Press { down: true }));
+        assert!(app.dispatch(Command::Join { channel: Some(11) }));
+        assert_eq!(state.borrow().channel, Some(11));
+        assert_eq!(state.borrow().audio, options);
+        options.muted = true;
+        assert!(app.dispatch(Command::Audio { options }));
+        assert!(app.dispatch(Command::Press { down: true }));
+        assert!(state.borrow().audio.muted && !state.borrow().audio.pressed);
+        assert!(app.dispatch(Command::Leave));
+        assert!(!state.borrow().enabled && state.borrow().channel.is_none());
+    }
+}

@@ -1,0 +1,261 @@
+// Bun generates the checked-in OpenAPI document; no generator ships with the service.
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { strict as assert } from "node:assert";
+
+type Schema = Record<string,unknown>;
+const ref = (name: string) => ({ $ref: "#/components/schemas/"+name });
+const text = (maxLength?:number, minLength?:number) => ({type:"string",minLength,maxLength});
+const enumeration = (...values:string[]) => ({type:"string",enum:values});
+const integer = (minimum=0,maximum=Number.MAX_SAFE_INTEGER) => ({type:"integer",minimum,maximum});
+const id = integer(1), stamp = {...integer(), description:"Unix time in seconds (UTC)"};
+const optional = (schema:Schema) => ({anyOf:[schema,{type:"null"}]});
+const flag = {type:"boolean"};
+const object = (properties:Schema, required=Object.keys(properties)) =>
+  ({type:"object",additionalProperties:false,properties,required});
+const list = (items:Schema,maxItems?:number,minItems?:number) => ({type:"array",items,minItems,maxItems});
+const fields = (names:string) => names.split(" ");
+const mask = {...text(19,1),pattern:"^[0-9]+$",description:"Unsigned decimal string. Unknown bits are rejected."};
+const key = {...text(512,1),pattern:"^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"};
+const password = {...text(128,12),format:"password",writeOnly:true,description:"At most 128 UTF-16 code units. No controls."};
+const username = {...text(32,3),pattern:"^[a-zA-Z0-9_一-鿿][a-zA-Z0-9_.一-鿿-]{2,31}$"};
+const code = {...text(128,8),pattern:"^[A-Za-z0-9_-]+$",writeOnly:true};
+const token = {...text(43,43),pattern:"^[A-Za-z0-9_-]{43}$"};
+const color = {...text(),pattern:"^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"};
+const num = (minimum:number,maximum:number)=>({type:"number",minimum,maximum});
+const kind = enumeration("avatar","avatar_frame","badge","title","chat_bubble","profile_background","ui_background");
+const meta = {type:"object",description:"UTF-8 JSON object, at most 4096 encoded bytes."};
+const device = {device_id:{...text(96),pattern:"^[A-Za-z0-9._-]*$"},platform:enumeration("windows","macos","android","ios","unknown"),app_version:text(48),icon_pack_version:integer(0,4294967295)};
+const savedDevice={...device,platform:enumeration(...device.platform.enum,"web_admin")};
+const equip = (priv:boolean) => {
+  const item={id,asset_id:id,revision:id,...(priv?{grant_id:id,expires_at:optional(stamp)}:{})};
+  return object(Object.fromEntries(kind.enum.map(k=>[k,list(object(item),k==="badge"?16:1)])),[]);
+};
+const account = {id,username,nickname:text(48),level:integer(),xp:integer(),disabled:flag,createdAt:stamp,lastLoginAt:optional(stamp)};
+const newLogin={username,password,device:ref("Device"),remember:flag};
+const role={name:text(48,1),priority:integer(1,999999),permissions:mask,metadata:meta};
+const cosmetics = {kind,name:text(64,1),description:text(512),asset:ref("AssetDescriptor"),style:ref("Style"),sort_order:integer(-2147483648,2147483647),active:flag};
+const listUsers={users:list(ref("Account"),100),serverTime:stamp,presence:flag};
+const invites={invites:list(ref("Invite"),100)}, audit={audit:list(ref("Audit"),100)};
+const style = {
+  text:optional(text(64,1)),color:optional(color),gradient:list(color,8),
+  text_color:optional(color),link_color:optional(color),
+  insets:optional(list(integer(0,65535),4,4)),padding:optional(list(integer(0,1024),4,4)),
+  corner:optional(ref("AssetDescriptor")),layers:list(ref("AssetDescriptor"),4),
+  scale:optional(num(0.05,8)),offset:optional(list(num(-4096,4096),2,2)),
+};
+const instance={...text(32,32),pattern:"^[a-fA-F0-9]{32}$"};
+const channelNumber=integer(0,4294967295);
+const mode=enumeration("mixed","voice_only");
+const httpLink={...text(1024),pattern:"^https?://",format:"uri"};
+const emoji={...text(64),description:"Empty or one supported emoji sequence."};
+const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. No HTML, images or scripts."},card:optional(ref("Card"))};
+const schemas:Record<string,Schema>={
+  CreateChannel:object({name:text(48,1)}),
+  ChannelJob:object({id,action:enumeration("create","archive"),instance,state:enumeration("pending","applied","rejected","expired")}),
+  ChannelProfile:object({revision:id,nickname:text(48),avatar:emoji,announcement:text(512),description:text(1024),mode}),
+  Channel:object({id:channelNumber,instance,profile:ref("ChannelProfile")}),
+  Section:object({title:text(48,1),channels:{...list(instance),uniqueItems:true}}),
+  Layout:{...object({revision:id,default_channel:optional(instance),sections:list(ref("Section"),64)}),
+    description:"Ordered headings cannot be entered. Only real channels can be selected as the voice default. Unlisted channels retain native order."},
+  Directory:object({layout:ref("Layout"),channels:list(object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode}))}),
+  Card:object({title:text(96,1),icon:emoji,fields:list(object({label:text(32,1),value:text(256)}),8),url:optional(httpLink)},["title"]),
+  InteractiveCardV1:{...object({app_id:text(),card:ref("Card"),actions:list(object({action_id:text(),label:text()}))}),
+    description:"Reserved extension type. Rejected by member message endpoints."},
+  JukeboxCommandV1:{oneOf:[object({op:{const:"enqueue"},track_id:text()}),object({op:enumeration("remove","vote_skip"),queue_id:text()}),
+    object({op:enumeration("pause","resume")})],description:"Reserved for a future voice-channel application. No HTTP endpoint is active."},
+  NowPlayingV1:object({instance,revision:id,queue_id:text(),title:text(),requested_by:id,position_ms:integer(),paused:flag}),
+  Draft:object(draft,["text"]),
+  SendMessage:object({nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),body:ref("Draft")},["nonce","body"]),
+  Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink},["text"]),
+  Content:object({...draft,runs:list(ref("Run"),192)}),
+  Message:object({id,author:id,nickname:text(48),equipment:equip(false),created_at:stamp,edited_at:optional(stamp),
+    content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag}),
+  ChannelState:object({channel:ref("Channel"),access:object({send:flag,pin:flag,moderate:flag,configure:flag}),
+    revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag}),
+  Ok:object({ok:{const:true}}),Error:object({error:text()}),Id:object({id}),
+  Device:object(device,[]),
+  Register:object({...newLogin,invite_code:code},fields("username password invite_code")),
+  Login:object({...newLogin,admin_console:{...flag,description:"Verify management permissions before issuing a non-renewable browser session. Incompatible with remember."}},fields("username password")),
+  Change:object({current_password:password,new_password:password}),
+  Reset:object({reset_code:code,new_password:password}),
+  Resume:object({device:ref("Device"),active_token:optional({...token,writeOnly:true})},["device"]),
+  Session:object({user:ref("Profile"),token,resume_token:optional(token),resume_until:optional(stamp),session_id:token,device_id:device.device_id,expires_at:stamp,expiresAt:stamp}),
+  Sessions:object({sessions:list(object({id:token,...savedDevice,created_at:stamp,expires_at:stamp,current:flag}),8)}),
+  Profile:object({...account,bio:text(512),profile_revision:id,role:enumeration("admin","user"),
+    permissions:mask,roles:list(id),equipment:ref("Equipment"),avatar_asset_id:optional(id)}),
+  Me:object({user:ref("Profile")}),
+  EditProfile:{...object({nickname:text(48,1),bio:text(512)},[]),minProperties:1},
+  Connection:object({id,at:stamp,source:enumeration("register","login","voice","ws"),device_id:optional(text(96)),
+    ip:{oneOf:[{type:"string",format:"ipv4"},{type:"string",format:"ipv6"}]},region:optional(text()),database_version:optional(text())}),
+  Connections:object({connections:list(ref("Connection"),100),attribution:text(),source_url:text()}),
+  Members:object({ids:list(id,100,1)}),
+  MemberCards:object({members:list(object({id,nickname:text(48),level:integer(),profile_revision:id,
+    location:optional(object({country_code:text(2,2),flag:text(),area:text(),label:text()})),equipment:equip(false)}),100),attribution:text(),source_url:text()}),
+  IssueVoice:object({server:integer(1,4294967295)},[]),
+  VoiceTicket:object({ticket:{...text(),pattern:"^rble-v1:[A-Za-z0-9_-]{43}$"},server:id,expires_at:stamp}),
+  WebTicket:object({ticket:token,expires_at:stamp}),
+  Event:object({cursor:id,event_id:token,schema_version:id,type:text(),occurred_at:stamp,aggregate_type:text(),
+    aggregate_id:integer(),aggregate_revision:id,payload:{type:"object"}}),
+  Equipment:equip(true),
+  Loadout:object({grant_ids:{...list(id,22),uniqueItems:true}}),
+  Equipped:object({equipment:ref("Equipment")}),
+  AssetDescriptor:{
+    ...object({static_key:key,static_format:enumeration("webp","avif","png","jpeg"),
+      animated_key:optional(key),animated_format:optional(enumeration("rive","dotlottie","animated_webp","animated_avif","hevc_alpha","webm_alpha")),
+      width:integer(1,8192),height:integer(1,8192),render:ref("Render")},fields("static_key static_format width height")),
+    description:"At most 16,777,216 pixels. Static and animated object keys must differ. Always display static_key first and in game mode.",
+    oneOf:[
+      {properties:{animated_key:{type:"null"},animated_format:{type:"null"}}},
+      {required:fields("animated_key animated_format"),properties:{animated_key:{type:"string"},animated_format:{type:"string"}}}
+    ]
+  },
+  Render:object({duration_ms:optional(integer(1,120000)),looping:flag,opacity:optional(num(0,1)),scale:optional(num(0.05,8)),
+    offset_x:optional(num(-4096,4096)),offset_y:optional(num(-4096,4096)),anchor:optional(list(num(0,1),2,2))},[]),
+  Style:{...object(style,[]),description:"Nine-slice insets and content padding are [top,right,bottom,left] in source pixels. Opposite insets must sum to less than the corresponding dimension. Layers apply only to avatar frames."},
+  Cosmetic:{...object(cosmetics,fields("kind name asset")),
+    allOf:[
+      {if:{properties:{kind:{const:"title"}}},then:{required:["style"],properties:{style:{required:["text"],properties:{text:text(64,1)}}}}},
+      {if:{properties:{kind:{const:"chat_bubble"}}},then:{required:["style"],properties:{style:{required:fields("insets padding text_color link_color"),properties:{insets:{type:"array"},padding:{type:"array"},text_color:color,link_color:color}}}}}
+    ]
+  },
+  Catalog:object({items:list(object({id,...cosmetics,asset_id:id,revision:id}),100)}),
+  GrantInput:object({cosmetic_id:id,expires_at:optional(stamp)},["cosmetic_id"]),
+  Grant:object({grant_id:id,cosmetic_id:id,source:enumeration("admin","level","plugin"),granted_at:stamp,expires_at:optional(stamp),
+    kind,name:text(64),asset_id:id,revision:id}),
+  Inventory:object({grants:list(ref("Grant"),100),equipment:ref("Equipment")}),
+  Account:object({...account,ws_online:flag,voice_online:optional(flag),metadata:meta,bio:text(512),roles:list(id),devices:list(object({...savedDevice,last_seen:stamp}),8)},
+    [...Object.keys(account),"ws_online","voice_online"]),
+  Users:object(listUsers),Admin:object({...listUsers,...invites,...audit}),
+  EditAccount:object({level:integer(0,1000000),xp:integer(),metadata:meta},[]),
+  Managed:{oneOf:[ref("Ok"),object({resetCode:token,expiresAt:stamp})]},
+  RoleInput:object(role,fields("name priority permissions")),
+  Roles:object({roles:list(object({...role,id,priority:integer(0,1000000),protected:flag}))}),
+  Override:object({scope:enumeration("server","group","channel","resource"),resource:integer(),subject:enumeration("user","role"),
+    subject_id:id,allow:mask,deny:mask}),
+  Overrides:object({overrides:list(object({id,scope:enumeration("server","group","channel","resource"),resource:integer(),subject:enumeration("user","role"),subject_id:id,allow:mask,deny:mask}),100)}),
+  CreateInvite:object({label:text(50),code,max_uses:integer(1,1000),hours:integer(1,8760)},[]),
+  CreatedInvite:object({id,code:text(128,8),maxUses:id,expiresAt:stamp}),
+  Invite:object({id,label:text(50),source:enumeration("environment","admin"),maxUses:id,used:integer(),expiresAt:optional(stamp),revoked:flag,createdAt:stamp}),
+  Invites:object(invites),
+  Audit:object({id,at:stamp,actor:optional(id),action:text(),target:optional(integer()),request_id:text(),result:text()}),
+  Audits:object(audit)
+};
+
+const paths: Record<string,Record<string,unknown>>={};
+const json=(schema:Schema)=>({"application/json":{schema}});
+const failure={description:"Request rejected. Only a fixed code is returned.",content:json(ref("Error"))};
+function operation(method:string,route:string,summary:string,response:string,body?:string,privilege?:string) {
+  const path=route.startsWith("/")?route:"/api/v1/"+route;
+  const publicRoute=["register","login","reset","/healthz","/readyz","/openapi.json"].includes(route);
+  const websocket=route==="ws";
+  const created=method==="post"&&["register","admin/invites"].includes(route);
+  const parameters:Schema[]=[];
+  for(const [,name] of route.matchAll(/\{(\w+)\}/g)){
+    const schema=name==="action"?enumeration("disable","enable","signout","reset","promote","demote"):
+      name==="channel"?channelNumber:name==="instance"?instance:route==="me/sessions/{id}"?token:id;
+    parameters.push({name,in:"path",required:true,schema});
+  }
+  if(method==="get"&&["Users","Audits","Inventory","Catalog","Invites","Connections","Overrides"].includes(response)){
+    const order=["Users","Inventory","Catalog","Overrides"].includes(response)?"greater than":"less than";
+    parameters.push({name:"cursor",in:"query",description:"IDs "+order+" the last ID. Omit on first page.",schema:integer()},
+      {name:"limit",in:"query",schema:{...integer(1,100),default:50}});
+    if(response==="Users") parameters.push({name:"q",in:"query",schema:text(64)});
+  }
+  if(response==="ChannelState") parameters.push(
+    {name:"before",in:"query",description:"Read messages older than this ID. Cannot be combined with since.",schema:id},
+    {name:"since",in:"query",description:"Read changes since this channel revision. Replace state when delta is false.",schema:integer()});
+  if(websocket)parameters.push({name:"cursor",in:"query",description:"Resume after this event cursor. Omit for live only.",schema:integer()});
+  if(route==="ws/tickets")parameters.push({name:"Origin",in:"header",required:true,schema:{type:"string",format:"uri"}});
+  const success=websocket?{description:"Rble WebSocket. Receive ready, then account events and authorized channel invalidations. Refetch content over HTTPS. Reply to ping. Close 4001 revokes credentials, 1013 is transient."}:
+    {description:"Success",content:json(response==="OpenAPI"?{type:"object"}:ref(response))};
+  const section=route.startsWith("admin")?"Administration":route.startsWith("ws")?"Events":
+    route.startsWith("channels")?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
+  const operationId=method+route.split(/[/.{}-]/).filter(Boolean).map(word=>word[0].toUpperCase()+word.slice(1)).join("");
+  (paths[path]??={})[method]={
+    operationId,summary,tags:[section],parameters,security:publicRoute?[]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
+    ...(body?{requestBody:{required:true,content:json(ref(body))}}:{}),
+    ...(privilege?{"x-rble-permission":privilege}:{}),
+    responses:{[websocket?101:created?201:response==="ChannelJob"&&method==="post"?202:200]:success,default:{$ref:"#/components/responses/Error"}}
+  };
+}
+operation("get","/healthz","Process liveness","Ok");
+operation("get","/readyz","Registry readiness","Ok");
+operation("get","/openapi.json","Read the current OpenAPI document","OpenAPI");
+operation("post","register","Consume an invitation and create a device session","Session","Register");
+operation("post","login","Sign in on a device. Replaces the previous session for this device.","Session","Login");
+operation("post","session/resume","Use the single-use device grant as Bearer. Rotate it on each renewal. Include active_token only when renewing the running app.","Session","Resume");
+operation("post","logout","Revoke this session, including voice and WebSocket","Ok");
+operation("post","password","Change password, revoke existing sessions and issue a fresh one","Session","Change");
+operation("post","reset","Redeem an administrator-issued single-use password reset code","Ok","Reset");
+operation("get","me","Read the current account and effective appearance","Me");
+operation("patch","me","Edit nickname or bio","Me","EditProfile");
+operation("get","me/sessions","List active device sessions","Sessions");
+operation("delete","me/sessions","Sign out all devices","Ok");
+operation("delete","me/sessions/{id}","Sign out one of your devices","Ok");
+operation("get","me/connections","Read your private connection history","Connections");
+operation("post","members/cards","Member cards with coarse location and public appearance, no raw IPs","MemberCards","Members");
+operation("get","me/cosmetics","List valid cosmetic grants and selected items","Inventory");
+operation("put","me/equipment","Atomically replace the ordered loadout. Up to 16 badges and one item per other slot.","Equipped","Loadout");
+operation("get","cosmetics","Read the active appearance catalog","Catalog");
+operation("post","voice/tickets","Issue one 30-second, server-bound voice ticket","VoiceTicket","IssueVoice","VOICE_CONNECT");
+operation("get","channels","Read labels and visual sections for the current voice server","Directory",undefined,"VOICE_CONNECT");
+operation("get","channels/{channel}","Read the joined channel, latest messages and public pins. Voice-only returns empty lists.","ChannelState",undefined,"VOICE_CONNECT + CHANNEL_VIEW");
+operation("post","channels/{channel}/messages","Send Markdown or a display card, optionally in reply to a message in the same channel","Id","SendMessage","MESSAGES_SEND + native TextMessage");
+operation("patch","channels/{channel}/messages/{id}","Edit your own message","Id","Draft","MESSAGES_SEND + native TextMessage");
+operation("delete","channels/{channel}/messages/{id}","Withdraw a message and erase its public pin and quote excerpt","Id",undefined,"Author or MESSAGES_MODERATE");
+operation("put","channels/{channel}/messages/{id}/pin","Pin publicly for this channel","Id",undefined,"MESSAGES_PIN");
+operation("delete","channels/{channel}/messages/{id}/pin","Remove the channel pin","Id",undefined,"MESSAGES_PIN");
+operation("post","admin/channels","Request a real voice channel under the root with inherited ACLs","ChannelJob","CreateChannel","CHANNELS_MANAGE");
+operation("post","admin/channels/{instance}/archive","Archive a non-default empty managed room. Retain its prior identity and history.","ChannelJob",undefined,"CHANNELS_MANAGE");
+operation("get","admin/channels/jobs/{id}","Read the native voice server's acknowledgement","ChannelJob",undefined,"CHANNELS_MANAGE");
+operation("get","admin/channels","List current voice channel instances and presentation order","Directory",undefined,"CHANNELS_MANAGE");
+operation("get","admin/channels/{instance}","Read channel settings without reading messages","Channel",undefined,"CHANNELS_MANAGE");
+operation("put","admin/channels/{instance}","Update the channel avatar, label, announcement, description and mode","Channel","ChannelProfile","CHANNELS_MANAGE");
+operation("put","admin/channels/layout","Replace list sections and the preferred voice destination with revision checking","Layout","Layout","CHANNELS_MANAGE");
+operation("get","ws","Upgrade with Bearer or the rble.v1 and rble.ticket.<ticket> subprotocols","Event");
+operation("post","ws/tickets","Issue one 20-second browser ticket bound to the allowed Origin","WebTicket");
+operation("get","admin","Read the first page of users, invites and audit","Admin",undefined,"MEMBERS_VIEW + INVITES_MANAGE + AUDIT_READ");
+operation("get","admin/users","Search by login, nickname or ID. USERS_MANAGE also reveals metadata and devices.","Users",undefined,"MEMBERS_VIEW");
+operation("patch","admin/users/{id}","Update level, XP or private metadata","Ok","EditAccount","USERS_MANAGE");
+operation("get","admin/users/{id}/connections","Audited access to another account's private IP history","Connections",undefined,"Owner + IP_HISTORY_VIEW");
+operation("post","admin/users/{id}/{action}","Disable, enable, sign out, reset or change administrator status","Managed",undefined,"USERS_MANAGE or Owner for promote/demote");
+operation("get","admin/roles","List roles and decimal permission masks","Roles",undefined,"ROLES_MANAGE");
+operation("post","admin/roles","Create a subordinate role","Id","RoleInput","ROLES_MANAGE");
+operation("put","admin/roles/{id}","Replace an unprotected subordinate role","Id","RoleInput","ROLES_MANAGE");
+operation("put","admin/users/{id}/roles/{role}","Grant a role and revoke sessions","Ok",undefined,"ROLES_MANAGE");
+operation("delete","admin/users/{id}/roles/{role}","Remove a role and revoke sessions","Ok",undefined,"ROLES_MANAGE");
+operation("get","admin/overrides","List scoped overrides","Overrides",undefined,"ROLES_MANAGE");
+operation("put","admin/overrides","Set scoped allow and deny masks. Zero both to clear the effect.","Ok","Override","ROLES_MANAGE");
+operation("get","admin/invites","List invite metadata without secrets","Invites",undefined,"INVITES_MANAGE");
+operation("post","admin/invites","Create an invitation. The secret is returned only once.","CreatedInvite","CreateInvite","INVITES_MANAGE");
+operation("post","admin/invites/{id}/revoke","Permanently revoke a non-bootstrap invitation","Ok",undefined,"INVITES_MANAGE");
+operation("get","admin/audit","Read the audit log from newest to oldest","Audits",undefined,"AUDIT_READ");
+operation("get","admin/cosmetics","List the appearance catalog including inactive items","Catalog",undefined,"COSMETICS_MANAGE");
+operation("post","admin/cosmetics","Create a cosmetic using object keys only","Id","Cosmetic","COSMETICS_MANAGE");
+operation("put","admin/cosmetics/{id}","Replace an item of the same kind. Inactive items are unequipped.","Id","Cosmetic","COSMETICS_MANAGE");
+operation("get","admin/users/{id}/grants","Read a member's active inventory","Inventory",undefined,"COSMETICS_GRANT");
+operation("post","admin/users/{id}/grants","Grant a cosmetic, optionally until an expiry time","Id","GrantInput","COSMETICS_GRANT");
+operation("delete","admin/grants/{id}","Revoke the grant and unequip the associated item","Ok",undefined,"COSMETICS_GRANT");
+
+const doc={
+  openapi:"3.1.0",info:{title:"Rble Identity and Channels API",version:"0.1.0",
+    description:"HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."},
+  servers:[{url:"/"}],paths,
+  components:{securitySchemes:{
+    bearer:{type:"http",scheme:"bearer",bearerFormat:"opaque"},
+    webTicket:{type:"apiKey",in:"header",name:"Sec-WebSocket-Protocol",description:"rble.v1, rble.ticket.<one-time ticket>. Only rble.v1 is echoed."}
+  },schemas,responses:{Error:failure}}
+};
+const serialized=JSON.stringify(doc,null,2)+"\n";
+const output=resolve(import.meta.dir,"../accounts/openapi.json");
+const ids=new Set<string>();
+for (const group of Object.values(paths)) for(const op of Object.values(group) as {operationId:string}[]) {
+  assert(!ids.has(op.operationId),"Duplicate operation " + op.operationId);
+  ids.add(op.operationId);
+}
+for (const [,name] of serialized.matchAll(/"#\/components\/schemas\/([^"]+)"/g)) assert(schemas[name],"Undefined schema "+name);
+if(process.argv.includes("--check")) {
+  assert(readFileSync(output,"utf8")===serialized,"Run bun ops/openapi.ts to regenerate");
+} else writeFileSync(output,serialized);
+console.log(ids.size+" operations, "+Object.keys(schemas).length+" schemas");

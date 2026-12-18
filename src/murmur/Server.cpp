@@ -412,7 +412,7 @@ void Server::readParams() {
 	qsPassword             = getConf("password", qsPassword).toString();
 	usPort                 = static_cast< unsigned short >(getConf("port", usPort).toUInt());
 	iTimeout               = getConf("timeout", iTimeout).toInt();
-	iMaxBandwidth          = getConf("bandwidth", iMaxBandwidth).toInt();
+	iMaxBandwidth          = getConf("bandwidth", iMaxBandwidth.load()).toInt();
 	iMaxUsers              = getConf("users", iMaxUsers).toUInt();
 	iMaxUsersPerChannel    = getConf("usersperchannel", iMaxUsersPerChannel).toUInt();
 	iMaxTextMessageLength  = getConf("textmessagelength", iMaxTextMessageLength).toInt();
@@ -1183,7 +1183,7 @@ void Server::processMsg(ServerUser *u, Mumble::Protocol::AudioData audioData, Au
 		// IP + UDP + Crypt + Data
 		const std::size_t packetsize = 20 + 8 + 4 + audioData.payload.size();
 
-		if (!bw->addFrame(static_cast< int >(packetsize), iMaxBandwidth / 8)) {
+		if (!bw->addFrame(static_cast< int >(packetsize), iMaxBandwidth.load(std::memory_order_relaxed) / 8)) {
 			// Suppress packet.
 			return;
 		}
@@ -1637,6 +1637,20 @@ void Server::sslError(const QList< QSslError > &errors) {
 	}
 }
 
+// Called under the voice write lock, only on disconnect or a TLS route change.
+void Server::unmapUdpPeer(ServerUser *user) {
+	if (user->sUdpSocket == INVALID_SOCKET)
+		return;
+	const auto &address = user->saiUdpAddress;
+	const quint16 port  = address.ss_family == AF_INET6
+							  ? reinterpret_cast< const sockaddr_in6 * >(&address)->sin6_port
+							  : reinterpret_cast< const sockaddr_in * >(&address)->sin_port;
+	const auto key = qMakePair(user->haAddress, port);
+	if (qhPeerUsers.value(key) == user)
+		qhPeerUsers.remove(key);
+	user->sUdpSocket = INVALID_SOCKET;
+}
+
 void Server::connectionClosed(QAbstractSocket::SocketError err, const QString &reason) {
 	if (reason.contains(QLatin1String("140E0197"))) {
 		// A severe bug was introduced in qt/qtbase@93a803a6de27d9eb57931c431b5f3d074914f693.
@@ -1662,6 +1676,7 @@ void Server::connectionClosed(QAbstractSocket::SocketError err, const QString &r
 
 	log(u, QString("Connection closed: %1 [%2]").arg(reason).arg(err));
 
+	AccountRegistry::leave(this, u);
 	setLastDisconnect(u);
 
 	if (u->was_authenticated) {
@@ -1691,11 +1706,7 @@ void Server::connectionClosed(QAbstractSocket::SocketError err, const QString &r
 		qhUsers.remove(u->uiSession);
 		qhHostUsers[u->haAddress].remove(u);
 
-		quint16 port = (u->saiUdpAddress.ss_family == AF_INET6)
-						   ? (reinterpret_cast< sockaddr_in6 * >(&u->saiUdpAddress)->sin6_port)
-						   : (reinterpret_cast< sockaddr_in * >(&u->saiUdpAddress)->sin_port);
-		const QPair< HostAddress, quint16 > &key = QPair< HostAddress, quint16 >(u->haAddress, port);
-		qhPeerUsers.remove(key);
+		unmapUdpPeer(u);
 
 		if (old)
 			old->removeUser(u);
@@ -1769,13 +1780,23 @@ void Server::message(Mumble::Protocol::TCPMessageType type, const QByteArray &qb
 
 					processMsg(u, std::move(audioData), m_tcpAudioReceivers, m_tcpAudioEncoder);
 				}
+			} else if (m_tcpTunnelDecoder.getMessageType() == Mumble::Protocol::UDPMessageType::Ping
+					   && u->sState == ServerUser::Authenticated && u->sUdpSocket != INVALID_SOCKET) {
+				// A tunneled ping explicitly selects TCP. A NAT may have changed
+				// the UDP port. Only re-learn it from an authenticated datagram
+				// at the TLS peer's address, exactly as on initial connection.
+				rl.unlock();
+				QWriteLocker wl(&qrwlVoiceThread);
+				u->aiUdpFlag = 0;
+				unmapUdpPeer(u);
+				qhHostUsers[u->haAddress].insert(u);
 			}
 		}
 
 		return;
 	}
 
-#ifdef QT_NO_DEBUG
+// Debug builds must not print passwords, session tickets, keys or private messages.
 #	define PROCESS_MUMBLE_TCP_MESSAGE(name, value)                      \
 		case Mumble::Protocol::TCPMessageType::name: {                   \
 			MumbleProto::name msg;                                       \
@@ -1785,21 +1806,6 @@ void Server::message(Mumble::Protocol::TCPMessageType type, const QByteArray &qb
 			}                                                            \
 			break;                                                       \
 		}
-#else
-#	define PROCESS_MUMBLE_TCP_MESSAGE(name, value)                      \
-		case Mumble::Protocol::TCPMessageType::name: {                   \
-			MumbleProto::name msg;                                       \
-			if (msg.ParseFromArray(qbaMsg.constData(), qbaMsg.size())) { \
-				if (type != Mumble::Protocol::TCPMessageType::Ping) {    \
-					printf("== %s:\n", #name);                           \
-					msg.PrintDebugString();                              \
-				}                                                        \
-				msg.DiscardUnknownFields();                              \
-				msg##name(u, msg);                                       \
-			}                                                            \
-			break;                                                       \
-		}
-#endif
 
 	switch (type) { MUMBLE_ALL_TCP_MESSAGES }
 
@@ -1874,6 +1880,52 @@ void Server::sendProtoExcept(ServerUser *u, const ::google::protobuf::Message &m
 				usr->sendMessage(msg, msgType, cache);
 			}
 		}
+}
+
+// Called exclusively on the control thread by the local managed bridge.
+// Jobs are retried after a lost acknowledgement. Never use a reusable numeric
+// channel id to find a deletion target.
+int Server::applyChannelJob(const QString &action, const QString &instance, const QString &name) {
+	if (!AccountRegistry::enabled() || instance.size() != 32)
+		return -1;
+	Channel *existing = nullptr;
+	for (auto *candidate : qhChannels) {
+		if (candidate->property("rbleInstance").toString() == instance) {
+			existing = candidate;
+			break;
+		}
+	}
+	if (action == QLatin1String("archive")) {
+		if (!existing)
+			return 0;
+		if (!existing->cParent || existing->iId == iDefaultChan || !existing->qlUsers.isEmpty()
+			|| !existing->qlChannels.isEmpty() || !existing->qhLinks.isEmpty() || !existing->qlACL.isEmpty()
+			|| !existing->qhGroups.isEmpty())
+			return -1;
+		removeChannel(existing);
+		return 0;
+	}
+	if (action != QLatin1String("create"))
+		return -1;
+	if (existing)
+		return static_cast<int>(existing->iId);
+	auto *root = qhChannels.value(0);
+	if (!root || name.isEmpty() || !validateChannelName(name) || !canNest(root)
+		|| (iChannelCountLimit && qhChannels.size() >= iChannelCountLimit))
+		return -1;
+	for (const auto *other : root->qlChannels) {
+		if (name.compare(other->qsName, Qt::CaseInsensitive) == 0)
+			return -1;
+	}
+	// Inherit existing ACLs. Application managers never gain native write access.
+	auto *channel = addChannel(root, name, false, 0, 0, instance);
+	MumbleProto::ChannelState state;
+	state.set_channel_id(channel->iId);
+	state.set_parent(root->iId);
+	state.set_name(u8(channel->qsName));
+	sendAll(state);
+	emit channelCreated(channel);
+	return static_cast<int>(channel->iId);
 }
 
 void Server::removeChannel(unsigned int id) {
@@ -2021,6 +2073,7 @@ void Server::userEnterChannel(User *p, Channel *c, MumbleProto::UserState &mpus)
 
 	clearACLCache(p);
 	setLastChannel(p);
+	AccountRegistry::entered(this, static_cast< ServerUser * >(p));
 
 	if (old && old->bTemporary && old->qlUsers.isEmpty()) {
 		QCoreApplication::instance()->postEvent(this,
@@ -2179,6 +2232,10 @@ void Server::clearWhisperTargetCache() {
 }
 
 QString Server::addressToString(const QHostAddress &adr, unsigned short port) {
+	// Managed connection history is private, retained and audited by the
+	// account service. Do not create an unbounded copy in the voice logs.
+	if (AccountRegistry::enabled())
+		return QStringLiteral("[private]");
 	HostAddress ha(adr);
 
 	if ((Meta::mp.iObfuscate != 0)) {

@@ -1,0 +1,112 @@
+import {
+  alert, api, box, button, el, endSession, errorText, events, field, form,
+  group, has, hint, input, startSession, submit, switchLanguage, t, toast, user,
+} from "./ui.js"
+import { audit, invites, members, sessions } from "./people.js"
+import { roles, overrides } from "./access.js"
+import { rooms } from "./rooms.js"
+import { wardrobe } from "./wardrobe.js"
+
+const app = document.getElementById("app")
+const name = () => t("管理台","Administration")
+const brand = () => box("brand",el("img",{src:"rble.svg",width:43,height:43,alt:""}),
+  el("strong",{},"Rble"),el("span",{},name()))
+const lang = () => button(t("English","简体中文"),()=>{switchLanguage(); render()},"quiet",{lang:t("en","zh-CN")})
+const about = () => box("about",el("a",{
+  href:"https://github.com/isTrih/rble", rel:"noopener noreferrer", target:"_blank",
+},"三氢 @istrih"),hint(t("IP 归属地数据由纯真 CZ88 提供","IP location data by CZ88")))
+
+function login(reason) {
+  const account = input("username","",{autocomplete:"username",autocapitalize:"none",spellcheck:"false",required:true,maxlength:64})
+  const password = input("password","",{type:"password",autocomplete:"current-password",required:true,maxlength:256})
+  const error = alert()
+  if (reason) error.textContent=errorText(reason)
+  const toggle = lang()
+  const signIn = form(async(values,node)=>{
+    password.value=""
+    toggle.disabled=true
+    try {
+      const data = await api("login","POST",{
+        username:values.username.trim(), password:values.password, admin_console:true,
+      })
+      if (!node.isConnected) return
+      startSession(data)
+      render()
+    } finally {
+      toggle.disabled=false
+    }
+  },field(t("用户名","Username"),account),field(t("密码","Password"),password),
+    error,submit(t("登录","Sign in")))
+  app.replaceChildren(el("main",{class:"login"},
+    box("login-top",toggle),
+    box("login-body",el("img",{src:"rble.svg",alt:"",width:92,height:92}),
+      el("h1",{},"Rble ",name()),signIn),
+    el("footer",{},el("details",{},el("summary",{},t("关于 Rble","About Rble")),about()))))
+}
+async function logout() {
+  try { await api("logout","POST") }
+  catch(e) {
+    if(e.message==="cancelled") return
+    toast(t("本机已退出，服务器会话可能尚未撤销。","Signed out locally. Server revocation was not confirmed."),true)
+  }
+  endSession()
+}
+let current, pageNumber=0
+async function openPage(page,nav,content) {
+  const serial=++pageNumber
+  current=page[0]
+  for (const tab of nav.children) {
+    if(tab.dataset.section===current) tab.setAttribute("aria-current","page")
+    else tab.removeAttribute("aria-current")
+  }
+  const [,label,build]=page
+  document.title=label+" · Rble"
+  const panel = box("content")
+  const actions=group()
+  const refresh=button(t("刷新","Refresh"),()=>openPage(page,nav,content),"quiet")
+  content.replaceChildren(box("heading",el("h1",{},label),group(refresh,actions)),panel)
+  content.scrollTop=0
+  panel.setAttribute("aria-busy","true")
+  try {
+    await build(panel,actions,()=>openPage(page,nav,content))
+  } catch (e) {
+    if (serial===pageNumber && e.message!=="cancelled") panel.replaceChildren(box("empty",errorText(e.message)))
+  } finally {
+    panel.removeAttribute("aria-busy")
+  }
+}
+function dashboard() {
+  const pages=[
+    ["members",t("成员","Members"),members,has(1)||has(2)||has(6)||has(4)],
+    ["invites",t("邀请码","Invitations"),invites,has(3)],
+    ["channels",t("语音频道","Voice channels"),rooms,has(19)],
+    ["roles",t("角色","Roles"),roles,has(4)],
+    ["overrides",t("权限覆写","Overrides"),overrides,has(4)],
+    ["cosmetics",t("装扮库","Cosmetics"),wardrobe,has(5)],
+    ["audit",t("操作审计","Audit log"),audit,has(7)],
+    ["sessions",t("我的会话","My sessions"),sessions,true],
+  ].filter(item=>item[3])
+  const content=el("main",{id:"main"})
+  const nav=el("nav",{"aria-label":name()},pages.map(page=>
+    button(page[1],()=>openPage(page,nav,content),"tab",{"data-section":page[0]})))
+  const account=box("account",box("avatar",Array.from(user().nickname)[0] || "R"),
+    box("name",el("strong",{},user().nickname),hint("@"+user().username)))
+  app.replaceChildren(el("a",{href:"#main",class:"skip"},t("跳到内容","Skip to content")),
+    el("header",{},brand(),group(lang(),account,button(t("退出","Sign out"),logout))),
+    box("shell",el("aside",{},nav,el("details",{},el("summary",{},t("关于 Rble","About Rble")),about())),content))
+  openPage(pages.find(p=>p[0]===current)??pages[0],nav,content)
+}
+function render(reason) {
+  document.documentElement.lang=t("zh-CN","en")
+  document.title="Rble · "+name()
+  if (user()) dashboard()
+  else login(reason)
+}
+events.addEventListener("signedout",event=>{current=undefined;render(event.detail)})
+window.addEventListener("pagehide",()=>{
+  if (user()) {
+    api("logout","POST").catch(()=>{})
+    endSession()
+  }
+})
+render()

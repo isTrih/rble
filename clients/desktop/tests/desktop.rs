@@ -1,0 +1,371 @@
+//! Uses the actual shared event loop. No OS keychain entries or microphone
+//! permission requests are created by this test.
+use rble_desktop::{Command, Configuration, Desktop, Options, Update};
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+fn next(rx: &mpsc::Receiver<Update>, until: impl Fn(&Update) -> bool) -> Update {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let event = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("UI event timeout");
+        if let Update::Failure { message } = event {
+            panic!("client rejected request: {message}");
+        }
+        if until(&event) {
+            return event;
+        }
+    }
+}
+#[test]
+#[ignore = "requires private TLS sandbox"]
+fn native_state_transitions() {
+    let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").expect("sandbox"));
+    let dir = tempfile::tempdir().unwrap();
+    let config = Configuration {
+        directory: dir.path().into(),
+        loopback_ca: Some(std::fs::read(root.join("certificates/ca.pem")).unwrap()),
+    };
+    let invite = std::fs::read_to_string(root.join("private/member.invite")).unwrap();
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let username = format!("ui_{unique:x}");
+    let password = format!("{unique:x}_local_test");
+    let (tx, rx) = mpsc::channel();
+    let app = Desktop::start(config, move |state| {
+        let _ = tx.send(state);
+    })
+    .unwrap();
+    next(
+        &rx,
+        |e| matches!(e,Update::Ready{host,resumable:false} if host=="127.0.0.1"),
+    );
+    let login = |invite| Command::Login {
+        host: "127.0.0.1".into(),
+        username: username.clone(),
+        password: password.clone(),
+        invite,
+        remember: false,
+    };
+    assert!(app.dispatch(login(Some(invite))));
+    next(
+        &rx,
+        |e| matches!(e,Update::Account{user} if user.username==username),
+    );
+    next(&rx, |e| matches!(e, Update::Events { online: true }));
+    assert!(app.dispatch(Command::Profile {
+        nickname: "山雀 👩‍💻".into(),
+        bio: "一起打游戏".into()
+    }));
+    next(
+        &rx,
+        |e| matches!(e,Update::Account{user} if user.nickname=="山雀 👩‍💻"),
+    );
+    assert!(app.dispatch(Command::Audio {
+        options: Options {
+            deaf: true,
+            ..Options::listen_only()
+        }
+    }));
+    assert!(app.dispatch(Command::Join { channel: None }));
+    let event = next(
+        &rx,
+        |e| matches!(e,Update::Voice{room:Some(r),..} if r.udp && r.members.iter().any(|m|m.display=="山雀 👩‍💻" && m.member.self_deafened)),
+    );
+    let json = serde_json::to_string(&event).unwrap();
+    assert!(!json.contains("\"ip\"") && !json.contains("grant_id") && !json.contains("device_id"));
+    assert!(app.dispatch(Command::Diagnostics));
+    next(
+        &rx,
+        |e| matches!(e, Update::Quality { state } if state.network.udp_rtt_ms.is_some() && state.network.udp_fallbacks == 0 && state.playback.concealed_ms==0 && state.playback.received_ms==0),
+    );
+    assert!(app.dispatch(Command::Devices));
+    next(
+        &rx,
+        |e| matches!(e,Update::Devices{items} if items.iter().any(|d|d.current)),
+    );
+    assert!(app.dispatch(Command::Inventory));
+    next(
+        &rx,
+        |e| matches!(e,Update::Inventory{items,equipped} if items.is_empty() && equipped.is_empty()),
+    );
+    assert!(app.dispatch(Command::History { user_id: None }));
+    next(
+        &rx,
+        |e| matches!(e,Update::History{items,..} if items.iter().any(|r|r.source=="voice" && !r.ip.is_empty())),
+    );
+    // Hold a real SQLite writer lock. The session task will stall for up
+    // to two seconds saving a volume change. The live voice task must still
+    // switch transport and disconnect without waiting for that writer.
+    let locker = rusqlite::Connection::open(dir.path().join("client.sqlite")).unwrap();
+    locker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(app.dispatch(Command::Level {
+        member: 2_147_483_647,
+        percent: 135
+    }));
+    std::thread::sleep(Duration::from_millis(80));
+    let switch = Instant::now();
+    assert!(app.dispatch(Command::Tunnel { enabled: true }));
+    next(
+        &rx,
+        |e| matches!(e,Update::Voice {room: Some(r),..} if !r.udp),
+    );
+    let offline = Instant::now();
+    assert!(app.dispatch(Command::Leave));
+    next(&rx, |e| {
+        matches!(
+            e,
+            Update::Voice {
+                room: None,
+                phase: "offline"
+            }
+        )
+    });
+    let elapsed = switch.elapsed();
+    let disconnect = offline.elapsed();
+    locker.execute_batch("ROLLBACK").unwrap();
+    drop(locker);
+    eprintln!("Controls under SQLite contention: TCP + leave {elapsed:?}, leave {disconnect:?}");
+    assert!(elapsed < Duration::from_millis(500));
+    assert!(app.dispatch(Command::Logout));
+    next(&rx, |e| matches!(e, Update::SignedOut));
+    assert!(app.dispatch(login(None)));
+    next(
+        &rx,
+        |e| matches!(e,Update::Account{user} if user.nickname=="山雀 👩‍💻"),
+    );
+    assert!(app.dispatch(Command::Logout));
+    next(&rx, |e| matches!(e, Update::SignedOut));
+    for f in std::fs::read_dir(dir.path()).unwrap() {
+        let bytes = std::fs::read(f.unwrap().path()).unwrap();
+        for sensitive in [password.as_bytes(), username.as_bytes(), "山雀".as_bytes()] {
+            assert!(
+                !bytes
+                    .windows(sensitive.len())
+                    .any(|chunk| chunk == sensitive)
+            );
+        }
+    }
+}
+
+use rble_desktop::{
+    ChatAction, ChatRequest,
+    chat::{self, Card, Draft, Field, Snapshot},
+};
+
+fn timeline(rx: &mpsc::Receiver<Update>, check: impl Fn(&Snapshot) -> bool) -> Box<Snapshot> {
+    let Update::Messages {
+        snapshot: Some(data),
+    } = next(
+        rx,
+        |e| matches!(e,Update::Messages{snapshot:Some(s)} if check(s)),
+    )
+    else {
+        unreachable!()
+    };
+    data
+}
+#[test]
+#[ignore = "requires private TLS sandbox"]
+fn two_clients_voice_bound_chat_and_preferences() {
+    let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
+    let start = || {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Configuration {
+            directory: dir.path().into(),
+            loopback_ca: Some(std::fs::read(root.join("certificates/ca.pem")).unwrap()),
+        };
+        let (tx, rx) = mpsc::channel();
+        let app = Desktop::start(config, move |u| {
+            let _ = tx.send(u);
+        })
+        .unwrap();
+        let username = format!("ui_{}", &chat::nonce()[..12]);
+        let password = chat::nonce();
+        assert!(app.dispatch(Command::Login {
+            host: "127.0.0.1".into(),
+            username,
+            password,
+            invite: Some(std::fs::read_to_string(root.join("private/member.invite")).unwrap()),
+            remember: true
+        }));
+        let Update::Account { user } = next(&rx, |u| matches!(u, Update::Account { .. })) else {
+            unreachable!()
+        };
+        next(&rx, |u| matches!(u, Update::Events { online: true }));
+        assert!(app.dispatch(Command::Audio {
+            options: Options {
+                deaf: true,
+                push_to_talk: true,
+                ..Default::default()
+            }
+        }));
+        assert!(app.dispatch(Command::Join { channel: None }));
+        let view = timeline(&rx, |s| s.channel.id == 0 && s.access.send);
+        (app, rx, user.id as u32, view.channel.instance, dir)
+    };
+    let (a, alice, _, key_a, _dir_a) = start();
+    let (b, bob, other, key_b, _dir_b) = start();
+    assert_eq!(key_a, key_b);
+    let send = |app: &Desktop, action| {
+        assert!(app.dispatch(Command::Chat {
+            request: Box::new(ChatRequest {
+                channel: 0,
+                instance: key_a.clone(),
+                action
+            })
+        }));
+    };
+    assert!(a.dispatch(Command::Level {
+        member: other,
+        percent: 135
+    }));
+    next(
+        &alice,
+        |u| matches!(u,Update::Voice{room:Some(r),..} if r.members.iter().any(|m|m.member.user_id==Some(other)&&m.volume==135)),
+    );
+    let unique = chat::nonce();
+    send(
+        &a,
+        ChatAction::Send {
+            message: chat::Send {
+                nonce: chat::nonce(),
+                reply_to: None,
+                body: Draft {
+                    text: format!("**{unique}** 组队"),
+                    card: Some(Card {
+                        title: "今晚开黑".into(),
+                        icon: "🎮".into(),
+                        fields: vec![Field {
+                            label: "时间".into(),
+                            value: "21:00".into(),
+                        }],
+                        ..Default::default()
+                    }),
+                },
+            },
+        },
+    );
+    let seen = timeline(&bob, |s| {
+        s.messages
+            .iter()
+            .any(|m| m.content.as_ref().is_some_and(|c| c.text.contains(&unique)))
+    });
+    let message = seen
+        .messages
+        .iter()
+        .find(|m| m.content.as_ref().is_some_and(|c| c.text.contains(&unique)))
+        .unwrap();
+    let content = message.content.as_ref().unwrap();
+    assert!(content.runs[0].bold);
+    assert_eq!(content.card.as_ref().unwrap().title, "今晚开黑");
+    let id = message.id;
+    send(
+        &b,
+        ChatAction::Send {
+            message: chat::Send {
+                nonce: chat::nonce(),
+                reply_to: Some(id),
+                body: Draft {
+                    text: "收到".into(),
+                    card: None,
+                },
+            },
+        },
+    );
+    timeline(&alice, |s| {
+        s.messages.iter().any(|m| {
+            m.quote
+                .as_ref()
+                .is_some_and(|q| q.id == id && q.summary.is_some())
+        })
+    });
+    send(
+        &a,
+        ChatAction::Edit {
+            id,
+            nonce: chat::nonce(),
+            body: Draft {
+                text: "改到明天".into(),
+                card: None,
+            },
+        },
+    );
+    timeline(&bob, |s| {
+        s.messages.iter().any(|m| {
+            m.quote
+                .as_ref()
+                .is_some_and(|q| q.id == id && q.summary.as_deref() == Some("改到明天"))
+        })
+    });
+    send(&a, ChatAction::Withdraw { id });
+    timeline(&bob, |s| {
+        s.messages.iter().any(|m| {
+            m.quote
+                .as_ref()
+                .is_some_and(|q| q.id == id && q.summary.is_none())
+        })
+    });
+    assert!(a.dispatch(Command::Join { channel: Some(101) }));
+    next(
+        &alice,
+        |u| matches!(u,Update::Voice{room:Some(r),..} if r.current==101 && r.members.iter().any(|p|p.member.session==r.session &&p.member.self_muted&&p.member.self_deafened)),
+    );
+    let moved = timeline(&alice, |s| s.channel.id == 101);
+    assert!(moved.channel.instance != key_a && moved.messages.iter().all(|m| m.id != id));
+    // The native ACL denies 102. Its rejection must restore the previous
+    // timeline, with neither mute state changed or another connection.
+    assert!(a.dispatch(Command::Join { channel: Some(102) }));
+    loop {
+        match alice.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Update::Failure { message } => {
+                assert!(message.contains("频道权限"));
+                break;
+            }
+            Update::Voice { room: Some(r), .. } => assert_ne!(r.current, 102),
+            Update::Voice { room: None, .. } => panic!("denied move disconnected voice"),
+            _ => {}
+        }
+    }
+    timeline(&alice, |s| s.channel.id == 101);
+    // Rapid changes, including a request for the channel already occupied.
+    for channel in [0, 101, 0, 101, 0] {
+        assert!(a.dispatch(Command::Join {
+            channel: Some(channel)
+        }));
+    }
+    timeline(&alice, |s| s.channel.id == 0);
+    assert!(a.dispatch(Command::Join { channel: Some(101) }));
+    next(
+        &alice,
+        |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp&&r.current==101&&r.members.iter().any(|m|m.member.session==r.session&&m.member.self_muted&&m.member.self_deafened)),
+    );
+    timeline(&alice, |s| s.channel.id == 101);
+    let old_nonce = chat::nonce();
+    send(
+        &a,
+        ChatAction::Send {
+            message: chat::Send {
+                nonce: old_nonce.clone(),
+                reply_to: None,
+                body: Draft {
+                    text: "旧频道草稿".into(),
+                    card: None,
+                },
+            },
+        },
+    );
+    next(
+        &alice,
+        |u| matches!(u,Update::Submission{nonce,success:false} if nonce==&old_nonce),
+    );
+    for app in [a, b] {
+        assert!(app.dispatch(Command::Logout));
+    }
+    next(&bob, |e| matches!(e, Update::SignedOut));
+}

@@ -1,124 +1,226 @@
-// Rble account and session bridge. See LICENSE.
+// Rble managed-auth transport. Account policy and secrets stay in the Rust service.
 #include "AccountRegistry.h"
+#include "ACL.h"
+#include "Channel.h"
 #include "Server.h"
 #include "ServerUser.h"
 
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
-#include <QtCore/QSaveFile>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
-#include <QtSql/QSqlDatabase>
-#include <QtSql/QSqlQuery>
-#include <argon2.h>
-#include <openssl/crypto.h>
+#include <QtCore/QUuid>
+#include <QtNetwork/QLocalSocket>
 
 namespace {
-const auto registryName = QStringLiteral("rble-accounts-ro");
-
-QSqlDatabase registry() {
-    if (QSqlDatabase::contains(registryName))
-        return QSqlDatabase::database(registryName);
-    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), registryName);
-    db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=150"));
-    db.setDatabaseName(qEnvironmentVariable("RBLE_ACCOUNTS_DB"));
-    db.open();
-    return db;
+QString endpoint() {
+    return qEnvironmentVariable("RBLE_AUTH_SOCKET");
 }
 
-void refresh(Server *server) {
-    auto db = registry();
-    QJsonArray sessions;
-    QList<ServerUser *> expired;
-    for (auto *user : server->qhUsers) {
-        if (user->sState != ServerUser::Authenticated || !user->accountRevision)
+// One bounded request per socket. Always deliver on the Qt event loop. A late
+// response can never be associated with another connection reusing a session ID.
+void request(Server *server, QJsonObject data, int timeout, std::function<void(QJsonObject)> callback) {
+    data.insert(QStringLiteral("server"), server->iServerNum);
+    auto *socket = new QLocalSocket(server);
+    socket->setReadBufferSize(32769);
+    auto finish = [socket, callback](QJsonObject reply) {
+        if (socket->property("finished").toBool())
+            return;
+        socket->setProperty("finished", true);
+        socket->deleteLater();
+        callback(reply);
+    };
+    QObject::connect(socket, &QLocalSocket::readyRead, socket, [socket, finish]() {
+        if (socket->bytesAvailable() > 32768)
+            return finish({});
+        if (socket->canReadLine())
+            finish(QJsonDocument::fromJson(socket->readLine()).object());
+    });
+    QObject::connect(socket, &QLocalSocket::errorOccurred, socket,
+                     [finish](QLocalSocket::LocalSocketError) { finish({}); });
+    QObject::connect(socket, &QLocalSocket::disconnected, socket, [finish]() { finish({}); });
+    QTimer::singleShot(timeout, socket, [finish]() { finish({}); });
+    QObject::connect(socket, &QLocalSocket::connected, socket, [socket, data]() {
+        socket->write(QJsonDocument(data).toJson(QJsonDocument::Compact) + '\n');
+    });
+    socket->connectToServer(endpoint());
+}
+
+QJsonObject describe(const Channel *channel) {
+    return {{QStringLiteral("id"), static_cast<qint64>(channel->iId)},
+            {QStringLiteral("instance"), channel->property("rbleInstance").toString()},
+            {QStringLiteral("name"), channel->qsName.left(128)}};
+}
+
+void catalog(Server *server, QJsonArray channels, bool removed = false) {
+    request(server, {{QStringLiteral("op"), QStringLiteral("catalog")},
+                     {QStringLiteral("channels"), channels},
+                     {QStringLiteral("removed"), removed}}, 1200, [](const QJsonObject &) {});
+}
+
+void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
+    QJsonArray keys;
+    for (auto it = batch.cbegin(); it != batch.cend(); ++it) {
+        auto *user = server->qhUsers.value(it.value());
+        if (!user || !user->cChannel || user->accountConnection != it.key())
             continue;
-        QSqlQuery row(db);
-        row.prepare(QStringLiteral("SELECT revision FROM accounts WHERE id=? AND disabled=0"));
-        row.addBindValue(user->iId);
-        if (!db.isOpen() || !row.exec() || !row.next() || row.value(0).toLongLong() != user->accountRevision) {
-            expired.append(user);
-            continue;
-        }
+        auto *channel = user->cChannel;
+        // Only the voice server can attest to a completed move and the
+        // native ACL. A delayed earlier heartbeat must never undo a move.
         QJsonObject entry;
-        entry.insert(QStringLiteral("id"), user->iId);
-        entry.insert(QStringLiteral("session"), static_cast<int>(user->uiSession));
-        sessions.append(entry);
+        entry.insert(QStringLiteral("connection"), it.key());
+        entry.insert(QStringLiteral("sequence"), static_cast<qint64>(++user->accountRosterVersion));
+        entry.insert(QStringLiteral("channel"), static_cast<qint64>(channel->iId));
+        entry.insert(QStringLiteral("instance"), channel->property("rbleInstance").toString());
+        entry.insert(QStringLiteral("text"), server->hasPermission(user, channel, ChanACL::TextMessage));
+        keys.append(entry);
     }
-    for (auto *user : expired) {
-        MumbleProto::UserRemove notice;
-        notice.set_session(user->uiSession);
-        notice.set_reason("Session revoked");
-        server->sendAll(notice);
-        user->rejectConnection();
-    }
-    // Only virtual server 1 publishes a roster. No addresses or account secrets.
-    if (server->iServerNum == 1 && qEnvironmentVariableIsSet("RBLE_PRESENCE_FILE")) {
-        QSaveFile out(qEnvironmentVariable("RBLE_PRESENCE_FILE"));
-        if (out.open(QIODevice::WriteOnly)) {
-            out.write(QJsonDocument(sessions).toJson(QJsonDocument::Compact));
-            out.commit();
+    QJsonObject query;
+    query.insert(QStringLiteral("op"), QStringLiteral("refresh"));
+    query.insert(QStringLiteral("connections"), keys);
+    request(server, query, 1200, [server, batch](const QJsonObject &reply) {
+        const bool valid = reply.value(QStringLiteral("ok")).toBool() && reply.value(QStringLiteral("live")).isArray();
+        const auto job = reply.value(QStringLiteral("job")).toObject();
+        if (valid && !job.isEmpty()) {
+            const QString instance = job.value(QStringLiteral("instance")).toString();
+            const int channel = server->applyChannelJob(job.value(QStringLiteral("action")).toString(),
+                                                        instance, job.value(QStringLiteral("name")).toString());
+            QJsonObject ack{{QStringLiteral("op"), QStringLiteral("channel_result")},
+                            {QStringLiteral("id"), job.value(QStringLiteral("id"))},
+                            {QStringLiteral("instance"), instance},
+                            {QStringLiteral("success"), channel >= 0}};
+            if (channel > 0)
+                ack.insert(QStringLiteral("channel"), channel);
+            request(server, ack, 1200, [](const QJsonObject &) {});
         }
-    }
+        QSet<QString> live;
+        const auto values = reply.value(QStringLiteral("live")).toArray();
+        for (const auto &v : values)
+            live.insert(v.toString());
+        for (auto it = batch.cbegin(); it != batch.cend(); ++it) {
+            ServerUser *user = server->qhUsers.value(it.value());
+            if (!user || user->sState != ServerUser::Authenticated || user->accountConnection != it.key())
+                continue;
+            if (valid && live.contains(it.key())) {
+                user->accountLease.restart();
+                continue;
+            }
+            // An explicit revocation applies on the first reply. A transient
+            // outage gets a short bounded grace period, never guest access.
+            if (!valid && user->accountLease.elapsed() < 7500)
+                continue;
+            MumbleProto::UserRemove notice;
+            notice.set_session(user->uiSession);
+            notice.set_reason("Session revoked");
+            server->sendMessage(user, notice);
+            user->forceFlush();
+            user->rejectConnection();
+        }
+    });
 }
 } // namespace
 
 bool AccountRegistry::enabled() {
-    return qEnvironmentVariableIsSet("RBLE_ACCOUNTS_DB");
+    // Stale deployments must fail closed when upgrading the old SQLite bridge.
+    return qEnvironmentVariableIsSet("RBLE_AUTH_SOCKET") || qEnvironmentVariableIsSet("RBLE_ACCOUNTS_DB");
 }
 
 void AccountRegistry::start(Server *server) {
     if (!enabled())
         return;
-    auto db = registry();
-    QSqlQuery probe(db);
-    if (!db.isOpen() || !probe.exec(QStringLiteral(
-            "SELECT id,username,login,salt,digest,revision,disabled FROM accounts LIMIT 0")))
-        qFatal("Rble account registry unavailable. Refusing to start in guest mode.");
+    if (qEnvironmentVariableIsSet("RBLE_ACCOUNTS_DB") || !QFileInfo(endpoint()).isAbsolute())
+        qFatal("Configure RBLE_AUTH_SOCKET instead of RBLE_ACCOUNTS_DB. Refusing guest fallback.");
+    QLocalSocket probe;
+    probe.connectToServer(endpoint());
+    if (!probe.waitForConnected(1200))
+        qFatal("Rble identity service unavailable. Refusing guest fallback.");
+    probe.disconnectFromServer();
+    // Report names separately from the hot path. Nothing in this catalog
+    // grants membership. Only an authenticated roster entry can do that.
+    QTimer::singleShot(0, server, [server]() {
+        QJsonArray batch;
+        for (const auto *channel : server->qhChannels) {
+            batch.append(describe(channel));
+            if (batch.size() == 32) {
+                catalog(server, batch);
+                batch = {};
+            }
+        }
+        if (!batch.isEmpty())
+            catalog(server, batch);
+    });
+    const auto update = [server](const Channel *channel) { catalog(server, {describe(channel)}); };
+    QObject::connect(server, &Server::channelCreated, server, update);
+    QObject::connect(server, &Server::channelStateChanged, server, update);
+    QObject::connect(server, &Server::channelRemoved, server, [server](const Channel *channel) {
+        catalog(server, {describe(channel)}, true);
+    });
     auto *timer = new QTimer(server);
-    QObject::connect(timer, &QTimer::timeout, server, [server]() { refresh(server); });
-    timer->start(2500);
-    qWarning("Rble invite-only account authentication enabled");
+    QObject::connect(timer, &QTimer::timeout, server, [server, idleTicks = 0]() mutable {
+        QHash<QString, unsigned int> batch;
+        for (auto *user : server->qhUsers) {
+            if (user->sState != ServerUser::Authenticated || user->accountConnection.isEmpty())
+                continue;
+            batch.insert(user->accountConnection, user->uiSession);
+            if (batch.size() == 128) {
+                refresh(server, batch);
+                batch.clear();
+            }
+        }
+        if (!batch.isEmpty() || ++idleTicks >= 4) {
+            refresh(server, batch);
+            idleTicks = 0;
+        }
+    });
+    timer->start(1500);
+    qWarning("Rble managed account authentication enabled");
 }
 
-int AccountRegistry::verify(QString &name, const QString &password, qint64 &revision) {
-    // Match the account service's one supported Argon2id profile. Untrusted
-    // records cannot supply cost parameters or circumvent the work limit.
-    if (name.size() < 3 || name.size() > 32 || password.isEmpty() || password.size() > 256)
-        return -1;
+void AccountRegistry::verify(Server *server, ServerUser *user, const QString &password, std::function<void(int)> complete) {
     static LeakyBucket work(5, 12);
+    if (user->qsName.size() > 32 || password.isEmpty() || password.size() > 256)
+        return complete(-1);
     if (work.ratelimit(1))
-        return -3;
-    auto db = registry();
-    if (!db.isOpen())
-        return -3;
-    QSqlQuery row(db);
-    row.prepare(QStringLiteral("SELECT id,username,salt,digest,revision,disabled FROM accounts WHERE login=?"));
-    row.addBindValue(name.toLower());
-    if (!row.exec())
-        return -3;
-    const bool found = row.next();
-    const int id = found ? row.value(0).toInt() : -1;
-    const QString canonical = found ? row.value(1).toString() : QString();
-    const QByteArray salt = found ? row.value(2).toByteArray() : QByteArray(16, 0);
-    const QByteArray expected = found ? row.value(3).toByteArray() : QByteArray(32, 0);
-    const qint64 current = found ? row.value(4).toLongLong() : 0;
-    const bool disabled = !found || row.value(5).toBool();
-    row.finish(); // Do not hold a SQLite read lock while hashing.
-    if (salt.size() != 16 || expected.size() != 32)
-        return -3;
-    QByteArray computed(32, 0);
-    QByteArray bytes = password.toUtf8();
-    const int result = argon2id_hash_raw(2, 19456, 1, bytes.constData(), static_cast<size_t>(bytes.size()),
-                                         salt.constData(), 16, computed.data(), 32);
-    OPENSSL_cleanse(bytes.data(), static_cast<size_t>(bytes.size()));
-    const bool matched = CRYPTO_memcmp(computed.constData(), expected.constData(), 32) == 0;
-    OPENSSL_cleanse(computed.data(), 32);
-    if (result != ARGON2_OK)
-        return -3;
-    if (!matched || disabled || current < 1 || id < 1000000000 || id >= 2000000000)
-        return -1;
-    name = canonical;
-    revision = current;
-    return id;
+        return complete(-3);
+    const auto connection = QUuid::createUuid().toString(QUuid::Id128);
+    user->accountConnection = connection;
+    QJsonObject query;
+    query.insert(QStringLiteral("op"), QStringLiteral("authenticate"));
+    query.insert(QStringLiteral("connection"), connection);
+    query.insert(QStringLiteral("username"), user->qsName);
+    query.insert(QStringLiteral("ip"), user->peerAddress().toString());
+    query.insert(QStringLiteral("password"), password);
+    QPointer<ServerUser> guard(user);
+    request(server, query, 4000, [server, guard, connection, complete](const QJsonObject &reply) {
+        if (!guard || guard->sState != ServerUser::Authenticating || guard->accountConnection != connection
+            || server->qhUsers.value(guard->uiSession) != guard.data())
+            return;
+        if (!reply.value(QStringLiteral("ok")).toBool())
+            return complete(reply.isEmpty() || reply.value(QStringLiteral("retry")).toBool() ? -3 : -1);
+        const int id = reply.value(QStringLiteral("id")).toInt(-1);
+        const QString name = reply.value(QStringLiteral("username")).toString();
+        if (id < 1000000000 || id >= 2000000000 || name.isEmpty() || name.compare(guard->qsName, Qt::CaseInsensitive) != 0)
+            return complete(-1);
+        guard->qsName = name;
+        guard->accountCanViewIp = reply.value(QStringLiteral("view_ip")).toBool();
+        guard->accountDefaultChannel = reply.value(QStringLiteral("default_channel")).toString();
+        guard->accountLease.start();
+        complete(id);
+    });
+}
+
+void AccountRegistry::entered(Server *server, ServerUser *user) {
+    if (user->sState == ServerUser::Authenticated && !user->accountConnection.isEmpty())
+        refresh(server, {{ user->accountConnection, user->uiSession }});
+}
+
+void AccountRegistry::leave(Server *server, const ServerUser *user) {
+    if (user->accountConnection.isEmpty())
+        return;
+    QJsonObject query;
+    query.insert(QStringLiteral("op"), QStringLiteral("leave"));
+    query.insert(QStringLiteral("connection"), user->accountConnection);
+    request(server, query, 1200, [](const QJsonObject &) {});
 }

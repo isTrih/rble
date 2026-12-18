@@ -1,0 +1,61 @@
+# Native clients
+
+[Desktop](slint) · [iOS](ios) · [Shared session](desktop) · [Voice and DSP](../crates/rble-core) · [Protocol](../crates/rble-protocol)
+
+首版使用同一套账号、频道、音频和消息逻辑。Windows 10 22H2+ 只支持 x64。macOS 与 iOS 从 26 开始。保留的 [macOS SwiftUI](macos) 仅供参考。Android、网页版成员端和完整动态资源运行时在后续阶段。
+
+The Slint and SwiftUI front ends consume state changes from one Rust session. They do not link the upstream desktop SDK. A local installation ID is scoped by server. The OS vault holds a rotating login grant. The local SQLite cache holds preferences, including per-member playback levels. Enter a hostname or IP with a valid certificate for that name. Native clients use 64739 HTTPS/WSS and 64738 TLS/UDP.
+
+## Desktop
+
+Run from the `rble` root. Use stable Rust, Bun, CMake and platform build tools. The Slint application has its own Cargo workspace and lockfile. Debug preview features are excluded from normal packages.
+
+```sh
+cargo install cargo-about --version 0.9.3 --features cli --locked
+cargo test --locked --manifest-path clients/slint/Cargo.toml --features preview
+```
+
+On a Mac with the macOS 26 SDK, build the local architecture. The package script creates an ad-hoc signed app in `build/slint`. Sign with an appropriate distribution identity and notarize before public distribution.
+
+```sh
+bun clients/slint/package.ts macos
+```
+
+On Windows use x64 MSVC. Cross-compiling on Mac needs MinGW-w64 and `rustup target add x86_64-pc-windows-gnu --toolchain stable`. Test the Windows binary on Windows before distribution. The ZIP includes notices and has a SHA-256 sidecar.
+
+```sh
+bun clients/slint/package.ts windows
+```
+
+登录后选择频道即进入语音。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
+
+## iOS
+
+Apple Silicon, Xcode 26, stable Rust, CMake and Bun are required. The app target is `com.chaozj.rble`. The Xcode build phase compiles the appropriate Rust static library. Release builds collect third-party notices using cargo-about.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim --toolchain stable
+xcodebuild -project clients/ios/Rble.xcodeproj -scheme Rble -configuration Debug \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```
+
+Use an authorized Apple team to archive. Keep signing keys and profiles outside source control. Verify microphone and local network usage strings, privacy declarations, interruptions, background voice and headset changes on a device. A local signed export still needs an App Store Connect app record, processing and TestFlight assignment.
+
+## Voice tests
+
+语音优先于界面和后台任务。48 kHz 单声道，默认每包 10 ms，允许时目标码率 64 kbps。语音数据优先使用经过认证的 UDP。网络恶化时回退至 TLS 隧道并继续探测。音频设备回调只做必要的转换、无锁队列和唤醒，Opus、AEC、降噪及混音由独立线程处理。
+
+```sh
+cargo test --locked -p rble-core -p rble-desktop
+cargo test --release --locked -p rble-core --test quality -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p rble-core --test latency different_devices -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p rble-core --test latency mixing_budget -- --ignored --nocapture --test-threads=1
+```
+
+Use an idle host. `quality` uses synthetic input by default. An optional private `RBLE_TEST_SPEECH` fixture contains little-endian 48 kHz mono f32 samples. The duplex simulation checks nine input/output period combinations at three relative clock rates. Hardware and live relay tests are opt-in and require dedicated fixtures. Never run a service-interruption test against a public server.
+
+Record original frame retention, PLC/FEC, device underruns and P50/P95/P99 separately. The local relay test measures pre-encode through post-decode. Only paired physical input and output recordings on a calibrated timebase establish acoustic latency. See the [measurement guide](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/en/latency.md).
+
+## Notices
+
+Preserve [upstream licensing](../LICENSE), platform package notices and [OpenMoji credits](assets/openmoji/README.md). The unmodified font is bundled for supported emoji clusters. No global font installation is required. Desktop icons include [Lucide](assets/lucide/LICENSE.txt).

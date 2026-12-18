@@ -14,6 +14,7 @@
 #include <QtCore/QSocketNotifier>
 #include <QtCore/QWaitCondition>
 
+#include <cerrno>
 #include <grp.h>
 #include <signal.h>
 
@@ -148,6 +149,8 @@ UnixMurmur::UnixMurmur() {
 
 	if (sigaction(SIGTERM, &term, nullptr))
 		qFatal("Failed to install SIGTERM handler");
+	if (sigaction(SIGINT, &term, nullptr))
+		qFatal("Failed to install SIGINT handler");
 
 	usr1.sa_handler = usr1SignalHandler;
 	sigemptyset(&usr1.sa_mask);
@@ -183,9 +186,12 @@ void UnixMurmur::hupSignalHandler(int) {
 }
 
 void UnixMurmur::termSignalHandler(int) {
-	char a      = 1;
-	ssize_t len = ::write(iTermFd[0], &a, sizeof(a));
+	const int saved = errno;
+	const char a = 1;
+	// If the socket is full a shutdown request is already pending.
+	const ssize_t len = ::send(iTermFd[0], &a, sizeof(a), MSG_DONTWAIT);
 	Q_UNUSED(len);
+	errno = saved;
 }
 
 void UnixMurmur::usr1SignalHandler(int) {
@@ -244,7 +250,7 @@ void UnixMurmur::handleSigTerm() {
 	ssize_t len = ::read(iTermFd[1], &tmp, sizeof(tmp));
 	Q_UNUSED(len);
 
-	qCritical("Caught SIGTERM, exiting");
+	qWarning("Shutdown requested, exiting");
 
 	QCoreApplication::instance()->quit();
 

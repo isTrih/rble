@@ -7,6 +7,7 @@
 #define MUMBLE_MURMUR_SERVER_H_
 
 #include <QtCore/QtGlobal>
+#include <atomic>
 
 #ifdef Q_OS_WIN
 #	include "win.h"
@@ -111,7 +112,8 @@ public:
 	QList< QHostAddress > qlBind;
 	unsigned short usPort;
 	int iTimeout;
-	int iMaxBandwidth;
+	// Updated by the control thread and read for every UDP packet.
+	std::atomic< int > iMaxBandwidth{ 0 };
 	unsigned int iMaxUsers;
 	unsigned int iMaxUsersPerChannel;
 	unsigned int iDefaultChan;
@@ -304,6 +306,7 @@ public:
 	///    other thread can write to that data.
 	QReadWriteLock qrwlVoiceThread;
 	QHash< unsigned int, ServerUser * > qhUsers;
+	void unmapUdpPeer(ServerUser *user);
 	QHash< QPair< HostAddress, quint16 >, ServerUser * > qhPeerUsers;
 	QHash< HostAddress, QSet< ServerUser * > > qhHostUsers;
 	QHash< unsigned int, Channel * > qhChannels;
@@ -435,7 +438,8 @@ public:
 					 const QString &certhash = QString(), bool bStrongCert = false,
 					 const QList< QSslCertificate > & = QList< QSslCertificate >());
 	Channel *addChannel(Channel *c, const QString &name, bool temporary = false, int position = 0,
-						unsigned int maxUsers = 0);
+						unsigned int maxUsers = 0, const QString &instance = QString());
+	int applyChannelJob(const QString &action, const QString &instance, const QString &name);
 	void removeChannelDB(const Channel *c);
 	void readChannels(Channel *p = nullptr);
 	void readLinks();
@@ -474,6 +478,9 @@ public:
 	void disableChannelListener(const ServerUser &user, const Channel &channel);
 	void deleteChannelListener(const ServerUser &user, const Channel &channel);
 	void setChannelListenerVolume(const ServerUser &user, const Channel &channel, float volumeAdjustment);
+
+	int bindManagedAccount(const QString &name, int id);
+	void finishAuthentication(ServerUser *user, MumbleProto::Authenticate &msg, int id, const QString &password);
 
 	// Implementation in Messages.cpp
 #define PROCESS_MUMBLE_TCP_MESSAGE(name, value) void msg##name(ServerUser *, MumbleProto::name &);

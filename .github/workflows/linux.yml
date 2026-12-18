@@ -1,7 +1,7 @@
 name: Linux server
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -18,20 +18,14 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends $(cat ops/build-packages.txt) python3-protobuf
+          xargs sudo apt-get install -y --no-install-recommends python3-protobuf < ops/build-packages.txt
       - name: Build and run CTest
         run: JOBS=3 bash ops/build.sh
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.2.20"
       - name: Verify reference code is absent from the build
-        run: |
-          python3 - <<'PY'
-          import json
-          import pathlib
-          sources = json.loads(pathlib.Path("build/compile_commands.json").read_text())
-          reference = ("src/mumble/", "plugins/", "overlay/", "overlay_gl/", "overlay_winx64/", "macx/osax/")
-          paths = [pathlib.Path(obj["file"]).resolve().relative_to(pathlib.Path.cwd()).as_posix() for obj in sources]
-          assert "src/murmur/Server.cpp" in paths
-          assert not [p for p in paths if p.startswith(reference)]
-          PY
+        run: bun ops/check-sources.ts
       - name: Check authentication, voice relay and persistence
         run: /usr/bin/python3 ops/smoke.py
       - name: Install and verify systemd service
@@ -40,7 +34,7 @@ jobs:
           sudo systemd-analyze verify /etc/systemd/system/rble.service
           sudo systemctl start rble
           ready=false
-          for i in {1..30}; do
+          for _ in {1..30}; do
             if openssl s_client -connect 127.0.0.1:64738 </dev/null 2>/dev/null | grep 'BEGIN CERTIFICATE' >/dev/null; then
               ready=true
               break
@@ -54,10 +48,11 @@ jobs:
           sudo systemctl stop rble
       - name: Inspect service failures
         if: failure()
-        run: sudo journalctl -u rble --no-pager -n 80
+        run: sudo systemctl show rble -p Result -p ExecMainStatus -p ActiveState
       - name: Collect Ubuntu build
         run: |
-          tar -czf rble-ubuntu-24.04-amd64.tar.gz build/rble-server ops LICENSE README.md src/*.proto
+          tar -czf rble-ubuntu-24.04-amd64.tar.gz build/rble-server ops/rble.ini ops/install.sh \
+            ops/rble.service ops/rble.sysusers LICENSE README.md src/*.proto
           sha256sum rble-ubuntu-24.04-amd64.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

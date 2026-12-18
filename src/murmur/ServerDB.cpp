@@ -23,6 +23,7 @@
 #include "User.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QUuid>
 #include <QtSql/QSqlError>
 #include <QtSql/QSqlQuery>
 
@@ -1300,42 +1301,38 @@ QMap< int, QString > Server::getRegistration(int id) {
 	return info;
 }
 
+// Persist only the verified stable identity used by the native channel ACLs.
+int Server::bindManagedAccount(const QString &name, int id) {
+	TransactionHolder th;
+	QSqlQuery &query = *th.qsqQuery;
+	SQLPREP("SELECT `user_id`,`name` FROM `%1users` WHERE `server_id`=? AND "
+			"(`user_id`=? OR LOWER(`name`)=LOWER(?))");
+	query.addBindValue(iServerNum);
+	query.addBindValue(id);
+	query.addBindValue(name);
+	SQLEXEC();
+	if (query.next()) {
+		if (query.value(0).toInt() != id || query.value(1).toString() != name || query.next())
+			return -1;
+	} else {
+		SQLPREP("INSERT INTO `%1users` (`server_id`,`user_id`,`name`) VALUES (?,?,?)");
+		query.addBindValue(iServerNum);
+		query.addBindValue(id);
+		query.addBindValue(name);
+		if (!SOFTEXEC())
+			return -3;
+	}
+	qhUserNameCache.remove(id);
+	qhUserIDCache.remove(name);
+	return id;
+}
+
 /// @return UserID of authenticated user, -1 for authentication failures, -2 for unknown user (fallthrough),
 ///         -3 for authentication failures where the data could (temporarily) not be verified.
 int Server::authenticate(QString &name, const QString &password, int sessionId, const QStringList &emails,
 						 const QString &certhash, bool bStrongCert, const QList< QSslCertificate > &certs) {
-	// Managed identities have a stable ID in the range reserved for external
-	// accounts. Never fall through to guest, certificate or email authentication.
-	if (AccountRegistry::enabled() && name.compare(QLatin1String("SuperUser"), Qt::CaseInsensitive) != 0) {
-		qint64 revision = 0;
-		const int id = AccountRegistry::verify(name, password, revision);
-		if (id < 0)
-			return id;
-		TransactionHolder th;
-		QSqlQuery &query = *th.qsqQuery;
-		SQLPREP("SELECT `user_id`,`name` FROM `%1users` WHERE `server_id`=? AND "
-				"(`user_id`=? OR LOWER(`name`)=LOWER(?))");
-		query.addBindValue(iServerNum);
-		query.addBindValue(id);
-		query.addBindValue(name);
-		SQLEXEC();
-		if (query.next()) {
-			if (query.value(0).toInt() != id || query.value(1).toString() != name || query.next())
-				return -1;
-		} else {
-			SQLPREP("INSERT INTO `%1users` (`server_id`,`user_id`,`name`) VALUES (?,?,?)");
-			query.addBindValue(iServerNum);
-			query.addBindValue(id);
-			query.addBindValue(name);
-			if (!SOFTEXEC())
-				return -3;
-		}
-		qhUserNameCache.remove(id);
-		qhUserIDCache.remove(name);
-		if (ServerUser *user = qhUsers.value(static_cast<unsigned int>(sessionId)))
-			user->accountRevision = revision;
-		return id;
-	}
+	if (AccountRegistry::enabled())
+		return -1; // Only the asynchronous managed flow may authenticate.
 	int res = bForceExternalAuth ? -3 : -2;
 
 	emit authenticateSig(res, name, sessionId, certs, certhash, bStrongCert, password);
@@ -1851,7 +1848,25 @@ void Server::removeLink(Channel *c, Channel *l) {
 	SQLEXEC();
 }
 
-Channel *Server::addChannel(Channel *p, const QString &name, bool temporary, int position, unsigned int maxUsers) {
+// Murmur reuses numeric IDs after deletion. Bind message history to the
+// lifetime of a channel in the existing channel_info store, including root.
+static void assignInstance(Channel *channel, QSqlQuery &query, int server, const QString &requested = QString()) {
+	if (!AccountRegistry::enabled() || !channel->property("rbleInstance").toString().isEmpty())
+		return;
+	const QString key = requested.isEmpty() ? QUuid::createUuid().toString(QUuid::Id128) : requested;
+	if (!channel->bTemporary) {
+		SQLPREP("INSERT INTO `%1channel_info` (`server_id`, `channel_id`, `key`, `value`) VALUES(?,?,?,?)");
+		query.addBindValue(server);
+		query.addBindValue(channel->iId);
+		query.addBindValue(ServerDB::Channel_Instance);
+		query.addBindValue(key);
+		SQLEXEC();
+	}
+	channel->setProperty("rbleInstance", key);
+}
+
+Channel *Server::addChannel(Channel *p, const QString &name, bool temporary, int position, unsigned int maxUsers,
+                            const QString &instance) {
 	TransactionHolder th;
 
 	QSqlQuery &query = *th.qsqQuery;
@@ -1901,6 +1916,7 @@ Channel *Server::addChannel(Channel *p, const QString &name, bool temporary, int
 	c->bTemporary = temporary;
 	c->iPosition  = position;
 	c->uiMaxUsers = maxUsers;
+	assignInstance(c, query, iServerNum, instance);
 	qhChannels.insert(id, c);
 	return c;
 }
@@ -2092,7 +2108,9 @@ void Server::readChannelPrivs(Channel *c) {
 	while (query.next()) {
 		int key              = query.value(0).toInt();
 		const QString &value = query.value(1).toString();
-		if (key == ServerDB::Channel_Description) {
+		if (key == ServerDB::Channel_Instance) {
+			c->setProperty("rbleInstance", value);
+		} else if (key == ServerDB::Channel_Description) {
 			hashAssign(c->qsDesc, c->qbaDescHash, value);
 		} else if (key == ServerDB::Channel_Position) {
 			c->iPosition = QVariant(value).toInt(); // If the conversion fails it'll return the default value 0
@@ -2100,6 +2118,8 @@ void Server::readChannelPrivs(Channel *c) {
 			c->uiMaxUsers = QVariant(value).toUInt(); // If the conversion fails it'll return the default value 0
 		}
 	}
+
+	assignInstance(c, query, iServerNum);
 
 	SQLPREP("SELECT `group_id`, `name`, `inherit`, `inheritable` FROM `%1groups` WHERE `server_id` = ? AND "
 			"`channel_id` = ?");

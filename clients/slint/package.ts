@@ -1,0 +1,89 @@
+// Build locally with "bun clients/slint/package.ts macos" or "... windows".
+// A release never enables the preview feature or reads the sandbox CA.
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { notices } from "../notices";
+
+const platform=process.argv[2];
+if(!["macos","windows"].includes(platform)) throw new Error("Choose macos or windows.");
+const mac=platform==="macos";
+if(mac && process.platform!=="darwin") throw new Error("Use a Mac with the macOS 26 SDK.");
+const dir=import.meta.dir;
+const root=resolve(dir,"../..");
+const nativeWindows=process.platform==="win32";
+const arch=mac?(process.arch==="arm64"?"aarch64":"x86_64"):"x86_64";
+const target=mac?arch+"-apple-darwin":nativeWindows?"x86_64-pc-windows-msvc":"x86_64-pc-windows-gnu";
+const label=platform+"-"+(arch==="aarch64"?"arm64":"x64");
+const folder=join(root,"build/slint",label);
+const product=join(folder,mac?"Rble.app":"Rble");
+const bin=mac?join(product,"Contents/MacOS"):product;
+const resources=mac?join(product,"Contents/Resources"):join(product,"Notices");
+const asset=join(root,"clients/assets");
+const version=Bun.TOML.parse(readFileSync(join(dir,"Cargo.toml"),"utf8")).package.version;
+const archive=join(folder,"Rble-"+version+"-"+label+".zip");
+const env={...process.env} as Record<string,string>;
+delete env.SDKROOT;
+delete env.CARGO_TARGET_DIR;
+if(mac) env.MACOSX_DEPLOYMENT_TARGET="26.0";
+if(!mac&&!nativeWindows){
+  Object.assign(env,{
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:"x86_64-w64-mingw32-gcc",
+    CC_x86_64_pc_windows_gnu:"x86_64-w64-mingw32-gcc",
+    CXX_x86_64_pc_windows_gnu:"x86_64-w64-mingw32-g++",
+    AR_x86_64_pc_windows_gnu:"x86_64-w64-mingw32-ar",
+    CMAKE_GENERATOR:"Unix Makefiles",
+    CMAKE_POLICY_VERSION_MINIMUM:"3.5"
+  });
+}
+function run(program:string,args:string[],capture=false,cwd=dir){
+  const result=spawnSync(program,args,{cwd,env,encoding:"utf8",stdio:capture?"pipe":"inherit",maxBuffer:64*1024*1024});
+  if(result.status!==0) throw new Error(program+" failed during packaging.");
+  return result.stdout?.trim()??"";
+}
+function cargo(...args:string[]){run("rustup",["run","stable","cargo",...args]);}
+cargo("fetch","--locked");
+cargo("build","--locked","--release","--target",target);
+for(const path of [bin,resources]) mkdirSync(path,{recursive:true});
+const exe=join(bin,mac?"Rble":"Rble.exe");
+copyFileSync(join(dir,"target",target,"release",mac?"rble":"rble.exe"),exe);
+const credits: [string,string][]=[
+  [join(root,"LICENSE"),"LICENSE"],
+  [join(asset,"openmoji/LICENSE.txt"),"OpenMoji-License.txt"],
+  [join(asset,"openmoji/README.md"),"OpenMoji-Credits.md"],
+  [join(asset,"lucide/LICENSE.txt"),"Lucide-License.txt"]
+];
+for(const [from,to] of credits)copyFileSync(from,join(resources,to));
+notices(dir,target,join(resources,"Third-Party.txt"));
+if(mac){
+  const iconset=join(folder,"AppIcon.iconset");
+  mkdirSync(iconset,{recursive:true});
+  const reference=join(dir,"../macos");
+  const plist=join(product,"Contents/Info.plist");
+  copyFileSync(join(reference,"Info.plist"),plist);
+  run("plutil",["-replace","CFBundleShortVersionString","-string",version,plist]);
+  run("plutil",["-lint",plist]);
+  run("xcrun",["--sdk","macosx","swift",join(reference,"AppIcon.swift"),join(asset,"rble.svg"),iconset]);
+  run("iconutil",["--convert","icns",iconset,"--output",join(resources,"AppIcon.icns")]);
+  const build=run("xcrun",["vtool","-show-build",exe],true);
+  if(!/minos\s+26\.0\b/.test(build)) throw new Error("Incorrect macOS deployment target");
+  if(run("otool",["-L",exe],true).split("\n").slice(1).some(line=>!/^\s+\/(System\/Library|usr\/lib)\//.test(line)))
+    throw new Error("Unexpected external library in macOS bundle.");
+  run("codesign",["--force","--sign","-","--timestamp=none",product]);
+  run("codesign",["--verify","--strict",product]);
+  run("ditto",["-c","-k","--keepParent",product,archive]);
+} else {
+  if(!nativeWindows){
+    const pe=run("x86_64-w64-mingw32-objdump",["-p",exe],true);
+    if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME)/i.test(pe))
+      throw new Error("Unexpected x64 runtime dependency.");
+  }
+  if(readdirSync(product).some(n=>!["Notices","Rble.exe"].includes(n)))throw new Error("Unexpected file in staging directory");
+  if(nativeWindows)run("tar.exe",["-a","-cf",archive,"Rble"],false,folder);
+  else if(process.platform==="darwin")run("ditto",["-c","-k","--keepParent",product,archive]);
+  else run("zip",["-q","-r",archive,"Rble"],false,folder);
+}
+const hash=createHash("sha256").update(readFileSync(archive)).digest("hex");
+writeFileSync(archive+".sha256",hash+"  "+basename(archive)+"\n");
+console.log(basename(archive)+" · "+hash);

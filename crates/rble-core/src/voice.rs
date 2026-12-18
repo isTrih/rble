@@ -1,0 +1,867 @@
+//! Rble 1.5 control and media transport. One task owns both sockets and packet counters.
+use crate::{Client, Error, Result, control as tcp, crypto::Cipher, media as udp};
+use bytes::{Buf, BytesMut};
+use prost::Message;
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    net::{TcpStream, UdpSocket},
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::{Instant, sleep_until, timeout},
+};
+use tokio_rustls::{TlsConnector, client::TlsStream};
+
+const VERSION: u64 = 1 << 48 | 5 << 32 | 939 << 16;
+const MAX_FRAME: usize = 1024 * 1024;
+const MAX_MEDIA: usize = 1024;
+// A valid 10 ms full-band CELT silence packet. The 1.5 server rejects
+// empty Opus payloads even when the end-of-speech flag is set.
+const SILENCE: [u8; 3] = [0xf0, 0xff, 0xfe];
+// Bounds *local* queuing. Slow links must never replay a backlog of old speech.
+const MAX_QUEUE_AGE: Duration = Duration::from_millis(50);
+const ACTIVE_PROBE: Duration = Duration::from_millis(140);
+const PROBE_MIN_WAIT: Duration = Duration::from_millis(65);
+const IDLE_PROBE: Duration = Duration::from_millis(500);
+const RESYNC_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Round-trip timing comes from matched encrypted probes. The native server
+/// reports cumulative uplink datagrams (including probes) in its TCP heartbeat.
+/// Neither number estimates mouth-to-ear latency.
+#[derive(Default, Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct Quality {
+    pub udp_rtt_ms: Option<u32>,
+    pub tcp_rtt_ms: Option<u32>,
+    pub uplink_good: u32,
+    pub uplink_lost: u32,
+    pub uplink_late: u32,
+    pub udp_fallbacks: u32,
+}
+#[derive(Default)]
+struct Probe {
+    // Newest first. Outstanding probes also count consecutive missed replies.
+    pending: [Option<(u64, Instant)>; 3],
+    rtt_ms: u32,
+}
+impl Probe {
+    fn start(&mut self, token: u64) {
+        self.pending.rotate_right(1);
+        self.pending[0] = Some((token, Instant::now()));
+    }
+    fn finish(&mut self, token: u64) -> Option<u32> {
+        // Delayed responses are valid only until a newer probe succeeds.
+        let index = self
+            .pending
+            .iter()
+            .position(|v| v.is_some_and(|(id, _)| id == token))?;
+        let (_, sent) = self.pending[index]?;
+        self.pending[index..].fill(None);
+        self.rtt_ms = sent.elapsed().as_millis().min(u32::MAX as u128) as u32;
+        Some(self.rtt_ms)
+    }
+    fn overdue(&self) -> bool {
+        self.pending.last().is_some_and(Option::is_some)
+    }
+    fn period(&self, active: bool, udp: bool) -> Duration {
+        if !active {
+            return IDLE_PROBE;
+        }
+        if !udp {
+            // Keep a long enough window for the first high-latency reply.
+            return Duration::from_millis(200);
+        }
+        if self.pending[0].is_none() {
+            return ACTIVE_PROBE;
+        }
+        // Only send faster while an expected reply is missing. A slower
+        // link gets its own response budget before counting a miss.
+        Duration::from_millis(u64::from(self.rtt_ms) * 2 + 20).clamp(PROBE_MIN_WAIT, IDLE_PROBE)
+    }
+}
+
+#[derive(Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Channel {
+    pub id: u32,
+    pub parent: Option<u32>,
+    pub name: String,
+    pub position: i32,
+    pub can_enter: Option<bool>,
+}
+#[derive(Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Member {
+    pub session: u32,
+    pub user_id: Option<u32>,
+    pub username: String,
+    pub channel: u32,
+    pub muted: bool,
+    pub deafened: bool,
+    pub self_muted: bool,
+    pub self_deafened: bool,
+    pub suppressed: bool,
+}
+#[derive(Clone, Default, Serialize)]
+pub struct Roster {
+    pub session: u32,
+    pub channels: BTreeMap<u32, Channel>,
+    pub members: BTreeMap<u32, Member>,
+    pub udp: bool,
+}
+impl Roster {
+    pub fn current(&self) -> Option<&Member> {
+        self.members.get(&self.session)
+    }
+}
+
+pub enum Event {
+    Changed,
+    Audio { packet: udp::Audio, via_udp: bool },
+    Denied,
+}
+enum Command {
+    Join(u32),
+    Mute(bool, bool),
+    Audio(udp::Audio, Instant, u64),
+    Tunnel(bool),
+}
+#[derive(Clone)]
+pub struct VoiceSender {
+    commands: mpsc::Sender<Command>,
+    bandwidth: Arc<AtomicU32>,
+    capture: Arc<AtomicU64>,
+}
+impl VoiceSender {
+    pub fn max_bandwidth(&self) -> u32 {
+        self.bandwidth.load(Ordering::Relaxed)
+    }
+    pub async fn join(&self, channel: u32) -> Result<()> {
+        self.commands
+            .send(Command::Join(channel))
+            .await
+            .map_err(|_| Error::Disconnected)
+    }
+    pub async fn mute(&self, mute: bool, deaf: bool) -> Result<()> {
+        self.commands
+            .send(Command::Mute(mute || deaf, deaf))
+            .await
+            .map_err(|_| Error::Disconnected)
+    }
+    pub async fn tunnel_only(&self, enabled: bool) -> Result<()> {
+        self.commands
+            .send(Command::Tunnel(enabled))
+            .await
+            .map_err(|_| Error::Disconnected)
+    }
+    /// Audio workers never wait for network backpressure. Drop stale frames on overload.
+    pub fn send_opus(&self, frame: u64, data: Vec<u8>, last: bool) -> Result<bool> {
+        self.send_captured(self.capture_epoch(), frame, data, last)
+    }
+    pub(crate) fn capture_epoch(&self) -> u64 {
+        self.capture.load(Ordering::Acquire)
+    }
+    #[cfg(feature = "audio")]
+    pub(crate) fn invalidate_capture(&self) {
+        self.capture.fetch_add(1, Ordering::AcqRel);
+    }
+    pub(crate) fn send_captured(
+        &self,
+        epoch: u64,
+        frame: u64,
+        data: Vec<u8>,
+        last: bool,
+    ) -> Result<bool> {
+        if data.len() > MAX_MEDIA - 32 || (data.is_empty() && !last) {
+            return Err(Error::Protocol);
+        }
+        let audio = udp::Audio {
+            header: Some(udp::audio::Header::Target(0)),
+            frame_number: frame,
+            opus_data: if data.is_empty() {
+                SILENCE.to_vec()
+            } else {
+                data
+            },
+            is_terminator: last,
+            ..Default::default()
+        };
+        match self
+            .commands
+            .try_send(Command::Audio(audio, Instant::now(), epoch))
+        {
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(Error::Disconnected),
+        }
+    }
+}
+pub struct Voice {
+    sender: VoiceSender,
+    roster: watch::Receiver<Roster>,
+    quality: watch::Receiver<Quality>,
+    events: mpsc::Receiver<(Instant, Event)>,
+    worker: Option<JoinHandle<Result<()>>>,
+}
+impl Drop for Voice {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.abort()
+        }
+    }
+}
+impl Voice {
+    pub async fn connect(client: &Client, username: &str, credential: &str) -> Result<Self> {
+        let link = timeout(
+            Duration::from_secs(12),
+            Link::handshake(client, username, credential),
+        )
+        .await??;
+        Ok(Self::spawn(link))
+    }
+    fn spawn(mut link: Link) -> Self {
+        let (tx, commands) = mpsc::channel(16);
+        let (updates, roster) = watch::channel(link.roster.clone());
+        let (out, events) = mpsc::channel(64);
+        let quality = link.quality.subscribe();
+        let sender = VoiceSender {
+            commands: tx,
+            bandwidth: link.bandwidth.clone(),
+            capture: link.capture.clone(),
+        };
+        let worker = tokio::spawn(async move { link.run(commands, updates, out).await });
+        Self {
+            sender,
+            roster,
+            quality,
+            events,
+            worker: Some(worker),
+        }
+    }
+    pub fn sender(&self) -> VoiceSender {
+        self.sender.clone()
+    }
+    pub fn roster(&self) -> Roster {
+        self.roster.borrow().clone()
+    }
+    /// Read on demand. There are no periodic UI events.
+    pub fn quality(&self) -> Quality {
+        *self.quality.borrow()
+    }
+    /// Cancellation-safe. Dropping Voice terminates the transport even when an audio worker holds a sender.
+    pub async fn next(&mut self) -> Result<Event> {
+        let Some(worker) = self.worker.as_mut() else {
+            return Err(Error::Disconnected);
+        };
+        loop {
+            tokio::select! {
+                changed=self.roster.changed()=>if changed.is_ok(){return Ok(Event::Changed)}else{break},
+                event=self.events.recv()=>match event{
+                    Some((at, Event::Audio{..})) if at.elapsed()>MAX_QUEUE_AGE=>continue,
+                    Some((_,event))=>return Ok(event),
+                    None=>break,
+                },
+            }
+        }
+        let result = worker.await;
+        self.worker = None;
+        Err(result
+            .ok()
+            .and_then(Result::err)
+            .unwrap_or(Error::Disconnected))
+    }
+}
+
+struct Link {
+    tcp: TlsStream<TcpStream>,
+    buf: BytesMut,
+    udp: Option<UdpSocket>,
+    cipher: Option<Cipher>,
+    roster: Roster,
+    force_tunnel: bool,
+    last_udp: Option<Instant>,
+    last_media: Option<Instant>,
+    probe: Probe,
+    tcp_probe: Probe,
+    read_paused: bool,
+    retry_marker: bool,
+    last_sync: Option<Instant>,
+    quality: watch::Sender<Quality>,
+    last_ping: Instant,
+    capture: Arc<AtomicU64>,
+    bandwidth: Arc<AtomicU32>,
+}
+async fn frame(
+    stream: &mut (impl AsyncRead + Unpin),
+    buf: &mut BytesMut,
+) -> Result<(u16, bytes::Bytes)> {
+    loop {
+        if buf.len() >= 6 {
+            let kind = u16::from_be_bytes([buf[0], buf[1]]);
+            let n = u32::from_be_bytes(buf[2..6].try_into().expect("header")) as usize;
+            if n > MAX_FRAME || (kind == 1 && n > MAX_MEDIA) {
+                return Err(Error::Protocol);
+            }
+            if buf.len() >= 6 + n {
+                buf.advance(6);
+                return Ok((kind, buf.split_to(n).freeze()));
+            }
+        }
+        if stream.read_buf(buf).await? == 0 {
+            return Err(Error::Disconnected);
+        }
+    }
+}
+async fn receive_udp(udp: Option<&UdpSocket>, buffer: &mut [u8]) -> std::io::Result<usize> {
+    match udp {
+        Some(socket) => socket.recv(buffer).await,
+        None => std::future::pending().await,
+    }
+}
+async fn connect_udp(peer: std::net::SocketAddr) -> std::io::Result<UdpSocket> {
+    let socket = UdpSocket::bind(if peer.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    })
+    .await?;
+    socket.connect(peer).await?;
+    Ok(socket)
+}
+impl Link {
+    async fn handshake(client: &Client, username: &str, credential: &str) -> Result<Self> {
+        let socket = TcpStream::connect((client.server.host(), client.server.voice_port())).await?;
+        socket.set_nodelay(true)?;
+        let peer = socket.peer_addr()?;
+        let tcp = TlsConnector::from(client.tls.clone())
+            .connect(client.server.server_name()?, socket)
+            .await
+            .map_err(|_| Error::Certificate)?;
+        let udp = connect_udp(peer).await.ok();
+        let mut link = Self {
+            tcp,
+            udp,
+            cipher: None,
+            buf: BytesMut::with_capacity(8192),
+            roster: Roster::default(),
+            force_tunnel: false,
+            last_udp: None,
+            last_media: None,
+            probe: Probe::default(),
+            tcp_probe: Probe::default(),
+            read_paused: false,
+            retry_marker: false,
+            last_sync: None,
+            quality: watch::Sender::new(Quality::default()),
+            last_ping: Instant::now(),
+            bandwidth: Arc::new(AtomicU32::new(0)),
+            capture: Arc::new(AtomicU64::new(0)),
+        };
+        let (kind, raw) = frame(&mut link.tcp, &mut link.buf).await?;
+        if kind != 0
+            || tcp::Version::decode(raw)?.version_v2.unwrap_or_default() < (1 << 48 | 5 << 32)
+        {
+            return Err(Error::Protocol);
+        }
+        link.send(
+            0,
+            &tcp::Version {
+                version_v2: Some(VERSION),
+                release: Some("Rble".into()),
+                os: Some(std::env::consts::OS.into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        link.send(
+            2,
+            &tcp::Authenticate {
+                username: Some(username.into()),
+                password: Some(credential.into()),
+                opus: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+        let mut total = 0;
+        while link.roster.session == 0 {
+            let (kind, data) = frame(&mut link.tcp, &mut link.buf).await?;
+            total += data.len() + 6;
+            if total > 8 * 1024 * 1024 {
+                return Err(Error::Protocol);
+            }
+            link.control(kind, data).await?;
+        }
+        if link.cipher.is_none() || !link.roster.channels.contains_key(&0) {
+            return Err(Error::Protocol);
+        }
+        Ok(link)
+    }
+    async fn send(&mut self, kind: u16, msg: &impl Message) -> Result<()> {
+        self.write(kind, &msg.encode_to_vec()).await
+    }
+    async fn write(&mut self, kind: u16, body: &[u8]) -> Result<()> {
+        if body.len() > MAX_FRAME {
+            return Err(Error::Protocol);
+        }
+        let mut frame = Vec::with_capacity(6 + body.len());
+        frame.extend_from_slice(&kind.to_be_bytes());
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(body);
+        timeout(Duration::from_secs(4), self.tcp.write_all(&frame)).await??;
+        Ok(())
+    }
+    async fn datagram(&mut self, plain: &[u8]) -> bool {
+        if !self.force_tunnel
+            && let (Some(udp), Some(cipher)) = (&self.udp, &mut self.cipher)
+            && let Some(packet) = cipher.seal(plain)
+        {
+            if matches!(timeout(Duration::from_millis(10), udp.send(&packet)).await, Ok(Ok(n)) if n == packet.len())
+            {
+                return true;
+            }
+            self.pause_udp();
+        }
+        false
+    }
+    // A transient ICMP error must not permanently disable UDP. Keep the
+    // socket (and NAT binding), then try again on the next probe tick.
+    fn pause_udp(&mut self) {
+        self.read_paused = true;
+        self.last_udp = None;
+        self.probe = Probe::default();
+    }
+    async fn request_sync(&mut self) -> Result<()> {
+        if self
+            .last_sync
+            .is_none_or(|t| t.elapsed() >= RESYNC_INTERVAL)
+        {
+            self.last_sync = Some(Instant::now());
+            self.send(15, &tcp::CryptSetup::default()).await?;
+        }
+        Ok(())
+    }
+    // The native server changes its *return* route on a client audio
+    // packet. A listen-only user may never send one. Select UDP using the
+    // private server-loopback target, or a tunneled ping for TCP.
+    async fn select_return_route(&mut self, udp: bool) -> Result<()> {
+        if udp {
+            let marker = udp::Audio {
+                header: Some(udp::audio::Header::Target(31)),
+                opus_data: SILENCE.to_vec(),
+                is_terminator: true,
+                ..Default::default()
+            };
+            let mut payload = vec![0];
+            marker.encode(&mut payload).map_err(|_| Error::Protocol)?;
+            if !self.datagram(&payload).await {
+                self.last_udp = None;
+            }
+        } else {
+            let mut ping = vec![1];
+            udp::Ping {
+                timestamp: 1,
+                ..Default::default()
+            }
+            .encode(&mut ping)
+            .map_err(|_| Error::Protocol)?;
+            self.write(1, &ping).await?;
+        }
+        Ok(())
+    }
+    async fn command(&mut self, cmd: Command) -> Result<()> {
+        match cmd {
+            Command::Join(id) => {
+                self.send(
+                    9,
+                    &tcp::UserState {
+                        session: Some(self.roster.session),
+                        channel_id: Some(id),
+                        ..Default::default()
+                    },
+                )
+                .await?
+            }
+            Command::Mute(mute, deaf) => {
+                self.send(
+                    9,
+                    &tcp::UserState {
+                        session: Some(self.roster.session),
+                        self_mute: Some(mute),
+                        self_deaf: Some(deaf),
+                        ..Default::default()
+                    },
+                )
+                .await?
+            }
+            Command::Audio(audio, at, epoch) => {
+                // Already encoded speech may still be in the bounded network
+                // queue when PTT is released or a channel change starts.
+                if epoch != self.capture.load(Ordering::Acquire) || at.elapsed() > MAX_QUEUE_AGE {
+                    return Ok(());
+                }
+                self.last_media = Some(at);
+                let mut data = vec![0];
+                audio.encode(&mut data).map_err(|_| Error::Protocol)?;
+                if !self.roster.udp || !self.datagram(&data).await {
+                    self.last_udp = None;
+                    self.write(1, &data).await?
+                }
+            }
+            Command::Tunnel(force) => {
+                self.force_tunnel = force;
+                self.last_udp = None;
+                self.probe = Probe::default();
+                if force && !self.roster.udp {
+                    self.select_return_route(false).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+    async fn control(&mut self, kind: u16, data: bytes::Bytes) -> Result<Option<Event>> {
+        match kind {
+            1 => {
+                let audio = decode_audio(&data, false);
+                if self.roster.udp && audio.is_some() {
+                    self.retry_marker = true;
+                }
+                return Ok(audio);
+            }
+            3 => {
+                let reply = tcp::Ping::decode(data)?;
+                if let Some(rtt) = reply.timestamp.and_then(|id| self.tcp_probe.finish(id)) {
+                    self.last_ping = Instant::now();
+                    self.quality.send_modify(|q| {
+                        q.tcp_rtt_ms = Some(rtt);
+                        q.uplink_good = reply.good.unwrap_or_default();
+                        q.uplink_lost = reply.lost.unwrap_or_default();
+                        q.uplink_late = reply.late.unwrap_or_default();
+                    });
+                }
+                return Ok(None);
+            }
+            4 => {
+                return Err(Error::Rejected(
+                    tcp::Reject::decode(data)?.r#type.unwrap_or_default(),
+                ));
+            }
+            5 => {
+                let sync = tcp::ServerSync::decode(data)?;
+                self.bandwidth
+                    .store(sync.max_bandwidth.unwrap_or_default(), Ordering::Relaxed);
+                self.roster.session = sync.session.filter(|&v| v != 0).ok_or(Error::Protocol)?
+            }
+            24 => {
+                if let Some(bps) = tcp::ServerConfig::decode(data)?.max_bandwidth {
+                    self.bandwidth.store(bps, Ordering::Relaxed);
+                }
+                return Ok(None);
+            }
+            6 => {
+                self.roster
+                    .channels
+                    .remove(&tcp::ChannelRemove::decode(data)?.channel_id);
+            }
+            7 => {
+                let msg = tcp::ChannelState::decode(data)?;
+                let id = msg.channel_id.ok_or(Error::Protocol)?;
+                let channel = self.roster.channels.entry(id).or_insert_with(|| Channel {
+                    id,
+                    ..Default::default()
+                });
+                if let Some(name) = msg.name {
+                    channel.name = name
+                }
+                if msg.parent.is_some() {
+                    channel.parent = msg.parent
+                }
+                if let Some(pos) = msg.position {
+                    channel.position = pos
+                }
+                if msg.can_enter.is_some() {
+                    channel.can_enter = msg.can_enter
+                }
+            }
+            8 => {
+                let who = tcp::UserRemove::decode(data)?;
+                if who.session == self.roster.session {
+                    return Err(Error::Revoked);
+                }
+                self.roster.members.remove(&who.session);
+            }
+            9 => {
+                let msg = tcp::UserState::decode(data)?;
+                let Some(session) = msg.session else {
+                    return Ok(None);
+                };
+                let user = self
+                    .roster
+                    .members
+                    .entry(session)
+                    .or_insert_with(|| Member {
+                        session,
+                        ..Default::default()
+                    });
+                if let Some(name) = msg.name {
+                    user.username = name
+                }
+                if msg.user_id.is_some() {
+                    user.user_id = msg.user_id
+                }
+                if let Some(id) = msg.channel_id {
+                    user.channel = id
+                }
+                if let Some(v) = msg.self_mute {
+                    user.self_muted = v
+                }
+                if let Some(v) = msg.self_deaf {
+                    user.self_deafened = v
+                }
+                if let Some(v) = msg.mute {
+                    user.muted = v
+                }
+                if let Some(v) = msg.deaf {
+                    user.deafened = v
+                }
+                if let Some(v) = msg.suppress {
+                    user.suppressed = v
+                }
+            }
+            12 => return Ok(Some(Event::Denied)),
+            15 => {
+                let setup = tcp::CryptSetup::decode(data)?;
+                if setup.key.is_some() {
+                    self.cipher = Some(Cipher::new(&setup)?)
+                } else if let Some(cipher) = &mut self.cipher {
+                    if let Some(nonce) = setup.server_nonce {
+                        cipher.reset_incoming(&nonce)?
+                    } else {
+                        let nonce = cipher.client_nonce();
+                        self.send(
+                            15,
+                            &tcp::CryptSetup {
+                                client_nonce: Some(nonce),
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                    }
+                }
+                return Ok(None);
+            }
+            _ => return Ok(None),
+        }
+        if self.roster.channels.len() > 4096 || self.roster.members.len() > 4096 {
+            return Err(Error::Protocol);
+        }
+        Ok(Some(Event::Changed))
+    }
+    async fn run(
+        &mut self,
+        mut commands: mpsc::Receiver<Command>,
+        updates: watch::Sender<Roster>,
+        events: mpsc::Sender<(Instant, Event)>,
+    ) -> Result<()> {
+        let mut last_tick: Option<Instant> = None;
+        let mut next_tcp = Instant::now();
+        let mut buf = [0; MAX_MEDIA + 5];
+        loop {
+            // Recompute on the first audio packet after idle without waiting
+            // out the remaining idle period. An answer cancels the fast retry.
+            let active = !self.force_tunnel
+                && self
+                    .last_media
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+            let period = self.probe.period(active, self.roster.udp);
+            let deadline = last_tick.map_or_else(Instant::now, |at| at + period);
+            let update = tokio::select! {
+                packet=frame(&mut self.tcp,&mut self.buf)=>{
+                    let (kind,msg)=packet?;
+                    self.control(kind,msg).await?
+                }
+                datagram=receive_udp(self.udp.as_ref(),&mut buf), if !self.read_paused=>{
+                    match datagram{
+                        Ok(n) if (5..=MAX_MEDIA+4).contains(&n)=>{
+                            if let Some(plain)=self.cipher.as_mut().and_then(|c|c.open(&mut buf[..n])){
+                                // Inbound speech alone cannot prove the send path works.
+                                if plain.first()==Some(&1) && let Ok(reply)=udp::Ping::decode(&plain[1..])
+                                    && let Some(rtt)=self.probe.finish(reply.timestamp) {
+                                    self.last_udp=Some(Instant::now());
+                                    self.quality.send_modify(|q| q.udp_rtt_ms=Some(rtt));
+                                    // A listener never sends mic data to reselect
+                                    // the UDP return route if a marker was lost.
+                                    if self.roster.udp && std::mem::take(&mut self.retry_marker) {
+                                        self.select_return_route(true).await?;
+                                    }
+                                }
+                                if self.roster.udp && plain.first()==Some(&0) {
+                                    self.retry_marker=false;
+                                    decode_audio(plain,true)
+                                } else { None }
+                            }else{
+                                // A long receive gap may put the server outside the
+                                // 8-bit packet window. Ask only via verified TLS.
+                                if !self.force_tunnel && self.last_udp.is_none() {self.request_sync().await?;}
+                                None
+                            }
+                        }
+                        Err(_)=>{self.pause_udp();None}
+                        _=>None,
+                    }
+                }
+                command=commands.recv()=>{
+                    let Some(command)=command else{return Ok(())};
+                    if matches!(command,Command::Tunnel(false)) { last_tick = None; }
+                    self.command(command).await?;
+                    None
+                }
+                _=sleep_until(deadline)=>{
+                    last_tick = Some(Instant::now());
+                    if self.last_ping.elapsed()>Duration::from_secs(18){return Err(Error::Timeout)}
+                    let timestamp=rand::random::<u64>()|1;
+                    if Instant::now()>=next_tcp {
+                        next_tcp=Instant::now()+Duration::from_secs(4);
+                        self.tcp_probe.start(timestamp);
+                        self.send(3,&tcp::Ping{timestamp:Some(timestamp),..Default::default()}).await?;
+                    }
+                    // A single late reply (including one spanning an idle to
+                    // active transition) must never be enough to switch paths.
+                    if self.roster.udp && self.probe.overdue() {
+                        self.last_udp=None;
+                        self.probe = Probe::default();
+                    }
+                    if !self.force_tunnel {
+                        self.read_paused=false;
+                        if self.udp.is_none() {
+                            self.udp=connect_udp(self.tcp.get_ref().0.peer_addr()?).await.ok();
+                        }
+                        let mut data=vec![1];
+                        udp::Ping{timestamp,..Default::default()}.encode(&mut data).map_err(|_|Error::Protocol)?;
+                        self.probe.start(timestamp);
+                        if !self.datagram(&data).await { self.probe=Probe::default(); }
+                    }
+                    None
+                }
+            };
+            let udp = !self.force_tunnel && self.last_udp.is_some();
+            let changed = udp != self.roster.udp || matches!(update, Some(Event::Changed));
+            if udp != self.roster.udp {
+                self.retry_marker = false;
+                self.select_return_route(udp).await?;
+                if self.last_udp.is_none() {
+                    self.quality.send_modify(|q| {
+                        q.udp_rtt_ms = None;
+                        if !self.force_tunnel {
+                            q.udp_fallbacks = q.udp_fallbacks.saturating_add(1);
+                        }
+                    });
+                    if !self.force_tunnel {
+                        self.request_sync().await?;
+                    }
+                }
+                self.roster.udp = self.last_udp.is_some();
+            }
+            if changed {
+                updates.send_replace(self.roster.clone());
+            }
+            if let Some(event) = update
+                && !matches!(event, Event::Changed)
+                && !matches!(&event,Event::Audio{packet,..} if packet.sender_session==self.roster.session)
+            {
+                let now = Instant::now();
+                if matches!(event, Event::Audio { .. }) {
+                    self.last_media = Some(now);
+                }
+                let _ = events.try_send((now, event));
+            }
+        }
+    }
+}
+fn decode_audio(plain: &[u8], via_udp: bool) -> Option<Event> {
+    if plain.first() != Some(&0) {
+        return None;
+    }
+    let packet = udp::Audio::decode(&plain[1..]).ok()?;
+    if packet.sender_session == 0 || (packet.opus_data.is_empty() && !packet.is_terminator) {
+        return None;
+    }
+    Some(Event::Audio { packet, via_udp })
+}
+
+#[cfg(test)]
+mod recovery;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_matching_probes_update_the_clock_once() {
+        let mut probe = Probe::default();
+        probe.start(23);
+        probe.start(31);
+        assert_eq!(probe.finish(42), None);
+        assert!(probe.finish(23).is_some());
+        assert_eq!(probe.finish(23), None);
+        assert!(probe.finish(31).is_some());
+        assert_eq!(probe.finish(31), None);
+        probe.start(37);
+        probe.start(39);
+        assert!(probe.finish(39).is_some());
+        assert_eq!(probe.finish(37), None);
+    }
+    #[test]
+    fn active_retries_are_bounded_and_adapt_to_the_path() {
+        let mut p = Probe::default();
+        assert_eq!(p.period(false, true), IDLE_PROBE);
+        assert_eq!(p.period(true, true), ACTIVE_PROBE);
+        p.start(1);
+        assert_eq!(p.period(true, true), PROBE_MIN_WAIT);
+        p.start(2);
+        assert!(!p.overdue());
+        p.start(3);
+        assert!(p.overdue());
+        assert!(p.finish(1).is_some());
+        assert!(!p.overdue());
+        assert!(p.finish(3).is_some());
+        assert_eq!(p.finish(2), None);
+        p.start(4);
+        p.rtt_ms = 185;
+        assert!(p.period(true, true) > Duration::from_millis(370));
+        p.rtt_ms = 3000;
+        assert_eq!(p.period(true, true), IDLE_PROBE);
+    }
+    #[test]
+    fn wire_end_marker_decodes_as_one_silent_tick() {
+        let mut decoder = opus::Decoder::new(48000, opus::Channels::Mono).unwrap();
+        let mut pcm = [0.; 480];
+        assert_eq!(
+            decoder.decode_float(&SILENCE, &mut pcm, false).unwrap(),
+            480
+        );
+        assert!(pcm.iter().all(|s| s.abs() < 0.001));
+    }
+    #[tokio::test]
+    async fn fragmented_and_oversized_headers() {
+        let (mut tx, mut rx) = tokio::io::duplex(32);
+        let mut data = BytesMut::new();
+        tx.write_all(&[0, 9, 0, 0]).await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(5), frame(&mut rx, &mut data))
+                .await
+                .is_err()
+        );
+        tx.write_all(&[0, 1, 23]).await.unwrap();
+        let (kind, payload) = frame(&mut rx, &mut data).await.unwrap();
+        assert_eq!((kind, payload[0]), (9, 23));
+        tx.write_all(&[0, 9, 255, 255, 255, 255]).await.unwrap();
+        assert!(matches!(
+            frame(&mut rx, &mut data).await,
+            Err(Error::Protocol)
+        ));
+    }
+}

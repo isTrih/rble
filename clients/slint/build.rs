@@ -1,0 +1,14 @@
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=rble.ico");
+        println!("cargo:rerun-if-changed=rble.manifest");
+        println!("cargo:rerun-if-changed=rble.rc");
+        embed_resource::compile("rble.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("Windows application icon and manifest");
+    }
+    let config = slint_build::CompilerConfiguration::new()
+        .with_style("fluent".into())
+        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
+    slint_build::compile_with_config("ui/rble.slint", config).expect("Rble UI");
+}

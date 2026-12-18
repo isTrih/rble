@@ -1,0 +1,207 @@
+import { State } from "state.slint";
+import { LineEdit } from "std-widgets.slint";
+
+export global Colors {
+    out property <color> ink: #1c2240;
+    out property <color> subtle: #626b86;
+    out property <color> iris: #515be2;
+    out property <color> lilac: #e7e9ff;
+    out property <color> leaf: #088562;
+    out property <color> base: #f4f6fc;
+    out property <color> warning: #c3394e;
+}
+export component Rich inherits Rectangle {
+    in property <string> value;
+    in property <length> size: 14px;
+    in property <int> weight: 400;
+    in property <color> ink: Colors.ink;
+    clip: true;
+    min-height: root.size + 6px;
+    accessible-role: text;
+    accessible-label: value;
+    HorizontalLayout {
+        x: 0;
+        width: self.preferred-width;
+        alignment: start;
+        for run in State.pieces(root.value) : Rectangle {
+            width: run.emoji ? root.size * 1.18 : words.preferred-width;
+            Image {
+                visible: run.emoji;
+                source: run.picture;
+                width: parent.width;
+                height: root.size * 1.18;
+                image-fit: contain;
+            }
+            words := Text {
+                visible: !run.emoji;
+                text: run.text;
+                font-size: root.size;
+                font-weight: root.weight;
+                color: root.ink;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+export component Caption inherits Text {
+    color: Colors.subtle;
+    font-size: 13px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+export component H1 inherits Text {
+    color: Colors.ink;
+    font-weight: 750;
+    font-size: 26px;
+    vertical-alignment: center;
+}
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> light;
+    in property <bool> enabled: true;
+    in property <length> size: 14px;
+    callback clicked;
+    min-width: title.preferred-width + 28px;
+    height: 36px;
+    border-radius: 10px;
+    opacity: root.enabled ? 1 : 0.5;
+    background: root.primary ? (root.danger ? Colors.warning : Colors.iris)
+               : touch.has-hover || focus.has-focus ? Colors.lilac : root.light ? transparent : Colors.base;
+    border-color: focus.has-focus ? Colors.iris : transparent;
+    border-width: 1px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    title := Text {
+        text: root.label;
+        font-size: root.size;
+        font-weight: 600;
+        color: root.primary ? white : root.danger ? Colors.warning : Colors.iris;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+export component Field inherits VerticalLayout {
+    in property <string> caption;
+    in property <string> placeholder;
+    in property <bool> secret;
+    in-out property <string> value <=> edit.text;
+    callback submit;
+    spacing: 7px;
+    vertical-stretch: 0;
+    Text { text: root.caption; font-size: 14px; font-weight: 600; color: Colors.ink; }
+    edit := LineEdit {
+        min-width: 0px;
+        height: 40px;
+        font-size: 15px;
+        placeholder-text: root.placeholder;
+        accessible-label: root.caption;
+        input-type: root.secret ? InputType.password : InputType.text;
+        accepted(text) => { root.submit(); }
+    }
+}
+export component Brand inherits HorizontalLayout {
+    spacing: 9px;
+    alignment: start;
+    height: 34px;
+    Rectangle {
+        background: Colors.iris;
+        width: 34px;
+        border-radius: 10px;
+        HorizontalLayout {
+            spacing: 3px; alignment: center;
+            for h in [10px,20px,14px,8px] : Rectangle {
+                width: 3px;
+                Rectangle { height: h; border-radius: 2px; background: white; }
+            }
+        }
+    }
+    Text { text: "Rble"; color: Colors.ink; font-weight: 800; font-size: 24px; vertical-alignment: center; }
+}
+export component Banner inherits Rectangle {
+    height: max(42px, body.preferred-height + 14px);
+    border-radius: 10px;
+    background: State.error ? #fff0f0 : #def6ee;
+    body := Text {
+        x: 12px; width: parent.width - 50px; color: State.error ? Colors.warning : Colors.leaf;
+        text: State.message; font-size: 13px; wrap: word-wrap;
+        vertical-alignment: center;
+    }
+    Action { label: "×"; light: true; x: parent.width - self.width; width: 40px; clicked => { State.message=""; } }
+}
+
+export component Tool inherits Rectangle {
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> solid;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <length> size: 18px;
+    in property <color> ink: root.danger ? Colors.warning : root.selected ? Colors.iris : Colors.subtle;
+    callback clicked();
+    width: 34px; height: 34px;
+    border-radius: 9px;
+    background: root.solid ? Colors.iris : root.danger && root.selected ? #ffedf1 :
+        root.selected ? Colors.lilac : focus.has-focus || touch.has-hover ? #e9edf9 : transparent;
+    opacity: root.enabled ? 1 : 0.42;
+    border-width: 1px;
+    border-color: focus.has-focus ? Colors.iris : transparent;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled {root.clicked();} }
+    Image { source: root.icon; width: root.size; height: root.size; colorize: root.solid ? white : root.ink; }
+    Tooltip { text: @markdown("\{root.label}"); }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {root.clicked(); return accept;}
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        clicked => {root.clicked();}
+    }
+}
+export component Hint inherits Rectangle {
+    in property <string> help;
+    width: 20px; height: 24px;
+    Image {source:@image-url("../../assets/lucide/circle-question-mark.svg");width:16px;height:16px;colorize:#8390aa;}
+    Tooltip { text: @markdown("\{root.help}"); }
+    accessible-role: text; accessible-label: root.help;
+}
+export component Term inherits Text {
+    in property <string> help;
+    color: Colors.subtle;
+    font-size: 13px;
+    vertical-alignment: center;
+    Tooltip {text:@markdown("\{root.help}");}
+    Rectangle {height:1px;y:parent.height/2 + 9px;background:#b9c1d9;}
+}
+export component Avatar inherits Rectangle {
+    in property <string> letter;
+    in property <length> side: 36px;
+    in property <bool> mine;
+    in property <bool> talking;
+    width: root.side; height: root.side;
+    border-radius: root.side * 0.5;
+    border-color: root.talking ? Colors.leaf : transparent;
+    border-width: 2px;
+    background: root.mine ? #e6e8ff : #dcf5ed;
+    Rich {value:root.letter; size:root.side*0.44; width: root.side*0.5; weight:650; ink:root.mine?Colors.iris:#177761;}
+}

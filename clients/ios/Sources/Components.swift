@@ -1,0 +1,148 @@
+import SwiftUI
+
+extension Color {
+    static let iris = Color(red: 0.32, green: 0.36, blue: 0.91)
+    static let leaf = Color(red: 0.03, green: 0.55, blue: 0.42)
+    static let softIris = Color.iris.opacity(0.10)
+}
+
+struct Bird: View {
+    let size: CGFloat
+    var body: some View {
+        Image("Bird").resizable().scaledToFit().frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+struct Notice: View {
+    let text: String
+    let failed: Bool
+    let close: () -> Void
+    var body: some View {
+        HStack {
+            Image(systemName: failed ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+            Text(text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+            Button("关闭", systemImage: "xmark", action: close)
+                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+        }
+        .padding(.leading, 14)
+        .foregroundStyle(failed ? Color.red : .leaf)
+        .background((failed ? Color.red : .leaf).opacity(0.09), in: .rect(cornerRadius: 16))
+        .padding(.horizontal).padding(.bottom, 8)
+    }
+}
+
+enum Glyphs {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 4 * 1024 * 1024
+        return c
+    }()
+
+    static func clear() {
+        cache.removeAllObjects()
+        rble_discard_images()
+    }
+
+    static func image(_ text: String) -> UIImage? {
+        let key = text as NSString
+        if let image = cache.object(forKey: key) { return image }
+        let side = 64
+        var data = Data(count: side * side * 4)
+        let bytes = Array(text.utf8)
+        let rendered = data.withUnsafeMutableBytes { buffer -> Bool in
+            guard let address = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
+            return rble_emoji(bytes, bytes.count, side, address, buffer.count)
+        }
+        guard rendered, let provider = CGDataProvider(data: data as CFData),
+              let frame = CGImage(width: side, height: side, bitsPerComponent: 8,
+                                  bitsPerPixel: 32, bytesPerRow: side * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        let result = UIImage(cgImage: frame, scale: 3, orientation: .up).withRenderingMode(.alwaysOriginal)
+        cache.setObject(result, forKey: key, cost: data.count)
+        return result
+    }
+
+    static func label(_ value: String) -> Text {
+        var result = Text("")
+        var pending = ""
+        for ch in value {
+            if ch.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }),
+               let image = image(String(ch)) {
+                let glyph = Image(uiImage: image)
+                result = Text("\(result)\(pending)\(glyph)")
+                pending = ""
+            } else { pending.append(ch) }
+        }
+        return Text("\(result)\(pending)")
+    }
+}
+
+struct Avatar: View {
+    let name: String
+    var talking = false
+    var size: CGFloat = 42
+    var body: some View {
+        Glyphs.label(String(name.prefix(1)))
+            .font(.system(size: size * 0.43, weight: .semibold))
+            .foregroundStyle(talking ? Color.leaf : .iris)
+            .frame(width: size, height: size)
+            .background((talking ? Color.leaf : .iris).opacity(0.12), in: .circle)
+            .overlay(Circle().strokeBorder(talking ? Color.leaf : .clear, lineWidth: 2))
+            .accessibilityHidden(true)
+    }
+}
+
+struct About: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(spacing: 6) {
+                        Bird(size: 115)
+                        Text("Rble").font(.largeTitle.bold())
+                        Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                }
+                Section {
+                    if let url = URL(string: "https://github.com/isTrih") {
+                        Link("三氢 @istrih", destination: url)
+                    }
+                    if let url = URL(string: "https://github.com/isTrih/rble") {
+                        Link("github.com/isTrih/rble", destination: url)
+                    }
+                }
+                Section("致谢") {
+                    if let url = URL(string: "https://openmoji.org/") {
+                        Link("OpenMoji · CC BY-SA 4.0", destination: url)
+                    }
+                    Text("IP 地址位置数据由纯真 CZ88 提供支持").font(.footnote)
+                    NavigationLink("开源许可") { Licenses() }
+                }
+            }
+            .navigationTitle("关于").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+        }
+    }
+}
+
+private struct Licenses: View {
+    @State private var text = ""
+    var body: some View {
+        ScrollView {
+            Text(verbatim: text).font(.caption).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .navigationTitle("开源许可")
+        .task {
+            text = [("LICENSE", nil), ("LICENSE", "txt"), ("Third-Party", "txt")].compactMap { name, ext in
+                guard let url = Bundle.main.url(forResource: name, withExtension: ext) else { return nil }
+                return try? String(contentsOf: url, encoding: .utf8)
+            }.joined(separator: "\n\n")
+        }
+    }
+}

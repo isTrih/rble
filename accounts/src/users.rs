@@ -1,0 +1,304 @@
+use crate::{
+    Error, Result, auth, cosmetics, events,
+    policy::{self, Actor, Permissions as P},
+    security::{digest, random_key, valid_code, valid_text},
+};
+use rusqlite::{Connection, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+pub fn profile(db: &Connection, now: i64, actor: &Actor) -> Result<Value> {
+    let mut value=db.query_row("SELECT id,username,nickname,bio,level,xp,disabled,created_at,last_login,profile_revision
+        FROM accounts WHERE id=?",[actor.id],|r|Ok(json!({
+        "id":r.get::<_,i64>(0)?,"username":r.get::<_,String>(1)?,"nickname":r.get::<_,String>(2)?,
+        "bio":r.get::<_,String>(3)?,"level":r.get::<_,i64>(4)?,"xp":r.get::<_,i64>(5)?,"disabled":r.get::<_,bool>(6)?,
+        "createdAt":r.get::<_,i64>(7)?,"lastLoginAt":r.get::<_,Option<i64>>(8)?,
+        "profile_revision":r.get::<_,i64>(9)?,"role":if actor.owner{"admin"}else{"user"},
+        "permissions":actor.permissions.bits().to_string()
+    })))?;
+    let roles=db.prepare("SELECT id FROM roles WHERE id=1 OR id IN (SELECT role FROM user_roles WHERE account=?) ORDER BY priority DESC,id")?
+        .query_map([actor.id],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    value["roles"] = json!(roles);
+    value["equipment"] = cosmetics::equipment(db, actor.id, now)?;
+    value["avatar_asset_id"] = value["equipment"]["avatar"][0]["asset_id"].clone();
+    Ok(value)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileInput {
+    nickname: Option<String>,
+    bio: Option<String>,
+}
+pub fn edit_profile(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    input: ProfileInput,
+) -> Result<Value> {
+    if input.nickname.is_none() && input.bio.is_none()
+        || input
+            .nickname
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || !valid_text(s, 48))
+        || input.bio.as_ref().is_some_and(|s| !valid_text(s, 512))
+    {
+        return Err(Error::bad("invalid_profile"));
+    }
+    db.execute("UPDATE accounts SET nickname=COALESCE(?,nickname),bio=COALESCE(?,bio),profile_revision=profile_revision+1 WHERE id=?",
+        params![input.nickname,input.bio,actor.id])?;
+    events::record(
+        db,
+        now,
+        Some(actor.id),
+        "profile.updated",
+        actor.id,
+        Some(actor.id),
+        json!({}),
+    )?;
+    Ok(json!({"user":profile(db,now,actor)?}))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminProfile {
+    level: Option<i64>,
+    xp: Option<i64>,
+    metadata: Option<Value>,
+}
+pub fn update_account(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    id: i64,
+    input: AdminProfile,
+) -> Result<Value> {
+    actor.require(P::USERS_MANAGE)?;
+    actor.manage(db, id)?;
+    if input.level.is_some_and(|n| !(0..=1_000_000).contains(&n))
+        || input
+            .xp
+            .is_some_and(|n| !(0..=9_007_199_254_740_991).contains(&n))
+    {
+        return Err(Error::bad("invalid_level"));
+    }
+    let metadata = input.metadata.as_ref().map(policy::metadata).transpose()?;
+    db.execute("UPDATE accounts SET level=COALESCE(?,level),xp=COALESCE(?,xp),metadata=COALESCE(?,metadata),profile_revision=profile_revision+1 WHERE id=?",
+        params![input.level,input.xp,metadata,id])?;
+    events::record(
+        db,
+        now,
+        Some(actor.id),
+        "profile.level_changed",
+        id,
+        Some(id),
+        json!({"level":input.level,"xp":input.xp}),
+    )?;
+    Ok(json!({"ok":true}))
+}
+
+pub fn manage(db: &Connection, now: i64, actor: &Actor, id: i64, action: &str) -> Result<Value> {
+    if matches!(action, "promote" | "demote") {
+        return policy::set_role(db, now, actor, id, policy::OWNER, action == "promote");
+    }
+    actor.require(P::USERS_MANAGE)?;
+    actor.manage(db, id)?;
+    let disabled: bool = db.query_row("SELECT disabled FROM accounts WHERE id=?", [id], |r| {
+        r.get(0)
+    })?;
+    if disabled && action != "enable" {
+        return Err(Error::conflict("disabled"));
+    }
+    let mut response = json!({"ok":true});
+    auth::invalidate(db, id, now)?;
+    let event = match action {
+        "disable" | "enable" => {
+            db.execute(
+                "UPDATE accounts SET disabled=? WHERE id=?",
+                params![action == "disable", id],
+            )?;
+            if action == "disable" {
+                "account.disabled"
+            } else {
+                "account.enabled"
+            }
+        }
+        "signout" => "session.revoked_all",
+        "reset" => {
+            let code = random_key();
+            db.execute("UPDATE credentials SET phc=NULL WHERE account=?", [id])?;
+            db.execute(
+                "INSERT INTO password_resets VALUES(?,?,?)",
+                params![id, digest(&code), now + 900],
+            )?;
+            response = json!({"resetCode":code,"expiresAt":now+900});
+            "account.reset_requested"
+        }
+        _ => return Err(Error::NOT_FOUND),
+    };
+    events::record(db, now, Some(actor.id), event, id, Some(id), json!({}))?;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Invite {
+    label: String,
+    code: Option<String>,
+    #[serde(alias = "maxUses")]
+    max_uses: u32,
+    hours: u32,
+}
+impl Default for Invite {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            code: None,
+            max_uses: 1,
+            hours: 24,
+        }
+    }
+}
+pub fn create_invite(db: &Connection, now: i64, actor: &Actor, input: Invite) -> Result<Value> {
+    actor.require(P::INVITES_MANAGE)?;
+    let code = input.code.unwrap_or_else(random_key);
+    valid_code(&code)?;
+    if !valid_text(&input.label, 50)
+        || !(1..=1000).contains(&input.max_uses)
+        || !(1..=8760).contains(&input.hours)
+    {
+        return Err(Error::bad("invalid_invite"));
+    }
+    let expires = now + 3600 * i64::from(input.hours);
+    if db.execute(
+        "INSERT INTO invites(digest,label,source,creator,max_uses,expires_at,created_at)
+        VALUES(?,?,'admin',?,?,?,?) ON CONFLICT(digest) DO NOTHING",
+        params![
+            digest(&code),
+            input.label.trim(),
+            actor.id,
+            input.max_uses,
+            expires,
+            now
+        ],
+    )? == 0
+    {
+        return Err(Error::conflict("code_taken"));
+    }
+    let id = db.last_insert_rowid();
+    events::record(
+        db,
+        now,
+        Some(actor.id),
+        "invite.created",
+        id,
+        None,
+        json!({}),
+    )?;
+    Ok(json!({"id":id,"code":code,"maxUses":input.max_uses,"expiresAt":expires}))
+}
+pub fn revoke_invite(db: &Connection, now: i64, actor: &Actor, id: i64) -> Result<Value> {
+    actor.require(P::INVITES_MANAGE)?;
+    if db.execute(
+        "UPDATE invites SET revoked_at=? WHERE id=? AND source<>'bootstrap' AND revoked_at IS NULL",
+        params![now, id],
+    )? == 0
+    {
+        return Err(Error::NOT_FOUND);
+    }
+    events::record(
+        db,
+        now,
+        Some(actor.id),
+        "invite.revoked",
+        id,
+        None,
+        json!({}),
+    )?;
+    Ok(json!({"ok":true}))
+}
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Page {
+    pub q: String,
+    pub cursor: i64,
+    pub limit: Option<u32>,
+}
+impl Page {
+    pub fn limit(&self) -> Result<u32> {
+        let n = self.limit.unwrap_or(50);
+        if !(1..=100).contains(&n) || self.cursor < 0 || !valid_text(&self.q, 64) {
+            return Err(Error::bad("invalid_page"));
+        }
+        Ok(n)
+    }
+}
+pub fn list_users(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    page: &Page,
+    online: &HashMap<i64, usize>,
+    presence: bool,
+) -> Result<Value> {
+    actor.require(P::MEMBERS_VIEW)?;
+    let mut stmt=db.prepare("SELECT a.id,a.username,a.nickname,a.disabled,a.level,a.xp,a.created_at,a.last_login,a.metadata,
+        EXISTS(SELECT 1 FROM voice_sessions v WHERE v.account=a.id AND v.joined_at IS NOT NULL AND v.last_seen>?),a.bio
+        FROM accounts a WHERE id>? AND (instr(login,?) OR instr(lower(nickname),?) OR CAST(id AS TEXT)=?)
+        ORDER BY id LIMIT ?")?;
+    let search = page.q.to_ascii_lowercase();
+    let mut rows = stmt.query(params![
+        now - 8,
+        page.cursor,
+        search,
+        search,
+        search,
+        page.limit()?
+    ])?;
+    let mut list = Vec::new();
+    let mut devices=db.prepare("SELECT d.device_id,d.platform,d.app_version,d.icon_pack_version,d.last_seen
+        FROM devices d INNER JOIN sessions s USING(account,device_id) WHERE s.account=? AND s.revoked_at IS NULL AND coalesce(s.resume_until,s.expires_at)>?
+        ORDER BY d.last_seen DESC LIMIT 8")?;
+    let mut roles = db.prepare("SELECT role FROM user_roles WHERE account=? ORDER BY role")?;
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        let mut u = json!({"id":id,"username":r.get::<_,String>(1)?,"nickname":r.get::<_,String>(2)?,
+            "disabled":r.get::<_,bool>(3)?,"level":r.get::<_,i64>(4)?,"xp":r.get::<_,i64>(5)?,
+            "createdAt":r.get::<_,i64>(6)?,"lastLoginAt":r.get::<_,Option<i64>>(7)?,
+            "voice_online":presence.then_some(r.get::<_,bool>(9)?),"ws_online":online.contains_key(&id)});
+        if actor.permissions.contains(P::USERS_MANAGE) {
+            u["bio"] = json!(r.get::<_, String>(10)?);
+            u["metadata"] = serde_json::from_str(&r.get::<_, String>(8)?)?;
+            u["devices"]=Value::Array(devices.query_map(params![id,now],|d|Ok(json!({"device_id":d.get::<_,String>(0)?,
+                "platform":d.get::<_,String>(1)?,"app_version":d.get::<_,String>(2)?,"icon_pack_version":d.get::<_,u32>(3)?,
+                "last_seen":d.get::<_,i64>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        if actor.permissions.contains(P::ROLES_MANAGE) {
+            u["roles"] = json!(
+                roles
+                    .query_map([id], |r| r.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            );
+        }
+        list.push(u);
+    }
+    Ok(json!({"users":list,"serverTime":now,"presence":presence}))
+}
+pub fn list_invites(db: &Connection, actor: &Actor, page: &Page) -> Result<Value> {
+    actor.require(P::INVITES_MANAGE)?;
+    let mut q=db.prepare("SELECT id,label,source,max_uses,used,expires_at,revoked_at IS NOT NULL,created_at FROM invites
+        WHERE source<>'bootstrap' AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?")?;
+    let list=q.query_map(params![page.cursor,page.cursor,page.limit()?],|r|Ok(json!({"id":r.get::<_,i64>(0)?,
+        "label":r.get::<_,String>(1)?,"source":r.get::<_,String>(2)?,"maxUses":r.get::<_,i64>(3)?,
+        "used":r.get::<_,i64>(4)?,"expiresAt":r.get::<_,Option<i64>>(5)?,"revoked":r.get::<_,bool>(6)?,"createdAt":r.get::<_,i64>(7)?})))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"invites":list}))
+}
+pub fn audit(db: &Connection, actor: &Actor, page: &Page) -> Result<Value> {
+    actor.require(P::AUDIT_READ)?;
+    let mut q=db.prepare("SELECT id,at,actor,action,target,request_id,result FROM audit_log WHERE ?=0 OR id<? ORDER BY id DESC LIMIT ?")?;
+    let list=q.query_map(params![page.cursor,page.cursor,page.limit()?],|r|Ok(json!({"id":r.get::<_,i64>(0)?,
+        "at":r.get::<_,i64>(1)?,"actor":r.get::<_,Option<i64>>(2)?,"action":r.get::<_,String>(3)?,
+        "target":r.get::<_,Option<i64>>(4)?,"request_id":r.get::<_,String>(5)?,"result":r.get::<_,String>(6)?})))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"audit":list}))
+}

@@ -1,0 +1,40 @@
+[package]
+name = "rble-accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rble-protocol = { path = "../crates/rble-protocol" }
+pulldown-cmark = { version="0.13", default-features=false }
+url = "2"
+emojis = "0.9"
+unicode-segmentation = "1"
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws","macros"] }
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+base64.workspace = true
+bitflags = "2"
+czdb-rs = "=0.2.0"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking","rustls-tls"] }
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2"
+thiserror.workspace = true
+tokio.workspace = true
+tower-http = { version = "0.6", features = ["cors","set-header","timeout"] }
+zeroize.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile.workspace = true
+
+[dev-dependencies]
+tower = {version="0.5",features=["util"]}
+tokio-tungstenite = "0.28"
+futures-util = "0.3"

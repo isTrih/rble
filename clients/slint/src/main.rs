@@ -1,0 +1,236 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(all(windows, not(target_arch = "x86_64")))]
+compile_error!("Rble requires Windows x64.");
+#[cfg(not(any(target_os = "macos", windows, feature = "preview")))]
+compile_error!("Desktop releases target macOS 26 and Windows 10 22H2 x64 or newer.");
+mod controller;
+mod messages;
+mod platform;
+#[cfg(feature = "preview")]
+mod preview;
+mod tray;
+mod view;
+slint::include_modules!();
+
+use controller::{Controller, with_app};
+use rble_desktop::{Command, Configuration, Desktop};
+use slint::{
+    ComponentHandle, Image, Timer,
+    winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
+};
+use std::{path::PathBuf, time::Duration};
+use tray::RbleTray;
+
+#[cfg(windows)]
+fn check_version() -> Result<(), &'static str> {
+    use windows_sys::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOW};
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: OSVERSIONINFOW is initialized and the manifest opts into Windows 10.
+    if unsafe { GetVersionExW(&mut info) } == 0 || info.dwBuildNumber < 19045 {
+        return Err("Windows 10 22H2 x64 or newer is required");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn in_game() -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    };
+    let mut status = 0;
+    // SAFETY: a single writable enum. No code is injected into other apps.
+    let result = unsafe { SHQueryUserNotificationState(&mut status) };
+    result >= 0
+        && matches!(
+            status,
+            QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+        )
+}
+fn bind_login(app: &LoginWindow) {
+    let state = app.global::<State>();
+    state.on_pieces(view::pieces);
+    state.on_launch(|link| {
+        platform::open_browser(&link);
+    });
+    let weak = app.as_weak();
+    state.on_login(move |username, password, code, mode, remember| {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<State>();
+        ui.set_error(false);
+        ui.set_message("".into());
+        let host = ui.get_host().to_string();
+        let command = if mode == 2 {
+            Command::Reset {
+                host,
+                code: code.to_string(),
+                password: password.to_string(),
+            }
+        } else {
+            Command::Login {
+                host,
+                username: username.to_string(),
+                password: password.to_string(),
+                invite: (mode == 1).then(|| code.to_string()),
+                remember,
+            }
+        };
+        with_app(|c| c.dispatch(command));
+    });
+    state.on_action(|name| with_app(|c| c.action(&name)));
+    app.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+}
+fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
+    let ui = app.global::<State>();
+    ui.on_pieces(view::pieces);
+    ui.on_open(|panel| with_app(|c| c.open(panel, None)));
+    ui.on_join(|id| {
+        with_app(|c| {
+            c.dispatch(Command::Join {
+                channel: (id >= 0).then_some(id as u32),
+            })
+        })
+    });
+    ui.on_inspect(|id| with_app(|c| c.open(4, Some(i64::from(id)))));
+    ui.on_action(|name| with_app(|c| c.action(&name)));
+    ui.on_press(|down| with_app(|c| c.press(down)));
+    ui.on_edit(|nickname, bio| {
+        with_app(|c| {
+            c.dispatch(Command::Profile {
+                nickname: nickname.into(),
+                bio: bio.into(),
+            })
+        })
+    });
+    ui.on_revoke(|id| with_app(|c| c.dispatch(Command::Revoke { id: id.into() })));
+    ui.on_wear(|id, step| with_app(|c| c.wear(&id, step)));
+    ui.on_audio(|| with_app(Controller::configure));
+    ui.on_volume(|user, value| {
+        with_app(|c| {
+            c.dispatch(Command::Level {
+                member: user as u32,
+                percent: value.clamp(0, 200) as u16,
+            })
+        })
+    });
+    ui.on_shortcut(|id| with_app(|c| c.change_hotkey(id)));
+    ui.on_float_window(|visible| with_app(|c| c.float(visible)));
+    ui.on_submit(|| with_app(Controller::send));
+    ui.on_post(|op, id| with_app(|c| c.post(&op, &id)));
+    ui.on_manage(|op, id| with_app(|c| c.manage(&op, &id)));
+    ui.on_launch(|link| {
+        platform::open_browser(&link);
+    });
+    ui.on_emoji(|s| with_app(|c| c.emoji(&s)));
+    overlay.global::<State>().on_pieces(view::pieces);
+    overlay.on_action(|name| {
+        with_app(|c| {
+            if name == "close" {
+                c.float(false)
+            } else {
+                c.action(&name)
+            }
+        })
+    });
+    overlay.window().on_close_requested(|| {
+        Timer::single_shot(Duration::ZERO, || with_app(|c| c.float(false)));
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    tray.on_restore(|| with_app(Controller::show));
+    tray.on_mute(|| with_app(|c| c.action("mute")));
+    tray.on_leave(|| with_app(|c| c.action("leave")));
+    tray.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+    app.window().on_close_requested(|| {
+        Timer::single_shot(Duration::ZERO, || with_app(Controller::hide));
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    app.window().on_winit_window_event(move |window, event| {
+        match event {
+            WindowEvent::Focused(false) => {
+                Timer::single_shot(Duration::ZERO, || with_app(|c| c.press(false)));
+            }
+            WindowEvent::Resized(_) | WindowEvent::Occluded(true)
+                if window.with_winit_window(|w| w.is_minimized() == Some(true)) == Some(true) =>
+            {
+                Timer::single_shot(Duration::ZERO, || with_app(Controller::hide));
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+fn configuration() -> std::io::Result<Configuration> {
+    #[cfg(feature = "preview")]
+    if let Some(root) = std::env::var_os("RBLE_LOCAL_TEST") {
+        let dir = PathBuf::from(root);
+        return Ok(Configuration {
+            directory: dir.join("client-slint"),
+            loopback_ca: Some(std::fs::read(dir.join("certificates/ca.pem"))?),
+        });
+    }
+    #[cfg(target_os = "macos")]
+    let base = PathBuf::from(std::env::var_os("HOME").ok_or(std::io::ErrorKind::NotFound)?)
+        .join("Library/Application Support");
+    #[cfg(not(target_os = "macos"))]
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?);
+    Ok(Configuration::local(base.join("Rble")))
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    check_version()?;
+    // SAFETY: before Slint, networking or audio creates other threads.
+    unsafe {
+        std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+        #[cfg(windows)]
+        std::env::set_var("WGPU_BACKEND", "dx12");
+        #[cfg(target_os = "macos")]
+        std::env::set_var("WGPU_BACKEND", "metal");
+    }
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("femtovg-wgpu".into())
+        .select()?;
+    let login = LoginWindow::new()?;
+    let app = MainWindow::new()?;
+    let overlay = VoiceWindow::new()?;
+    let tray = RbleTray::new()?;
+    tray.set_bird(Image::load_from_svg_data(include_bytes!(
+        "../../assets/rble.svg"
+    ))?);
+    bind_login(&login);
+    bind(&app, &tray, &overlay);
+    #[cfg(feature = "preview")]
+    if let Some(directory) = std::env::var_os("RBLE_PREVIEW_DIR") {
+        return preview::render(login, app, overlay, directory.into());
+    }
+    platform::Shortcut::listen();
+    let desktop = Desktop::start(configuration()?, |event| {
+        let _ = slint::invoke_from_event_loop(move || with_app(|c| c.update(event)));
+    })
+    .map_err(|_| "unable to start Rble")?;
+    Controller::install(desktop, &login, &app, &tray, &overlay);
+    #[cfg(windows)]
+    let timer = Timer::default();
+    #[cfg(windows)]
+    timer.start(slint::TimerMode::Repeated, Duration::from_secs(2), || {
+        with_app(|c| c.game(in_game()))
+    });
+    tray.show()?;
+    login.show()?;
+    #[cfg(feature = "preview")]
+    let _smoke = preview::smoke(&app, &login)?;
+    slint::run_event_loop_until_quit()?;
+    controller::shutdown();
+    tray.hide()?;
+    overlay.hide()?;
+    app.hide()?;
+    login.hide()?;
+    Ok(())
+}

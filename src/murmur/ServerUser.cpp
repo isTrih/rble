@@ -49,17 +49,27 @@ BandwidthRecord::BandwidthRecord() {
 bool BandwidthRecord::addFrame(int size, int maxpersec) {
 	QMutexLocker ml(&qmMutex);
 
-	quint64 elapsed = a_qtWhen[iRecNum].elapsed();
+	// A lower live limit must not charge seconds of previous speech at
+	// the new rate. Keep the real packet history for idle and stats queries.
+	if (maxpersec != lastLimit) {
+		if (lastLimit >= 0) {
+			iSum          = 0;
+			previousSlots = N_BANDWIDTH_SLOTS;
+			limitChanged.restart();
+		}
+		lastLimit = maxpersec;
+	}
 
-	if (elapsed == 0)
+	// While old slots remain, allow one 40 ms packet at the new rate.
+	// Rejected packets never advance the window or renew this allowance.
+	const quint64 elapsed = previousSlots ? limitChanged.elapsed() + 40000ULL : a_qtWhen[iRecNum].elapsed();
+	const int nsum        = iSum + size - (previousSlots ? 0 : a_iBW[iRecNum]);
+	if (!elapsed || maxpersec <= 0
+		|| static_cast< quint64 >(nsum) * 1000000ULL / elapsed > static_cast< quint64 >(maxpersec))
 		return false;
 
-	int nsum = iSum - a_iBW[iRecNum] + size;
-	int bw   = static_cast< int >((static_cast< quint64 >(nsum) * 1000000ULL) / elapsed);
-
-	if (bw > maxpersec)
-		return false;
-
+	if (previousSlots)
+		--previousSlots;
 	a_iBW[iRecNum] = static_cast< unsigned short >(size);
 	a_qtWhen[iRecNum].restart();
 

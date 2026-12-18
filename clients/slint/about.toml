@@ -1,0 +1,12 @@
+# Slint attribution is visible from both the login and main windows.
+accepted = [
+    "MIT", "Apache-2.0", "BSL-1.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib",
+    "Unicode-3.0", "Unicode-DFS-2016", "CDLA-Permissive-2.0", "0BSD",
+    "CC0-1.0", "Unlicense", "LicenseRef-Slint-Royalty-free-2.0",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+[ring]
+accepted = ["OpenSSL"]
+[audio_thread_priority]
+accepted = ["MPL-2.0"]

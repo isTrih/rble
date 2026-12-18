@@ -1,0 +1,145 @@
+import { ComboBox, CheckBox, ListView, ScrollView } from "std-widgets.slint";
+import { ChannelAdmin } from "admin.slint";
+import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool } from "controls.slint";
+import { State, ListRow } from "state.slint";
+
+component Profile inherits VerticalLayout {
+    alignment: start;
+    spacing: 18px;
+    HorizontalLayout {
+        height: 42px;
+        Rich { value: nick.value; weight: 750; size: 20px; horizontal-stretch: 1; }
+        Caption { text: "@" + State.username + "   " + State.level; }
+    }
+    nick := Field { caption: "昵称"; value: State.nickname; }
+    bio := Field { caption: "个人简介"; value: State.bio; placeholder: "写一句自我介绍"; }
+    Rich { value: bio.value; ink: Colors.subtle; height: 25px; }
+    Action {
+        label: "保存资料"; width: 145px; primary: true; enabled: nick.value != "";
+        clicked => { State.edit(nick.value, bio.value); }
+    }
+}
+component Item inherits Rectangle {
+    in property <ListRow> data;
+    height: 80px;
+    Rectangle {
+        height: 72px;
+        border-radius: 12px; background: Colors.base;
+        HorizontalLayout {
+            padding-left: 17px; padding-right: 17px; spacing: 9px;
+            VerticalLayout {
+                alignment: center; spacing: 5px; horizontal-stretch: 1;
+                Rich { value: root.data.title; weight: 600; size: 15px; }
+                Caption { text: root.data.subtitle; }
+            }
+            if State.panel == 2 && root.data.active && root.data.badge: Action {
+                label: "上移"; light: true; clicked => { State.wear(root.data.key,-1); }
+            }
+            if State.panel == 2 && root.data.active && root.data.badge: Action {
+                label: "下移"; light: true; clicked => { State.wear(root.data.key,1); }
+            }
+            if State.panel == 2: Action {
+                label: root.data.active ? "取下" : "佩戴";
+                primary: !root.data.active; clicked => { State.wear(root.data.key,0); }
+            }
+            if State.panel == 3 && root.data.active: Caption { text: "当前设备"; color: Colors.leaf; }
+            if State.panel == 3 && !root.data.active: Action {
+                label: "移除"; danger: true; clicked => { State.removing = root.data.key; }
+            }
+        }
+    }
+}
+
+component AudioSettings inherits ScrollView {
+    VerticalLayout {
+        padding-right:12px;spacing:17px;alignment:start;
+        HorizontalLayout {
+            spacing:20px;
+            VerticalLayout {spacing:8px;
+                Text {text:"麦克风";color:Colors.ink;font-weight:630;}
+                ComboBox {enabled: State.audio-devices-loaded;model:State.inputs;current-index<=>State.input-index;selected(item)=>{State.audio();}}
+            }
+            VerticalLayout {spacing:8px;
+                Text {text:"扬声器";color:Colors.ink;font-weight:630;}
+                ComboBox {enabled: State.audio-devices-loaded;model:State.outputs;current-index<=>State.output-index;selected(item)=>{State.audio();}}
+            }
+        }
+        HorizontalLayout {
+            height:36px;spacing:8px;alignment:start;
+            CheckBox {text:"全局按住说话";checked<=>State.ptt;toggled=>{State.audio();}}
+            ComboBox {enabled:State.ptt;model:["F8","F6","F7","F9","F10","Ctrl+Space","Alt+V"];current-index:State.hotkey;
+                selected(key)=>{State.shortcut(self.current-index);}}
+            Hint {help:"连入语音并打开麦克风后按住快捷键说话，切到其他窗口仍有效。关闭此项后自动检测声音。";}
+        }
+        if State.connected && State.audio-error!="": HorizontalLayout {
+            height:36px;spacing:8px;alignment:start;
+            Caption {text:State.audio-error;color:Colors.warning;}
+            Action {label:"重新连接设备";clicked=>{State.action("reopen-audio");}}
+        }
+        if State.ptt && State.connected && !State.hotkey-ready: Caption {text:"快捷键注册失败，请切换其他按键。";color:Colors.warning;}
+        HorizontalLayout {height:30px;spacing:5px;alignment:start;
+            CheckBox {text:"背景降噪";checked<=>State.denoise;toggled=>{State.audio();}}
+            Hint {help:"在本机减少风扇、空调等持续底噪。";}
+        }
+        HorizontalLayout {height:30px;spacing:5px;alignment:start;
+            CheckBox {text:"消除回声";checked<=>State.echo;toggled=>{State.audio();}}
+            Hint {help:"使用扬声器实际播放的信号，减少回传给其他人的声音。";}
+        }
+        HorizontalLayout {height:30px;spacing:5px;alignment:start;
+            CheckBox {text:"仅用 TLS 隧道";checked<=>State.tunnel;toggled=>{State.action("tunnel");}}
+            Hint {help:"默认优先使用低延迟加密 UDP，仅在网络受限时开启。";}
+        }
+        if State.connected: HorizontalLayout {
+            height:26px;spacing:5px;alignment:start;
+            Caption {text:State.quality == "" ? "测量中" : State.quality;}
+            Hint {help:"点击右上角刷新。往返时间测到语音服务器，上行丢包以服务器本次会话收到的 UDP 数据和探测包为准。";}
+        }
+        if State.connected && State.playback!="": HorizontalLayout {
+            height:26px;spacing:5px;alignment:start;
+            Caption {text:State.playback;}
+            Hint {help:"补帧为接收端通过解码器补偿的音频时长占比。已回收积压为本次连接所有说话人累计缩短的缓冲时长。";}
+        }
+        if State.connected && State.driver!="": HorizontalLayout {
+            height:26px;spacing:5px;alignment:start;
+            Caption {text:State.driver;}
+            Hint {help:"采集和播放延迟由音频驱动估算，不含网络和编解码。未使用或驱动没有报告时显示横线。缓冲异常为驱动报告的欠载或溢出次数。";}
+        }
+        Rectangle {height:1px;background:#e9edf7;}
+        HorizontalLayout {height:30px;spacing:5px;alignment:start;
+            CheckBox {text:"游戏模式";checked<=>State.game;}
+            Hint {help:"冻结动态装扮，语音状态变化时才重绘。Windows 自动识别全屏游戏。";}
+            if State.fullscreen: Caption {text:"已检测全屏游戏";color:Colors.leaf;}
+        }
+        CheckBox {text:"语音悬浮窗";checked:State.overlay;toggled=>{State.float-window(self.checked);}}
+        HorizontalLayout {height:40px;spacing:14px;
+            Caption {text:"OpenMoji";}
+            Rich {value:"🐣  🥰  🎧  🇨🇳  👋🏽  👩‍💻  👨‍👩‍👧‍👦  ❤️";size:25px;horizontal-stretch:1;}
+        }
+    }
+}
+
+export component Settings inherits Rectangle {
+    VerticalLayout {
+        spacing: 16px;
+        HorizontalLayout {
+            height: 46px;
+            Tool {label:"返回频道";icon:@image-url("../../assets/lucide/arrow-left.svg");clicked=>{State.open(0);}}
+            H1 { text: State.panel == 1 ? "个人资料" : State.panel == 2 ? "装扮" : State.panel == 3 ? "登录设备" : State.panel == 4 ? "连接记录" : State.panel==6?"频道管理":"音频与显示"; }
+            Rectangle { horizontal-stretch: 1; }
+            if State.panel == 4: Action {
+                label: State.reveal ? "隐藏 IP" : "显示 IP";
+                clicked => { State.action("reveal"); }
+            }
+            Action { label: "刷新"; light: true; clicked => { State.action("reload"); } }
+        }
+        if State.panel == 1: Profile {}
+        if State.panel == 2 && State.wardrobe.length == 0: Caption { text: "暂时没有装扮，管理员发放的装扮会出现在这里。"; }
+        if State.panel == 2: ListView { for row in State.wardrobe: Item { data: row; } }
+        if State.panel == 3: Caption { text: "移除设备会撤销其会话并断开对应的语音连接。"; }
+        if State.panel == 3: ListView { for row in State.devices: Item { data: row; } }
+        if State.panel == 4: Caption { text: State.history-title; }
+        if State.panel == 4: ListView { for row in State.history: Item { data: row; } }
+        if State.panel==6 && State.can-manage: ChannelAdmin {}
+        if State.panel == 5: AudioSettings {}
+    }
+}

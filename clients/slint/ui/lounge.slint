@@ -1,0 +1,232 @@
+import { ListView, Slider, ScrollView } from "std-widgets.slint";
+import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint } from "controls.slint";
+import { State, Member, Lane } from "state.slint";
+import { Settings } from "settings.slint";
+import { Conversation } from "chat.slint";
+
+component LaneItem inherits Rectangle {
+    in property <Lane> lane;
+    private property <bool> selected: !lane.heading && lane.id==State.current && State.panel==0;
+    height:lane.heading?35px:43px;
+    if root.lane.heading: Caption {
+        x:10px;width:parent.width - 18px;
+        text:root.lane.label; font-size:12px;font-weight:630;color:#77819a;
+    }
+    if !root.lane.heading: Rectangle {
+        height:39px;border-radius:10px;
+        background:root.selected?Colors.lilac:touch.has-hover?#ebeef8:transparent;
+        opacity:root.lane.enter?1:0.56;
+        accessible-role:button;accessible-label:root.lane.label;accessible-enabled:root.lane.enter;
+        accessible-action-default=>{root.choose();}
+        HorizontalLayout {
+            padding-left:10px + min(root.lane.depth,3)*9px;padding-right:10px;spacing:10px;
+            if root.lane.avatar!="": Rich {value:root.lane.avatar;size:17px;width:21px;}
+            if root.lane.avatar=="": Image {
+                width:18px;image-fit:contain;colorize:root.selected?Colors.iris:Colors.subtle;
+                source:!root.lane.enter?@image-url("../../assets/lucide/lock-keyhole.svg"):root.lane.voice-only?@image-url("../../assets/lucide/audio-lines.svg"):@image-url("../../assets/lucide/volume-2.svg");
+            }
+            Rich {value:root.lane.label;ink:root.selected?Colors.iris:Colors.ink;weight:root.selected?660:450;horizontal-stretch:1;}
+            if root.lane.count>0: Caption {text:root.lane.count;color:root.selected?Colors.iris:Colors.subtle;font-size:12px;}
+        }
+        touch:=TouchArea {enabled:root.lane.enter;mouse-cursor:pointer;clicked=>{root.choose();}}
+    }
+    function choose(){
+        if root.lane.enter && !root.lane.heading {
+            State.open(0);
+            if root.lane.id!=State.current{State.join(root.lane.id);}
+        }
+    }
+}
+
+component AudioControls inherits Rectangle {
+    height:State.ptt && !State.muted?126px:86px; background:#ecf0fb;border-radius:14px;
+    VerticalLayout {
+        padding:10px;spacing:5px;
+        HorizontalLayout {
+            height:22px;spacing:7px;padding-top:1px;
+            Image {width:17px;height:17px;source:@image-url("../../assets/lucide/audio-lines.svg");colorize:Colors.leaf;}
+            Rich {value:State.channel-name;weight:640;horizontal-stretch:1;size:13px;}
+            Term {text:State.udp?"UDP":"TLS";color:Colors.leaf;font-size:11px;
+                help:State.udp?"正在使用加密 UDP 语音":"正在使用 TLS 隧道传输语音";}
+        }
+        if State.ptt && !State.muted: Rectangle {
+            height:34px;background:State.pressing?Colors.iris:white;border-radius:9px;
+            Text {text:State.pressing?"正在说话":"按住说话";font-size:13px;color:State.pressing?white:Colors.iris;horizontal-alignment:center;vertical-alignment:center;}
+            TouchArea {mouse-cursor:pointer;pointer-event(event)=>{
+                if event.kind==PointerEventKind.down && event.button==PointerEventButton.left {State.press(true);}
+                if event.kind==PointerEventKind.up || event.kind==PointerEventKind.cancel {State.press(false);}
+            }}
+        }
+        HorizontalLayout {
+            height:35px; alignment:space-between;
+            Tool {label:State.muted?"打开麦克风":"关闭麦克风";danger:State.muted;selected:State.muted;
+                icon:State.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");clicked=>{State.action("mute");}}
+            Tool {label:State.deaf?"打开扬声器":"关闭扬声器";danger:State.deaf;selected:State.deaf;
+                icon:State.deaf?@image-url("../../assets/lucide/volume-x.svg"):@image-url("../../assets/lucide/volume-2.svg");clicked=>{State.action("deaf");}}
+            Tool {label:State.overlay?"收起悬浮窗":"打开悬浮窗";selected:State.overlay;
+                icon:@image-url("../../assets/lucide/picture-in-picture-2.svg");clicked=>{State.float-window(!State.overlay);}}
+            Tool {label:"离开语音";danger:true;icon:@image-url("../../assets/lucide/phone-off.svg");clicked=>{State.action("leave");}}
+        }
+    }
+}
+
+component Rail inherits Rectangle {
+    background:#f6f7fc; width:232px;
+    VerticalLayout {
+        padding-left:15px;padding-right:15px;padding-top:14px;padding-bottom:15px;spacing:9px;
+        HorizontalLayout {
+            height:50px; spacing:7px;padding-top:3px;padding-bottom:2px;
+            Image {source:@image-url("../../assets/rble.svg");width:45px;height:45px;}
+            Text {text:"Rble";font-size:25px;font-weight:800;color:Colors.ink;vertical-alignment:center;horizontal-stretch:1;}
+            Rectangle {width:34px;Tool {label:"关于 Rble";icon:@image-url("../../assets/lucide/info.svg");size:17px;clicked=>{State.about=true;}}}
+        }
+        HorizontalLayout {
+            padding-left:10px;spacing:9px;height:30px;
+            Rectangle {width:8px;Rectangle {height:8px;border-radius:4px;background:State.online?Colors.leaf:#e1a348;}}
+            Caption {text:State.host;horizontal-stretch:1;}
+            if State.can-manage: Tool {label:"管理频道";icon:@image-url("../../assets/lucide/layout-list.svg");size:16px;selected:State.panel==6;clicked=>{State.open(6);}}
+        }
+        Rectangle {height:1px;background:#e5e8f3;}
+        if State.connected: ListView {for c in State.lanes: LaneItem {lane:c;}}
+        if !State.connected: VerticalLayout {
+            alignment:start;vertical-stretch:1;
+            Action {label:"语音大厅";light:true;clicked=>{State.open(0);}}
+        }
+        if State.connected: AudioControls {}
+        HorizontalLayout {
+            height:36px;alignment:space-between;
+            Tool {icon:@image-url("../../assets/lucide/user-round.svg");label:"个人资料";selected:State.panel==1;clicked=>{State.open(1);}}
+            Tool {icon:@image-url("../../assets/lucide/palette.svg");label:"装扮";selected:State.panel==2;clicked=>{State.open(2);}}
+            Tool {icon:@image-url("../../assets/lucide/monitor.svg");label:"登录设备";selected:State.panel==3;clicked=>{State.open(3);}}
+            Tool {icon:@image-url("../../assets/lucide/globe.svg");label:"连接记录";selected:State.panel==4;clicked=>{State.open(4);}}
+            Tool {icon:@image-url("../../assets/lucide/settings-2.svg");label:"音频与显示";selected:State.panel==5;clicked=>{State.open(5);}}
+        }
+        Rectangle {height:1px;background:#e5e8f3;}
+        HorizontalLayout {
+            height:52px;spacing:6px;padding-left:6px;padding-top:7px;padding-bottom:7px;
+            VerticalLayout {alignment:center;spacing:3px;horizontal-stretch:1;
+                Rich {value:State.nickname;weight:650;height:21px;}
+                Caption {text:State.level;font-size:12px;}
+            }
+            Tool {icon:@image-url("../../assets/lucide/log-out.svg");label:"退出登录";clicked=>{State.confirm-logout=true;}}
+        }
+    }
+}
+
+component Person inherits Rectangle {
+    in property <Member> member;
+    private property <bool> expanded:false;
+    height:expanded?138px:66px;
+    background:member.talking?#e6f9f1:expanded||touch.has-hover?#f1f3fc:transparent;
+    border-radius:12px;
+    HorizontalLayout {
+        y:0px;height:65px;padding-left:10px;padding-right:10px;spacing:9px;
+        Rectangle {width:35px;Avatar {letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
+        VerticalLayout {
+            horizontal-stretch:1;alignment:center;spacing:3px;
+            Rich {value:root.member.name+(root.member.mine?"  · 我":"");size:14px;weight:610;height:21px;}
+            Rich {value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;height:18px;}
+        }
+        Image {width:16px;image-fit:contain;colorize:root.member.talking?Colors.leaf:#838da8;
+            source:root.member.talking?@image-url("../../assets/lucide/audio-lines.svg"):
+                root.member.deaf?@image-url("../../assets/lucide/volume-x.svg"):
+                root.member.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
+        }
+    }
+    touch:=TouchArea {y:0px;height:65px;mouse-cursor:pointer;clicked=>{root.expanded=!root.expanded;}}
+    if root.expanded: VerticalLayout {
+        y:63px;height:70px;padding-left:10px;padding-right:10px;
+        HorizontalLayout {height:30px;
+            Caption {horizontal-stretch:1;text:"@"+root.member.username+root.member.level;}
+            if root.member.mine || (State.can-view-ip && root.member.user-id>0): Tool {
+                label:"查看连接记录";icon:@image-url("../../assets/lucide/globe.svg");size:15px;height:28px;
+                clicked=>{State.inspect(root.member.user-id);}
+            }
+        }
+        if !root.member.mine && root.member.user-id>0: HorizontalLayout {
+            height:32px;spacing:7px;
+            Slider {
+                minimum:0;maximum:200;step:5;value:root.member.volume;
+                released(v)=>{State.volume(root.member.user-id,round(v));}
+            }
+            Caption {text:root.member.volume+"%";width:40px;}
+        }
+        if root.member.mine: Caption {text:State.muted?"麦克风已关闭":"麦克风已开启";}
+    }
+}
+
+component Members inherits Rectangle {
+    width:226px;background:#fbfcff;
+    Rectangle {x:0px;width:1px;background:#edf0f6;}
+    VerticalLayout {
+        padding:10px;spacing:4px;
+        HorizontalLayout {
+            height:37px;padding-left:10px;
+            Caption {text:"频道成员  ·  "+State.members.length;font-weight:620;horizontal-stretch:1;}
+            Tool {label:"刷新成员资料";icon:@image-url("../../assets/lucide/users.svg");size:16px;clicked=>{State.action("refresh");}}
+        }
+        ListView {for person in State.members: Person {member:person;}}
+    }
+}
+
+component Channel inherits VerticalLayout {
+    HorizontalLayout {
+        height:65px;padding-left:21px;padding-right:18px;padding-top:15px;padding-bottom:15px;spacing:10px;
+        Image {width:21px;image-fit:contain;colorize:Colors.iris;source:@image-url("../../assets/lucide/audio-lines.svg");}
+        Rich {value:State.channel-name;size:19px;weight:710;horizontal-stretch:1;}
+        if State.description!="": Tool {icon:@image-url("../../assets/lucide/info.svg");label:"频道说明";selected:State.details;clicked=>{State.details=!State.details;}}
+        if !State.voice-only && State.pins.length>0: HorizontalLayout {
+            spacing:0px;
+            Tool {icon:@image-url("../../assets/lucide/pin.svg");label:"频道置顶";selected:State.pins-visible;clicked=>{State.pins-visible=!State.pins-visible;}}
+            Caption {text:State.pins.length;}
+        }
+        if !State.voice-only: Tool {icon:@image-url("../../assets/lucide/users.svg");label:"频道成员";selected:State.show-members;clicked=>{State.show-members=!State.show-members;}}
+    }
+    Rectangle {height:1px;background:#e9edf7;}
+    if State.details: Rectangle {
+        background:#f8f9fd;height:78px;
+        ScrollView {Text {x:18px;width:parent.width - 38px;wrap:word-wrap;font-size:14px;color:Colors.subtle;text:State.description;}}
+    }
+    if State.announcement!="": Rectangle {
+        height:43px;background:#f4f5ff;
+        HorizontalLayout {padding-left:20px;padding-right:20px;spacing:10px;
+            Image {source:@image-url("../../assets/lucide/megaphone.svg");width:16px;image-fit:contain;colorize:Colors.iris;}
+            Caption {text:State.announcement;horizontal-stretch:1;color:#4e58a7;
+                Tooltip {text:@markdown("\{State.announcement}");}
+            }
+        }
+    }
+    HorizontalLayout {
+        if !State.voice-only: Conversation {horizontal-stretch:1;}
+        if State.voice-only: VerticalLayout {
+            alignment:center;spacing:15px;
+            Image {source:@image-url("../../assets/rble.svg");height:154px;image-fit:contain;}
+            Text {text:"纯语音频道";font-size:19px;font-weight:650;color:Colors.ink;horizontal-alignment:center;}
+            Caption {text:State.channel-name;horizontal-alignment:center;}
+        }
+        if State.show-members || State.voice-only: Members {}
+    }
+}
+
+export component Lounge inherits HorizontalLayout {
+    Rail {}
+    Rectangle {width:1px;background:#e9edf7;}
+    VerticalLayout {
+        if State.message!="": Banner {}
+        if State.audio-error!="": Action {label:State.audio-error;danger:true;clicked=>{State.open(5);}}
+        if State.panel==0 && State.connected: Channel {}
+        if State.panel==0 && !State.connected: VerticalLayout {
+            alignment:center;spacing:14px;
+            Image {source:@image-url("../../assets/rble.svg");height:168px;image-fit:contain;}
+            H1 {horizontal-alignment:center;text:State.phase=="connecting"?"正在连接":State.phase=="reconnecting"?"正在重连":"语音大厅";}
+            Caption {text:State.host;horizontal-alignment:center;}
+            Action {width:158px;height:45px;primary:true;label:State.phase=="offline"?"加入语音":"取消";
+                clicked=>{if State.phase=="offline" {State.join(-1);}else{State.action("leave");}}
+            }
+        }
+        if State.panel!=0: VerticalLayout {
+            padding:28px;
+            Settings {}
+        }
+    }
+}

@@ -1,0 +1,420 @@
+use crate::{
+    Error, Result, events,
+    policy::{Actor, Permissions as P},
+    security::valid_text,
+    users::Page,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn check(ok: bool) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::bad("invalid_cosmetic"))
+    }
+}
+fn object_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 512
+        && s.split('/').all(|p| {
+            !matches!(p, "" | "." | "..")
+                && p.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+}
+fn color(s: &str) -> bool {
+    matches!(s.len(), 7 | 9)
+        && s.starts_with('#')
+        && s.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+}
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Render {
+    duration_ms: Option<u32>,
+    looping: bool,
+    opacity: Option<f32>,
+    scale: Option<f32>,
+    offset_x: Option<f32>,
+    offset_y: Option<f32>,
+    anchor: Option<[f32; 2]>,
+}
+impl Render {
+    fn validate(&self) -> Result<()> {
+        check(
+            self.duration_ms
+                .is_none_or(|ms| (1..=120_000).contains(&ms))
+                && self.opacity.is_none_or(|v| (0.0..=1.0).contains(&v))
+                && self.scale.is_none_or(|v| (0.05..=8.0).contains(&v))
+                && [self.offset_x, self.offset_y]
+                    .into_iter()
+                    .flatten()
+                    .all(|v| v.abs() <= 4096.)
+                && self
+                    .anchor
+                    .is_none_or(|v| v.into_iter().all(|c| (0.0..=1.0).contains(&c))),
+        )
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetDescriptor {
+    static_key: String,
+    static_format: String,
+    animated_key: Option<String>,
+    animated_format: Option<String>,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    render: Render,
+}
+impl AssetDescriptor {
+    fn validate(&self) -> Result<()> {
+        check(
+            object_key(&self.static_key)
+                && matches!(
+                    self.static_format.as_str(),
+                    "webp" | "avif" | "png" | "jpeg"
+                )
+                && (1..=8192).contains(&self.width)
+                && (1..=8192).contains(&self.height)
+                && self.width * self.height <= 16_777_216,
+        )?;
+        match (&self.animated_key, &self.animated_format) {
+            (None, None) => {}
+            (Some(key), Some(format)) => check(
+                object_key(key)
+                    && key != &self.static_key
+                    && matches!(
+                        format.as_str(),
+                        "rive"
+                            | "dotlottie"
+                            | "animated_webp"
+                            | "animated_avif"
+                            | "hevc_alpha"
+                            | "webm_alpha"
+                    ),
+            )?,
+            _ => return Err(Error::bad("animation_pair_required")),
+        }
+        self.render.validate()
+    }
+}
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Style {
+    text: Option<String>,
+    color: Option<String>,
+    gradient: Vec<String>,
+    text_color: Option<String>,
+    link_color: Option<String>,
+    // [top, right, bottom, left] in source pixels; never CSS strings.
+    insets: Option<[u16; 4]>,
+    padding: Option<[u16; 4]>,
+    corner: Option<AssetDescriptor>,
+    layers: Vec<AssetDescriptor>,
+    scale: Option<f32>,
+    offset: Option<[f32; 2]>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cosmetic {
+    kind: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    asset: AssetDescriptor,
+    #[serde(default)]
+    style: Style,
+    #[serde(default)]
+    sort_order: i32,
+    #[serde(default = "enabled")]
+    active: bool,
+}
+fn enabled() -> bool {
+    true
+}
+impl Cosmetic {
+    fn validate(&self) -> Result<()> {
+        self.asset.validate()?;
+        let s = &self.style;
+        check(
+            valid_text(&self.name, 64)
+                && !self.name.trim().is_empty()
+                && valid_text(&self.description, 512)
+                && s.gradient.len() <= 8
+                && s.gradient
+                    .iter()
+                    .chain(s.color.iter())
+                    .chain(s.text_color.iter())
+                    .chain(s.link_color.iter())
+                    .all(|v| color(v))
+                && s.scale.is_none_or(|v| (0.05..=8.).contains(&v))
+                && s.offset.is_none_or(|v| v.iter().all(|x| x.abs() <= 4096.))
+                && s.text
+                    .as_ref()
+                    .is_none_or(|t| !t.trim().is_empty() && valid_text(t, 64)),
+        )?;
+        if self.kind != "chat_bubble" {
+            check(s.insets.is_none() && s.padding.is_none() && s.corner.is_none())?
+        }
+        if self.kind != "avatar_frame" {
+            check(s.layers.is_empty())?
+        }
+        match self.kind.as_str() {
+            "chat_bubble" => {
+                let [t, r, b, l] = s.insets.ok_or(Error::bad("missing_insets"))?.map(u32::from);
+                check(
+                    l + r < self.asset.width
+                        && t + b < self.asset.height
+                        && s.padding.is_some_and(|p| p.iter().all(|v| *v <= 1024))
+                        && s.text_color.is_some()
+                        && s.link_color.is_some(),
+                )?;
+                if let Some(corner) = &s.corner {
+                    corner.validate()?
+                }
+            }
+            "title" => check(s.text.is_some())?,
+            "avatar_frame" => {
+                check(s.layers.len() <= 4)?;
+                for layer in &s.layers {
+                    layer.validate()?
+                }
+            }
+            "badge" | "avatar" | "profile_background" | "ui_background" => {}
+            _ => return Err(Error::bad("invalid_kind")),
+        }
+        Ok(())
+    }
+}
+
+pub fn save(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    id: Option<i64>,
+    i: Cosmetic,
+) -> Result<Value> {
+    actor.require(P::COSMETICS_MANAGE)?;
+    i.validate()?;
+    let asset = serde_json::to_string(&i.asset)?;
+    let style = serde_json::to_string(&i.style)?;
+    let id = if let Some(id) = id {
+        let asset_id: i64 = db.query_row(
+            "SELECT asset_id FROM cosmetics WHERE id=? AND kind=?",
+            params![id, i.kind],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "UPDATE assets SET descriptor=?,revision=revision+1 WHERE id=?",
+            params![asset, asset_id],
+        )?;
+        db.execute("UPDATE cosmetics SET name=?,description=?,style=?,sort_order=?,active=?,revision=revision+1 WHERE id=?",
+            params![i.name,i.description,style,i.sort_order,i.active,id])?;
+        if !i.active {
+            db.execute("DELETE FROM equipped_cosmetics WHERE cosmetic=?", [id])?;
+        }
+        let accounts=db.prepare("SELECT DISTINCT account FROM cosmetic_grants WHERE cosmetic=? AND revoked_at IS NULL")?
+            .query_map([id],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for account in accounts {
+            update(
+                db,
+                now,
+                actor.id,
+                account,
+                "cosmetics.changed",
+                json!({"cosmetic_id":id}),
+            )?;
+        }
+        id
+    } else {
+        db.execute(
+            "INSERT INTO assets(descriptor,created_at) VALUES(?,?)",
+            params![asset, now],
+        )?;
+        db.execute("INSERT INTO cosmetics(kind,name,description,asset_id,style,sort_order,active) VALUES(?,?,?,?,?,?,?)",
+            params![i.kind,i.name,i.description,db.last_insert_rowid(),style,i.sort_order,i.active])?;
+        db.last_insert_rowid()
+    };
+    events::record(
+        db,
+        now,
+        Some(actor.id),
+        "cosmetics.saved",
+        id,
+        None,
+        json!({"kind":i.kind}),
+    )?;
+    Ok(json!({"id":id}))
+}
+pub fn catalog(db: &Connection, actor: &Actor, page: &Page, admin: bool) -> Result<Value> {
+    if admin {
+        actor.require(P::COSMETICS_MANAGE)?
+    }
+    let mut q=db.prepare("SELECT c.id,kind,name,description,asset_id,descriptor,style,sort_order,active,c.revision FROM cosmetics c
+        JOIN assets a ON a.id=c.asset_id WHERE (c.active OR ?) AND c.id>? ORDER BY c.id LIMIT ?")?;
+    let mut rows = q.query(params![admin, page.cursor, page.limit()?])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,
+            "description":r.get::<_,String>(3)?,"asset_id":r.get::<_,i64>(4)?,"asset":serde_json::from_str::<Value>(&r.get::<_,String>(5)?)?,
+            "style":serde_json::from_str::<Value>(&r.get::<_,String>(6)?)?,"sort_order":r.get::<_,i32>(7)?,
+            "active":r.get::<_,bool>(8)?,"revision":r.get::<_,i64>(9)?}));
+    }
+    Ok(json!({"items":out}))
+}
+fn update(
+    db: &Connection,
+    now: i64,
+    actor: i64,
+    user: i64,
+    kind: &str,
+    payload: Value,
+) -> Result<()> {
+    db.execute(
+        "UPDATE accounts SET profile_revision=profile_revision+1 WHERE id=?",
+        [user],
+    )?;
+    events::record(db, now, Some(actor), kind, user, Some(user), payload)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub cosmetic_id: i64,
+    pub expires_at: Option<i64>,
+}
+pub fn grant(db: &Connection, now: i64, actor: &Actor, user: i64, i: Grant) -> Result<Value> {
+    actor.require(P::COSMETICS_GRANT)?;
+    if i.expires_at.is_some_and(|v| v <= now) {
+        return Err(Error::bad("invalid_expiry"));
+    }
+    if !db.prepare("SELECT 1 FROM accounts,cosmetics WHERE accounts.id=? AND NOT disabled AND cosmetics.id=? AND active")?
+        .exists(params![user,i.cosmetic_id])?{return Err(Error::NOT_FOUND)}
+    db.execute("INSERT INTO cosmetic_grants(account,cosmetic,source,actor,granted_at,expires_at) VALUES(?,?,'admin',?,?,?)",
+        params![user,i.cosmetic_id,actor.id,now,i.expires_at])?;
+    let id = db.last_insert_rowid();
+    update(
+        db,
+        now,
+        actor.id,
+        user,
+        "cosmetics.granted",
+        json!({"grant_id":id,"cosmetic_id":i.cosmetic_id}),
+    )?;
+    Ok(json!({"id":id}))
+}
+pub fn revoke(db: &Connection, now: i64, actor: &Actor, id: i64) -> Result<Value> {
+    actor.require(P::COSMETICS_GRANT)?;
+    let user=db.query_row("UPDATE cosmetic_grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL RETURNING account",params![now,id],|r|r.get(0))?;
+    db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [id])?;
+    update(
+        db,
+        now,
+        actor.id,
+        user,
+        "cosmetics.revoked",
+        json!({"grant_id":id}),
+    )?;
+    Ok(json!({"ok":true}))
+}
+
+/// Reads enforce expiry immediately. Cleanup removes stale slots and records
+/// exactly one durable invalidation per affected user in a bounded transaction.
+pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
+    let mut affected = BTreeMap::<i64, Vec<i64>>::new();
+    let mut stmt = db.prepare(
+        "UPDATE cosmetic_grants SET expiry_notified_at=?1
+        WHERE id IN (SELECT id FROM cosmetic_grants WHERE expires_at<=?1
+        AND revoked_at IS NULL AND expiry_notified_at IS NULL ORDER BY expires_at LIMIT 256)
+        RETURNING account,id",
+    )?;
+    let mut rows = stmt.query([now])?;
+    while let Some(row) = rows.next()? {
+        let grant = row.get::<_, i64>(1)?;
+        affected.entry(row.get(0)?).or_default().push(grant);
+        db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [grant])?;
+    }
+    for (user, grants) in affected {
+        db.execute(
+            "UPDATE accounts SET profile_revision=profile_revision+1 WHERE id=?",
+            [user],
+        )?;
+        events::record(
+            db,
+            now,
+            None,
+            "cosmetics.expired",
+            user,
+            Some(user),
+            json!({"grant_ids":grants}),
+        )?;
+    }
+    Ok(())
+}
+pub fn inventory(db: &Connection, now: i64, user: i64, page: &Page) -> Result<Value> {
+    let mut q=db.prepare("SELECT g.id,g.cosmetic,g.source,g.granted_at,g.expires_at,c.kind,c.name,c.asset_id,c.revision
+        FROM cosmetic_grants g JOIN cosmetics c ON g.cosmetic=c.id WHERE g.account=? AND g.revoked_at IS NULL
+        AND (g.expires_at IS NULL OR g.expires_at>?) AND c.active AND g.id>? ORDER BY g.id LIMIT ?")?;
+    let grants=q.query_map(params![user,now,page.cursor,page.limit()?],|r|Ok(json!({"grant_id":r.get::<_,i64>(0)?,
+        "cosmetic_id":r.get::<_,i64>(1)?,"source":r.get::<_,String>(2)?,"granted_at":r.get::<_,i64>(3)?,
+        "expires_at":r.get::<_,Option<i64>>(4)?,"kind":r.get::<_,String>(5)?,"name":r.get::<_,String>(6)?,
+        "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"grants":grants,"equipment":equipment(db,user,now)?}))
+}
+pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
+    let mut q=db.prepare("SELECT e.kind,e.cosmetic,c.asset_id,c.revision,e.grant_id,g.expires_at FROM equipped_cosmetics e
+        JOIN cosmetic_grants g ON g.id=e.grant_id JOIN cosmetics c ON c.id=e.cosmetic WHERE e.account=? AND c.active
+        AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?) ORDER BY e.kind,e.position")?;
+    let mut rows = q.query(params![user, now])?;
+    let mut result = BTreeMap::<String, Vec<Value>>::new();
+    while let Some(r) = rows.next()? {
+        result.entry(r.get(0)?).or_default().push(json!({"id":r.get::<_,i64>(1)?,"asset_id":r.get::<_,i64>(2)?,
+            "revision":r.get::<_,i64>(3)?,"grant_id":r.get::<_,i64>(4)?,"expires_at":r.get::<_,Option<i64>>(5)?}));
+    }
+    Ok(json!(result))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loadout {
+    pub grant_ids: Vec<i64>,
+}
+pub fn equip(db: &Connection, now: i64, actor: &Actor, i: Loadout) -> Result<Value> {
+    check(i.grant_ids.len() <= 22)?;
+    let mut used = BTreeSet::new();
+    let mut positions = BTreeMap::<String, i64>::new();
+    db.execute("DELETE FROM equipped_cosmetics WHERE account=?", [actor.id])?;
+    for grant in i.grant_ids {
+        let (item,kind):(i64,String)=db.query_row("SELECT g.cosmetic,c.kind FROM cosmetic_grants g JOIN cosmetics c ON c.id=g.cosmetic
+            WHERE g.id=? AND g.account=? AND c.active AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?)",
+            params![grant,actor.id,now],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Error::FORBIDDEN)?;
+        let position = positions.entry(kind.clone()).or_default();
+        if !used.insert(item) || *position >= if kind == "badge" { 16 } else { 1 } {
+            return Err(Error::conflict("slot_conflict"));
+        }
+        db.execute(
+            "INSERT INTO equipped_cosmetics VALUES(?,?,?,?,?)",
+            params![actor.id, kind, *position, item, grant],
+        )?;
+        *position += 1;
+    }
+    update(db, now, actor.id, actor.id, "cosmetics.equipped", json!({}))?;
+    Ok(json!({"equipment":equipment(db,actor.id,now)?}))
+}
+
+/// Public appearance is a catalog reference, not a user's grant ledger.
+pub fn public_equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
+    let mut equipped = equipment(db, user, now)?;
+    if let Some(slots) = equipped.as_object_mut() {
+        for values in slots.values_mut().filter_map(Value::as_array_mut) {
+            for item in values.iter_mut().filter_map(Value::as_object_mut) {
+                item.remove("grant_id");
+                item.remove("expires_at");
+            }
+        }
+    }
+    Ok(equipped)
+}

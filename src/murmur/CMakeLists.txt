@@ -151,8 +151,7 @@ else()
 
 	if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
 		find_library(CAP_LIBRARY NAMES cap)
-		find_library(ARGON2_LIBRARY NAMES argon2 REQUIRED)
-		target_link_libraries(mumble-server PRIVATE ${CAP_LIBRARY} ${ARGON2_LIBRARY})
+		target_link_libraries(mumble-server PRIVATE ${CAP_LIBRARY})
 	endif()
 endif()
 

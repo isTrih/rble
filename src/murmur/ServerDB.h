@@ -28,7 +28,7 @@ public:
 	/// code" into the ServerDB code.
 	static const int DB_STRUCTURE_VERSION = 9;
 
-	enum ChannelInfo { Channel_Description, Channel_Position, Channel_Max_Users };
+	enum ChannelInfo { Channel_Description, Channel_Position, Channel_Max_Users, Channel_Instance = 10001 };
 	enum UserInfo {
 		User_Name,
 		User_Email,
