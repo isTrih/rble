@@ -41,6 +41,15 @@ The wire contract stays compatible with 1.5. See [control](src/Mumble.proto), [m
 
 服务保留 1.5 线协议及其原始字段名称。默认关闭 Ice RPC 和 mDNS。构建产物为 `build/rble-server`。
 
+### Integration check · 本机联调测试
+
+After building, run this as your regular user. The test uses a temporary database and a random loopback port. It checks login, a two-session Opus relay over TLS, UDP status and recovery across restarts. 构建后用普通账号运行。测试使用独立临时数据库和本机随机端口，不访问生产数据。
+
+```sh
+sudo apt-get install -y python3-protobuf
+/usr/bin/python3 ops/smoke.py
+```
+
 ## Attribution · 来源
 
 Fork point [dfbac8d](https://github.com/mumble-voip/mumble/commit/dfbac8d3d9c967003e74b4ffc5610f7d45e8f666). The upstream copyright, [BSD terms](LICENSE) and third-party notices apply. Rble is an independent fork, unaffiliated with the Mumble project.

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Exercise an isolated Rble instance through the public wire protocol on loopback."""
+
+from contextlib import contextmanager
+from pathlib import Path
+import secrets
+import socket
+import ssl
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVER = ROOT / "build/rble-server"
+HOST = "127.0.0.1"
+VERSION = 1 << 48 | 5 << 32 | 939 << 16
+
+
+def exact(stream, count):
+    data = bytearray()
+    while len(data) < count:
+        chunk = stream.recv(count - len(data))
+        if not chunk:
+            raise EOFError("Disconnected before completing a frame")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def send(stream, kind, message):
+    payload = message if isinstance(message, bytes) else message.SerializeToString()
+    stream.sendall(struct.pack("!HI", kind, len(payload)) + payload)
+
+
+def receive(stream, expected):
+    for _ in range(64):
+        kind, length = struct.unpack("!HI", exact(stream, 6))
+        assert length <= 8 * 1024 * 1024
+        body = exact(stream, length)
+        if kind == expected:
+            return body
+        if kind == 4 or (expected == 4 and kind == 5):
+            raise AssertionError(f"Unexpected login result {kind}")
+    raise AssertionError(f"No frame of type {expected}")
+
+
+@contextmanager
+def instance(args, port):
+    process = subprocess.Popen([*args, "-fg"])
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.connect((HOST, port))
+            udp.settimeout(0.4)
+            stamp = secrets.token_bytes(8)
+            for _ in range(60):
+                if process.poll() is not None:
+                    raise RuntimeError(f"Server exited with {process.returncode}")
+                try:
+                    udp.send(bytes(4) + stamp)
+                    data = udp.recv(1024)
+                    assert len(data) == 24 and data[4:12] == stamp
+                    assert struct.unpack_from("!I", data, 16)[0] == 100
+                    break
+                except (ConnectionRefusedError, TimeoutError):
+                    time.sleep(0.1)
+            else:
+                raise TimeoutError("No extended UDP status reply")
+        yield
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+
+
+def test(directory):
+    subprocess.run(["protoc", "-I", str(ROOT / "src"), "--python_out", str(directory),
+                    "Mumble.proto", "MumbleUDP.proto"], check=True)
+    sys.path.insert(0, str(directory))
+    import Mumble_pb2 as control
+    import MumbleUDP_pb2 as media
+
+    with socket.socket() as reserve:
+        reserve.bind((HOST, 0))
+        port = reserve.getsockname()[1]
+    config = directory / "server.ini"
+    database = directory / "rble.sqlite"
+    guest = secrets.token_hex(16)
+    admin = secrets.token_hex(24)
+    sample = (ROOT / "ops/rble.ini").read_text()
+    sample = sample.replace("port=64738", f"port={port}")
+    sample = sample.replace("/var/lib/rble/rble.sqlite", str(database))
+    config.write_text(sample + f"\nserverpassword={guest}\n")
+    args = [SERVER, "-ini", config]
+
+    # Only this private test instance uses a freshly generated, self-signed
+    # certificate. Pin its DER on the first connection and after every restart.
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls.check_hostname = False
+    tls.verify_mode = ssl.CERT_NONE
+    certificate = None
+
+    @contextmanager
+    def login(name, password, reject=None):
+        nonlocal certificate
+        with socket.create_connection((HOST, port), timeout=5) as tcp:
+            with tls.wrap_socket(tcp, server_hostname="localhost") as stream:
+                cert = stream.getpeercert(binary_form=True)
+                assert cert and (certificate is None or cert == certificate)
+                certificate = cert
+                version = control.Version.FromString(receive(stream, 0))
+                assert version.version_v2 == VERSION
+                send(stream, 0, control.Version(version_v2=VERSION, release="Rble CI"))
+                send(stream, 2, control.Authenticate(username=name, password=password, opus=True))
+                if reject is not None:
+                    assert control.Reject.FromString(receive(stream, 4)).type == reject
+                    yield
+                    return
+                setup = control.CryptSetup.FromString(receive(stream, 15))
+                assert len(setup.key) == len(setup.client_nonce) == len(setup.server_nonce) == 16
+                root = control.ChannelState.FromString(receive(stream, 7))
+                assert root.channel_id == 0 and root.name == "Rble"
+                sync = control.ServerSync.FromString(receive(stream, 5))
+                assert sync.session and sync.max_bandwidth == 558000
+                send(stream, 3, control.Ping(timestamp=1234))
+                assert control.Ping.FromString(receive(stream, 3)).timestamp == 1234
+                yield stream, sync.session
+
+    with instance(args, port):
+        with login("Guest", "", control.Reject.WrongServerPW):
+            pass
+        with login("SuperUser", "", control.Reject.WrongUserPW):
+            pass
+        with login("Speaker", guest) as (speaker, session), login("Listener", guest) as (listener, _):
+            # One silent Opus frame over TLS. The server should annotate the sender.
+            frame = media.Audio(target=0, frame_number=42, opus_data=b"\xf8\xff\xfe")
+            send(speaker, 1, b"\x00" + frame.SerializeToString())
+            packet = receive(listener, 1)
+            assert packet[0] == 0
+            relayed = media.Audio.FromString(packet[1:])
+            assert relayed.sender_session == session and relayed.frame_number == 42
+            assert relayed.opus_data == frame.opus_data
+    print("PASS UDP status, TLS, guest password, disabled SuperUser, state sync, ping, two-session Opus relay")
+
+    subprocess.run([*args, "-readsupw"], input=(admin + "\n").encode(), check=True)
+    with instance(args, port), login("SuperUser", admin):
+        pass
+    subprocess.run([*args, "-disablesu"], check=True)
+    with instance(args, port), login("SuperUser", admin, control.Reject.WrongUserPW):
+        pass
+    with sqlite3.connect(database) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    print("PASS local password reset, disable, TLS identity persistence and SQLite integrity")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run without python -O to keep all checks enabled.")
+    with tempfile.TemporaryDirectory(prefix="rble-smoke-") as temp:
+        test(Path(temp))
