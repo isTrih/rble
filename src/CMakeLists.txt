@@ -10,7 +10,7 @@ option(benchmarks "Build benchmarks" OFF)
 
 option(qssldiffiehellmanparameters "Build support for custom Diffie-Hellman parameters." ON)
 
-option(zeroconf "Build support for zeroconf (mDNS/DNS-SD)." ON)
+option(zeroconf "Build support for zeroconf (mDNS/DNS-SD)." OFF)
 
 option(tracy "Enable the tracy profiler." OFF)
 
@@ -240,15 +240,6 @@ else()
 		message(WARNING "It seems you are using a version of GSL < 3.0, which is known to cause compile warnings (about narrowing conversions)")
 
 		target_link_libraries(shared PUBLIC MSGSL::MSGSL)
-	endif()
-endif()
-
-if(client)
-	add_subdirectory(mumble)
-
-	if(UNIX AND NOT APPLE)
-		install(FILES "${CMAKE_SOURCE_DIR}/icons/mumble.svg" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/apps")
-		install(FILES "${CMAKE_SOURCE_DIR}/icons/mumble_256x256.png" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/256x256/apps" RENAME "mumble.png")
 	endif()
 endif()
 

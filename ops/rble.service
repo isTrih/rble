@@ -1,0 +1,32 @@
+[Unit]
+Description=Rble voice server
+Documentation=https://istrih.github.io/rble-docs/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=rble
+Group=rble
+StateDirectory=rble
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/rble
+ExecStart=/usr/local/bin/rble-server -fg -ini /etc/rble/rble.ini
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

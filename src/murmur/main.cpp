@@ -240,9 +240,9 @@ int main(int argc, char **argv) {
 	unixMurmur = &unixhandler;
 	unixhandler.initialcap();
 #endif
-	a.setApplicationName("Murmur");
-	a.setOrganizationName("Mumble");
-	a.setOrganizationDomain("mumble.sourceforge.net");
+	a.setApplicationName("rble-server");
+	a.setOrganizationName("Rble");
+	a.setOrganizationDomain("istrih.github.io");
 
 	MumbleSSL::initialize();
 
@@ -345,7 +345,7 @@ int main(int argc, char **argv) {
 		} else if ((arg == "-version") || (arg == "--version")) {
 			// Print version and exit (print to regular std::cout to avoid adding any useless meta-information from
 			// using e.g. qWarning
-			std::cout << "Mumble server version " << Version::getRelease().toStdString() << std::endl;
+			std::cout << "Rble server version " << Version::getRelease().toStdString() << std::endl;
 			return 0;
 		} else if (args.at(i) == QLatin1String("-license") || args.at(i) == QLatin1String("--license")) {
 #ifdef Q_OS_WIN
@@ -407,8 +407,7 @@ int main(int argc, char **argv) {
 				  "  -authors               Show Murmur's authors.\n"
 				  "  -third-party-licenses  Show licenses for third-party software used by Murmur.\n"
 				  "\n"
-				  "If no inifile is provided, murmur will search for one in \n"
-				  "default locations.",
+				  "Without -ini the server reads /etc/rble/rble.ini.",
 				  qPrintable(args.at(0)));
 			return 0;
 #ifdef Q_OS_UNIX
@@ -572,7 +571,7 @@ int main(int argc, char **argv) {
 		if (p)
 			*p = 0;
 
-		supw = QLatin1String(password);
+		supw = QString::fromUtf8(password);
 	}
 #endif
 
@@ -649,7 +648,7 @@ int main(int argc, char **argv) {
 
 	meta->getOSInfo();
 
-	qWarning("Murmur %s running on %s: %s: Booting servers", qPrintable(Version::toString(Version::get())),
+	qWarning("Rble %s running on %s: %s: Booting servers", qPrintable(Version::toString(Version::get())),
 			 qPrintable(meta->qsOS), qPrintable(meta->qsOSVersion));
 
 	meta->bootAll();

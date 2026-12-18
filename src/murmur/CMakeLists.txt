@@ -14,7 +14,7 @@ set(ICE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/MumbleServer.ice")
 
 include(qt-utils)
 
-option(ice "Build support for Ice RPC." ON)
+option(ice "Build support for Ice RPC." OFF)
 
 find_pkg(Qt5 COMPONENTS Sql REQUIRED)
 
@@ -59,6 +59,7 @@ endif()
 
 set_target_properties(mumble-server
 	PROPERTIES
+		OUTPUT_NAME rble-server
 		AUTOMOC ON
 		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
 )
@@ -286,37 +287,3 @@ if(ice)
 endif()
 
 install(TARGETS mumble-server RUNTIME DESTINATION "${MUMBLE_INSTALL_EXECUTABLEDIR}" COMPONENT mumble_server)
-
-if(packaging)
-	if(WIN32)
-		if(translations)
-			list(APPEND installer_vars "--all-languages")
-		endif()
-
-		list(APPEND installer_vars
-			"--version" ${PROJECT_VERSION}
-			"--arch" ${MUMBLE_TARGET_ARCH}
-			"--vc-redist-required" "${VC_REDIST_VERSION}"
-		)
-
-		if(skip-msi-rebuild)
-			list(APPEND installer_vars
-				"--skip-msi-rebuild"
-			)
-		endif()
-
-		file(COPY
-			${CMAKE_SOURCE_DIR}/installer/MumbleInstall.cs
-			${CMAKE_SOURCE_DIR}/installer/ServerInstaller.cs
-			DESTINATION
-				${CMAKE_BINARY_DIR}/installer/server
-		)
-
-		add_custom_command(TARGET mumble-server
-			POST_BUILD
-			COMMAND cscs.exe -cd MumbleInstall.cs 
-			COMMAND cscs.exe ServerInstaller.cs ${installer_vars}
-			WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/installer/server
-		)
-	endif()
-endif()

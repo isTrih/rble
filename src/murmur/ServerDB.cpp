@@ -17,7 +17,6 @@
 #include "Group.h"
 #include "Meta.h"
 #include "PBKDF2.h"
-#include "PasswordGenerator.h"
 #include "Server.h"
 #include "ServerUser.h"
 #include "User.h"
@@ -1026,10 +1025,9 @@ void Server::initialize() {
 		query.addBindValue(QLatin1String("SuperUser"));
 		SQLEXEC();
 
-		const int passwordLength = 12;
-		QString pw               = PasswordGenerator::generatePassword(passwordLength);
-		ServerDB::setSUPW(iServerNum, pw);
-		log(QString("Password for 'SuperUser' set to '%2'").arg(pw));
+		// New instances require an explicit local password reset. Never log credentials.
+		ServerDB::disableSU(iServerNum);
+		log(QStringLiteral("SuperUser password login disabled. Set it locally with -readsupw."));
 	}
 
 	SQLPREP("SELECT COUNT(*) FROM `%1acl` WHERE `server_id`=?");

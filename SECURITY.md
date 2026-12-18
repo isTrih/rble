@@ -1,17 +1,5 @@
-# Security Policy
+# Security · 安全
 
-## Supported Versions
+Rble is an independent downstream. Please keep passwords, database dumps, TLS private keys, user data and unreleased security issues out of public reports. Use a private contact with the maintainer for Rble-specific issues. For issues reproduced on upstream Mumble, check the [upstream security policy](https://www.mumble.info/security/).
 
-We always support our latest stable feature version.
-
-Depending on the state of the project, version and environments we may patch older versions or support multiple feature versions.
-
-## Reporting a Vulnerability
-
-Please report vulnerabilities in private to security@mumble.info.
-
-We will do our best to respond, verify them and resolve them as quickly as possible.
-
-## Security Advisories
-
-Our security advisories are published at <https://www.mumble.info/security/>.
+请勿公开密码、数据库、TLS 私钥、用户信息或尚未修复的漏洞。Rble 专属问题请私下联系维护者。若上游 Mumble 同样受影响，请参阅[上游安全说明](https://www.mumble.info/security/)。

@@ -1526,7 +1526,7 @@ void Server::encrypted() {
 	MumbleProto::Version mpv;
 	MumbleProto::setVersion(mpv, Version::get());
 	if (Meta::mp.bSendVersion) {
-		mpv.set_release(u8(Version::getRelease()));
+		mpv.set_release(u8(QStringLiteral("Rble ") + Version::getRelease()));
 		mpv.set_os(u8(meta->qsOS));
 		mpv.set_os_version(u8(meta->qsOSVersion));
 	}

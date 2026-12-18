@@ -20,14 +20,14 @@ if ("${BUILD_NUMBER}" STREQUAL "")
 	if(packaging)
 		message(FATAL_ERROR "Tried to create a Mumble package, without specifying BUILD_NUMBER!")
 	else()
-		set(BUILD_NUMBER "0")
+		set(BUILD_NUMBER "939")
 	endif()
 endif()
 
-project(mumble
+project(rble
 	VERSION "1.5.${BUILD_NUMBER}"
 	DESCRIPTION "Open source, low-latency, high quality voice chat."
-	HOMEPAGE_URL "https://www.mumble.info"
+	HOMEPAGE_URL "https://github.com/isTrih/rble"
 	LANGUAGES "C" "CXX"
 )
 
@@ -75,17 +75,13 @@ check_ipo_supported(RESULT LTO_DEFAULT)
 option(optimize "Build a heavily optimized version, specific to the machine it's being compiled on." OFF)
 option(static "Build static binaries." OFF)
 option(symbols "Build binaries in a way that allows easier debugging." OFF)
-option(warnings-as-errors "All warnings are treated as errors." ON)
+option(warnings-as-errors "All warnings are treated as errors." OFF)
 option(use-timestamps "Allow using compile-time timestamps" ON)
 
-option(client "Build the client (Mumble)" ON)
-option(server "Build the server (Murmur)" ON)
-option(packaging "Build package." OFF)
-option(tests "Build tests." ${packaging})
-option(plugins "Build plugins." ON)
-
-if (WIN32)
-	option(skip-msi-rebuild "Prevent rebuilding installer MSI files from source. Used to be able to include signed MSI files in the bundle." OFF)
+option(tests "Build server and shared tests." OFF)
+set(server ON)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR client OR plugins OR overlay OR packaging)
+	message(FATAL_ERROR "Rble is a Linux server-only build. See README.md for supported options.")
 endif()
 
 option(debug-dependency-search "Prints extended information during the search for the needed dependencies" OFF)
@@ -112,18 +108,11 @@ if(APPLE AND MUMBLE_TARGET_ARCH MATCHES ";")
 	set(MUMBLE_TARGET_ARCH "universal")
 endif()
 
-if(NOT ${CMAKE_SYSTEM_NAME} STREQUAL "OpenBSD")
-	option(overlay "Build overlay." ${client})
-	if(64_BIT)
-		option(overlay-xcompile "Build 32 bit overlay library, necessary for the overlay to work with 32 bit processes." ${client})
-	endif()
-endif()
-
 target_architecture(MUMBLE_TARGET_ARCH)
 string(TOLOWER "${MUMBLE_TARGET_ARCH}" MUMBLE_TARGET_ARCH)
 
 message(STATUS "##################################################")
-message(STATUS "Mumble version:              ${PROJECT_VERSION}")
+message(STATUS "Rble protocol version:              ${PROJECT_VERSION}")
 message(STATUS "Architecture:                ${MUMBLE_TARGET_ARCH}")
 if(NOT IS_MULTI_CONFIG)
     message(STATUS "Build type:                  ${CMAKE_BUILD_TYPE}")
@@ -186,94 +175,5 @@ set(CMAKE_UNITY_BUILD_BATCH_SIZE 40)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${lto})
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DEBUG OFF)
 
-if(g15 AND WIN32)
-	add_subdirectory("helpers/g15helper")
-endif()
-
-if(APPLE AND MUMBLE_TARGET_ARCH MATCHES "arm.*")
-	# mach_override doesn't support ARM
-	# https://github.com/rentzsch/mach_override/issues/6
-	set(overlay OFF CACHE BOOL "" FORCE)
-	message(STATUS "Disabling the overlay on ARM macOS")
-endif()
-
-if(overlay)
-	if(WIN32)
-		add_subdirectory(overlay)
-	else()
-		add_subdirectory(overlay_gl)
-
-		if(APPLE)
-			add_subdirectory(macx/osax)
-		endif()
-	endif()
-endif()
-
-if(plugins AND client)
-	add_subdirectory(plugins)
-endif()
-
-if (packaging AND WIN32)
-	set(VC_REDIST_PATH "${PROJECT_BINARY_DIR}/installer/VC_redist.x64.exe")
-	file(
-		DOWNLOAD "https://aka.ms/vs/17/release/vc_redist.x64.exe" "${VC_REDIST_PATH}"
-		STATUS VC_REDIST_DOWNLOAD_STATUS
-	)
-
-	list(GET VC_REDIST_DOWNLOAD_STATUS 0 STATUS_CODE)
-	if (NOT (STATUS_CODE EQUAL "0"))
-		list(GET VC_REDIST_DOWNLOAD_STATUS 1 ERROR_MSG)
-		message(FATAL_ERROR "Failed at downloading the VC redist installer: ${ERROR_MSG}")
-	endif()
-
-	execute_process(COMMAND
-		powershell -Command "
-			$exe = (Get-Item -path '${VC_REDIST_PATH}')
-			$exe.VersionInfo.ProductVersion"
-		OUTPUT_VARIABLE VC_REDIST_VERSION
-		RESULT_VARIABLE VC_REDIST_VERSION_STATUS
-	)
-
-	if (NOT (VC_REDIST_VERSION_STATUS EQUAL "0"))
-		message(FATAL_ERROR "Failed at extracting the VC redist version")
-	endif()
-
-	string(STRIP "${VC_REDIST_VERSION}" VC_REDIST_VERSION)
-
-	message(STATUS "Using VC redist >= ${VC_REDIST_VERSION} as dependency")
-endif()
-
-if(client OR server)
-	add_subdirectory(src)
-endif()
-
+add_subdirectory(src)
 add_subdirectory(auxiliary_files)
-
-if(packaging)
-	file(COPY 
-		${CMAKE_SOURCE_DIR}/installer/gpl.txt
-		${CMAKE_SOURCE_DIR}/installer/lgpl.txt
-		${CMAKE_SOURCE_DIR}/installer/Mumble.rtf
-		${CMAKE_SOURCE_DIR}/installer/portaudio.txt
-		${CMAKE_SOURCE_DIR}/installer/qt.txt
-		${CMAKE_SOURCE_DIR}/installer/speex.txt
-		DESTINATION 
-			${CMAKE_BINARY_DIR}/licenses
-	)
-	if(WIN32)
-		file(COPY
-			${CMAKE_SOURCE_DIR}/installer/bannrbmp.bmp
-			${CMAKE_SOURCE_DIR}/installer/dlgbmp.bmp
-			${CMAKE_SOURCE_DIR}/installer/Theme.xml
-			DESTINATION
-				${CMAKE_BINARY_DIR}/installer
-		)
-
-		file(COPY 
-			${CMAKE_SOURCE_DIR}/icons/mumble.ico
-			${CMAKE_SOURCE_DIR}/icons/murmur.ico
-			DESTINATION 
-				${CMAKE_BINARY_DIR}/installer/icons
-		)
-	endif()
-endif()

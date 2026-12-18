@@ -1,0 +1,52 @@
+name: Linux server
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends $(cat ops/build-packages.txt)
+      - name: Build and run CTest
+        run: JOBS=3 bash ops/build.sh
+      - name: Install and verify systemd service
+        run: |
+          sudo bash ops/install.sh
+          sudo systemd-analyze verify /etc/systemd/system/rble.service
+          sudo systemctl start rble
+          for i in {1..30}; do
+            if openssl s_client -connect 127.0.0.1:64738 </dev/null 2>/dev/null | grep 'BEGIN CERTIFICATE' >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          sudo systemctl is-active rble
+          sudo test -s /var/lib/rble/rble.sqlite
+          ss -lntu | grep '127.0.0.1:64738'
+          sudo systemctl stop rble
+      - name: Inspect service failures
+        if: failure()
+        run: sudo journalctl -u rble --no-pager -n 80
+      - name: Collect Ubuntu build
+        run: |
+          tar -czf rble-ubuntu-24.04-amd64.tar.gz build/rble-server ops LICENSE README.md
+          sha256sum rble-ubuntu-24.04-amd64.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rble-ubuntu-24.04-amd64
+          path: |
+            rble-ubuntu-24.04-amd64.tar.gz
+            SHA256SUMS
+          if-no-files-found: error

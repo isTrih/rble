@@ -1,0 +1,14 @@
+build-essential
+ca-certificates
+cmake
+git
+libboost-dev
+libcap-dev
+libprotobuf-dev
+libqt5sql5-sqlite
+libssl-dev
+ninja-build
+pkg-config
+protobuf-compiler
+python3
+qtbase5-dev

@@ -102,12 +102,12 @@ MetaParams::MetaParams() {
 	iRememberChanDuration      = 0;
 	qsWelcomeText              = QString();
 	qsWelcomeTextFile          = QString();
-	qsDatabase                 = QString();
+	qsDatabase                 = QStringLiteral("/var/lib/rble/rble.sqlite");
 	iSQLiteWAL                 = 0;
 	iDBPort                    = 0;
 	qsDBusService              = "net.sourceforge.mumble.murmur";
 	qsDBDriver                 = "QSQLITE";
-	qsLogfile                  = "mumble-server.log";
+	qsLogfile                  = QString();
 
 	iLogDays = 31;
 
@@ -270,7 +270,7 @@ void MetaParams::read(QString fname) {
 				 qPrintable(qsSettings->fileName()), qPrintable(qdBasePath.absolutePath()));
 	}
 
-	QString qsHost = qsSettings->value("host", QString()).toString();
+	QString qsHost = qsSettings->value("host", QStringLiteral("127.0.0.1")).toString();
 	if (!qsHost.isEmpty()) {
 #if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
 		foreach (const QString &host, qsHost.split(QRegExp(QLatin1String("\\s+")), Qt::SkipEmptyParts)) {
@@ -301,7 +301,7 @@ void MetaParams::read(QString fname) {
 	}
 
 	if (qlBind.isEmpty()) {
-		qlBind << QHostAddress(QHostAddress::Any);
+		qlBind << QHostAddress(QHostAddress::LocalHost);
 	}
 
 	qsPassword            = typeCheckedFromSettings("serverpassword", qsPassword);
