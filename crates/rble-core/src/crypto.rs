@@ -87,14 +87,20 @@ impl Cipher {
                 .to_be_bytes(),
         )
     }
-    pub fn seal(&mut self, plain: &[u8]) -> Option<Vec<u8>> {
+    pub fn seal_into<'a>(&mut self, plain: &[u8], data: &'a mut Vec<u8>) -> Option<&'a [u8]> {
         let next = self.outgoing.checked_add(1)?;
-        let mut data = Vec::with_capacity(4 + plain.len());
+        data.clear();
         data.extend_from_slice(&[next as u8, 0, 0, 0]);
         data.extend_from_slice(plain);
         let tag = self.transform(next, &mut data[4..], false)?;
         data[1..4].copy_from_slice(&tag[..3]);
         self.outgoing = next;
+        Some(data)
+    }
+    #[cfg(test)]
+    fn seal(&mut self, plain: &[u8]) -> Option<Vec<u8>> {
+        let mut data = Vec::new();
+        self.seal_into(plain, &mut data)?;
         Some(data)
     }
     pub fn open<'a>(&mut self, data: &'a mut [u8]) -> Option<&'a [u8]> {
@@ -133,6 +139,19 @@ mod tests {
             server_nonce: Some(bytes),
         })
         .unwrap()
+    }
+    #[test]
+    fn reusing_the_wire_buffer_preserves_packet_boundaries() {
+        let (mut sender, mut receiver) = (fixture(), fixture());
+        let mut wire = Vec::with_capacity(1028);
+        let capacity = wire.capacity();
+        for size in [1024, 1, 100, 19, 512, 3] {
+            let input = vec![42; size];
+            let packet = sender.seal_into(&input, &mut wire).unwrap();
+            assert_eq!(packet.len(), size + 4);
+            assert_eq!(wire.capacity(), capacity);
+            assert_eq!(receiver.open(&mut wire).unwrap(), input);
+        }
     }
     #[test]
     fn upstream_reference_vectors() {

@@ -62,6 +62,8 @@ The test observes samples accepted by the device callback after age and channel 
 
 Keep the arrival timestamp from `Voice::next_timed` through `Engine::receive`. Passing a new timestamp would give a stalled packet a second 50 ms queue budget. Start the engine with the current roster visit and call `switch_channel` on every confirmed visit change, even if rapid moves return to the same channel. Local send and receive drops count queue pressure and expiry. Mutes, PTT releases and moves intentionally invalidate queued samples.
 
+Capture and playback track progress independently. On a stall longer than 50 ms, clear the affected filter and pending audio before accepting the next utterance. Voice UDP requests the RFC 4594 expedited forwarding class when supported. Verify marking on the local interface separately from congestion tests. No system QoS policy is required.
+
 With a digitally silent output reference the DSP bypasses AEC3 until actual sound starts. A short crossfade protects ongoing speech. After one second of render silence, both input paths must be quiet before bypassing again. The mixer keeps only a sequence number, a timestamp and a count of healthy ticks between talkspurts. Several short consecutive calls can establish enough evidence to reduce the next turn's startup by 10 ms.
 
 Record original frame retention, combined PLC/FEC, device underruns and P50/P95/P99 separately. The local relay test measures pre-encode through post-decode. Only paired physical input and output recordings on a calibrated timebase establish acoustic latency. See the [measurement guide](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/en/latency.md).

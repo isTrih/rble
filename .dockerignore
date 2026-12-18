@@ -1,0 +1,23 @@
+# Voice source context for rble-docker/Managed.Dockerfile only.
+# The account build has its own Dockerfile-specific allowlist.
+**
+!CMakeLists.txt
+!LICENSE
+!3rdparty/
+!3rdPartyLicenses/
+!auxiliary_files/
+!cmake/
+!icons/
+!scripts/
+!src/
+!ops/build-packages.txt
+!ops/build.sh
+!ops/rble.ini
+**/.git
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/*.p12
+**/*.p8

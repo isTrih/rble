@@ -193,8 +193,10 @@ impl VoiceSender {
         self.shared.capture.fetch_add(1, Ordering::AcqRel);
     }
     #[cfg(feature = "audio")]
-    pub(crate) fn receive_drop(&self) {
-        self.shared.receive_drops.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn receive_drops(&self, count: usize) {
+        self.shared
+            .receive_drops
+            .fetch_add(count as u64, Ordering::Relaxed);
     }
     pub(crate) fn send_captured(
         &self,
@@ -345,6 +347,7 @@ struct Link {
     tcp: TlsStream<TcpStream>,
     buf: BytesMut,
     udp: Option<UdpSocket>,
+    wire: Vec<u8>,
     cipher: Option<Cipher>,
     roster: Roster,
     force_tunnel: bool,
@@ -386,6 +389,10 @@ async fn receive_udp(udp: Option<&UdpSocket>, buffer: &mut [u8]) -> std::io::Res
         None => std::future::pending().await,
     }
 }
+// RFC 4594 telephony, expedited forwarding. Only voice UDP uses this
+// class. Never require elevated privileges or change a system-wide policy.
+const VOICE_CLASS: u32 = 46 << 2;
+
 async fn connect_udp(peer: std::net::SocketAddr) -> std::io::Result<UdpSocket> {
     let socket = UdpSocket::bind(if peer.is_ipv6() {
         "[::]:0"
@@ -393,6 +400,15 @@ async fn connect_udp(peer: std::net::SocketAddr) -> std::io::Result<UdpSocket> {
         "0.0.0.0:0"
     })
     .await?;
+    // Apply the hint to every new socket, including NAT recovery. A
+    // platform or network ignoring DSCP must never force a TCP fallback.
+    if peer.is_ipv4() {
+        let _ = socket.set_tos_v4(VOICE_CLASS);
+    }
+    #[cfg(unix)]
+    if peer.is_ipv6() {
+        let _ = rustix::net::sockopt::set_ipv6_tclass(&socket, VOICE_CLASS);
+    }
     socket.connect(peer).await?;
     Ok(socket)
 }
@@ -410,6 +426,7 @@ impl Link {
             tcp,
             udp,
             cipher: None,
+            wire: Vec::with_capacity(MAX_MEDIA + 6),
             buf: BytesMut::with_capacity(8192),
             roster: Roster::default(),
             force_tunnel: false,
@@ -471,19 +488,28 @@ impl Link {
         if body.len() > MAX_FRAME {
             return Err(Error::Protocol);
         }
-        let mut frame = Vec::with_capacity(6 + body.len());
+        // Keep control traffic (including authentication) out of the
+        // reusable voice buffer. A blocked UDP send can reuse it for TLS.
+        let mut control = Vec::new();
+        let frame = if kind == 1 {
+            &mut self.wire
+        } else {
+            &mut control
+        };
+        frame.clear();
+        frame.reserve(6 + body.len());
         frame.extend_from_slice(&kind.to_be_bytes());
         frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
         frame.extend_from_slice(body);
-        timeout(Duration::from_secs(4), self.tcp.write_all(&frame)).await??;
+        timeout(Duration::from_secs(4), self.tcp.write_all(frame)).await??;
         Ok(())
     }
     async fn datagram(&mut self, plain: &[u8]) -> bool {
         if !self.force_tunnel
             && let (Some(udp), Some(cipher)) = (&self.udp, &mut self.cipher)
-            && let Some(packet) = cipher.seal(plain)
+            && let Some(packet) = cipher.seal_into(plain, &mut self.wire)
         {
-            if matches!(timeout(Duration::from_millis(10), udp.send(&packet)).await, Ok(Ok(n)) if n == packet.len())
+            if matches!(timeout(Duration::from_millis(10), udp.send(packet)).await, Ok(Ok(n)) if n == packet.len())
             {
                 return true;
             }
@@ -536,7 +562,7 @@ impl Link {
         }
         Ok(())
     }
-    async fn command(&mut self, cmd: Command) -> Result<()> {
+    async fn command(&mut self, cmd: Command, media: &mut Vec<u8>) -> Result<()> {
         match cmd {
             Command::Join(id) => {
                 self.send(
@@ -574,11 +600,12 @@ impl Link {
                     return Ok(());
                 }
                 self.last_media = Some(at);
-                let mut data = vec![0];
-                audio.encode(&mut data).map_err(|_| Error::Protocol)?;
-                if !self.roster.udp || !self.datagram(&data).await {
+                media.clear();
+                media.push(0);
+                audio.encode(media).map_err(|_| Error::Protocol)?;
+                if !self.roster.udp || !self.datagram(media).await {
                     self.last_udp = None;
-                    self.write(1, &data).await?
+                    self.write(1, media).await?
                 }
             }
             Command::Tunnel(force) => {
@@ -747,6 +774,7 @@ impl Link {
         let mut last_tick: Option<Instant> = None;
         let mut next_tcp = Instant::now();
         let mut buf = [0; MAX_MEDIA + 5];
+        let mut media = Vec::with_capacity(MAX_MEDIA);
         loop {
             // Recompute on the first audio packet after idle without waiting
             // out the remaining idle period. An answer cancels the fast retry.
@@ -794,7 +822,7 @@ impl Link {
                 command=commands.recv()=>{
                     let Some(command)=command else{return Ok(())};
                     if matches!(command,Command::Tunnel(false)) { last_tick = None; }
-                    self.command(command).await?;
+                    self.command(command, &mut media).await?;
                     None
                 }
                 _=sleep_until(deadline)=>{
@@ -817,10 +845,11 @@ impl Link {
                         if self.udp.is_none() {
                             self.udp=connect_udp(self.tcp.get_ref().0.peer_addr()?).await.ok();
                         }
-                        let mut data=vec![1];
-                        udp::Ping{timestamp,..Default::default()}.encode(&mut data).map_err(|_|Error::Protocol)?;
+                        media.clear();
+                        media.push(1);
+                        udp::Ping{timestamp,..Default::default()}.encode(&mut media).map_err(|_|Error::Protocol)?;
                         self.probe.start(timestamp);
-                        if !self.datagram(&data).await { self.probe=Probe::default(); }
+                        if !self.datagram(&media).await { self.probe=Probe::default(); }
                     }
                     None
                 }
@@ -884,6 +913,37 @@ mod recovery;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn voice_class_is_socket_local_on_loopback() {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let receiver = match UdpSocket::bind(address).await {
+                Ok(socket) => socket,
+                Err(_) if address.starts_with('[') => continue, // host has no IPv6
+                Err(err) => panic!("IPv4 loopback failed: {err}"),
+            };
+            let peer = receiver.local_addr().unwrap();
+            let sender = connect_udp(peer).await.unwrap();
+            #[cfg(unix)]
+            {
+                let class = |socket: &UdpSocket| {
+                    if peer.is_ipv4() {
+                        socket.tos_v4().unwrap()
+                    } else {
+                        rustix::net::sockopt::ipv6_tclass(socket).unwrap()
+                    }
+                };
+                assert_eq!(class(&sender), VOICE_CLASS);
+                assert_eq!(class(&receiver), 0);
+            }
+            sender.send(b"v").await.unwrap();
+            let mut data = [0; 1];
+            let n = timeout(Duration::from_secs(1), receiver.recv(&mut data))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&data[..n], b"v");
+        }
+    }
     #[test]
     fn only_matching_probes_update_the_clock_once() {
         let mut probe = Probe::default();

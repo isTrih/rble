@@ -637,6 +637,13 @@ impl Mixer {
     pub fn silent(&self) -> bool {
         self.speakers.is_empty()
     }
+    // A device stall can leave both encoded packets and partly decoded
+    // multi-tick PCM. Count only packets that never reached the decoder.
+    pub(super) fn discard_backlog(&mut self) -> usize {
+        let queued = self.speakers.values().map(|s| s.queue.len()).sum();
+        self.clear();
+        queued
+    }
     pub fn clear(&mut self) {
         self.speakers.clear();
         self.recent.clear();
@@ -795,6 +802,48 @@ mod tests {
         assert!(speaker.queue.is_empty());
         assert_eq!(played, [0, 1, 2]);
         assert_eq!((stats.received, stats.concealed), (3, 1));
+    }
+
+    #[test]
+    fn a_stall_discards_partially_played_audio_and_unsent_microphone_samples() {
+        for bps in [48_000, 24_000] {
+            let mut mic = Microphone::with_bandwidth(bps).unwrap();
+            let size = mic.packet_ticks();
+            let mut mix = Mixer::default();
+            for i in 0..3 * size - 1 {
+                if let Some(opus_data) = mic.encode(&mut tone(), true).unwrap() {
+                    mix.push(Audio {
+                        sender_session: 1,
+                        frame_number: i + 1 - size,
+                        opus_data,
+                        ..Default::default()
+                    });
+                }
+            }
+            for _ in 0..=PREBUFFER {
+                mix.mix();
+            }
+            assert_eq!(mix.speakers[&1].at, TICK);
+            assert_eq!(mix.speakers[&1].end, size as usize * TICK);
+            assert_eq!(mix.discard_backlog(), 1);
+            assert!(mix.silent());
+            assert_eq!(mix.mix(), [0.; TICK]);
+            assert_eq!(mix.totals().received, size);
+
+            // Compare bit-for-bit with a fresh encoder after the gap. The
+            // unfinished packet must never be joined to the new utterance.
+            assert!(mic.stop());
+            let mut clean = Microphone::with_bandwidth(bps).unwrap();
+            for _ in 0..size {
+                let signal = tone().map(|s| -s * 0.25);
+                let mut a = signal;
+                let mut b = signal;
+                assert_eq!(
+                    mic.encode(&mut a, true).unwrap(),
+                    clean.encode(&mut b, true).unwrap()
+                );
+            }
+        }
     }
 
     #[test]

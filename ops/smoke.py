@@ -48,11 +48,16 @@ def receive(stream, expected):
 
 
 @contextmanager
-def instance(args, port):
+def instance(args, port, host=HOST):
     process = subprocess.Popen([*args, "-fg"])
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-            udp.connect((HOST, port))
+        ipv6 = host == "::1"
+        with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.connect((host, port))
+            if sys.platform == "linux":
+                level, request, field = ((socket.IPPROTO_IPV6, socket.IPV6_RECVTCLASS, socket.IPV6_TCLASS)
+                                         if ipv6 else (socket.IPPROTO_IP, socket.IP_RECVTOS, socket.IP_TOS))
+                udp.setsockopt(level, request, 1)
             udp.settimeout(0.4)
             stamp = secrets.token_bytes(8)
             for _ in range(60):
@@ -60,7 +65,13 @@ def instance(args, port):
                     raise RuntimeError(f"Server exited with {process.returncode}")
                 try:
                     udp.send(bytes(4) + stamp)
-                    data = udp.recv(1024)
+                    if sys.platform == "linux":
+                        # Observe the actual packet from the voice socket without raw socket privileges.
+                        data, headers, _, _ = udp.recvmsg(1024, socket.CMSG_SPACE(4))
+                        assert any(layer == level and kind == field and int.from_bytes(value, sys.byteorder) == 46 << 2
+                                   for layer, kind, value in headers), "Voice UDP lacks expedited forwarding"
+                    else:
+                        data = udp.recv(1024)
                     assert len(data) == 24 and data[4:12] == stamp
                     assert struct.unpack_from("!I", data, 16)[0] == 100
                     break
@@ -178,6 +189,18 @@ def test(directory):
     subprocess.run([*args, "-disablesu"], check=True)
     with instance(args, port), login("SuperUser", admin, control.Reject.WrongUserPW):
         pass
+    if sys.platform == "linux" and socket.has_ipv6:
+        try:
+            with socket.socket(socket.AF_INET6) as reserve:
+                reserve.bind(("::1", 0))
+                port6 = reserve.getsockname()[1]
+        except OSError:
+            print("SKIP IPv6 loopback unavailable")
+        else:
+            config.write_text(sample.replace(f"host={HOST}", "host=::1").replace(f"port={port}", f"port={port6}")
+                              + f"\nserverpassword={guest}\n")
+            with instance(args, port6, "::1"):
+                print("PASS UDP traffic class on IPv4 and IPv6 loopback")
     with sqlite3.connect(database) as db:
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     print("PASS local password reset, disable, TLS identity persistence and SQLite integrity")

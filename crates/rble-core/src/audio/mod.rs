@@ -290,7 +290,7 @@ impl Engine {
         }
         match self.packets.try_send((room(epoch), at, packet)) {
             Ok(()) => self.worker.thread().unpark(),
-            Err(mpsc::TrySendError::Full(_)) => self.sender.receive_drop(),
+            Err(mpsc::TrySendError::Full(_)) => self.sender.receive_drops(1),
             Err(mpsc::TrySendError::Disconnected(_)) => {}
         }
     }
@@ -355,6 +355,13 @@ struct Worker {
     sender: VoiceSender,
 }
 
+// Device callbacks can stop independently of the network and each other.
+// A fresh packet or a wake-up alone does not advance the playback clock.
+fn stalled(last: &mut Option<Instant>, now: Instant) -> bool {
+    last.take_if(|at| now.saturating_duration_since(*at) > crate::voice::MAX_QUEUE_AGE)
+        .is_some()
+}
+
 impl Worker {
     fn run(mut self) {
         let mut mixer = Mixer::default();
@@ -378,6 +385,8 @@ impl Worker {
         let _scheduling = Scheduling::for_mixer();
         let mut seq = 0;
         let mut status = Status::default();
+        let mut last_input = None;
+        let mut last_mix = None;
         loop {
             let capture_epoch = self.sender.capture_epoch();
             let next = self.gate.revision();
@@ -404,7 +413,7 @@ impl Worker {
                 if room(next) != room(revision) {
                     mixer.clear();
                     if let Some(playback) = &mut output.stream {
-                        playback.switch_channel();
+                        playback.reset_filters();
                     }
                 }
                 if settings.deaf {
@@ -427,6 +436,20 @@ impl Worker {
             }
             reset |= output.update(now, !opts.deaf, new_output, &opts.output);
             reset |= input.update(now, !opts.muted, new_input, &opts.input);
+            if stalled(&mut last_mix, now) && !mixer.silent() {
+                // Drop queued old words before draining new socket arrivals.
+                self.sender.receive_drops(mixer.discard_backlog());
+                if let Some(playback) = &mut output.stream {
+                    playback.reset_filters();
+                }
+            }
+            if stalled(&mut last_input, now)
+                && let Some(capture) = &mut input.stream
+            {
+                // A 20/40 ms packet and the DSP may still hold pre-stall PCM.
+                capture.reset_filter();
+                reset = true;
+            }
             let limit = self.sender.max_bandwidth();
             if reset || limit != bandwidth {
                 if mic.as_mut().is_some_and(Microphone::stop) && visit == previous_visit {
@@ -443,6 +466,7 @@ impl Worker {
             // A codec budget change does not alter the device or echo path.
             // Keep the adaptive filter converged while changing packet size.
             if reset {
+                last_input = None;
                 dsp = if opts.record() && input.stream.is_some() {
                     dsp::Processor::new(
                         opts.noise_suppression,
@@ -460,7 +484,7 @@ impl Worker {
                     if at.elapsed() <= crate::voice::MAX_QUEUE_AGE {
                         mixer.push(packet);
                     } else {
-                        self.sender.receive_drop();
+                        self.sender.receive_drops(1);
                     }
                 }
             }
@@ -474,6 +498,7 @@ impl Worker {
                         break;
                     }
                     let block = mixer.mix();
+                    last_mix = Some(now);
                     self.meter.record(mixer.totals());
                     if playback.send(revision, &block).is_err() {
                         output.lost(now);
@@ -481,6 +506,12 @@ impl Worker {
                         break;
                     }
                 }
+            }
+            if mixer.silent() {
+                last_mix = None;
+            } else {
+                // A stopped output can have a full ring even before the first mix.
+                last_mix.get_or_insert(now);
             }
             if opts.record()
                 && let (Some(capture), Some(mic)) = (&mut input.stream, &mut mic)
@@ -494,6 +525,7 @@ impl Worker {
                         let Some(mut frame) = capture.frame(revision)? else {
                             break;
                         };
+                        last_input = Some(now);
                         if let Some(processor) = &mut dsp {
                             processor.process(&mut frame, || {
                                 output
@@ -563,6 +595,20 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_device_stall_expires_once_and_does_not_reset_the_other_clock() {
+        let start = Instant::now();
+        let mut capture = Some(start);
+        let mut playback = Some(start + Duration::from_millis(40));
+        let limit = start + crate::voice::MAX_QUEUE_AGE;
+        assert!(!stalled(&mut capture, limit));
+        let resume = limit + Duration::from_millis(1);
+        assert!(stalled(&mut capture, resume));
+        assert!(!stalled(&mut capture, resume));
+        assert!(!stalled(&mut playback, resume));
+        assert!(stalled(&mut playback, resume + Duration::from_millis(40)));
+    }
+
     #[test]
     fn one_period_is_enough_for_large_callbacks() {
         for rate in [16_000, 44_100, 48_000, 96_000] {

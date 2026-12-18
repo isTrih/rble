@@ -182,12 +182,11 @@ Server::Server(int snum, QObject *p) : QThread(p) {
 				log(QString("Failed to bind UDP Socket to %1").arg(addressToString(ss->serverAddress(), usPort)));
 			} else {
 #ifdef Q_OS_UNIX
-				int val     = 0xe0;
+				// RFC 4594 telephony service class, DSCP EF with both ECN bits clear.
+				// A host policy may decline this hint. Voice still works on best effort.
+				constexpr int voiceClass = 46 << 2;
 				auto setTos = [&](const int level, const int optname) {
-					if (setsockopt(sock, level, optname, &val, sizeof(val)) == 0)
-						return true;
-					val = 0x80;
-					return setsockopt(sock, level, optname, &val, sizeof(val)) == 0;
+					return setsockopt(sock, level, optname, &voiceClass, sizeof(voiceClass)) == 0;
 				};
 
 				bool ok = false;
@@ -197,8 +196,7 @@ Server::Server(int snum, QObject *p) : QThread(p) {
 					int v6only    = 1;
 					socklen_t len = sizeof(v6only);
 					if (getsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &len) == 0 && v6only == 0) {
-						val = 0xe0;
-						setTos(IPPROTO_IP, IP_TOS);
+						ok = setTos(IPPROTO_IP, IP_TOS) && ok;
 					}
 				} else {
 					ok = setTos(IPPROTO_IP, IP_TOS);
@@ -208,12 +206,11 @@ Server::Server(int snum, QObject *p) : QThread(p) {
 					log(QLatin1String("Failed to set TOS/TCLASS for UDP"));
 				}
 #	if defined(SO_PRIORITY)
-				socklen_t optlen = sizeof(val);
-				if (getsockopt(sock, SOL_SOCKET, SO_PRIORITY, &val, &optlen) == 0) {
-					if (val == 0) {
-						val = 6;
-						setsockopt(sock, SOL_SOCKET, SO_PRIORITY, &val, sizeof(val));
-					}
+				int priority     = 0;
+				socklen_t optlen = sizeof(priority);
+				if (getsockopt(sock, SOL_SOCKET, SO_PRIORITY, &priority, &optlen) == 0 && priority < 6) {
+					priority = 6;
+					setsockopt(sock, SOL_SOCKET, SO_PRIORITY, &priority, sizeof(priority));
 				}
 #	endif
 #endif

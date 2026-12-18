@@ -211,7 +211,7 @@ struct Sample {
     at_ms: u32,
 }
 
-const MAX_AGE_MS: u32 = 50;
+const MAX_AGE_MS: u32 = crate::voice::MAX_QUEUE_AGE.as_millis() as u32;
 fn fresh(now: u32, at: u32, limit: u32) -> bool {
     // The producer can publish a newer block while the consumer is reading.
     // Signed subtraction also handles the low millisecond word wrapping.
@@ -396,6 +396,9 @@ impl Input {
     }
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
+    }
+    pub fn reset_filter(&mut self) {
+        self.reader.clear();
     }
     pub fn frame(&mut self, epoch: u64) -> Result<Option<[f32; FRAME]>> {
         self.reader.read(epoch)
@@ -638,8 +641,9 @@ impl Output {
             .flatten()
             .unwrap_or([0.; TICK])
     }
-    pub fn switch_channel(&mut self) {
+    pub fn reset_filters(&mut self) {
         self.convert.reset();
+        self.reference.clear();
     }
     pub fn send(&mut self, epoch: u64, tick: &[f32; TICK]) -> Result<()> {
         let block = self.convert.convert(tick)?;

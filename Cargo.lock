@@ -1951,11 +1951,11 @@ dependencies = [
  "rtrb",
  "rubato",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-pemfile",
  "serde",
  "serde_json",
- "sha2",
  "sonora",
  "sonora-ns",
  "subtle",
@@ -1993,7 +1993,6 @@ name = "rble-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]
