@@ -186,6 +186,37 @@ async fn real_voice_and_identity() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     tx.send_opus(13, frame(), true).unwrap();
     listen(&mut b, sa, 13, false).await;
+    #[cfg(feature = "audio")]
+    {
+        use rble_core::audio::{Engine, Options};
+        let audio = Engine::start(
+            tx.clone(),
+            Options {
+                deaf: true,
+                ..Options::listen_only()
+            },
+        )
+        .unwrap();
+        // The test runtime is single-threaded. Keep the network task
+        // parked between enqueuing PCM-derived speech and releasing PTT.
+        // Both devices remain closed. The ordered tunnel must carry only
+        // the new epoch's packet, even if the same key is pressed again.
+        assert!(tx.send_opus(14, frame(), false).unwrap());
+        audio.suspend_capture();
+        assert!(tx.send_opus(16, frame(), true).unwrap());
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if let Event::Audio { packet, via_udp } = b.next().await.unwrap() {
+                    assert_eq!(packet.sender_session, sa);
+                    assert_eq!(packet.frame_number, 16);
+                    assert!(!via_udp && packet.is_terminator);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("new PTT epoch was lost");
+    }
     tx.mute(true, true).await.unwrap();
     wait_for(&mut b, |r| {
         r.members

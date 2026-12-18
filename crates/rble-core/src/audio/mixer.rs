@@ -16,6 +16,9 @@ const PREBUFFER: u8 = 2;
 // Save a tick on the next talkspurt only after a full second in which
 // every next 10 ms frame was already waiting at decode time.
 const SPARE_TICKS: u8 = 100;
+// Allow fresh clock corrections after a second of clean decodes. Small
+// surpluses need two such seconds before a time-scale adjustment.
+const CLEAN_TICKS: u8 = 100;
 const RECENT: Duration = Duration::from_secs(15);
 const MAX_DELAY: u64 = 16;
 const MAX_SPEAKERS: usize = 24;
@@ -167,12 +170,14 @@ impl Microphone {
     }
 }
 
-// Sum durations across talkers. Startup silence is not missing audio.
-// Concealment includes decoder PLC and any in-band FEC reconstruction.
-#[derive(Default, Clone, Copy)]
-pub(super) struct Totals {
+/// Software playout across talkers. Startup silence is excluded.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Totals {
+    /// Decoded original audio, in 10 ms ticks.
     pub received: u64,
+    /// Decoder PLC and in-band FEC, in 10 ms ticks.
     pub concealed: u64,
+    /// Samples removed by pitch-preserving catch-up at 48 kHz.
     pub shortened: u64,
 }
 
@@ -193,7 +198,10 @@ struct Speaker {
     lost: u8,
     added_delay: u8,
     excess_samples: usize,
+    draining: bool,
     stable_ticks: u8,
+    consecutive: u8,
+    reordered: Option<u64>,
     gain: f32,
     local: Option<f32>,
     // Preserve Opus's 120 ms maximum without moving 23 KiB per speaker
@@ -215,7 +223,10 @@ impl Speaker {
             lost: 0,
             added_delay: 0,
             excess_samples: 0,
+            draining: false,
             stable_ticks: 0,
+            consecutive: 0,
+            reordered: None,
             gain: 1.,
             local: None,
             block: vec![0.; TICK * 12].into_boxed_slice(),
@@ -225,15 +236,32 @@ impl Speaker {
         })
     }
 
+    fn reset_timing(&mut self) {
+        self.expected = None;
+        self.lost = 0;
+        self.added_delay = 0;
+        self.excess_samples = 0;
+        self.draining = false;
+        self.stable_ticks = 0;
+        self.consecutive = 0;
+        self.reordered = None;
+        self.terminating = false;
+        self.fast = false;
+        self.spare = 0;
+        let _ = self.codec.reset_state();
+    }
+
     fn insert(&mut self, packet: Audio) {
         let n = packet.frame_number;
         if let Some(expected) = self.expected {
             if n < expected {
-                // A clock step can put *every* future packet behind the PLC
-                // cursor. Re-anchor only to ticks we just concealed, never to
-                // a previously decoded frame. A later queued packet wins.
+                // Rejoin only at a tick just concealed by PLC. Never replay
+                // a previously decoded frame or replace in-band recovery.
                 let behind = expected - n;
-                if self.queue.is_empty() && behind <= u64::from(self.lost.min(3)) {
+                let still_queued = behind == 1 && self.queued_celt_after(n);
+                if (self.queue.is_empty() || still_queued) && behind <= u64::from(self.lost.min(3))
+                {
+                    self.lost -= behind as u8;
                     self.expected = Some(n);
                     self.add_delay(behind as usize);
                     self.queue.insert(n, packet);
@@ -242,26 +270,34 @@ impl Speaker {
             }
             if n - expected > MAX_DELAY {
                 self.queue.clear();
-                self.expected = None;
                 self.at = 0;
                 self.end = 0;
-                self.lost = 0;
-                self.added_delay = 0;
-                self.excess_samples = 0;
-                self.stable_ticks = 0;
-                self.terminating = false;
                 self.prebuffer = PREBUFFER;
-                self.fast = false;
-                self.spare = 0;
-                let _ = self.codec.reset_state();
+                self.reset_timing();
             }
+        }
+        if n.checked_add(1)
+            .is_some_and(|id| self.queue.contains_key(&id))
+        {
+            self.reordered = Some(n);
         }
         self.queue.entry(n).or_insert(packet);
         while self.queue.len() > MAX_DELAY as usize {
             self.queue.pop_first();
         }
     }
+    // Only a single unplayed CELT-only successor is safe. It has no
+    // in-band FEC for the preceding frame (RFC 6716 section 3.1).
+    fn queued_celt_after(&self, frame: u64) -> bool {
+        self.queue.len() == 1
+            && self.queue.first_key_value().is_some_and(|(&n, p)| {
+                n.checked_sub(frame) == Some(1)
+                    && p.opus_data.first().is_some_and(|toc| toc & 0x80 != 0)
+                    && opus::packet::get_nb_samples(&p.opus_data, RATE).ok() == Some(TICK)
+            })
+    }
     fn add_delay(&mut self, ticks: usize) {
+        self.draining = false;
         self.excess_samples = (self.excess_samples + ticks * TICK).min(MAX_DELAY as usize * TICK);
         self.stable_ticks = 0;
     }
@@ -280,7 +316,9 @@ impl Speaker {
         let len = if let Some(packet) = self.queue.remove(&next) {
             self.terminating = packet.is_terminator;
             if packet.opus_data.is_empty() {
-                // A queued new talkspurt belongs to the next decoder epoch.
+                // An empty PTT end consumes one wire sequence number but
+                // carries no PCM. Keep the next turn's fast-start hint in sync.
+                self.expected = next.checked_add(1);
                 if self.queue.is_empty() {
                     return false;
                 }
@@ -290,6 +328,10 @@ impl Speaker {
                 return true;
             }
             self.lost = 0;
+            self.consecutive = self.consecutive.saturating_add(1);
+            if self.consecutive >= CLEAN_TICKS {
+                self.added_delay = 0;
+            }
             self.gain = relay_gain(&packet);
             let result = self
                 .codec
@@ -304,7 +346,14 @@ impl Speaker {
             if self.lost >= 6 {
                 return false;
             }
-            if self.queue.is_empty() && self.lost == 0 && self.added_delay < 2 {
+            self.consecutive = 0;
+            // A device can release two 10 ms frames together. When they
+            // recently arrived reversed, keep the first eligible for playout.
+            let paired = self
+                .reordered
+                .is_some_and(|n| next.abs_diff(n) < u64::from(CLEAN_TICKS))
+                && self.queued_celt_after(next);
+            if (self.queue.is_empty() || paired) && self.lost == 0 && self.added_delay < 2 {
                 // Allow two early waits before advancing the PLC cursor.
                 // Let a late packet arrive without discarding its first syllable.
                 self.added_delay += 1;
@@ -315,7 +364,8 @@ impl Speaker {
             }
             // A following Opus packet can contain redundancy for a missing
             // packet. The decoder performs PLC when no redundancy is available.
-            if let Some((n, packet)) = self.queue.first_key_value()
+            if !wait_for_late
+                && let Some((n, packet)) = self.queue.first_key_value()
                 && (1..=4).contains(&(n - next))
                 && !packet.opus_data.is_empty()
                 && opus::packet::get_nb_samples(&packet.opus_data, RATE).ok()
@@ -374,11 +424,19 @@ impl Speaker {
             self.stable_ticks = 0;
             return;
         }
+        // A 20 ms callback can alternate between one and two spare ticks.
+        // Do not chase these fluctuations. A large queue after concealment
+        // indicates a path change, so drain until that extra time is repaid.
+        self.draining |= self.queue.len() >= 4 && self.excess_samples >= TICK;
+        if self.queue.len() < 2 && !self.draining {
+            self.stable_ticks = 0;
+            return;
+        }
         self.stable_ticks = self.stable_ticks.saturating_add(1);
         if self.stable_ticks < STABLE_TICKS
             || self.queue.len() < 2
             || recovery.is_none()
-            || (self.excess_samples < TICK / 2 && self.queue.len() < 6)
+            || (!self.draining && self.consecutive < 2 * CLEAN_TICKS && self.queue.len() < 6)
         {
             return;
         }
@@ -423,6 +481,7 @@ impl Speaker {
         stats.shortened += removed as u64;
         self.end -= removed;
         self.excess_samples = self.excess_samples.saturating_sub(removed);
+        self.draining &= self.excess_samples >= TICK / 2;
     }
     #[cfg(test)]
     fn mix(&mut self, into: &mut [f32; TICK], level: u16) -> bool {
@@ -478,12 +537,7 @@ impl Speaker {
                 if self.queue.is_empty() {
                     return false;
                 }
-                self.terminating = false;
-                self.added_delay = 0;
-                self.excess_samples = 0;
-                self.stable_ticks = 0;
-                self.expected = None;
-                let _ = self.codec.reset_state();
+                self.reset_timing();
             }
         }
         true
@@ -498,7 +552,7 @@ pub struct Mixer {
     // No PCM or decoder retained while silent. Never transfer timing across
     // rooms, devices, sequence gaps, different senders or long pauses.
     recent: lru::LruCache<u32, (u64, Instant)>,
-    pub(super) totals: Totals,
+    totals: Totals,
 }
 impl Default for Mixer {
     fn default() -> Self {
@@ -513,6 +567,9 @@ impl Default for Mixer {
     }
 }
 impl Mixer {
+    pub fn totals(&self) -> Totals {
+        self.totals
+    }
     pub fn set_levels(&mut self, levels: BTreeMap<u32, u16>) {
         self.levels = levels;
     }
@@ -685,6 +742,105 @@ mod tests {
         assert!(speaker.mix(&mut out, 100));
         assert_eq!(speaker.added_delay, 0);
         assert!(!speaker.mix(&mut out, 100));
+    }
+
+    #[test]
+    fn a_reversed_celt_pair_can_rejoin_only_an_unplayed_hole() {
+        let mut speaker = Speaker::new().unwrap();
+        let data = voice();
+        assert_ne!(data.opus_data[0] & 0x80, 0);
+        let frame = |frame_number| Audio {
+            frame_number,
+            ..data.clone()
+        };
+        let mut stats = Totals::default();
+        let mut played = Vec::new();
+        speaker.insert(frame(0));
+        assert!(speaker.decode(&mut stats, &mut |n| played.push(n)));
+        speaker.insert(frame(2));
+        assert!(speaker.decode(&mut stats, &mut |n| played.push(n)));
+        assert_eq!(speaker.expected, Some(2));
+        assert_eq!(speaker.lost, 1);
+        speaker.insert(frame(1));
+        assert_eq!(speaker.expected, Some(1));
+        assert_eq!(speaker.lost, 0);
+        speaker.insert(frame(0));
+        speaker.insert(frame(1));
+        for _ in 0..2 {
+            assert!(speaker.decode(&mut stats, &mut |n| played.push(n)));
+        }
+        speaker.insert(frame(2));
+        assert!(speaker.queue.is_empty());
+        assert_eq!(played, [0, 1, 2]);
+        assert_eq!((stats.received, stats.concealed), (3, 1));
+    }
+
+    #[test]
+    fn no_replay_of_a_late_packet_covered_by_multiframe_recovery() {
+        for bandwidth in [48_000, 24_000] {
+            let mut mic = Microphone::with_bandwidth(bandwidth).unwrap();
+            let size = mic.packet_ticks();
+            let mut packets = (0..size * 3)
+                .filter_map(|_| mic.encode(&mut tone(), true).unwrap())
+                .enumerate()
+                .map(|(n, opus_data)| Audio {
+                    sender_session: 3,
+                    frame_number: n as u64 * size,
+                    opus_data,
+                    ..Default::default()
+                });
+            let mut mix = Mixer::default();
+            mix.push(packets.next().unwrap());
+            let late = packets.next().unwrap();
+            mix.push(packets.next().unwrap());
+            let mut played = Vec::new();
+            for _ in 0..u64::from(PREBUFFER) + size + 1 {
+                mix.mix_observed(|_, n, _| played.push(n));
+            }
+            assert_eq!(mix.totals().concealed, size);
+            mix.push(late.clone());
+            for _ in 1..size * 2 {
+                mix.mix_observed(|_, n, _| played.push(n));
+            }
+            mix.push(late);
+            assert!(mix.speakers[&3].queue.is_empty());
+            assert_eq!(played, [0, size * 2]);
+            assert_eq!(mix.totals().received, 2 * size);
+            assert_eq!(mix.totals().concealed, size);
+        }
+    }
+
+    #[test]
+    fn a_separate_ptt_end_marker_advances_the_wire_clock_once() {
+        let packet = voice();
+        let mut mix = Mixer::default();
+        // Accept a peer's empty end marker as well as our normal 10 ms
+        // encoded silence. Both consume one sequence number.
+        for frame_number in 0..=130 {
+            let mut p = Audio {
+                frame_number,
+                ..packet.clone()
+            };
+            if frame_number == 130 {
+                p.is_terminator = true;
+                p.opus_data.clear();
+            }
+            mix.push(p);
+            mix.mix();
+        }
+        for _ in 0..PREBUFFER {
+            mix.mix();
+        }
+        assert!(mix.silent());
+        assert_eq!(mix.totals().received, 130);
+        assert_eq!(mix.totals().concealed, 0);
+        mix.push(Audio {
+            frame_number: 131,
+            ..packet
+        });
+        assert_eq!(mix.speakers[&1].prebuffer, PREBUFFER - 1);
+        assert_eq!(mix.speakers[&1].lost, 0);
+        assert_eq!(mix.speakers[&1].added_delay, 0);
     }
 
     #[test]

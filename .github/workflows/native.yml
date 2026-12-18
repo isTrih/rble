@@ -40,7 +40,7 @@ jobs:
       - name: Reproduce voice quality and independent device clocks without hardware
         run: |
           cargo test --locked -p rble-core --release --test quality -- --ignored --test-threads=1
-          cargo test --locked -p rble-core --release --test latency different_devices -- --ignored --test-threads=1
+          cargo test --locked -p rble-core --release --test latency duplex:: -- --ignored --test-threads=1
 
   desktop:
     strategy:

@@ -10,7 +10,7 @@ use rble_core::{
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tokio::{
@@ -196,6 +196,8 @@ pub(super) struct Intent {
     pub enabled: bool,
     pub channel: Option<u32>,
     pub audio: Options,
+    pub engine: Weak<Engine>,
+    pub cutoff: u64,
     pub levels: Arc<BTreeMap<u32, u16>>,
     pub directory: Option<Arc<Directory>>,
     pub tunnel: bool,
@@ -210,6 +212,8 @@ impl Default for Intent {
             enabled: false,
             channel: None,
             audio: Options::listen_only(),
+            engine: Weak::new(),
+            cutoff: 0,
             levels: Default::default(),
             directory: None,
             tunnel: false,
@@ -221,7 +225,31 @@ impl Default for Intent {
     }
 }
 impl Intent {
+    // The watch channel can coalesce a release immediately followed by a
+    // press. Close the live gate at dispatch, even in that case. Never keep
+    // the voice connection alive from the UI or the preferences task.
+    pub(super) fn cut_input(&mut self) {
+        self.cutoff = self.cutoff.wrapping_add(1);
+        if let Some(engine) = self.engine.upgrade() {
+            engine.suspend_capture();
+        }
+    }
+    fn apply_input(
+        &self,
+        audio: &Engine,
+        rx: &watch::Receiver<Self>,
+        roster: &Roster,
+        switching: bool,
+    ) {
+        // Hold this short read guard through configure. An earlier roster
+        // update cannot undo a concurrent UI-side release or leave.
+        let latest = rx.borrow();
+        if latest.enabled && self.cutoff == latest.cutoff {
+            audio.configure(self.effective(roster, switching));
+        }
+    }
     pub(super) fn leave(&mut self) {
+        self.cut_input();
         self.enabled = false;
         self.channel = None;
         self.audio.pressed = false;
@@ -356,6 +384,7 @@ impl Move {
 async fn connected(
     session: &Session,
     mut voice: Voice,
+    controls: &watch::Sender<Intent>,
     rx: &mut watch::Receiver<Intent>,
     emit: &Emit,
     last_channel: &mut Option<u32>,
@@ -382,7 +411,13 @@ async fn connected(
         sender.join(request.sent).await?;
     }
     let mut mute_check = Some(Instant::now() + Duration::from_millis(1500));
-    let audio = Engine::start(sender.clone(), intent.effective(&roster, moving.is_some()))?;
+    // Publish the emergency stop before ever allowing capture.
+    let audio = Arc::new(Engine::start(
+        sender.clone(),
+        intent.effective(&roster, true),
+    )?);
+    controls.send_modify(|v| v.engine = Arc::downgrade(&audio));
+    intent.apply_input(&audio, rx, &roster, moving.is_some());
     *last_channel = initial;
     if moving.is_none() {
         current.send_replace(initial);
@@ -411,20 +446,20 @@ async fn connected(
                         request.wanted=channel;
                     } else {
                         moving=Some(Move::new(channel));
-                        audio.configure(desired.effective(&roster,true));
+                        desired.apply_input(&audio,rx,&roster,true);
                         current.send_replace(None);
                         sender.join(channel).await?;
                     }
                 }
-                if desired.audio!=intent.audio {
-                    audio.configure(desired.effective(&roster,moving.is_some()));
+                if desired.route!=intent.route {audio.reopen_devices();}
+                if desired.audio!=intent.audio || desired.cutoff!=intent.cutoff {
+                    desired.apply_input(&audio,rx,&roster,moving.is_some());
                     if desired.audio.wire_mute()!=intent.audio.wire_mute(){
                         let (mute,deaf)=desired.audio.wire_mute();
                         sender.mute(mute,deaf).await?;
                         mute_check=Some(Instant::now()+Duration::from_millis(1500));
                     }
                 }
-                if desired.route!=intent.route {audio.reopen_devices();}
                 if desired.tunnel!=intent.tunnel {sender.tunnel_only(desired.tunnel).await?;}
                 let volume=!Arc::ptr_eq(&desired.levels,&intent.levels);
                 if volume {desired.apply_levels(&audio,&roster);}
@@ -456,7 +491,7 @@ async fn connected(
                     if roster.current().is_some_and(|m|(m.self_muted,m.self_deafened)==intent.audio.wire_mute()) {
                         mute_check=None;
                     }
-                    audio.configure(intent.effective(&roster,moving.is_some()));
+                    intent.apply_input(&audio,rx,&roster,moving.is_some());
                     intent.apply_levels(&audio,&roster);
                     speakers.live.retain(|id,_|roster.members.get(id).is_some_and(|p|Some(p.channel)==channel));
                     speakers.publish(emit);
@@ -471,15 +506,16 @@ async fn connected(
                             continue;
                         }
                         current.send_replace(*last_channel);
-                        audio.configure(intent.effective(&roster,false));
+                        intent.apply_input(&audio,rx,&roster,false);
                     }
                     emit(Update::Failure{message:"当前账号没有进入或发言的频道权限。"});
                 }
                 Event::Audio{packet,..}=>{
                     let id=packet.sender_session;
                     if id!=roster.session && roster.members.get(&id).is_some_and(|p|Some(p.channel)==*last_channel) {
-                        speakers.received(id,packet.is_terminator,emit);
+                        let stop = packet.is_terminator;
                         audio.receive(packet);
+                        speakers.received(id,stop,emit);
                     }
                 }
             },
@@ -506,7 +542,7 @@ async fn connected(
                 if let Some(request)=moving.take(){
                     if Some(request.wanted)==*last_channel {
                         current.send_replace(*last_channel);
-                        audio.configure(intent.effective(&roster,false));
+                        intent.apply_input(&audio,rx,&roster,false);
                     } else if !request.retried || request.wanted!=request.sent {
                         sender.join(request.wanted).await?;
                         moving=Some(Move{retried:true,deadline:Instant::now()+Duration::from_secs(4),..Move::new(request.wanted)});
@@ -567,7 +603,16 @@ pub(super) async fn run(
         let result = match result {
             Ok(link) => {
                 wait = 1;
-                connected(session, link, &mut rx, emit, &mut last_channel, &current).await
+                connected(
+                    session,
+                    link,
+                    &controls,
+                    &mut rx,
+                    emit,
+                    &mut last_channel,
+                    &current,
+                )
+                .await
             }
             Err(Error::Revoked) => return Err(Error::Revoked),
             Err(e) => Err(e),

@@ -208,20 +208,7 @@ impl Engine {
         };
         let worker = thread::Builder::new()
             .name("rble-audio".into())
-            .spawn(move || {
-                // Register only the dedicated mixer in the system's Audio
-                // scheduling class. CPAL handles its own WASAPI callbacks.
-                #[cfg(windows)]
-                let task = audio_thread_priority::promote_current_thread_to_real_time(
-                    mixer::TICK as u32,
-                    mixer::RATE,
-                );
-                run.run();
-                #[cfg(windows)]
-                if let Ok(handle) = task {
-                    let _ = audio_thread_priority::demote_current_thread_from_real_time(handle);
-                }
-            })
+            .spawn(move || run.run())
             .map_err(|_| Error::AudioDevice)?;
         Ok(Self {
             meter,
@@ -246,6 +233,23 @@ impl Engine {
             self.gate.set(&current);
             self.sender.invalidate_capture();
             self.worker.thread().unpark();
+        }
+    }
+    /// Immediately cut off recording and invalidate queued speech. This is
+    /// safe to call directly on a key-up, even if the control task is still
+    /// waiting for a server reply. Keep the native input warm for the next
+    /// press. Only a subsequent configure() can reopen the gate.
+    pub fn suspend_capture(&self) {
+        if let Ok(mut current) = self.settings.lock() {
+            if current.record() {
+                current.push_to_talk = true;
+                current.pressed = false;
+                self.gate.set(&current);
+                self.worker.thread().unpark();
+            }
+            // An encoded packet may already be waiting on the socket task
+            // even when recording has stopped.
+            self.sender.invalidate_capture();
         }
     }
     pub fn switch_channel(&self) {
@@ -301,6 +305,32 @@ impl Drop for Engine {
     }
 }
 
+// The dedicated mixer owns this registration for its lifetime. Native
+// device owners, network tasks and the UI retain their normal priorities.
+// Audio continues at ordinary priority when the OS declines the request.
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+struct Scheduling(Option<audio_thread_priority::RtPriorityHandle>);
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+impl Scheduling {
+    fn for_mixer() -> Self {
+        Self(
+            audio_thread_priority::promote_current_thread_to_real_time(
+                mixer::TICK as u32,
+                mixer::RATE,
+            )
+            .ok(),
+        )
+    }
+}
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+impl Drop for Scheduling {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = audio_thread_priority::demote_current_thread_from_real_time(handle);
+        }
+    }
+}
+
 struct Worker {
     meter: Arc<Meter>,
     gate: Arc<Gate>,
@@ -329,6 +359,8 @@ impl Worker {
         let mut input = Port::new("rble-input", move |name, worker| {
             Input::open(name, recorder.clone(), worker, capture_meter.clone())
         });
+        #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+        let _scheduling = Scheduling::for_mixer();
         let mut seq = 0;
         let mut status = Status::default();
         loop {
@@ -418,7 +450,7 @@ impl Worker {
                         break;
                     }
                     let block = mixer.mix();
-                    self.meter.record(mixer.totals);
+                    self.meter.record(mixer.totals());
                     if playback.send(revision, &block).is_err() {
                         output.lost(now);
                         mixer.clear();

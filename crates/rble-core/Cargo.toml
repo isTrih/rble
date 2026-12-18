@@ -39,6 +39,7 @@ rusqlite = {workspace=true,optional=true}
 
 [target.'cfg(windows)'.dependencies]
 cpal = { version = "0.18.2", features = ["realtime"], optional = true }
+[target.'cfg(any(windows, target_os = "macos", target_os = "ios"))'.dependencies]
 audio_thread_priority = { version = "0.35", default-features = false, optional = true }
 
 [target.'cfg(not(windows))'.dependencies]

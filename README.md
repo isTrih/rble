@@ -22,7 +22,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --locked --all-targets -- -D warnings
 bun ops/openapi.ts --check
 cargo test --release --locked -p rble-core --test quality -- --ignored --test-threads=1
-cargo test --release --locked -p rble-core --test latency different_devices -- --ignored --test-threads=1
+cargo test --release --locked -p rble-core --test latency duplex:: -- --ignored --test-threads=1
 ```
 
 首版面向 Linux 服务端、Windows 10 22H2+ x64、macOS 26+ 和 iOS 26+。Web 管理台可选。没有 Web 成员端或 Android 安装包。音频回调、UDP 中继和账号服务互相独立。详见[语音测试](clients/README.md#voice-tests)。

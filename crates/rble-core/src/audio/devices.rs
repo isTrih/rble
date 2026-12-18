@@ -206,9 +206,21 @@ impl Notify {
 struct Sample {
     epoch: u64,
     value: f32,
+    // Reuse the alignment padding. Time is sampled once per callback or
+    // worker block, never per sample. Queues span at most a few milliseconds.
+    at_ms: u32,
+}
+
+const MAX_AGE_MS: u32 = 50;
+fn fresh(now: u32, at: u32, limit: u32) -> bool {
+    // The producer can publish a newer block while the consumer is reading.
+    // Signed subtraction also handles the low millisecond word wrapping.
+    (now.wrapping_sub(at) as i32) <= limit as i32
 }
 
 struct Reader {
+    start: Instant,
+    oldest: Option<u32>,
     ring: Consumer<Sample>,
     raw: Vec<f32>,
     period: usize,
@@ -230,6 +242,8 @@ impl Reader {
         let max = convert.as_ref().map_or(TICK, Resampler::input_frames_max);
         let (tx, ring) = RingBuffer::new(period * 12);
         let mut reader = Self {
+            start: Instant::now(),
+            oldest: None,
             ring,
             raw: vec![0.; max],
             period,
@@ -241,6 +255,7 @@ impl Reader {
         Ok((tx, reader))
     }
     fn clear(&mut self) {
+        self.oldest = None;
         self.fill = 0;
         if let Some(convert) = self.convert.as_mut() {
             convert.reset();
@@ -251,7 +266,10 @@ impl Reader {
         }
     }
     fn read(&mut self, epoch: u64) -> Result<Option<[f32; TICK]>> {
-        if self.epoch != epoch {
+        self.read_at(epoch, self.start.elapsed().as_millis() as u32)
+    }
+    fn read_at(&mut self, epoch: u64, now: u32) -> Result<Option<[f32; TICK]>> {
+        if self.epoch != epoch || self.oldest.is_some_and(|at| !fresh(now, at, MAX_AGE_MS)) {
             self.clear();
             self.epoch = epoch;
         }
@@ -272,12 +290,14 @@ impl Reader {
             let Ok(sample) = self.ring.pop() else {
                 return Ok(None);
             };
-            if sample.epoch == epoch {
+            if sample.epoch == epoch && fresh(now, sample.at_ms, MAX_AGE_MS) {
+                self.oldest.get_or_insert(sample.at_ms);
                 self.raw[self.fill] = sample.value;
                 self.fill += 1;
             }
         }
         self.fill = 0;
+        self.oldest = None;
         let mut out = [0.; TICK];
         if let Some(convert) = &mut self.convert {
             convert
@@ -298,6 +318,7 @@ fn capture<T: SizedSample>(
     device: &Device,
     config: StreamConfig,
     mut ring: Producer<Sample>,
+    start: Instant,
     gate: Arc<Gate>,
     notify: Notify,
 ) -> Result<Stream>
@@ -315,6 +336,7 @@ where
                 if epoch & super::RECORD == 0 {
                     return;
                 }
+                let at_ms = start.elapsed().as_millis() as u32;
                 let ts = info.timestamp();
                 meter.input_us.store(
                     ts.callback.duration_since(ts.capture).as_micros() as u64,
@@ -323,7 +345,14 @@ where
                 for frame in data.chunks_exact(channels) {
                     let value =
                         frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / channels as f32;
-                    if ring.push(Sample { epoch, value }).is_err() {
+                    if ring
+                        .push(Sample {
+                            epoch,
+                            value,
+                            at_ms,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -352,6 +381,7 @@ impl Input {
             &dev,
             config,
             tx,
+            reader.start,
             gate,
             notify.clone()
         )?;
@@ -379,6 +409,14 @@ struct Schedule {
     start: Instant,
     target: AtomicUsize,
     until_us: AtomicU64,
+    // Diagnostics for the optional silent hardware test only. Popping a
+    // sample is not proof that it passed the age and gate checks.
+    #[cfg(test)]
+    rendered: AtomicUsize,
+    #[cfg(test)]
+    discarded: AtomicUsize,
+    #[cfg(test)]
+    short: AtomicUsize,
 }
 impl Schedule {
     fn new(rate: usize) -> Self {
@@ -386,6 +424,12 @@ impl Schedule {
             start: Instant::now(),
             target: AtomicUsize::new(rate / 50),
             until_us: AtomicU64::new(0),
+            #[cfg(test)]
+            rendered: AtomicUsize::default(),
+            #[cfg(test)]
+            discarded: AtomicUsize::default(),
+            #[cfg(test)]
+            short: AtomicUsize::default(),
         }
     }
     fn deadline(&self) -> Option<Instant> {
@@ -460,7 +504,13 @@ fn playback<T: SizedSample + FromSample<f32>>(
         .build_output_stream(
             config,
             move |data: &mut [T], info| {
-                cadence.callback(Instant::now(), &schedule, rate, data.len() / channels);
+                let now = Instant::now();
+                let size = data.len() / channels;
+                cadence.callback(now, &schedule, rate, size);
+                let at_ms = now.saturating_duration_since(schedule.start).as_millis() as u32;
+                // Respect slow Bluetooth periods. A stopped driver must not
+                // play a stale queue after it resumes.
+                let limit = MAX_AGE_MS.max((size * 1000 / rate) as u32 + 10);
                 let ts = info.timestamp();
                 meter.output_us.store(
                     ts.playback.duration_since(ts.callback).as_micros() as u64,
@@ -469,16 +519,42 @@ fn playback<T: SizedSample + FromSample<f32>>(
                 let epoch = gate.revision();
                 let enabled = epoch & super::DEAF == 0;
                 let consumed = !ring.is_empty();
+                #[cfg(test)]
+                let (mut read, mut rendered) = (0, 0);
                 for frame in data.chunks_exact_mut(channels) {
-                    let value = ring
-                        .pop()
-                        .ok()
-                        .filter(|item| enabled && item.epoch == super::room(epoch))
-                        .map_or(0., |item| item.value);
+                    let sample = ring.pop().ok();
+                    #[cfg(test)]
+                    {
+                        read += usize::from(sample.is_some());
+                    }
+                    let valid = sample.filter(|item| {
+                        enabled
+                            && item.epoch == super::room(epoch)
+                            && fresh(at_ms, item.at_ms, limit)
+                    });
+                    #[cfg(test)]
+                    {
+                        rendered += usize::from(valid.is_some());
+                    }
+                    let value = valid.map_or(0., |item| item.value);
                     frame.fill(T::from_sample(value));
                     if epoch & super::REFERENCE != 0 {
-                        let _ = reference.push(Sample { epoch, value });
+                        let _ = reference.push(Sample {
+                            epoch,
+                            value,
+                            at_ms,
+                        });
                     }
+                }
+                #[cfg(test)]
+                {
+                    if read < size && schedule.rendered.load(Ordering::Relaxed) > 0 {
+                        schedule.short.fetch_add(size - read, Ordering::Relaxed);
+                    }
+                    schedule
+                        .discarded
+                        .fetch_add(read - rendered, Ordering::Relaxed);
+                    schedule.rendered.fetch_add(rendered, Ordering::Release);
                 }
                 if consumed {
                     worker.unpark();
@@ -501,10 +577,11 @@ impl Output {
         let rate = config.sample_rate;
         let capacity = rate as usize / 10;
         let (samples, rx) = RingBuffer::new(capacity);
-        let (tap, reference) = Reader::new(rate)?;
+        let (tap, mut reference) = Reader::new(rate)?;
         meter.output_us.store(0, Ordering::Relaxed);
         let notify = Notify::new(worker, meter.clone());
         let schedule = Arc::new(Schedule::new(rate as usize));
+        reference.start = schedule.start;
         let stream = stream!(
             spec.sample_format(),
             playback,
@@ -566,16 +643,22 @@ impl Output {
     }
     pub fn send(&mut self, epoch: u64, tick: &[f32; TICK]) -> Result<()> {
         let block = self.convert.convert(tick)?;
+        let at_ms = self.schedule.start.elapsed().as_millis() as u32;
         self.samples
             .write_chunk_uninit(block.len())
             .map_err(|_| Error::AudioDevice)?
             .fill_from_iter(block.iter().map(|&value| Sample {
                 epoch: super::room(epoch),
                 value,
+                at_ms,
             }));
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "driver_test.rs"]
+mod driver_test;
 
 #[cfg(test)]
 mod tests {
@@ -695,7 +778,15 @@ mod tests {
         let (mut producer, mut input) = Reader::new(RATE).unwrap();
         let mut write = |epoch, value, count| {
             for _ in 0..count {
-                assert!(producer.push(Sample { epoch, value }).is_ok());
+                assert!(
+                    producer
+                        .push(Sample {
+                            epoch,
+                            value,
+                            at_ms: 0
+                        })
+                        .is_ok()
+                );
             }
         };
         write(1, 0.9, TICK / 2);
@@ -704,6 +795,36 @@ mod tests {
         write(3, 0.1, FRAME);
         assert_eq!(input.read(3).unwrap().unwrap(), [0.1; FRAME]);
         assert!(input.read(3).unwrap().is_none());
+    }
+    #[test]
+    fn capture_stall_expires_partial_and_queued_samples() {
+        assert_eq!(std::mem::size_of::<Sample>(), 16);
+        let (mut tx, mut input) = Reader::new(RATE).unwrap();
+        let mut send = |at_ms, value, count| {
+            for _ in 0..count {
+                assert!(
+                    tx.push(Sample {
+                        epoch: 1,
+                        value,
+                        at_ms
+                    })
+                    .is_ok()
+                );
+            }
+        };
+        send(4, 0.8, TICK / 2);
+        assert!(input.read_at(1, 5).unwrap().is_none());
+        send(10, 0.6, TICK);
+        send(110, 0.1, TICK);
+        assert_eq!(input.read_at(1, 111).unwrap().unwrap(), [0.1; TICK]);
+        // A full ring retains its *oldest* samples while the worker stalls.
+        send(120, 0.5, TICK * 12);
+        assert!(input.read_at(1, 500).unwrap().is_none());
+        send(501, 0.2, TICK);
+        assert_eq!(input.read_at(1, 503).unwrap().unwrap(), [0.2; TICK]);
+        assert!(fresh(10, u32::MAX - 15, MAX_AGE_MS));
+        assert!(!fresh(10, u32::MAX - 55, MAX_AGE_MS));
+        assert!(fresh(10, 11, MAX_AGE_MS));
     }
     #[test]
     fn first_device_period_yields_audio_at_every_rate() {
@@ -715,6 +836,7 @@ mod tests {
                 assert!(
                     tx.push(Sample {
                         epoch: 1,
+                        at_ms: 0,
                         value: if i == 1 { 1. } else { 0. }
                     })
                     .is_ok()
@@ -787,19 +909,20 @@ mod tests {
                     assert!(
                         tx.push(Sample {
                             epoch: 1,
+                            at_ms: i * 10,
                             value: 0.01
                         })
                         .is_ok()
                     );
                 }
                 let block = input
-                    .read(1)
+                    .read_at(1, i * 10)
                     .unwrap()
                     .unwrap_or_else(|| panic!("extra tick at {rate}, frame {i}"));
                 assert!(block.iter().all(|x| x.is_finite()));
                 b += output.convert(&block).unwrap().len();
             }
-            assert!(input.read(1).unwrap().is_none());
+            assert!(input.read_at(1, 1000).unwrap().is_none());
             assert!(b.abs_diff(rate as usize) < 64);
         }
     }

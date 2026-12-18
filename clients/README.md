@@ -48,13 +48,17 @@ Use an authorized Apple team to archive. Keep signing keys and profiles outside 
 ```sh
 cargo test --locked -p rble-core -p rble-desktop
 cargo test --release --locked -p rble-core --test quality -- --ignored --nocapture --test-threads=1
-cargo test --release --locked -p rble-core --test latency different_devices -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p rble-core --test latency duplex:: -- --ignored --nocapture --test-threads=1
 cargo test --release --locked -p rble-core --test latency mixing_budget -- --ignored --nocapture --test-threads=1
 ```
 
-Use an idle host. `quality` uses synthetic input by default. An optional private `RBLE_TEST_SPEECH` fixture contains little-endian 48 kHz mono f32 samples. The duplex simulation checks nine input/output period combinations at three relative clock rates. Hardware and live relay tests are opt-in and require dedicated fixtures. Never run a service-interruption test against a public server.
+Use an idle host. `quality` uses synthetic input by default. An optional private `RBLE_TEST_SPEECH` fixture contains little-endian 48 kHz mono f32 samples. The duplex simulation checks nine input/output period combinations at three relative clock rates. The longer suite checks 81 three-minute cases, including simultaneously drifting senders. Hardware and live relay tests are opt-in and require dedicated fixtures. Never run a service-interruption test against a public server.
 
-Record original frame retention, PLC/FEC, device underruns and P50/P95/P99 separately. The local relay test measures pre-encode through post-decode. Only paired physical input and output recordings on a calibrated timebase establish acoustic latency. See the [measurement guide](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/en/latency.md).
+With a private, loopback-only `RBLE_TEST_ROOT` and a 48 kHz output device, run `cargo test --locked --release -p rble-core --lib driver_clocked_relay -- --ignored --nocapture --test-threads=1`. The test creates two disposable members, sends synthetic voice through the isolated encrypted relay and uses real output callbacks as a clock. The driver receives only digital silence. No microphone opens.
+
+The test observes samples accepted by the device callback after age and channel checks. It fails on rejected samples and reports software shortfalls separately from native xruns. Its timing includes worker wake-up. Release of push-to-talk, mute, room changes and leave invalidate queued microphone packets directly at dispatch.
+
+Record original frame retention, combined PLC/FEC, device underruns and P50/P95/P99 separately. The local relay test measures pre-encode through post-decode. Only paired physical input and output recordings on a calibrated timebase establish acoustic latency. See the [measurement guide](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/en/latency.md).
 
 ## Notices
 

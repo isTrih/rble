@@ -279,14 +279,24 @@ impl Desktop {
         }
         match command {
             Command::Press { down } => self.voice.send_modify(|state| {
-                state.audio.pressed =
+                let pressed =
                     down && state.enabled && state.audio.push_to_talk && !state.audio.muted;
+                if state.audio.pressed && !pressed {
+                    state.cut_input();
+                }
+                state.audio.pressed = pressed;
             }),
             Command::Audio { mut options } => {
                 options.pressed = false;
-                self.voice.send_modify(|state| state.audio = options);
+                self.voice.send_modify(|state| {
+                    if state.audio != options {
+                        state.cut_input();
+                        state.audio = options;
+                    }
+                });
             }
             Command::Join { channel } => self.voice.send_modify(|state| {
+                state.cut_input();
                 state.enabled = true;
                 state.channel = channel;
                 state.audio.pressed = false;
@@ -294,6 +304,7 @@ impl Desktop {
             }),
             Command::Leave => self.voice.send_modify(room::Intent::leave),
             Command::ReopenAudio => self.voice.send_modify(|state| {
+                state.cut_input();
                 state.audio.pressed = false;
                 state.route = state.route.wrapping_add(1);
             }),
@@ -334,9 +345,14 @@ mod tests {
         }));
         assert!(app.dispatch(Command::Press { down: true }));
         assert!(state.borrow().audio.pressed);
+        let before = state.borrow().clone();
         assert!(app.dispatch(Command::Press { down: false }));
         assert!(!state.borrow().audio.pressed);
         assert!(app.dispatch(Command::Press { down: true }));
+        // A busy receiver may only see the last press. The intervening
+        // release must still force a new recording epoch.
+        assert_eq!(before.audio, state.borrow().audio);
+        assert_ne!(before.cutoff, state.borrow().cutoff);
         assert!(app.dispatch(Command::Join { channel: Some(11) }));
         assert_eq!(state.borrow().channel, Some(11));
         assert_eq!(state.borrow().audio, options);
