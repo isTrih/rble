@@ -292,13 +292,14 @@ async fn signed_in(
     });
     let (tx, requests) = mpsc::channel(16);
     let (active, current) = watch::channel(None);
+    let (published, cards) = watch::channel(Default::default());
     let (notify, notifications) = watch::channel(timeline::Invalidation::default());
     let (chat, commands) = mpsc::channel(16);
     // Native voice observes the latest controls directly. SQLite writes can
     // coalesce while locked, and key-down transitions are never persisted.
     let mut driver = tokio::task::JoinSet::new();
     let (identity, updates, controls) = (session.clone(), emit.clone(), voice.clone());
-    driver.spawn(async move { room::run(&identity, controls, active, &updates).await });
+    driver.spawn(async move { room::run(&identity, controls, active, published, &updates).await });
     let actions = async {
         // A slow audio driver may stall device enumeration. Coalesce duplicate
         // requests, and never hold the account/management request queue behind it.
@@ -365,9 +366,9 @@ async fn signed_in(
     let result = tokio::select! {
         result=actions=>result,
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
-        result=stream(session,emit,&tx,&notify)=>result,
+        result=stream(session,emit,&tx,&notify,voice)=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
-        result=timeline::run(session,current,voice,notifications,commands,emit)=>result,
+        result=timeline::run(session,current,voice,notifications,commands,cards,emit)=>result,
         result=maintain(session,&login.device,&mut login.proof,&mut login.saved,emit)=>result,
     };
     driver.shutdown().await;
@@ -408,6 +409,7 @@ async fn stream(
     emit: &Emit,
     tx: &mpsc::Sender<Command>,
     changes: &watch::Sender<timeline::Invalidation>,
+    voice: &watch::Sender<Intent>,
 ) -> Result<()> {
     let mut cursor = None;
     let mut delay = 1;
@@ -441,6 +443,11 @@ async fn stream(
                     changes.send_modify(|v| v.full = v.full.wrapping_add(1));
                 } else if kind.starts_with("message.") {
                     changes.send_modify(|_| {});
+                }
+                if kind == "appearance.changed"
+                    && let Some(id) = event["aggregate_id"].as_i64().filter(|n| *n > 0)
+                {
+                    voice.send_modify(|v| v.refresh_cards(Some(id)));
                 }
                 if kind.starts_with("cosmetics.") {
                     let _ = tx.try_send(Command::Inventory);
@@ -535,7 +542,7 @@ async fn requests_loop(
                     emit(Update::Account {
                         user: Box::new(session.profile().await?),
                     });
-                    voice.send_modify(|v| v.refresh = v.refresh.wrapping_add(1));
+                    voice.send_modify(|v| v.refresh_cards(None));
                 }
                 Command::Devices => emit(Update::Devices {
                     items: session.devices().await?,

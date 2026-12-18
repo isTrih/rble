@@ -70,6 +70,7 @@ fn styled(runs: &[Run], plain: &str) -> StyledText {
 fn project(item: &Message, me: i64) -> Post {
     let at = view::stamp(item.created_at);
     let mut post = Post {
+        labels: view::labels(&item.equipment),
         key: item.id.to_string().into(),
         author: item.nickname.as_str().into(),
         initial: emoji::initial(&item.nickname).into(),

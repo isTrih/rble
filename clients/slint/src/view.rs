@@ -1,4 +1,4 @@
-use crate::{Lane, ListRow, Member, Piece, State};
+use crate::{Labels, Lane, ListRow, Member, Piece, State};
 use rble_desktop::{ConnectionRecord, Grant, Room, emoji};
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
@@ -48,6 +48,30 @@ pub fn stamp(t: i64) -> String {
         d.minute()
     )
 }
+pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
+    let names = |slot: &str| {
+        equipment
+            .get(slot)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.label.as_deref())
+            .map(str::trim)
+            .filter(|v| {
+                !v.is_empty() && v.chars().count() <= 64 && !v.chars().any(char::is_control)
+            })
+    };
+    let badges = names("badge").take(16).collect::<Vec<_>>();
+    Labels {
+        title: names("title").next().unwrap_or_default().into(),
+        all_badges: badges.join("  ·  ").into(),
+        badges: ModelRc::new(VecModel::from(
+            badges
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>(),
+        )),
+    }
+}
 pub fn room(ui: &State, room: &Room, active: &[u32]) {
     ui.set_current(room.current as i32);
     ui.set_udp(room.udp);
@@ -87,6 +111,7 @@ pub fn room(ui: &State, room: &Room, active: &[u32]) {
         .map(|m| {
             let u = &m.member;
             Member {
+                labels: labels(&m.equipment),
                 id: u.session as i32,
                 volume: i32::from(m.volume),
                 user_id: u.user_id.unwrap_or(0) as i32,
@@ -245,6 +270,31 @@ mod tests {
             expires_at: None,
             asset_id: 1,
         }
+    }
+    #[test]
+    fn appearance_respects_wear_order_and_supports_an_older_catalog() {
+        let item = |id, label: Option<&str>| rble_desktop::CosmeticRef {
+            id,
+            asset_id: id,
+            revision: 1,
+            label: label.map(String::from),
+        };
+        let data = rble_desktop::Equipment::from([
+            ("title".into(), vec![item(3, Some("领航员"))]),
+            (
+                "badge".into(),
+                vec![
+                    item(2, Some("周冠军")),
+                    item(1, Some("先锋")),
+                    item(4, None),
+                ],
+            ),
+        ]);
+        let shown = labels(&data);
+        assert_eq!(shown.title, "领航员");
+        assert_eq!(shown.badges.row_data(0).unwrap(), "周冠军");
+        assert_eq!(shown.all_badges, "周冠军  ·  先锋");
+        assert_eq!(labels(&Default::default()).badges.row_count(), 0);
     }
     #[test]
     fn toggle_singles_and_move_only_badges() {

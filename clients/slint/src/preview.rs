@@ -128,6 +128,7 @@ fn capture_when_ready(
                 Member {
                     id: 1,
                     user_id: 1,
+                    labels: crate::view::labels(&sample_equipment(1)),
                     name: "云雀 🐣".into(),
                     letter: "云".into(),
                     username: "lark".into(),
@@ -140,6 +141,7 @@ fn capture_when_ready(
                 Member {
                     id: 2,
                     user_id: 2,
+                    labels: crate::view::labels(&sample_equipment(2)),
                     name: "摩卡 👩‍💻".into(),
                     letter: "摩".into(),
                     username: "mocha".into(),
@@ -385,17 +387,35 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     Ok(Some(timer))
 }
 
+fn sample_equipment(author: i64) -> rble_desktop::Equipment {
+    let item = |id, label: &str| rble_desktop::CosmeticRef {
+        id,
+        asset_id: id,
+        revision: 1,
+        label: Some(label.into()),
+    };
+    if author == 1 {
+        rble_desktop::Equipment::from([("badge".into(), vec![item(1, "早期成员")])])
+    } else {
+        rble_desktop::Equipment::from([
+            ("title".into(), vec![item(2, "队长")]),
+            ("badge".into(), vec![item(3, "周冠军"), item(1, "早期成员")]),
+        ])
+    }
+}
+
 fn sample_chat(ui: &State) {
     use rble_desktop::chat::*;
     let make = |id: i64, author, text: &str| Message {
         id,
         author,
+        profile_revision: 1,
         nickname: if author == 1 {
             "云雀 🐣".into()
         } else {
             "摩卡 👩‍💻".into()
         },
-        equipment: Default::default(),
+        equipment: sample_equipment(author),
         created_at: 1797595200 + id * 90,
         edited_at: None,
         pinned: false,

@@ -28,7 +28,7 @@ pub struct Peer {
     pub region: String,
     pub level: Option<i64>,
     pub volume: u16,
-    pub equipment: serde_json::Value,
+    pub equipment: rble_core::Equipment,
 }
 #[derive(Serialize, Clone)]
 pub struct Lane {
@@ -202,6 +202,7 @@ pub(super) struct Intent {
     pub directory: Option<Arc<Directory>>,
     pub tunnel: bool,
     pub refresh: u64,
+    pub changed_member: Option<i64>,
     pub diagnostics: u64,
     pub route: u64,
     pub attempt: u64,
@@ -218,6 +219,7 @@ impl Default for Intent {
             directory: None,
             tunnel: false,
             refresh: 0,
+            changed_member: None,
             diagnostics: 0,
             route: 0,
             attempt: 0,
@@ -257,6 +259,10 @@ impl Intent {
         self.directory = None;
     }
 
+    pub(super) fn refresh_cards(&mut self, member: Option<i64>) {
+        self.refresh = self.refresh.wrapping_add(1);
+        self.changed_member = member;
+    }
     fn apply_levels(&self, audio: &Engine, roster: &Roster) {
         let levels = roster
             .members
@@ -319,31 +325,54 @@ async fn expire(at: Option<Instant>) {
     }
 }
 
+enum Refresh {
+    Roster,
+    All,
+    Member(i64),
+}
 struct Cards {
     session: Session,
     ids: BTreeSet<i64>,
-    data: BTreeMap<i64, MemberCard>,
+    data: watch::Sender<BTreeMap<i64, MemberCard>>,
+    dirty: BTreeSet<i64>,
     pending: JoinSet<Result<Vec<MemberCard>>>,
 }
 impl Cards {
-    fn load(&mut self, roster: &Roster, force: bool) {
+    fn load(&mut self, roster: &Roster, refresh: Refresh) {
         let ids: BTreeSet<_> = roster
             .members
             .values()
             .filter_map(|m| m.user_id.map(i64::from))
             .collect();
-        if !force && ids == self.ids {
-            return;
+        match refresh {
+            Refresh::Roster if ids == self.ids => return,
+            Refresh::Roster => {}
+            Refresh::All => self.dirty.clone_from(&ids),
+            Refresh::Member(id) => {
+                if !ids.contains(&id) {
+                    return;
+                }
+                self.dirty.insert(id);
+            }
         }
         self.ids = ids;
-        self.data.retain(|id, _| self.ids.contains(id));
-        self.pending.abort_all();
-        let wanted: Vec<_> = self
-            .ids
-            .iter()
-            .filter(|id| force || !self.data.contains_key(id))
-            .copied()
-            .collect();
+        self.dirty.retain(|id| self.ids.contains(id));
+        self.data.send_if_modified(|cards| {
+            let len = cards.len();
+            cards.retain(|id, _| self.ids.contains(id));
+            len != cards.len()
+        });
+        // Drop completed results as well as cancelling outstanding requests.
+        // An already completed response must not win after an invalidation.
+        self.pending = JoinSet::new();
+        let wanted = {
+            let data = self.data.borrow();
+            self.ids
+                .iter()
+                .filter(|id| self.dirty.contains(id) || !data.contains_key(id))
+                .copied()
+                .collect::<Vec<_>>()
+        };
         if !wanted.is_empty() {
             let session = self.session.clone();
             self.pending.spawn(async move {
@@ -353,9 +382,10 @@ impl Cards {
         }
     }
     fn display(&self, roster: &Roster, intent: &Intent, emit: &Emit) {
+        let room = Room::view(roster, &self.data.borrow(), intent);
         emit(Update::Voice {
             phase: "connected",
-            room: Some(Box::new(Room::view(roster, &self.data, intent))),
+            room: Some(Box::new(room)),
         })
     }
 }
@@ -382,7 +412,7 @@ impl Move {
     }
 }
 async fn connected(
-    session: &Session,
+    mut cards: Cards,
     mut voice: Voice,
     controls: &watch::Sender<Intent>,
     rx: &mut watch::Receiver<Intent>,
@@ -425,13 +455,7 @@ async fn connected(
     intent.apply_levels(&audio, &roster);
     let mut status = audio.status();
     let mut speakers = Speakers::default();
-    let mut cards = Cards {
-        session: session.clone(),
-        ids: BTreeSet::new(),
-        data: BTreeMap::new(),
-        pending: JoinSet::new(),
-    };
-    cards.load(&roster, true);
+    cards.load(&roster, Refresh::All);
     cards.display(&roster, &intent, emit);
     loop {
         let deadline = speakers.live.values().min().copied();
@@ -466,7 +490,16 @@ async fn connected(
                 if volume || desired.directory.as_ref().map(Arc::as_ptr)!=intent.directory.as_ref().map(Arc::as_ptr) {
                     cards.display(&roster,&desired,emit);
                 }
-                if desired.refresh!=intent.refresh {cards.load(&roster,true);}
+                if desired.refresh!=intent.refresh {
+                    // Several updates may coalesce into a single watch wake-up.
+                    // Never drop all but the final member in such a burst.
+                    if desired.refresh==intent.refresh.wrapping_add(1)
+                        && let Some(id)=desired.changed_member {
+                        cards.load(&roster, Refresh::Member(id));
+                    } else {
+                        cards.load(&roster, Refresh::All);
+                    }
+                }
                 if desired.diagnostics!=intent.diagnostics {
                     emit(Update::Quality { state:crate::Diagnostics { network:voice.quality(), playback:audio.playback() } });
                 }
@@ -476,7 +509,8 @@ async fn connected(
                 Event::Changed=>{
                     roster=voice.roster();
                     let channel=roster.current().map(|m|m.channel);
-                    if *last_channel!=channel {
+                    let switched = *last_channel != channel;
+                    if switched {
                         *last_channel=channel;
                         audio.switch_channel();
                         if moving.is_none(){current.send_replace(channel);}
@@ -495,7 +529,8 @@ async fn connected(
                     intent.apply_levels(&audio,&roster);
                     speakers.live.retain(|id,_|roster.members.get(id).is_some_and(|p|Some(p.channel)==channel));
                     speakers.publish(emit);
-                    cards.load(&roster,false);
+                    // The previous subscription did not cover the new room.
+                    cards.load(&roster, if switched { Refresh::All } else { Refresh::Roster });
                     cards.display(&roster,&intent,emit);
                 }
                 Event::Denied=>{
@@ -522,9 +557,15 @@ async fn connected(
             result=cards.pending.join_next(),if !cards.pending.is_empty()=>{
                 match result{
                     Some(Ok(Ok(items)))=>{
-                        for card in items {
-                            if cards.ids.contains(&card.id){cards.data.insert(card.id,card);}
-                        }
+                        cards.data.send_modify(|data| {
+                            for id in &cards.dirty { data.remove(id); }
+                            for card in items {
+                                if cards.ids.contains(&card.id) {
+                                    data.insert(card.id,card);
+                                }
+                            }
+                        });
+                        cards.dirty.clear();
                         cards.display(&roster,&intent,emit);
                     },
                     Some(Ok(Err(Error::Revoked)))=>return Err(Error::Revoked),
@@ -573,6 +614,7 @@ pub(super) async fn run(
     session: &Session,
     controls: watch::Sender<Intent>,
     current: watch::Sender<Option<u32>>,
+    data: watch::Sender<BTreeMap<i64, MemberCard>>,
     emit: &Emit,
 ) -> Result<()> {
     let mut rx = controls.subscribe();
@@ -603,8 +645,15 @@ pub(super) async fn run(
         let result = match result {
             Ok(link) => {
                 wait = 1;
+                let cards = Cards {
+                    session: session.clone(),
+                    ids: BTreeSet::new(),
+                    data: data.clone(),
+                    dirty: BTreeSet::new(),
+                    pending: JoinSet::new(),
+                };
                 connected(
-                    session,
+                    cards,
                     link,
                     &controls,
                     &mut rx,
@@ -618,6 +667,7 @@ pub(super) async fn run(
             Err(e) => Err(e),
         };
         current.send_replace(None);
+        data.send_modify(BTreeMap::clear);
         emit(Update::Speaking { sessions: vec![] });
         emit(Update::Audio {
             state: Status::default(),

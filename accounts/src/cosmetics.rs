@@ -214,12 +214,19 @@ pub fn save(
         )?;
         db.execute("UPDATE cosmetics SET name=?,description=?,style=?,sort_order=?,active=?,revision=revision+1 WHERE id=?",
             params![i.name,i.description,style,i.sort_order,i.active,id])?;
+        let accounts = db
+            .prepare(
+                "SELECT DISTINCT g.account, e.account IS NOT NULL
+             FROM cosmetic_grants g LEFT JOIN equipped_cosmetics e
+             ON e.account=g.account AND e.cosmetic=g.cosmetic
+             WHERE g.cosmetic=? AND g.revoked_at IS NULL",
+            )?
+            .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         if !i.active {
             db.execute("DELETE FROM equipped_cosmetics WHERE cosmetic=?", [id])?;
         }
-        let accounts=db.prepare("SELECT DISTINCT account FROM cosmetic_grants WHERE cosmetic=? AND revoked_at IS NULL")?
-            .query_map([id],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for account in accounts {
+        for (account, wearing) in accounts {
             update(
                 db,
                 now,
@@ -228,6 +235,9 @@ pub fn save(
                 "cosmetics.changed",
                 json!({"cosmetic_id":id}),
             )?;
+            if wearing {
+                events::appearance(db, now, account)?;
+            }
         }
         id
     } else {
@@ -310,7 +320,7 @@ pub fn grant(db: &Connection, now: i64, actor: &Actor, user: i64, i: Grant) -> R
 pub fn revoke(db: &Connection, now: i64, actor: &Actor, id: i64) -> Result<Value> {
     actor.require(P::COSMETICS_GRANT)?;
     let user=db.query_row("UPDATE cosmetic_grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL RETURNING account",params![now,id],|r|r.get(0))?;
-    db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [id])?;
+    let worn = db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [id])?;
     update(
         db,
         now,
@@ -319,6 +329,9 @@ pub fn revoke(db: &Connection, now: i64, actor: &Actor, id: i64) -> Result<Value
         "cosmetics.revoked",
         json!({"grant_id":id}),
     )?;
+    if worn > 0 {
+        events::appearance(db, now, user)?;
+    }
     Ok(json!({"ok":true}))
 }
 
@@ -326,6 +339,7 @@ pub fn revoke(db: &Connection, now: i64, actor: &Actor, id: i64) -> Result<Value
 /// exactly one durable invalidation per affected user in a bounded transaction.
 pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
     let mut affected = BTreeMap::<i64, Vec<i64>>::new();
+    let mut worn = BTreeSet::new();
     let mut stmt = db.prepare(
         "UPDATE cosmetic_grants SET expiry_notified_at=?1
         WHERE id IN (SELECT id FROM cosmetic_grants WHERE expires_at<=?1
@@ -335,8 +349,11 @@ pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
     let mut rows = stmt.query([now])?;
     while let Some(row) = rows.next()? {
         let grant = row.get::<_, i64>(1)?;
-        affected.entry(row.get(0)?).or_default().push(grant);
-        db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [grant])?;
+        let user = row.get(0)?;
+        affected.entry(user).or_default().push(grant);
+        if db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [grant])? > 0 {
+            worn.insert(user);
+        }
     }
     for (user, grants) in affected {
         db.execute(
@@ -352,6 +369,9 @@ pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
             Some(user),
             json!({"grant_ids":grants}),
         )?;
+        if worn.contains(&user) {
+            events::appearance(db, now, user)?;
+        }
     }
     Ok(())
 }
@@ -366,16 +386,49 @@ pub fn inventory(db: &Connection, now: i64, user: i64, page: &Page) -> Result<Va
     Ok(json!({"grants":grants,"equipment":equipment(db,user,now)?}))
 }
 pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
-    let mut q=db.prepare("SELECT e.kind,e.cosmetic,c.asset_id,c.revision,e.grant_id,g.expires_at FROM equipped_cosmetics e
-        JOIN cosmetic_grants g ON g.id=e.grant_id JOIN cosmetics c ON c.id=e.cosmetic WHERE e.account=? AND c.active
-        AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?) ORDER BY e.kind,e.position")?;
+    let private = loadout(db, user, now, |r| {
+        Ok(json!({
+            "id": r.get::<_,i64>(1)?, "asset_id": r.get::<_,i64>(2)?,
+            "revision": r.get::<_,i64>(3)?, "grant_id": r.get::<_,i64>(4)?,
+            "expires_at": r.get::<_,Option<i64>>(5)?
+        }))
+    })?;
+    Ok(json!(private))
+}
+
+/// A public card can be sent to the UI before an asset is cached.
+pub fn public_equipment(db: &Connection, user: i64, now: i64) -> Result<rble_protocol::Equipment> {
+    loadout(db, user, now, |r| {
+        Ok(rble_protocol::CosmeticRef {
+            id: r.get(1)?,
+            asset_id: r.get(2)?,
+            revision: r.get(3)?,
+            label: r.get(6)?,
+        })
+    })
+}
+
+fn loadout<T>(
+    db: &Connection,
+    user: i64,
+    now: i64,
+    project: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<BTreeMap<String, Vec<T>>> {
+    let mut q = db.prepare_cached(
+        "SELECT e.kind, e.cosmetic, c.asset_id, c.revision, e.grant_id, g.expires_at,
+         CASE WHEN c.kind='title' THEN json_extract(c.style,'$.text')
+              WHEN c.kind='badge' THEN c.name END
+         FROM equipped_cosmetics e
+         JOIN cosmetic_grants g ON g.id=e.grant_id JOIN cosmetics c ON c.id=e.cosmetic
+         WHERE e.account=?1 AND c.active AND g.revoked_at IS NULL
+         AND (g.expires_at IS NULL OR g.expires_at>?2) ORDER BY e.kind,e.position",
+    )?;
     let mut rows = q.query(params![user, now])?;
-    let mut result = BTreeMap::<String, Vec<Value>>::new();
-    while let Some(r) = rows.next()? {
-        result.entry(r.get(0)?).or_default().push(json!({"id":r.get::<_,i64>(1)?,"asset_id":r.get::<_,i64>(2)?,
-            "revision":r.get::<_,i64>(3)?,"grant_id":r.get::<_,i64>(4)?,"expires_at":r.get::<_,Option<i64>>(5)?}));
+    let mut result = BTreeMap::<String, Vec<T>>::new();
+    while let Some(row) = rows.next()? {
+        result.entry(row.get(0)?).or_default().push(project(row)?);
     }
-    Ok(json!(result))
+    Ok(result)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -386,6 +439,7 @@ pub fn equip(db: &Connection, now: i64, actor: &Actor, i: Loadout) -> Result<Val
     check(i.grant_ids.len() <= 22)?;
     let mut used = BTreeSet::new();
     let mut positions = BTreeMap::<String, i64>::new();
+    let previous = public_equipment(db, actor.id, now)?;
     db.execute("DELETE FROM equipped_cosmetics WHERE account=?", [actor.id])?;
     for grant in i.grant_ids {
         let (item,kind):(i64,String)=db.query_row("SELECT g.cosmetic,c.kind FROM cosmetic_grants g JOIN cosmetics c ON c.id=g.cosmetic
@@ -402,19 +456,8 @@ pub fn equip(db: &Connection, now: i64, actor: &Actor, i: Loadout) -> Result<Val
         *position += 1;
     }
     update(db, now, actor.id, actor.id, "cosmetics.equipped", json!({}))?;
-    Ok(json!({"equipment":equipment(db,actor.id,now)?}))
-}
-
-/// Public appearance is a catalog reference, not a user's grant ledger.
-pub fn public_equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
-    let mut equipped = equipment(db, user, now)?;
-    if let Some(slots) = equipped.as_object_mut() {
-        for values in slots.values_mut().filter_map(Value::as_array_mut) {
-            for item in values.iter_mut().filter_map(Value::as_object_mut) {
-                item.remove("grant_id");
-                item.remove("expires_at");
-            }
-        }
+    if previous != public_equipment(db, actor.id, now)? {
+        events::appearance(db, now, actor.id)?;
     }
-    Ok(equipped)
+    Ok(json!({"equipment":equipment(db,actor.id,now)?}))
 }

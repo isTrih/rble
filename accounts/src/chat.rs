@@ -61,11 +61,13 @@ fn current(db: &Connection, now: i64, actor: &Actor, expected: Option<u32>) -> R
 }
 
 /// WebSockets carry only invalidations. Never place chat content in outbox.
-pub fn subscription(db: &Connection, now: i64, actor: &Actor) -> Result<Option<String>> {
+pub fn subscription(db: &Connection, now: i64, actor: &Actor) -> Result<(Option<String>, bool)> {
     match current(db, now, actor, None) {
-        Ok(r) if r.channel.profile.mode == Mode::Mixed => Ok(Some(r.channel.instance)),
-        Ok(_) => Ok(None),
-        Err(e) if e.status.is_client_error() => Ok(None),
+        Ok(r) => Ok((
+            Some(r.channel.instance),
+            r.channel.profile.mode == Mode::Mixed,
+        )),
+        Err(e) if e.status.is_client_error() => Ok((None, false)),
         Err(e) => Err(e),
     }
 }
@@ -87,7 +89,7 @@ fn history(
     };
     let limit = if pins { MAX_PINS } else { PAGE + 1 } as i64;
     let sql=format!("SELECT m.id,m.author,a.nickname,m.created_at,m.edited_at,m.content,m.pinned_at IS NOT NULL,
-        q.id,qa.nickname,q.summary FROM messages m JOIN accounts a ON a.id=m.author
+        q.id,qa.nickname,q.summary,a.profile_revision FROM messages m JOIN accounts a ON a.id=m.author
         LEFT JOIN messages q ON q.id=m.reply_to AND q.instance=m.instance LEFT JOIN accounts qa ON qa.id=q.author
         WHERE m.instance=?1 {filter} LIMIT ?2");
     let mut statement = db.prepare_cached(&sql)?;
@@ -119,6 +121,7 @@ fn history(
         result.push(Message {
             id: row.get(0)?,
             author,
+            profile_revision: row.get(10)?,
             nickname: row.get(2)?,
             created_at: row.get(3)?,
             edited_at: row.get(4)?,

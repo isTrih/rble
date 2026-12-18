@@ -3,7 +3,7 @@
 //! revision fetch, without putting message bodies on the voice task.
 use super::{Emit, Update, room::Intent};
 use rble_core::{
-    Error, Result, Session,
+    Error, MemberCard, Result, Session,
     chat::{self, Draft, Mode, Snapshot},
 };
 use serde::Deserialize;
@@ -111,6 +111,23 @@ fn merge(current: &mut Option<Snapshot>, mut page: Snapshot, older: bool) -> Res
     Ok(())
 }
 
+// Refresh the visible author on messages and pins without losing scrollback
+// or consuming a later message revision. Cards are already fetched by Room.
+fn refresh_authors(snapshot: &mut Snapshot, cards: &BTreeMap<i64, MemberCard>) -> bool {
+    let mut changed = false;
+    for message in snapshot.messages.iter_mut().chain(&mut snapshot.pins) {
+        if let Some(card) = cards.get(&message.author)
+            && card.profile_revision > message.profile_revision
+        {
+            message.profile_revision = card.profile_revision;
+            message.nickname.clone_from(&card.nickname);
+            message.equipment.clone_from(&card.equipment);
+            changed = true;
+        }
+    }
+    changed
+}
+
 enum Fetch {
     Full,
     Newer,
@@ -124,7 +141,24 @@ struct Visit<'a> {
     snapshot: Option<Snapshot>,
 }
 impl Visit<'_> {
-    async fn fetch(&mut self, request: &Fetch) -> Result<()> {
+    fn publish(&mut self, cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>, force: bool) {
+        let changed = {
+            let data = cards.borrow_and_update();
+            self.snapshot
+                .as_mut()
+                .is_some_and(|page| refresh_authors(page, &data))
+        };
+        if changed || force {
+            (self.emit)(Update::Messages {
+                snapshot: self.snapshot.clone().map(Box::new),
+            });
+        }
+    }
+    async fn fetch(
+        &mut self,
+        request: &Fetch,
+        cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>,
+    ) -> Result<()> {
         let (since, before) = match request {
             Fetch::Full => (None, None),
             Fetch::Newer => (self.snapshot.as_ref().map(|v| v.revision), None),
@@ -149,9 +183,9 @@ impl Visit<'_> {
             return Ok(());
         }
         merge(&mut self.snapshot, page, before.is_some())?;
-        (self.emit)(Update::Messages {
-            snapshot: self.snapshot.clone().map(Box::new),
-        });
+        // A card update may already have been consumed before this older
+        // history page arrived. Reapply the newest known revision on merge.
+        self.publish(cards, true);
         Ok(())
     }
     async fn command(&self, request: &ChatRequest) -> Result<Fetch> {
@@ -187,13 +221,14 @@ impl Visit<'_> {
         mut self,
         commands: &mut mpsc::Receiver<Box<ChatRequest>>,
         changes: &mut watch::Receiver<Invalidation>,
+        cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>,
     ) -> Result<()> {
         let mut flags = *changes.borrow_and_update();
         let mut next = Some(Fetch::Full);
         let mut failures = 0u8;
         loop {
             if let Some(request) = next.take() {
-                match self.fetch(&request).await {
+                match self.fetch(&request, cards).await {
                     Ok(()) => failures = 0,
                     Err(Error::Revoked) => return Err(Error::Revoked),
                     Err(e) => {
@@ -213,6 +248,10 @@ impl Visit<'_> {
                 }
             }
             tokio::select! {
+                changed=cards.changed()=>{
+                    if changed.is_err(){return Ok(())}
+                    self.publish(cards, false);
+                },
                 changed=changes.changed()=>{
                     if changed.is_err(){return Ok(())}
                     let update=*changes.borrow_and_update();
@@ -241,6 +280,7 @@ pub(super) async fn run(
     voice: &watch::Sender<Intent>,
     mut changes: watch::Receiver<Invalidation>,
     mut commands: mpsc::Receiver<Box<ChatRequest>>,
+    mut cards: watch::Receiver<BTreeMap<i64, MemberCard>>,
     emit: &Emit,
 ) -> Result<()> {
     loop {
@@ -255,7 +295,7 @@ pub(super) async fn run(
                     snapshot: None,
                     emit,
                 }
-                .run(&mut commands, &mut changes)
+                .run(&mut commands, &mut changes, &mut cards)
                 .await
             } else {
                 while let Some(command) = commands.recv().await {
@@ -279,8 +319,9 @@ mod tests {
         chat::Message {
             id,
             author: 2,
+            profile_revision: 1,
             nickname: "成员".into(),
-            equipment: serde_json::Value::Null,
+            equipment: Default::default(),
             created_at: 1,
             edited_at: None,
             content: None,
@@ -302,6 +343,35 @@ mod tests {
             before: ids.first().copied(),
             delta: false,
         }
+    }
+    #[test]
+    fn a_card_updates_matching_authors_and_pins_without_rolling_back_newer_messages() {
+        let mut loaded = page(12, &[4, 5, 6]);
+        loaded.pins.push(message(1));
+        loaded.messages[1].author = 3;
+        loaded.messages[2].profile_revision = 4;
+        let equipment: rble_core::Equipment = serde_json::from_value(
+            serde_json::json!({"title":[{"id":1,"asset_id":1,"revision":1,"label":"队长"}]}),
+        )
+        .unwrap();
+        let cards = BTreeMap::from([(
+            2,
+            MemberCard {
+                id: 2,
+                nickname: "新昵称".into(),
+                level: 1,
+                profile_revision: 3,
+                location: None,
+                equipment: equipment.clone(),
+            },
+        )]);
+        assert!(refresh_authors(&mut loaded, &cards));
+        assert_eq!(loaded.messages[0].equipment, equipment);
+        assert_eq!(loaded.pins[0].nickname, "新昵称");
+        assert_eq!(loaded.messages[1].nickname, "成员");
+        assert_eq!(loaded.messages[2].profile_revision, 4);
+        assert_eq!((loaded.revision, loaded.before), (12, Some(4)));
+        assert!(!refresh_authors(&mut loaded, &cards));
     }
     #[test]
     fn paging_does_not_swallow_updates_or_make_holes() {

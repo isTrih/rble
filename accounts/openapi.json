@@ -3124,6 +3124,11 @@
             "minimum": 1,
             "maximum": 9007199254740991
           },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
           "nickname": {
             "type": "string",
             "maxLength": 48
@@ -3212,12 +3217,19 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 9007199254740991
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "description": "Badge name"
                     }
                   },
                   "required": [
                     "id",
                     "asset_id",
-                    "revision"
+                    "revision",
+                    "label"
                   ]
                 },
                 "maxItems": 16
@@ -3242,12 +3254,19 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 9007199254740991
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "description": "Title text"
                     }
                   },
                   "required": [
                     "id",
                     "asset_id",
-                    "revision"
+                    "revision",
+                    "label"
                   ]
                 },
                 "maxItems": 1
@@ -3418,6 +3437,7 @@
         "required": [
           "id",
           "author",
+          "profile_revision",
           "nickname",
           "equipment",
           "created_at",
@@ -4282,12 +4302,19 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 9007199254740991
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64,
+                            "description": "Badge name"
                           }
                         },
                         "required": [
                           "id",
                           "asset_id",
-                          "revision"
+                          "revision",
+                          "label"
                         ]
                       },
                       "maxItems": 16
@@ -4312,12 +4339,19 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 9007199254740991
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64,
+                            "description": "Title text"
                           }
                         },
                         "required": [
                           "id",
                           "asset_id",
-                          "revision"
+                          "revision",
+                          "label"
                         ]
                       },
                       "maxItems": 1

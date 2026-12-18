@@ -1,5 +1,5 @@
 import { ListView, Slider, ScrollView } from "std-widgets.slint";
-import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint } from "controls.slint";
+import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint, Nameplate } from "controls.slint";
 import { State, Member, Lane } from "state.slint";
 import { Settings } from "settings.slint";
 import { Conversation } from "chat.slint";
@@ -116,15 +116,19 @@ component Rail inherits Rectangle {
 component Person inherits Rectangle {
     in property <Member> member;
     private property <bool> expanded:false;
-    height:expanded?138px:66px;
+    private property <bool> decorated:member.labels.title!="" || member.labels.badges.length>0;
+    private property <length> header-height:decorated?85px:65px;
+    private property <length> badge-height:member.labels.badges.length * 22px;
+    height:root.header-height + (expanded?73px+badge-height:1px);
     background:member.talking?#e6f9f1:expanded||touch.has-hover?#f1f3fc:transparent;
     border-radius:12px;
     HorizontalLayout {
-        y:0px;height:65px;padding-left:10px;padding-right:10px;spacing:9px;
+        y:0px;height:root.header-height;padding-left:10px;padding-right:10px;spacing:9px;
         Rectangle {width:35px;Avatar {letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
         VerticalLayout {
             horizontal-stretch:1;alignment:center;spacing:3px;
             Rich {value:root.member.name+(root.member.mine?"  · 我":"");size:14px;weight:610;height:21px;}
+            if root.decorated: Nameplate {labels:root.member.labels;compact:true;}
             Rich {value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;height:18px;}
         }
         Image {width:16px;image-fit:contain;colorize:root.member.talking?Colors.leaf:#838da8;
@@ -133,9 +137,17 @@ component Person inherits Rectangle {
                 root.member.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
         }
     }
-    touch:=TouchArea {y:0px;height:65px;mouse-cursor:pointer;clicked=>{root.expanded=!root.expanded;}}
+    touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:pointer;clicked=>{root.expanded=!root.expanded;}}
     if root.expanded: VerticalLayout {
-        y:63px;height:70px;padding-left:10px;padding-right:10px;
+        y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;
+        for name in root.member.labels.badges: HorizontalLayout {
+            height:22px;spacing:6px;
+            Image {width:14px;image-fit:contain;source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;}
+            Rich {
+                value:name;size:12px;ink:#176c59;horizontal-stretch:1;
+                Tooltip {text:@markdown("\{name}");}
+            }
+        }
         HorizontalLayout {height:30px;
             Caption {horizontal-stretch:1;text:"@"+root.member.username+root.member.level;}
             if root.member.mine || (State.can-view-ip && root.member.user-id>0): Tool {

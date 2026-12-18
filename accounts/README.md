@@ -38,6 +38,12 @@ Authentication uses salted Argon2id. Clients send access credentials as Bearer h
 
 A member can read their own connection history. Another member's history requires Owner and is audited. Public cards expose only a filtered region. Optional offline location data requires a separate durable mount. See [regional configuration](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/en/region.md).
 
+## Public appearance
+
+`POST /api/v1/members/cards` and channel messages return `profile_revision` and an ordered `equipment` map. Each entry contains `id`, `asset_id`, `revision` and optionally a plain-text `label` for a title or badge. Inventory responses are private. Never copy ownership, grants or expiry data into a public card or message.
+
+On a visible change, the active voice channel receives an `appearance.changed` invalidation with the member id, profile revision and empty payload. Apply a newer card to that author's roster row, history and pins without advancing the channel revision. The notification is available in voice-only channels as well. Reading or replaying chat still requires a mixed channel and the appropriate permissions.
+
 ## Verification
 
 ```sh

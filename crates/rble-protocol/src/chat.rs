@@ -115,8 +115,12 @@ pub struct Quote {
 pub struct Message {
     pub id: i64,
     pub author: i64,
+    /// Older servers omit this. A delayed profile fetch must never revert
+    /// the author shown on a more recent message or channel pin.
+    #[serde(default)]
+    pub profile_revision: i64,
     pub nickname: String,
-    pub equipment: serde_json::Value,
+    pub equipment: crate::Equipment,
     pub created_at: i64,
     pub edited_at: Option<i64>,
     pub content: Option<Content>,

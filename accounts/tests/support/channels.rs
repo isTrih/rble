@@ -322,6 +322,134 @@ async fn websocket_invalidations_only_reach_the_active_channel_and_never_carry_t
 }
 
 #[tokio::test]
+async fn appearance_refresh_is_public_only_in_the_current_room_even_on_replay() {
+    use futures_util::StreamExt;
+    use tokio::time::{Duration, timeout};
+    use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
+    let f = Fixture::new();
+    f.bridge().await;
+    let admin = f.admin().await;
+    let author = f.register("alice", SEED, 201).await;
+    let listener = f.register("bobby", SEED, 201).await;
+    let idle = f.login("bobby", PW, 200).await;
+    f.admit(&author, ALICE, LOUNGE).await;
+    f.admit(&listener, BOB, LOUNGE).await;
+    let (a, m) = (token(&admin), token(&author));
+    let cursor: i64 = f
+        .db()
+        .query_row("SELECT max(cursor) FROM outbox", [], |r| r.get(0))
+        .unwrap();
+    let title = f.post("admin/cosmetics", a, item("title"), 200).await;
+    let grant = f
+        .post(
+            &format!("admin/users/{}/grants", id(&author)),
+            a,
+            json!({"cosmetic_id":title["id"]}),
+            200,
+        )
+        .await;
+    let wear = json!({"grant_ids":[grant["id"]]});
+    for _ in 0..2 {
+        f.call("PUT", "me/equipment", m, wear.clone(), 200).await;
+    }
+    f.post(
+        "channels/1/messages",
+        m,
+        draft(1, "private transcript"),
+        200,
+    )
+    .await;
+    let state = f.get("channels/1", token(&listener), 200).await;
+    assert_eq!(
+        state["messages"][0]["equipment"]["title"][0]["label"],
+        "早期成员"
+    );
+    assert!(!state.to_string().contains("grant_id"));
+    f.call("PUT",&format!("admin/channels/{LOUNGE}"),a,
+        json!({"revision":1,"nickname":"休息","avatar":"","mode":"voice_only","announcement":"","description":""}),200).await;
+
+    let endpoint = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "ws://{}/api/v1/ws?cursor={cursor}",
+        endpoint.local_addr().unwrap()
+    );
+    let app = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(endpoint, app).await.unwrap() });
+    let open = async |member: &Value| {
+        let mut req = url.as_str().into_client_request().unwrap();
+        req.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", token(member)).parse().unwrap(),
+        );
+        let (mut ws, _) = connect_async(req).await.unwrap();
+        let ready = ws.next().await.unwrap().unwrap();
+        assert!(ready.to_text().unwrap().contains("ready"));
+        ws
+    };
+    let (mut active, mut absent) = tokio::join!(open(&listener), open(&idle));
+    f.call(
+        "DELETE",
+        &format!("admin/grants/{}", grant["id"]),
+        a,
+        Value::Null,
+        200,
+    )
+    .await;
+    // One public change for actual wear, one for revoke. The grant and
+    // repeated identical loadout must produce no extra room notification.
+    let mut revisions = Vec::new();
+    let mut directory = false;
+    timeout(Duration::from_secs(3), async {
+        while revisions.len() < 2 || !directory {
+            let packet = active.next().await.unwrap().unwrap();
+            let msg: Value = serde_json::from_str(packet.to_text().unwrap()).unwrap();
+            match msg["type"].as_str() {
+                Some("directory.changed") => directory = true,
+                Some("appearance.changed") => {
+                    assert_eq!(msg["aggregate_id"], id(&author));
+                    assert_eq!(msg["payload"], json!({}));
+                    assert!(!msg.to_string().contains("早期成员"));
+                    revisions.push(msg["aggregate_revision"].as_i64().unwrap());
+                }
+                _ => panic!("unrelated event in a voice-only room"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(revisions[1] > revisions[0]);
+    let first = timeout(Duration::from_secs(2), absent.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(first.to_text().unwrap().contains("directory.changed"));
+    for ws in [&mut active, &mut absent] {
+        assert!(
+            timeout(Duration::from_millis(120), ws.next())
+                .await
+                .is_err()
+        );
+    }
+    assert!(f.presence(BOB, 2, ROOT, true).await);
+    let moved = timeout(Duration::from_secs(2), active.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let moved: Value = serde_json::from_str(moved.to_text().unwrap()).unwrap();
+    assert_eq!(moved["type"], "voice.channel_changed");
+    f.call("PATCH", "me", m, json!({"nickname":"新昵称"}), 200)
+        .await;
+    assert!(
+        timeout(Duration::from_millis(120), active.next())
+            .await
+            .is_err()
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn history_pagination_recovery_and_public_pin_cap() {
     let f = Fixture::new();
     f.bridge().await;

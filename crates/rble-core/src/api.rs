@@ -78,7 +78,7 @@ pub struct MemberCard {
     pub level: i64,
     pub profile_revision: i64,
     pub location: Option<Location>,
-    pub equipment: Value,
+    pub equipment: crate::Equipment,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Location {

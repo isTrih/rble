@@ -13,7 +13,13 @@ export struct Lane {
     voice-only: bool,
     avatar: string,
 }
+export struct Labels {
+    title: string,
+    badges: [string],
+    all-badges: string,
+}
 export struct Member {
+    labels: Labels,
     id: int,
     user-id: int,
     name: string,
@@ -35,6 +41,7 @@ export struct ListRow {
     active: bool,
 }
 export struct Post {
+    labels: Labels,
     key: string,
     author: string,
     initial: string,

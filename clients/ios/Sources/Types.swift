@@ -60,10 +60,30 @@ struct Lane: Decodable {
     let voiceOnly, canEnter: Bool
 }
 
+/// Public references have no inventory or expiration fields. A missing
+/// label is valid for assets prepared before text fallbacks were supported.
+struct Equipment: Decodable {
+    struct Item: Decodable, Identifiable {
+        let id: Int64
+        let label: String?
+
+        var text: String? {
+            guard let value = label?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty, value.unicodeScalars.count <= 64,
+                  value.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control }) else { return nil }
+            return value
+        }
+    }
+    let title, badge: [Item]?
+    var nameplate: String? { title?.first?.text }
+    var badges: [Item] { Array((badge ?? []).prefix(16).filter { $0.text != nil }) }
+}
+
 struct Peer: Decodable, Identifiable {
     let session, channel: UInt32
     let userId: Int64?
     let username, display, flag, region: String
+    let equipment: Equipment?
     let level: Int64?
     let muted, selfMuted, deafened, selfDeafened, suppressed: Bool
     let volume: Int
@@ -167,6 +187,7 @@ struct Post: Decodable, Identifiable {
         let card: Card?
     }
     let id, author, createdAt: Int64
+    let equipment: Equipment?
     let nickname: String
     let editedAt: Int64?
     let content: Content?

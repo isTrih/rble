@@ -232,6 +232,7 @@ struct MemberList: View {
                             Glyphs.label(peer.display).font(.headline).lineLimit(1)
                             if peer.id == room.session { Text("我").font(.caption).foregroundStyle(.secondary) }
                         }
+                        Nameplate(equipment: peer.equipment)
                         if !peer.location.isEmpty {
                             Glyphs.label(peer.location).font(.caption).foregroundStyle(.secondary)
                         }
@@ -265,7 +266,21 @@ private struct PeerPage: View {
                             if !member.location.isEmpty { Glyphs.label(member.location).font(.subheadline) }
                         }
                     }
+                    if let title = member.equipment?.nameplate {
+                        LabeledContent("头衔") { Glyphs.label(title).foregroundStyle(Color.iris) }
+                    }
                     if let level = member.level { LabeledContent("等级", value: "\(level)") }
+                }
+                if let badges = member.equipment?.badges, !badges.isEmpty {
+                    Section("徽章") {
+                        ForEach(badges) { badge in
+                            if let text = badge.text {
+                                Label { Glyphs.label(text) } icon: {
+                                    Image(systemName: "rosette").foregroundStyle(Color.leaf)
+                                }
+                            }
+                        }
+                    }
                 }
                 if let id = member.userId {
                     if member.id != room.session {

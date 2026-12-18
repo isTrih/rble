@@ -1,4 +1,4 @@
-import { State } from "state.slint";
+import { State, Labels } from "state.slint";
 import { LineEdit } from "std-widgets.slint";
 
 export global Colors {
@@ -19,7 +19,8 @@ export component Rich inherits Rectangle {
     min-height: root.size + 6px;
     accessible-role: text;
     accessible-label: value;
-    HorizontalLayout {
+    out property <length> content-width: segments.preferred-width;
+    segments := HorizontalLayout {
         x: 0;
         width: self.preferred-width;
         alignment: start;
@@ -193,6 +194,44 @@ export component Term inherits Text {
     Tooltip {text:@markdown("\{root.help}");}
     Rectangle {height:1px;y:parent.height/2 + 9px;background:#b9c1d9;}
 }
+// Text fallbacks use the same OpenMoji runs and stay readable while
+// textures are unavailable. Extra badges remain in the chosen order.
+export component Nameplate inherits Rectangle {
+    in property <Labels> labels;
+    in property <bool> compact;
+    height:20px;
+    clip:true;
+    HorizontalLayout {
+        alignment:start;spacing:6px;
+        if root.labels.title!="": Rectangle {
+            height:20px;
+            width:min(title-label.content-width + 12px,root.compact?77px:110px);
+            background:#edeefe;border-radius:5px;
+            title-label:=Rich {
+                x:6px;width:parent.width - 12px;value:root.labels.title;
+                size:12px;weight:620;ink:#4d50b8;
+            }
+            Tooltip {text:@markdown("\{root.labels.title}");}
+        }
+        if root.labels.badges.length>0: Rectangle {
+            height:20px;
+            width:root.compact&&root.labels.title!=""?38px:min(118px,badges.content-width+20px);
+            HorizontalLayout {
+                spacing:4px;
+                Image {width:14px;image-fit:contain;source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;}
+                badges:=Rich {
+                    horizontal-stretch:1;
+                    value:root.compact&&root.labels.title!=""?""+root.labels.badges.length:
+                        root.labels.badges[0]+(root.labels.badges.length>1?"  +"+(root.labels.badges.length - 1):"");
+                    size:12px;ink:#176c59;weight:560;
+                }
+            }
+            Tooltip {text:@markdown("\{root.labels.all-badges}");}
+            accessible-role:text;accessible-label:"徽章 "+root.labels.all-badges;
+        }
+    }
+}
+
 export component Avatar inherits Rectangle {
     in property <string> letter;
     in property <length> side: 36px;

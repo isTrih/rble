@@ -25,6 +25,11 @@ enum DebugChecks {
             var status = "FAIL setup"
             defer { try? status.write(to: base.appending(path: "result"), atomically: true, encoding: .utf8) }
             do {
+                let sample = Data(#"{"title":[{"id":1,"label":"👩‍💻 队长"}],"badge":[{"id":2,"label":"首发"},{"id":3},{"id":4,"label":"控制\u0007字符"}]}"#.utf8)
+                let equipment = try JSONDecoder().decode(Equipment.self, from: sample)
+                guard equipment.nameplate == "👩‍💻 队长", equipment.badges.map(\.id) == [2] else {
+                    throw Failure(step: "public appearance")
+                }
                 try await wait("bootstrap") { model.host == "127.0.0.1" }
                 let secret = base.appending(path: "login.local")
                 let value = try String(contentsOf: secret, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)

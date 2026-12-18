@@ -29,7 +29,11 @@ const device = {device_id:{...text(96),pattern:"^[A-Za-z0-9._-]*$"},platform:enu
 const savedDevice={...device,platform:enumeration(...device.platform.enum,"web_admin")};
 const equip = (priv:boolean) => {
   const item={id,asset_id:id,revision:id,...(priv?{grant_id:id,expires_at:optional(stamp)}:{})};
-  return object(Object.fromEntries(kind.enum.map(k=>[k,list(object(item),k==="badge"?16:1)])),[]);
+  return object(Object.fromEntries(kind.enum.map(k=>{
+    const shown = !priv && (k==="badge" || k==="title");
+    const props = shown ? {...item,label:{...text(64,1),description:k==="title"?"Title text":"Badge name"}} : item;
+    return [k,list(object(props), k==="badge"?16:1)];
+  })),[]);
 };
 const account = {id,username,nickname:text(48),level:integer(),xp:integer(),disabled:flag,createdAt:stamp,lastLoginAt:optional(stamp)};
 const newLogin={username,password,device:ref("Device"),remember:flag};
@@ -69,7 +73,7 @@ const schemas:Record<string,Schema>={
   SendMessage:object({nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),body:ref("Draft")},["nonce","body"]),
   Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink},["text"]),
   Content:object({...draft,runs:list(ref("Run"),192)}),
-  Message:object({id,author:id,nickname:text(48),equipment:equip(false),created_at:stamp,edited_at:optional(stamp),
+  Message:object({id,author:id,profile_revision:id,nickname:text(48),equipment:equip(false),created_at:stamp,edited_at:optional(stamp),
     content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag}),
   ChannelState:object({channel:ref("Channel"),access:object({send:flag,pin:flag,moderate:flag,configure:flag}),
     revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag}),

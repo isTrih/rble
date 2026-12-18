@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-fn next(rx: &mpsc::Receiver<Update>, until: impl Fn(&Update) -> bool) -> Update {
+fn next(rx: &mpsc::Receiver<Update>, mut until: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let event = rx
@@ -170,47 +170,55 @@ fn timeline(rx: &mpsc::Receiver<Update>, check: impl Fn(&Snapshot) -> bool) -> B
     };
     data
 }
+fn participant(
+    root: &std::path::Path,
+) -> (
+    Desktop,
+    mpsc::Receiver<Update>,
+    u32,
+    String,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Configuration {
+        directory: dir.path().into(),
+        loopback_ca: Some(std::fs::read(root.join("certificates/ca.pem")).unwrap()),
+    };
+    let (tx, rx) = mpsc::channel();
+    let app = Desktop::start(config, move |u| {
+        let _ = tx.send(u);
+    })
+    .unwrap();
+    let username = format!("ui_{}", &chat::nonce()[..12]);
+    let password = chat::nonce();
+    assert!(app.dispatch(Command::Login {
+        host: "127.0.0.1".into(),
+        username,
+        password,
+        invite: Some(std::fs::read_to_string(root.join("private/member.invite")).unwrap()),
+        remember: true
+    }));
+    let Update::Account { user } = next(&rx, |u| matches!(u, Update::Account { .. })) else {
+        unreachable!()
+    };
+    next(&rx, |u| matches!(u, Update::Events { online: true }));
+    assert!(app.dispatch(Command::Audio {
+        options: Options {
+            deaf: true,
+            push_to_talk: true,
+            ..Default::default()
+        }
+    }));
+    assert!(app.dispatch(Command::Join { channel: None }));
+    let view = timeline(&rx, |s| s.channel.id == 0 && s.access.send);
+    (app, rx, user.id as u32, view.channel.instance, dir)
+}
 #[test]
 #[ignore = "requires private TLS sandbox"]
 fn two_clients_voice_bound_chat_and_preferences() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
-    let start = || {
-        let dir = tempfile::tempdir().unwrap();
-        let config = Configuration {
-            directory: dir.path().into(),
-            loopback_ca: Some(std::fs::read(root.join("certificates/ca.pem")).unwrap()),
-        };
-        let (tx, rx) = mpsc::channel();
-        let app = Desktop::start(config, move |u| {
-            let _ = tx.send(u);
-        })
-        .unwrap();
-        let username = format!("ui_{}", &chat::nonce()[..12]);
-        let password = chat::nonce();
-        assert!(app.dispatch(Command::Login {
-            host: "127.0.0.1".into(),
-            username,
-            password,
-            invite: Some(std::fs::read_to_string(root.join("private/member.invite")).unwrap()),
-            remember: true
-        }));
-        let Update::Account { user } = next(&rx, |u| matches!(u, Update::Account { .. })) else {
-            unreachable!()
-        };
-        next(&rx, |u| matches!(u, Update::Events { online: true }));
-        assert!(app.dispatch(Command::Audio {
-            options: Options {
-                deaf: true,
-                push_to_talk: true,
-                ..Default::default()
-            }
-        }));
-        assert!(app.dispatch(Command::Join { channel: None }));
-        let view = timeline(&rx, |s| s.channel.id == 0 && s.access.send);
-        (app, rx, user.id as u32, view.channel.instance, dir)
-    };
-    let (a, alice, _, key_a, _dir_a) = start();
-    let (b, bob, other, key_b, _dir_b) = start();
+    let (a, alice, _, key_a, _dir_a) = participant(&root);
+    let (b, bob, other, key_b, _dir_b) = participant(&root);
     assert_eq!(key_a, key_b);
     let send = |app: &Desktop, action| {
         assert!(app.dispatch(Command::Chat {
@@ -368,4 +376,201 @@ fn two_clients_voice_bound_chat_and_preferences() {
         assert!(app.dispatch(Command::Logout));
     }
     next(&bob, |e| matches!(e, Update::SignedOut));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+#[ignore = "requires an initialized TLS sandbox with local owner and channel fixtures"]
+async fn public_appearance_refreshes_voice_scrollback_and_pins_without_rejoining() {
+    use rble_core::{Client, Device, ServerAddress};
+    use serde_json::{Value, json};
+    use zeroize::Zeroizing;
+
+    let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
+    let ca = std::fs::read(root.join("certificates/ca.pem")).unwrap();
+    let client = Client::new(ServerAddress::new("127.0.0.1").unwrap(), Some(&ca)).unwrap();
+    let secret =
+        Zeroizing::new(std::fs::read_to_string(root.join("private/test-owner.local")).unwrap());
+    let admin = client
+        .login("local_test_owner", &secret, &Device::native(chat::nonce()))
+        .await
+        .unwrap();
+    drop(secret);
+    let http = reqwest::Client::builder()
+        .https_only(true)
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let request = async |method, path: String, body: Value| {
+        let mut req = http
+            .request(
+                method,
+                format!("https://127.0.0.1:64739/api/v1/admin/{path}"),
+            )
+            .bearer_auth(admin.credential());
+        if !body.is_null() {
+            req = req.json(&body);
+        }
+        req.send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let owner_voice = admin.voice().await.unwrap();
+    // Owner can resume in the last channel used by an earlier QA session.
+    owner_voice.sender().join(0).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            match admin.channel(0, None, None).await {
+                Ok(s) => {
+                    assert!(s.access.pin);
+                    break;
+                }
+                Err(rble_core::Error::Api(409, _)) => {
+                    tokio::time::sleep(Duration::from_millis(40)).await
+                }
+                Err(e) => panic!("channel not ready: {e}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let (author, alice, id, instance, _dir_a) = participant(&root);
+    let (reader, bob, _, _, _dir_b) = participant(&root);
+    let author_id = i64::from(id);
+    let post = |action| {
+        assert!(author.dispatch(Command::Chat {
+            request: Box::new(ChatRequest {
+                channel: 0,
+                instance: instance.clone(),
+                action
+            })
+        }))
+    };
+    post(ChatAction::Send {
+        message: chat::Send {
+            nonce: chat::nonce(),
+            reply_to: None,
+            body: Draft {
+                text: "频道见 🎙️".into(),
+                card: None,
+            },
+        },
+    });
+    let initial = timeline(&bob, |s| s.messages.iter().any(|m| m.author == author_id));
+    let msg = initial
+        .messages
+        .iter()
+        .find(|m| m.author == author_id)
+        .unwrap()
+        .id;
+    admin.pin_message(0, msg, true).await.unwrap();
+    let pinned = timeline(&bob, |s| s.pins.iter().any(|m| m.id == msg));
+    let revision = pinned.revision;
+    let mut title = json!({"kind":"title","name":"频道身份","style":{"text":"👩‍💻 队长"},
+        "asset":{"static_key":"titles/leader.avif","static_format":"avif","width":128,"height":64}});
+    let item = request(reqwest::Method::POST, "cosmetics".into(), title.clone()).await["id"]
+        .as_i64()
+        .unwrap();
+    let grant = request(
+        reqwest::Method::POST,
+        format!("users/{author_id}/grants"),
+        json!({"cosmetic_id":item}),
+    )
+    .await["id"]
+        .as_i64()
+        .unwrap();
+    next(
+        &alice,
+        |u| matches!(u,Update::Inventory{items,..} if items.iter().any(|i|i.grant_id==grant)),
+    );
+
+    let mut latest = initial
+        .messages
+        .iter()
+        .find(|m| m.author == author_id)
+        .unwrap()
+        .profile_revision;
+    let mut check = |want: Option<&str>| {
+        let shown = |gear: &rble_desktop::Equipment| {
+            gear.get("title")
+                .and_then(|items| items.first())
+                .and_then(|c| c.label.as_deref())
+                == want
+        };
+        let (mut room, mut history) = (false, false);
+        next(&bob, |event| {
+            match event {
+                Update::Voice { room: Some(r), .. } => {
+                    assert!(r.udp && r.current == 0);
+                    room = r
+                        .members
+                        .iter()
+                        .any(|p| p.member.user_id == Some(id) && shown(&p.equipment));
+                }
+                Update::Messages { snapshot: Some(s) } => {
+                    assert_eq!(s.revision, revision);
+                    let both = [&s.messages, &s.pins]
+                        .map(|list| list.iter().find(|m| m.id == msg).unwrap());
+                    if both
+                        .iter()
+                        .all(|m| m.profile_revision > latest && shown(&m.equipment))
+                    {
+                        assert_eq!(both[0].profile_revision, both[1].profile_revision);
+                        latest = both[0].profile_revision;
+                        history = true;
+                    }
+                }
+                Update::Voice { room: None, .. } | Update::Messages { snapshot: None } => {
+                    panic!("visit interrupted")
+                }
+                _ => return false,
+            }
+            let json = serde_json::to_string(event).unwrap();
+            for private in ["grant_id", "expires_at", "device_id", "\"ip\""] {
+                assert!(!json.contains(private));
+            }
+            room && history
+        });
+    };
+    assert!(author.dispatch(Command::Wear {
+        grant_ids: vec![grant]
+    }));
+    check(Some("👩‍💻 队长"));
+    title["style"]["text"] = json!("领航员");
+    request(
+        reqwest::Method::PUT,
+        format!("cosmetics/{item}"),
+        title.clone(),
+    )
+    .await;
+    check(Some("领航员"));
+    request(
+        reqwest::Method::DELETE,
+        format!("grants/{grant}"),
+        Value::Null,
+    )
+    .await;
+    check(None);
+    title["active"] = json!(false);
+    request(reqwest::Method::PUT, format!("cosmetics/{item}"), title).await;
+    post(ChatAction::Withdraw { id: msg });
+    timeline(&bob, |s| {
+        !s.pins.iter().any(|m| m.id == msg)
+            && s.messages
+                .iter()
+                .any(|m| m.id == msg && m.content.is_none())
+    });
+    assert!(author.dispatch(Command::Logout) && reader.dispatch(Command::Logout));
+    next(&alice, |u| matches!(u, Update::SignedOut));
+    next(&bob, |u| matches!(u, Update::SignedOut));
+    drop(owner_voice);
+    admin.logout().await.unwrap();
 }

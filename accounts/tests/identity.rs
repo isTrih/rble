@@ -407,7 +407,15 @@ async fn all_cosmetics_validate_ownership_order_and_expiry() {
         "ui_background",
         "avatar",
     ] {
-        let object = f.post("admin/cosmetics", a, item(kind), 200).await;
+        let mut creation = item(kind);
+        if kind == "badge" {
+            creation["name"] = json!(if grants.is_empty() {
+                "先锋"
+            } else {
+                "领航员 🛶"
+            });
+        }
+        let object = f.post("admin/cosmetics", a, creation, 200).await;
         let grant = f
             .post(
                 &format!("admin/users/{}/grants", id(&member)),
@@ -434,6 +442,31 @@ async fn all_cosmetics_validate_ownership_order_and_expiry() {
     let equipped = f.call("PUT", "me/equipment", m, loadout, 200).await;
     assert_eq!(equipped["equipment"]["badge"][0]["grant_id"], grants[0]);
     assert_eq!(equipped["equipment"]["badge"][1]["grant_id"], grants[1]);
+    let cards = f
+        .post(
+            "members/cards",
+            token(&other),
+            json!({"ids":[id(&member)]}),
+            200,
+        )
+        .await;
+    let visible = &cards["members"][0]["equipment"];
+    assert_eq!(visible["badge"][0]["label"], "领航员 🛶");
+    assert_eq!(visible["badge"][1]["label"], "先锋");
+    assert_eq!(visible["title"][0]["label"], "早期成员");
+    assert!(visible["avatar_frame"][0].get("label").is_none());
+    assert!(equipped["equipment"]["title"][0].get("label").is_none());
+    for list in visible.as_object().unwrap().values() {
+        for reference in list.as_array().unwrap() {
+            assert!(
+                reference
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "id" | "asset_id" | "revision" | "label"))
+            );
+        }
+    }
     f.call(
         "PUT",
         "me/equipment",

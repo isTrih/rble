@@ -126,6 +126,7 @@ struct MessageRow: View {
                     Text(Date(timeIntervalSince1970: Double(post.createdAt)), style: .time)
                     if post.editedAt != nil { Text("已编辑") }
                 }.font(.caption).foregroundStyle(.secondary)
+                Nameplate(equipment: post.equipment)
                 if let content = post.content {
                     VStack(alignment: .leading, spacing: 9) {
                         if let quote = post.quote {

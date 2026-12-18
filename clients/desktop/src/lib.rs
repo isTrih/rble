@@ -9,7 +9,7 @@ mod session;
 mod timeline;
 
 pub use rble_core::{
-    ConnectionRecord, Grant, Identity, LoginDevice, MemberCard,
+    ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
     audio::{Devices, Options, Playback, Status},
     chat, render,
     voice::Quality,

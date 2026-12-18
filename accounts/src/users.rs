@@ -45,6 +45,11 @@ pub fn edit_profile(
     {
         return Err(Error::bad("invalid_profile"));
     }
+    let changed = db.query_row(
+        "SELECT nickname IS NOT coalesce(?1,nickname) FROM accounts WHERE id=?2",
+        params![input.nickname, actor.id],
+        |r| r.get::<_, bool>(0),
+    )?;
     db.execute("UPDATE accounts SET nickname=COALESCE(?,nickname),bio=COALESCE(?,bio),profile_revision=profile_revision+1 WHERE id=?",
         params![input.nickname,input.bio,actor.id])?;
     events::record(
@@ -56,6 +61,9 @@ pub fn edit_profile(
         Some(actor.id),
         json!({}),
     )?;
+    if changed {
+        events::appearance(db, now, actor.id)?;
+    }
     Ok(json!({"user":profile(db,now,actor)?}))
 }
 #[derive(Deserialize)]
@@ -82,6 +90,11 @@ pub fn update_account(
         return Err(Error::bad("invalid_level"));
     }
     let metadata = input.metadata.as_ref().map(policy::metadata).transpose()?;
+    let changed = db.query_row(
+        "SELECT level IS NOT coalesce(?1,level) FROM accounts WHERE id=?2",
+        params![input.level, id],
+        |r| r.get::<_, bool>(0),
+    )?;
     db.execute("UPDATE accounts SET level=COALESCE(?,level),xp=COALESCE(?,xp),metadata=COALESCE(?,metadata),profile_revision=profile_revision+1 WHERE id=?",
         params![input.level,input.xp,metadata,id])?;
     events::record(
@@ -93,6 +106,9 @@ pub fn update_account(
         Some(id),
         json!({"level":input.level,"xp":input.xp}),
     )?;
+    if changed {
+        events::appearance(db, now, id)?;
+    }
     Ok(json!({"ok":true}))
 }
 

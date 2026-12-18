@@ -80,6 +80,36 @@ enum Glyphs {
     }
 }
 
+struct Nameplate: View {
+    let equipment: Equipment?
+    var body: some View {
+        if let equipment {
+            let badges = equipment.badges
+            if equipment.nameplate != nil || !badges.isEmpty {
+                HStack(spacing: 6) {
+                    if let title = equipment.nameplate {
+                        Glyphs.label(title).fontWeight(.semibold).foregroundStyle(Color.iris)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.softIris, in: .rect(cornerRadius: 5))
+                            .accessibilityLabel("头衔 \(title)")
+                    }
+                    if let first = badges.first?.text {
+                        HStack(spacing: 3) {
+                            Image(systemName: "rosette").accessibilityHidden(true)
+                            Glyphs.label(first)
+                            if badges.count > 1 { Text("+\(badges.count - 1)").fixedSize() }
+                        }
+                        .foregroundStyle(Color.leaf)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("徽章 " + badges.compactMap(\.text).joined(separator: "、"))
+                    }
+                }
+                .lineLimit(1).font(.caption)
+            }
+        }
+    }
+}
+
 struct Avatar: View {
     let name: String
     var talking = false
