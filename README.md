@@ -2,9 +2,21 @@
 
 [中文文档](https://istrih.github.io/rble-docs/) · [English documentation](https://istrih.github.io/rble-docs/en/) · [Docker Compose](https://github.com/isTrih/rble-docker)
 
-**Linux 语音服务端**。源自 [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939)，独立维护。主分支只含服务端及共享协议、构建依赖和测试。PC 和手机应用由项目方独立开发，本仓库不提供客户端或客户端 SDK。
+**Linux 语音服务端**。源自 [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939)，独立维护。只构建和部署服务端。PC 和手机应用独立开发，原桌面客户端、游戏插件和叠加层仅供参考。
 
 **Linux voice server** independently maintained from [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939). This branch targets the server only. Desktop and mobile applications are separate projects. No client or client SDK ships here.
+
+### 上游参考源码 · Upstream source for reference
+
+These paths preserve the upstream implementation for study. Rble excludes them from its build and deployment. The desktop build dependencies are intentionally omitted.
+
+| 参考范围 · Topic | 源码入口 · Source |
+| --- | --- |
+| 桌面客户端 · Desktop | [src/mumble](src/mumble) · [Connection](src/mumble/ServerHandler.cpp) · [Audio input](src/mumble/AudioInput.cpp) · [Audio output](src/mumble/AudioOutput.cpp) |
+| 游戏插件 · Game plugins | [plugins](plugins) · [Plugin manager](src/mumble/PluginManager.cpp) · [Plugin API](docs/dev/plugins/README.md) |
+| 叠加层 · Overlay | [UI](src/mumble/Overlay.cpp) · [Windows](overlay) · [Windows x64](overlay_winx64) · [OpenGL](overlay_gl) · [macOS](macx/osax) |
+
+以上目录保留原版实现，便于本地查阅。服务端构建不会编译它们，也不会拉取客户端专用的第三方依赖。
 
 ## Ubuntu 24.04 LTS
 

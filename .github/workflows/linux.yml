@@ -21,6 +21,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends $(cat ops/build-packages.txt) python3-protobuf
       - name: Build and run CTest
         run: JOBS=3 bash ops/build.sh
+      - name: Verify reference code is absent from the build
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          sources = json.loads(pathlib.Path("build/compile_commands.json").read_text())
+          reference = ("src/mumble/", "plugins/", "overlay/", "overlay_gl/", "overlay_winx64/", "macx/osax/")
+          paths = [pathlib.Path(obj["file"]).resolve().relative_to(pathlib.Path.cwd()).as_posix() for obj in sources]
+          assert "src/murmur/Server.cpp" in paths
+          assert not [p for p in paths if p.startswith(reference)]
+          PY
       - name: Check authentication, voice relay and persistence
         run: /usr/bin/python3 ops/smoke.py
       - name: Install and verify systemd service
