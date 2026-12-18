@@ -27,7 +27,7 @@ const MAX_MEDIA: usize = 1024;
 // empty Opus payloads even when the end-of-speech flag is set.
 const SILENCE: [u8; 3] = [0xf0, 0xff, 0xfe];
 // Bounds *local* queuing. Slow links must never replay a backlog of old speech.
-const MAX_QUEUE_AGE: Duration = Duration::from_millis(50);
+pub(crate) const MAX_QUEUE_AGE: Duration = Duration::from_millis(50);
 const ACTIVE_PROBE: Duration = Duration::from_millis(140);
 const PROBE_MIN_WAIT: Duration = Duration::from_millis(65);
 const IDLE_PROBE: Duration = Duration::from_millis(500);
@@ -44,6 +44,9 @@ pub struct Quality {
     pub uplink_lost: u32,
     pub uplink_late: u32,
     pub udp_fallbacks: u32,
+    /// Local queue overload or expiry only. Mute and channel changes do not count.
+    pub local_send_drops: u64,
+    pub local_receive_drops: u64,
 }
 #[derive(Default)]
 struct Probe {
@@ -110,6 +113,10 @@ pub struct Member {
 #[derive(Clone, Default, Serialize)]
 pub struct Roster {
     pub session: u32,
+    /// Local generation of a confirmed channel visit. Even A → B → A must
+    /// discard the original A's unplayed audio and unsent microphone frames.
+    #[serde(skip)]
+    pub visit: u64,
     pub channels: BTreeMap<u32, Channel>,
     pub members: BTreeMap<u32, Member>,
     pub udp: bool,
@@ -128,18 +135,27 @@ pub enum Event {
 enum Command {
     Join(u32),
     Mute(bool, bool),
-    Audio(udp::Audio, Instant, u64),
+    Audio(udp::Audio, Instant, u64, u64),
     Tunnel(bool),
+}
+// Shared only by the voice connection, its send handles and the audio
+// worker. No counters tick on successful packets and no UI wakeups occur.
+#[derive(Default)]
+struct Shared {
+    bandwidth: AtomicU32,
+    capture: AtomicU64,
+    visit: AtomicU64,
+    send_drops: AtomicU64,
+    receive_drops: AtomicU64,
 }
 #[derive(Clone)]
 pub struct VoiceSender {
     commands: mpsc::Sender<Command>,
-    bandwidth: Arc<AtomicU32>,
-    capture: Arc<AtomicU64>,
+    shared: Arc<Shared>,
 }
 impl VoiceSender {
     pub fn max_bandwidth(&self) -> u32 {
-        self.bandwidth.load(Ordering::Relaxed)
+        self.shared.bandwidth.load(Ordering::Relaxed)
     }
     pub async fn join(&self, channel: u32) -> Result<()> {
         self.commands
@@ -161,18 +177,29 @@ impl VoiceSender {
     }
     /// Audio workers never wait for network backpressure. Drop stale frames on overload.
     pub fn send_opus(&self, frame: u64, data: Vec<u8>, last: bool) -> Result<bool> {
-        self.send_captured(self.capture_epoch(), frame, data, last)
+        self.send_captured(
+            self.capture_epoch(),
+            self.shared.visit.load(Ordering::Acquire),
+            frame,
+            data,
+            last,
+        )
     }
     pub(crate) fn capture_epoch(&self) -> u64 {
-        self.capture.load(Ordering::Acquire)
+        self.shared.capture.load(Ordering::Acquire)
     }
     #[cfg(feature = "audio")]
     pub(crate) fn invalidate_capture(&self) {
-        self.capture.fetch_add(1, Ordering::AcqRel);
+        self.shared.capture.fetch_add(1, Ordering::AcqRel);
+    }
+    #[cfg(feature = "audio")]
+    pub(crate) fn receive_drop(&self) {
+        self.shared.receive_drops.fetch_add(1, Ordering::Relaxed);
     }
     pub(crate) fn send_captured(
         &self,
         epoch: u64,
+        visit: u64,
         frame: u64,
         data: Vec<u8>,
         last: bool,
@@ -193,19 +220,44 @@ impl VoiceSender {
         };
         match self
             .commands
-            .try_send(Command::Audio(audio, Instant::now(), epoch))
+            .try_send(Command::Audio(audio, Instant::now(), epoch, visit))
         {
             Ok(()) => Ok(true),
-            Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.shared.send_drops.fetch_add(1, Ordering::Relaxed);
+                Ok(false)
+            }
             Err(mpsc::error::TrySendError::Closed(_)) => Err(Error::Disconnected),
         }
+    }
+}
+// Keep the transport timestamp through the mixer queue. An intervening UI
+// wake-up must not give a delayed packet a second full freshness window.
+struct Incoming {
+    at: Instant,
+    visit: u64,
+    event: Event,
+}
+impl Incoming {
+    fn stale(&self, shared: &Shared) -> bool {
+        if !matches!(self.event, Event::Audio { .. }) {
+            return false;
+        }
+        if self.visit != shared.visit.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.at.elapsed() > MAX_QUEUE_AGE {
+            shared.receive_drops.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        false
     }
 }
 pub struct Voice {
     sender: VoiceSender,
     roster: watch::Receiver<Roster>,
     quality: watch::Receiver<Quality>,
-    events: mpsc::Receiver<(Instant, Event)>,
+    events: mpsc::Receiver<Incoming>,
     worker: Option<JoinHandle<Result<()>>>,
 }
 impl Drop for Voice {
@@ -231,8 +283,7 @@ impl Voice {
         let quality = link.quality.subscribe();
         let sender = VoiceSender {
             commands: tx,
-            bandwidth: link.bandwidth.clone(),
-            capture: link.capture.clone(),
+            shared: link.shared.clone(),
         };
         let worker = tokio::spawn(async move { link.run(commands, updates, out).await });
         Self {
@@ -251,19 +302,32 @@ impl Voice {
     }
     /// Read on demand. There are no periodic UI events.
     pub fn quality(&self) -> Quality {
-        *self.quality.borrow()
+        Quality {
+            local_send_drops: self.sender.shared.send_drops.load(Ordering::Relaxed),
+            local_receive_drops: self.sender.shared.receive_drops.load(Ordering::Relaxed),
+            ..*self.quality.borrow()
+        }
     }
     /// Cancellation-safe. Dropping Voice terminates the transport even when an audio worker holds a sender.
     pub async fn next(&mut self) -> Result<Event> {
+        self.next_timed().await.map(|(_, event)| event)
+    }
+    /// Receive the original socket-task timestamp, including time spent
+    /// in the bounded event queue. Use this for native playout.
+    pub async fn next_timed(&mut self) -> Result<(std::time::Instant, Event)> {
         let Some(worker) = self.worker.as_mut() else {
             return Err(Error::Disconnected);
         };
         loop {
             tokio::select! {
-                changed=self.roster.changed()=>if changed.is_ok(){return Ok(Event::Changed)}else{break},
+                // Apply coalesced moves before delivering their media.
+                biased;
+                changed=self.roster.changed()=>if changed.is_ok(){
+                    return Ok((std::time::Instant::now(), Event::Changed))
+                }else{break},
                 event=self.events.recv()=>match event{
-                    Some((at, Event::Audio{..})) if at.elapsed()>MAX_QUEUE_AGE=>continue,
-                    Some((_,event))=>return Ok(event),
+                    Some(packet) if packet.stale(&self.sender.shared)=>continue,
+                    Some(packet)=>return Ok((packet.at.into_std(),packet.event)),
                     None=>break,
                 },
             }
@@ -293,8 +357,7 @@ struct Link {
     last_sync: Option<Instant>,
     quality: watch::Sender<Quality>,
     last_ping: Instant,
-    capture: Arc<AtomicU64>,
-    bandwidth: Arc<AtomicU32>,
+    shared: Arc<Shared>,
 }
 async fn frame(
     stream: &mut (impl AsyncRead + Unpin),
@@ -359,8 +422,7 @@ impl Link {
             last_sync: None,
             quality: watch::Sender::new(Quality::default()),
             last_ping: Instant::now(),
-            bandwidth: Arc::new(AtomicU32::new(0)),
-            capture: Arc::new(AtomicU64::new(0)),
+            shared: Arc::default(),
         };
         let (kind, raw) = frame(&mut link.tcp, &mut link.buf).await?;
         if kind != 0
@@ -499,10 +561,16 @@ impl Link {
                 )
                 .await?
             }
-            Command::Audio(audio, at, epoch) => {
+            Command::Audio(audio, at, epoch, visit) => {
                 // Already encoded speech may still be in the bounded network
                 // queue when PTT is released or a channel change starts.
-                if epoch != self.capture.load(Ordering::Acquire) || at.elapsed() > MAX_QUEUE_AGE {
+                if epoch != self.shared.capture.load(Ordering::Acquire)
+                    || visit != self.roster.visit
+                {
+                    return Ok(());
+                }
+                if at.elapsed() > MAX_QUEUE_AGE {
+                    self.shared.send_drops.fetch_add(1, Ordering::Relaxed);
                     return Ok(());
                 }
                 self.last_media = Some(at);
@@ -553,13 +621,14 @@ impl Link {
             }
             5 => {
                 let sync = tcp::ServerSync::decode(data)?;
-                self.bandwidth
+                self.shared
+                    .bandwidth
                     .store(sync.max_bandwidth.unwrap_or_default(), Ordering::Relaxed);
                 self.roster.session = sync.session.filter(|&v| v != 0).ok_or(Error::Protocol)?
             }
             24 => {
                 if let Some(bps) = tcp::ServerConfig::decode(data)?.max_bandwidth {
-                    self.bandwidth.store(bps, Ordering::Relaxed);
+                    self.shared.bandwidth.store(bps, Ordering::Relaxed);
                 }
                 return Ok(None);
             }
@@ -615,6 +684,13 @@ impl Link {
                     user.user_id = msg.user_id
                 }
                 if let Some(id) = msg.channel_id {
+                    if session == self.roster.session && user.channel != id {
+                        self.roster.visit = self.roster.visit.wrapping_add(1);
+                        self.shared
+                            .visit
+                            .store(self.roster.visit, Ordering::Release);
+                        self.shared.capture.fetch_add(1, Ordering::AcqRel);
+                    }
                     user.channel = id
                 }
                 if let Some(v) = msg.self_mute {
@@ -666,7 +742,7 @@ impl Link {
         &mut self,
         mut commands: mpsc::Receiver<Command>,
         updates: watch::Sender<Roster>,
-        events: mpsc::Sender<(Instant, Event)>,
+        events: mpsc::Sender<Incoming>,
     ) -> Result<()> {
         let mut last_tick: Option<Instant> = None;
         let mut next_tcp = Instant::now();
@@ -778,7 +854,16 @@ impl Link {
                 if matches!(event, Event::Audio { .. }) {
                     self.last_media = Some(now);
                 }
-                let _ = events.try_send((now, event));
+                if let Err(mpsc::error::TrySendError::Full(Incoming {
+                    event: Event::Audio { .. },
+                    ..
+                })) = events.try_send(Incoming {
+                    at: now,
+                    visit: self.roster.visit,
+                    event,
+                }) {
+                    self.shared.receive_drops.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -834,6 +919,45 @@ mod tests {
         assert!(p.period(true, true) > Duration::from_millis(370));
         p.rtt_ms = 3000;
         assert_eq!(p.period(true, true), IDLE_PROBE);
+    }
+    #[test]
+    fn age_and_visit_checks_only_filter_media() {
+        let now = Instant::now();
+        let event = |at| Incoming {
+            at,
+            visit: 3,
+            event: Event::Audio {
+                packet: udp::Audio::default(),
+                via_udp: true,
+            },
+        };
+        let stale = now - MAX_QUEUE_AGE - Duration::from_millis(1);
+        let shared = Shared::default();
+        assert!(event(now).stale(&shared));
+        assert_eq!(shared.receive_drops.load(Ordering::Relaxed), 0);
+        shared.visit.store(3, Ordering::Release);
+        assert!(event(stale).stale(&shared));
+        assert!(!event(now).stale(&shared));
+        assert!(
+            !Incoming {
+                at: stale,
+                visit: 3,
+                event: Event::Denied
+            }
+            .stale(&shared)
+        );
+        assert_eq!(shared.receive_drops.load(Ordering::Relaxed), 1);
+    }
+    #[test]
+    fn full_send_queue_is_counted_without_blocking() {
+        let (commands, _receiver) = mpsc::channel(1);
+        let sender = VoiceSender {
+            commands,
+            shared: Arc::default(),
+        };
+        assert!(sender.send_opus(1, SILENCE.to_vec(), false).unwrap());
+        assert!(!sender.send_opus(2, SILENCE.to_vec(), false).unwrap());
+        assert_eq!(sender.shared.send_drops.load(Ordering::Relaxed), 1);
     }
     #[test]
     fn wire_end_marker_decodes_as_one_silent_tick() {

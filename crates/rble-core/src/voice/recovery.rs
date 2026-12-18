@@ -36,6 +36,92 @@ async fn audible(sender: &Voice, receiver: &mut Voice, udp: bool, frame: u64) {
 }
 
 #[tokio::test]
+#[ignore = "requires loopback managed Linux server and channel fixtures"]
+async fn return_to_same_channel_never_plays_or_sends_previous_visit() {
+    let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").expect("sandbox required"));
+    let ca = std::fs::read(root.join("certificates/ca.pem")).unwrap();
+    let invite = std::fs::read_to_string(root.join("private/member.invite")).unwrap();
+    let client = Client::new(ServerAddress::new("127.0.0.1").unwrap(), Some(&ca)).unwrap();
+    let name = format!("visit_{:016x}", rand::random::<u64>());
+    let secret = format!("{:032x}", rand::random::<u128>());
+    let device = Device::native("visit-isolation".into());
+    let alice = client
+        .register(&name, &secret, invite.trim(), &device)
+        .await
+        .unwrap();
+    let bob = client
+        .register(&format!("{name}b"), &secret, invite.trim(), &device)
+        .await
+        .unwrap();
+    let mut a = alice.voice().await.unwrap();
+    let mut b = bob.voice().await.unwrap();
+    let (tx, rx) = (a.sender(), b.sender());
+    tx.tunnel_only(true).await.unwrap();
+    rx.tunnel_only(true).await.unwrap();
+    let original = a.roster().visit;
+    // Read the published roster without polling the event queue. TCP gives
+    // a definite ordering for old media, confirmations and new media.
+    let wait = async |voice: &Voice, channel: u32, queued: usize| {
+        timeout(Duration::from_secs(4), async {
+            loop {
+                let roster = voice.roster();
+                if roster.current().is_some_and(|m| m.channel == channel)
+                    && !roster.udp
+                    && roster.members.len() >= 2
+                    && voice.events.len() >= queued
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("visit confirmation timed out");
+    };
+    wait(&a, 0, 0).await;
+    wait(&b, 0, 0).await;
+    sleep(Duration::from_millis(50)).await;
+    assert!(rx.send_opus(1, SILENCE.to_vec(), false).unwrap());
+    wait(&a, 0, 1).await;
+    tx.join(101).await.unwrap();
+    wait(&a, 101, 1).await;
+    tx.join(0).await.unwrap();
+    wait(&a, 0, 1).await;
+    let current = a.roster().visit;
+    assert_eq!(current, original + 2);
+    // Even with the newest capture epoch, an audio worker still processing
+    // an earlier room cannot send into this one. The new frame must pass.
+    let epoch = tx.capture_epoch();
+    assert!(
+        tx.send_captured(epoch, original, 2, SILENCE.to_vec(), false)
+            .unwrap()
+    );
+    assert!(
+        tx.send_captured(epoch, current, 3, SILENCE.to_vec(), true)
+            .unwrap()
+    );
+    assert!(rx.send_opus(4, SILENCE.to_vec(), true).unwrap());
+    let first = async |voice: &mut Voice| {
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if let Event::Audio { packet, via_udp } = voice.next().await.unwrap() {
+                    assert!(!via_udp);
+                    break packet.frame_number;
+                }
+            }
+        })
+        .await
+        .expect("visit media timed out")
+    };
+    assert_eq!(first(&mut a).await, 4);
+    assert_eq!(first(&mut b).await, 3);
+    assert_eq!(a.quality().local_send_drops, 0);
+    assert_eq!(a.quality().local_receive_drops, 0);
+    alice.logout().await.unwrap();
+    bob.logout().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires private Linux voice server on loopback"]
 async fn nat_port_change_and_tunnel_recovery() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").expect("sandbox required"));

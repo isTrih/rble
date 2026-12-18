@@ -77,6 +77,7 @@ fn capture_when_ready(
             ui.set_udp(true);
             ui.set_playback("接收端补帧 0.12%     已回收积压 28 ms".into());
             ui.set_driver("采集 5.3 ms     播放 10.7 ms     设备缓冲异常 0 次".into());
+            ui.set_local_drops("本机队列丢包     发送 0     接收 0".into());
             ui.set_quality("UDP 往返 21 ms     上行丢包 0.0%     自动回退 0 次".into());
             ui.set_channel_name("一起打游戏 🎮".into());
             ui.set_can_manage(true);
@@ -365,7 +366,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 }
                 ui.invoke_open(5);
             }
-            16 if ui.get_quality().contains("UDP 往返") && ui.get_playback().contains("接收端补帧") && ui.get_driver().contains("设备缓冲异常") && ui.get_audio_devices_loaded() => {
+            16 if ui.get_quality().contains("UDP 往返") && ui.get_playback().contains("接收端补帧") && ui.get_driver().contains("设备缓冲异常") && ui.get_local_drops().contains("本机队列丢包") && ui.get_audio_devices_loaded() => {
                 ui.invoke_action("reopen-audio".into());
                 assert!(ui.get_muted() && ui.get_deaf());
                 ui.invoke_open(3);

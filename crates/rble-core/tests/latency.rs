@@ -1,7 +1,8 @@
 //! Reproducible real-time loopback through the Linux voice server. The timer
 //! spans pre-encode PCM to post-decode PCM. It deliberately excludes audio
 //! hardware, network outside this host, frame assembly and the jitter buffer.
-//! The second pass also runs the same noise reduction and AEC as a live mic.
+//! Compare raw capture, noise reduction with a silent render reference, and
+//! simultaneous UDP speech with a delayed acoustic echo of received audio.
 //! A second measurement replays actual arrival timestamps through the production
 //! mixer and a simulated device clock. It reports the first sample of each tick.
 #![cfg(feature = "audio")]
@@ -51,11 +52,6 @@ fn report(label: &str, values: &mut [Duration]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real Linux voice relay, private loopback sandbox"]
 async fn paced_opus_relay() {
-    measure(false).await;
-    measure(true).await;
-}
-async fn measure(processed: bool) {
-    eprintln!("Noise suppression and AEC: {processed}");
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
     let ca = std::fs::read(root.join("certificates/ca.pem")).unwrap();
     let invite = std::fs::read_to_string(root.join("private/member.invite")).unwrap();
@@ -74,7 +70,38 @@ async fn measure(processed: bool) {
     let (mut a, mut b) = (alice.voice().await.unwrap(), bob.voice().await.unwrap());
     ready(&mut a).await;
     ready(&mut b).await;
+    for (index, mode) in [Speech::Raw, Speech::OneWay, Speech::Duplex]
+        .into_iter()
+        .enumerate()
+    {
+        measure(&mut a, &mut b, mode, (index * COUNT) as u64 * STEP).await;
+    }
+    alice.logout().await.unwrap();
+    bob.logout().await.unwrap();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Speech {
+    Raw,
+    OneWay,
+    Duplex,
+}
+
+async fn measure(a: &mut Voice, b: &mut Voice, mode: Speech, base: u64) {
+    let processed = mode != Speech::Raw;
+    let duplex = mode == Speech::Duplex;
     let tx = a.sender();
+    let back = b.sender();
+    let other = b.roster().session;
+    let mut far_mic = Microphone::new().unwrap();
+    let mut far_decoder = Decoder::new(RATE, Channels::Mono).unwrap();
+    let mut far_phase = 0.;
+    let mut far_sent = vec![None; COUNT];
+    let mut reverse = Vec::with_capacity(COUNT);
+    // Fixed 20 ms playout for the synthetic loudspeaker. Late packets cannot
+    // change a block we already rendered, including its 60 ms echo.
+    let mut render = vec![[0.; TICK]; if duplex { COUNT + 2 } else { 0 }];
+    let mut active_reference = 0;
     let source = a.roster().session;
     let mut mic = Microphone::new().unwrap();
     let mut processor = Processor::new(processed, processed);
@@ -86,7 +113,7 @@ async fn measure(processed: bool) {
     let mut decode = Vec::new();
     let mut latency = Vec::new();
     let mut decoded = vec![0f32; COUNT * FRAME];
-    let mut original = Vec::new();
+    let mut original = Vec::with_capacity(COUNT * FRAME);
     let mut bytes = 0;
     let mut n = 0;
     let mut phase = 0f32;
@@ -95,15 +122,29 @@ async fn measure(processed: bool) {
     // Only synthetic audio is generated. Neither input nor output devices open.
     let stop = tokio::time::sleep(Duration::from_secs(15));
     tokio::pin!(stop);
-    loop {
+    while latency.len() < COUNT || (duplex && reverse.len() < COUNT) {
         tokio::select! {
             _=&mut stop=>break,
             _=timer.tick(),if n<COUNT=>{
                 let mut frame=voice_frame(n,&mut phase);
                 original.extend_from_slice(&frame);
+                let mut reference = [0.;TICK];
+                if duplex {
+                    let mut far = voice_frame(n + 237, &mut far_phase);
+                    far_sent[n] = Some(Instant::now());
+                    let data = far_mic.encode(&mut far, true).unwrap().unwrap();
+                    assert!(back.send_opus((n as u64+1)*STEP, data, n+1==COUNT).unwrap());
+                    reference = render[n];
+                    active_reference += usize::from(reference.iter().any(|s| *s != 0.));
+                    if n >= 6 {
+                        for (near, echo) in frame.iter_mut().zip(render[n-6]) {
+                            *near += echo * 0.18;
+                        }
+                    }
+                }
                 let start=Instant::now();
                 if let Some(processor)=&mut processor {
-                    processor.process(&mut frame,|| [0.;TICK]).unwrap();
+                    processor.process(&mut frame,|| reference).unwrap();
                     dsp_time.push(start.elapsed());
                 }
                 let before_codec=Instant::now();
@@ -111,12 +152,25 @@ async fn measure(processed: bool) {
                 encode.push(before_codec.elapsed());
                 bytes+=packet.len();
                 sent[n]=Some(start);
-                assert!(tx.send_opus((n as u64+1)*STEP,packet,n+1==COUNT).unwrap());
+                assert!(tx.send_opus(base + (n as u64+1)*STEP,packet,n+1==COUNT).unwrap());
                 n+=1;
             }
-            received=b.next()=>{
-                if let Event::Audio{packet,via_udp}=received.unwrap() && packet.sender_session==source {
+            received=a.next(), if duplex=>{
+                if let Event::Audio{packet,via_udp}=received.unwrap() && packet.sender_session==other {
                     assert!(via_udp);
+                    let i=(packet.frame_number/STEP-1)as usize;
+                    let Some(when)=far_sent[i].take() else{continue};
+                    let mut pcm=[0f32;TICK];
+                    assert_eq!(far_decoder.decode_float(&packet.opus_data,&mut pcm,false).unwrap(),TICK);
+                    reverse.push(when.elapsed());
+                    if i + 2 >= n {render[i+2]=pcm;}
+                }
+            }
+            received=b.next()=>{
+                if let Event::Audio{mut packet,via_udp}=received.unwrap() && packet.sender_session==source {
+                    assert!(via_udp);
+                    if packet.frame_number <= base {continue;}
+                    packet.frame_number -= base;
                     let i=(packet.frame_number/STEP-1)as usize;
                     let Some(when)=sent[i].take() else{continue};
                     trace.push((when,Instant::now(),packet.clone()));
@@ -126,15 +180,25 @@ async fn measure(processed: bool) {
                     decode.push(start.elapsed());
                     latency.push(when.elapsed());
                     decoded[i*FRAME..(i+1)*FRAME].copy_from_slice(&pcm);
-                    if latency.len()==COUNT {break}
                 }
             }
             _=tokio::time::sleep(Duration::from_millis(300)),if n==COUNT=>break,
         }
     }
-    alice.logout().await.unwrap();
-    bob.logout().await.unwrap();
     assert_eq!(n, COUNT);
+    for peer in [a, b] {
+        let quality = peer.quality();
+        assert_eq!(
+            (quality.local_send_drops, quality.local_receive_drops),
+            (0, 0)
+        );
+    }
+    if duplex {
+        report("reverse encode + relay + decode", &mut reverse);
+        assert!(reverse.len() * 100 >= COUNT * 99);
+        assert!(reverse[reverse.len() * 99 / 100] < Duration::from_millis(30));
+        assert!(active_reference * 100 >= COUNT * 95);
+    }
     // Correlation is a synthetic signal regression guard, not a perceptual score.
     let lookahead = mic.lookahead().unwrap();
     let lag = if processed {
@@ -158,24 +222,27 @@ async fn measure(processed: bool) {
         lookahead as f32 / 48.,
         correlation
     );
+    eprintln!(
+        "Relay {mode:?} {}/{} frames, reference {active_reference}, shift {:.2} ms, correlation {correlation:.3}",
+        latency.len(),
+        n,
+        lag as f32 / 48.
+    );
     if processed {
         report("DSP CPU", &mut dsp_time);
         eprintln!(
             "DSP + filter + codec estimated shift: {:.2} ms",
             lag as f32 / 48.
         );
-        assert!(lag < 2 * TICK);
+        if duplex {
+            assert!(lag > TICK && lag < 2 * TICK);
+        } else {
+            assert!(lag <= TICK);
+        }
     }
     report("encode", &mut encode);
     report("decode", &mut decode);
-    report(
-        if processed {
-            "DSP + encode + relay + decode"
-        } else {
-            "encode + relay + decode"
-        },
-        &mut latency,
-    );
+    report(&format!("Relay {mode:?}"), &mut latency);
     let first_sent = trace.iter().map(|t| t.0).min().unwrap();
     let mut drift = Vec::new();
     for (at, _, packet) in &trace {
@@ -348,6 +415,45 @@ fn short_pauses_keep_the_next_turn_responsive() {
     eprintln!("last vs first turn (ms): {:?}", results.map(|r| r.1));
     assert!(results.iter().all(|&(coverage, _)| coverage == 100.));
     assert!(results.iter().all(|&(_, delta)| delta <= 0.01));
+    assert!((results[2].1 + 10.).abs() < 0.01);
+}
+
+// Twenty short in-game calls. No single turn is long enough to train the
+// fast start. The same sender and wire clock continue after each pause.
+#[test]
+fn consecutive_short_calls_reduce_latency_without_losing_first_frames() {
+    let start = Instant::now();
+    let mut trace = Vec::new();
+    let mut phase = 0.;
+    let mut mic = Microphone::new().unwrap();
+    for turn in 0..20 {
+        for i in 0..32 {
+            let when = start + Duration::from_millis((turn * 800 + i * 10) as u64);
+            let received = when + Duration::from_micros((2100 + i * 79 % 1400) as u64);
+            trace.push((
+                when,
+                received,
+                Audio {
+                    sender_session: 44,
+                    frame_number: (turn * 32 + i + 1) as u64,
+                    opus_data: mic
+                        .encode(&mut voice_frame(i, &mut phase), true)
+                        .unwrap()
+                        .unwrap(),
+                    is_terminator: i == 31,
+                    ..Default::default()
+                },
+            ));
+        }
+        mic.stop();
+    }
+    let results = [128, 256, 480, 512, 960].map(|n| playout(&trace, n, 120));
+    eprintln!("short calls last vs first (ms): {:?}", results.map(|r| r.1));
+    assert!(
+        results
+            .iter()
+            .all(|&(pct, excess)| pct == 100. && excess <= 0.01)
+    );
     assert!((results[2].1 + 10.).abs() < 0.01);
 }
 

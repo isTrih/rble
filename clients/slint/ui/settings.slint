@@ -99,6 +99,11 @@ component AudioSettings inherits ScrollView {
             Caption {text:State.playback;}
             Hint {help:"补帧为接收端通过解码器补偿的音频时长占比。已回收积压为本次连接所有说话人累计缩短的缓冲时长。";}
         }
+        if State.connected && State.local-drops!="": HorizontalLayout {
+            height:26px;spacing:5px;alignment:start;
+            Caption {text:State.local-drops;}
+            Hint {help:"仅统计本机语音队列已满或等待超时丢弃的包。切频道或闭麦主动清理的音频不计入。";}
+        }
         if State.connected && State.driver!="": HorizontalLayout {
             height:26px;spacing:5px;alignment:start;
             Caption {text:State.driver;}

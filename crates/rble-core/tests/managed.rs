@@ -191,6 +191,7 @@ async fn real_voice_and_identity() {
         use rble_core::audio::{Engine, Options};
         let audio = Engine::start(
             tx.clone(),
+            a.roster().visit,
             Options {
                 deaf: true,
                 ..Options::listen_only()

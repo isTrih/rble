@@ -12,8 +12,60 @@ use sonora_ns::noise_suppressor::NoiseSuppressor;
 /// Stateful 48 kHz mono DSP. Supply the actual rendered samples as the
 /// echo reference, one 10 ms block for each capture block.
 pub struct Processor {
-    echo: Option<AudioProcessing>,
+    echo: Option<Echo>,
     noise: Option<(ThreeBandFilterBank, NoiseSuppressor)>,
+}
+// AEC3 adds roughly 9 ms of signal delay even with a digitally silent
+// reference. Keep its allocation warm, but bypass it for one-way speech.
+// Never switch it off during a word or a gap in received packets.
+struct Echo {
+    filter: AudioProcessing,
+    remaining: u8,
+    primed: bool,
+}
+impl Echo {
+    fn process(&mut self, frame: &mut [f32; TICK], render: [f32; TICK]) -> Result<()> {
+        let active = self.remaining > 0;
+        if render.iter().any(|&v| v != 0.) {
+            // Allow a full second of render silence for device and room tails.
+            self.remaining = 101;
+        } else if !active {
+            return Ok(());
+        } else if self.remaining > 1 {
+            self.remaining -= 1;
+        }
+        let mut dest = [0.; TICK];
+        self.filter
+            .process_render_f32(&[&render], &mut [&mut dest])
+            .map_err(|_| Error::Codec)?;
+        self.filter
+            .process_capture_f32(&[frame], &mut [&mut dest])
+            .map_err(|_| Error::Codec)?;
+
+        if !active {
+            // Discard startup padding. The existing near-end speaker must
+            // keep their first consonant when someone else starts talking.
+            self.primed = true;
+            return Ok(());
+        }
+        let idle = self.remaining == 1 && frame.iter().chain(&dest).all(|s| s.abs() < 0.003);
+        if self.primed || idle {
+            // Crossfade over one tick. Never splice signals with different
+            // phase at a frame boundary, or wait for future capture data.
+            for (i, (sample, filtered)) in frame.iter_mut().zip(dest).enumerate() {
+                let fraction = (i + 1) as f32 / TICK as f32;
+                let wet = if idle { 1. - fraction } else { fraction };
+                *sample += wet * (filtered - *sample);
+            }
+            self.primed = false;
+            if idle {
+                self.remaining = 0;
+            }
+        } else {
+            *frame = dest;
+        }
+        Ok(())
+    }
 }
 impl Processor {
     pub fn new(denoise: bool, echo: bool) -> Option<Self> {
@@ -25,7 +77,7 @@ impl Processor {
         // whenever NS is enabled. Use its standalone three-band NS instead.
         let echo = echo.then(|| {
             let stream = StreamConfig::new(RATE, 1);
-            AudioProcessing::builder()
+            let filter = AudioProcessing::builder()
                 .config(Config {
                     echo_canceller: Some(EchoCanceller {
                         enforce_high_pass_filtering: false,
@@ -35,7 +87,12 @@ impl Processor {
                 })
                 .capture_config(stream)
                 .render_config(stream)
-                .build()
+                .build();
+            Echo {
+                filter,
+                remaining: 0,
+                primed: false,
+            }
         });
         let noise = denoise.then(|| {
             (
@@ -58,13 +115,7 @@ impl Processor {
             };
         }
         if let Some(echo) = &mut self.echo {
-            let mut dest = [0.0; TICK];
-            let render = reference();
-            echo.process_render_f32(&[&render], &mut [&mut dest])
-                .map_err(|_| Error::Codec)?;
-            echo.process_capture_f32(&[frame], &mut [&mut dest])
-                .map_err(|_| Error::Codec)?;
-            frame.copy_from_slice(&dest);
+            echo.process(frame, reference())?;
         }
         if let Some((bank, noise)) = &mut self.noise {
             // The lower level WebRTC NS API works in signed PCM16 units.
@@ -96,6 +147,43 @@ mod tests {
 
     fn db(after: f64, before: f64) -> f64 {
         10.0 * (after.max(1e-20) / before).log10()
+    }
+    #[test]
+    fn silent_render_bypasses_echo_without_cutting_a_word_or_its_tail() {
+        let mut dsp = Processor::new(false, true).unwrap();
+        let tone = |n: usize| {
+            std::array::from_fn(|i| {
+                0.15 * ((n * FRAME + i) as f32 * std::f32::consts::TAU * 173.0 / RATE as f32).sin()
+            })
+        };
+        for n in 0..20 {
+            let mut frame = tone(n);
+            dsp.process(&mut frame, || [0.; TICK]).unwrap();
+            assert_eq!(frame, tone(n));
+        }
+        let mut previous = tone(19)[TICK - 1];
+        let mut peak_step = 0f32;
+        let mut min_power = f32::INFINITY;
+        for n in 20..150 {
+            let mut frame = tone(n);
+            let render = if n == 20 { [0.005; TICK] } else { [0.; TICK] };
+            dsp.process(&mut frame, || render).unwrap();
+            for sample in frame {
+                peak_step = peak_step.max((sample - previous).abs());
+                previous = sample;
+            }
+            min_power = min_power.min(frame.iter().map(|s| s * s).sum::<f32>() / TICK as f32);
+            assert!(dsp.echo.as_ref().unwrap().remaining > 0);
+        }
+        eprintln!("Transition max step {peak_step:.5}, minimum frame power {min_power:.5}");
+        assert!(peak_step < 0.02 && min_power > 0.002);
+        for _ in 0..20 {
+            dsp.process(&mut [0.; TICK], || [0.; TICK]).unwrap();
+        }
+        assert_eq!(dsp.echo.as_ref().unwrap().remaining, 0);
+        let mut next = tone(0);
+        dsp.process(&mut next, || [0.; TICK]).unwrap();
+        assert_eq!(next, tone(0));
     }
     #[test]
     fn suppression_reduces_stationary_noise() {

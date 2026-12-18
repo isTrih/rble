@@ -19,6 +19,7 @@ struct AudioOptions: Codable {
 struct VoiceQuality: Decodable {
     let udpRttMs, tcpRttMs: UInt32?
     let uplinkGood, uplinkLost, uplinkLate, udpFallbacks: UInt32
+    let localSendDrops, localReceiveDrops: UInt64
     let playback: Playback
 
     struct Playback: Decodable {

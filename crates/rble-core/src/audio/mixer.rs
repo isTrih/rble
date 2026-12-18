@@ -14,7 +14,8 @@ pub const TICK: usize = 480;
 pub const FRAME: usize = TICK;
 const PREBUFFER: u8 = 2;
 // Save a tick on the next talkspurt only after a full second in which
-// every next 10 ms frame was already waiting at decode time.
+// every next 10 ms frame was already waiting at decode time. Consecutive
+// short callouts can contribute to the same second of evidence.
 const SPARE_TICKS: u8 = 100;
 // Allow fresh clock corrections after a second of clean decodes. Small
 // surpluses need two such seconds before a time-scale adjustment.
@@ -544,6 +545,12 @@ impl Speaker {
     }
 }
 
+struct Recent {
+    next: u64,
+    ended: Instant,
+    spare: u8,
+}
+
 pub struct Mixer {
     speakers: HashMap<u32, Speaker>,
     levels: BTreeMap<u32, u16>,
@@ -551,7 +558,7 @@ pub struct Mixer {
     recovery: CatchUp,
     // No PCM or decoder retained while silent. Never transfer timing across
     // rooms, devices, sequence gaps, different senders or long pauses.
-    recent: lru::LruCache<u32, (u64, Instant)>,
+    recent: lru::LruCache<u32, Recent>,
     totals: Totals,
 }
 impl Default for Mixer {
@@ -589,16 +596,25 @@ impl Mixer {
         if let Some(speaker) = self.speakers.get_mut(&session) {
             speaker.insert(packet);
         } else if !packet.opus_data.is_empty()
+            // A late copy of a finished turn must not allocate a fresh
+            // decoder. Allow legacy clients to reset clocks after silence.
+            && !self.recent.peek(&session).is_some_and(|last| {
+                packet.frame_number < last.next && last.ended.elapsed() < Duration::from_millis(200)
+            })
             && self.speakers.len() < MAX_SPEAKERS
             && let Ok(mut speaker) = Speaker::new()
         {
-            if let Some((next, ended)) = self.recent.pop(&session)
-                && next == packet.frame_number
-                && ended.elapsed() < RECENT
+            if let Some(previous) = self.recent.pop(&session)
+                && previous.next == packet.frame_number
+                && previous.ended.elapsed() < RECENT
                 && opus::packet::get_nb_samples(&packet.opus_data, RATE).ok() == Some(TICK)
             {
-                speaker.prebuffer -= 1;
-                speaker.fast = true;
+                speaker.expected = Some(previous.next);
+                speaker.spare = previous.spare;
+                if previous.spare >= SPARE_TICKS {
+                    speaker.prebuffer -= 1;
+                    speaker.fast = true;
+                }
             }
             speaker.insert(packet);
             self.speakers.insert(session, speaker);
@@ -645,10 +661,16 @@ impl Mixer {
             );
             if !live
                 && speaker.terminating
-                && (speaker.fast || speaker.spare >= SPARE_TICKS)
                 && let Some(next) = speaker.expected
             {
-                self.recent.put(*session, (next, Instant::now()));
+                self.recent.put(
+                    *session,
+                    Recent {
+                        next,
+                        ended: Instant::now(),
+                        spare: speaker.spare,
+                    },
+                );
             }
             live
         });
@@ -1041,10 +1063,45 @@ mod tests {
         mix.clear();
         assert_eq!(play(&mut mix, 535, 130, None), 2);
         assert!(!mix.recent.contains(&2));
-        mix.recent.get_mut(&1).unwrap().1 -= RECENT;
+        mix.recent.get_mut(&1).unwrap().ended -= RECENT;
         assert_eq!(play(&mut mix, 665, 130, None), 2);
         assert_eq!(mix.totals.concealed, 1);
     }
+    #[test]
+    fn consecutive_short_turns_learn_timing_but_never_replay_a_finished_turn() {
+        let mut mix = Mixer::default();
+        let packet = voice();
+        for turn in 0..6 {
+            let mut first = None;
+            for i in 0..36 {
+                if i < 30 {
+                    mix.push(Audio {
+                        frame_number: turn * 30 + i,
+                        is_terminator: i == 29,
+                        ..packet.clone()
+                    });
+                }
+                mix.mix_observed(|_, _, _| {
+                    first.get_or_insert(i);
+                });
+            }
+            assert_eq!(first, Some(if turn < 4 { 2 } else { 1 }));
+            assert!(mix.silent());
+            mix.push(Audio {
+                frame_number: turn * 30 + 29,
+                is_terminator: true,
+                ..packet.clone()
+            });
+            assert!(mix.silent());
+        }
+        assert_eq!(mix.totals().received, 180);
+        assert_eq!(mix.totals().concealed, 0);
+        // Legacy clients reset frame counters after a long pause.
+        mix.recent.get_mut(&1).unwrap().ended -= Duration::from_secs(6);
+        mix.push(packet);
+        assert_eq!(mix.speakers[&1].prebuffer, PREBUFFER);
+    }
+
     #[test]
     fn per_member_level_is_local_bounded_and_does_not_affect_another_speaker() {
         let packet = voice();

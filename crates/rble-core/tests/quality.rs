@@ -65,7 +65,10 @@ fn local_quality() {
             let (score, change, lag) = inspect(&input, denoise, echo);
             assert!(score > 0.80, "phase or fidelity regression");
             assert!((-4.0..=1.0).contains(&change), "unexpected speech level");
-            assert!(lag < FRAME * 2, "more than 20 ms signal delay");
+            assert!(
+                lag <= FRAME,
+                "more than 10 ms signal delay with silent output"
+            );
         }
     }
 }

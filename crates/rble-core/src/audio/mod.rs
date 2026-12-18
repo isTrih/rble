@@ -178,21 +178,30 @@ impl Meter {
     }
 }
 
+#[derive(Clone)]
+struct Settings {
+    options: Options,
+    visit: u64,
+}
+
 pub struct Engine {
     meter: Arc<Meter>,
     sender: VoiceSender,
     gate: Arc<Gate>,
-    settings: Arc<Mutex<Options>>,
+    settings: Arc<Mutex<Settings>>,
     packets: mpsc::SyncSender<(u64, Instant, Audio)>,
     levels: watch::Sender<BTreeMap<u32, u16>>,
     worker: thread::JoinHandle<()>,
     status: watch::Receiver<Status>,
 }
 impl Engine {
-    pub fn start(sender: VoiceSender, initial: Options) -> Result<Self> {
+    pub fn start(sender: VoiceSender, visit: u64, initial: Options) -> Result<Self> {
         let gate = Arc::new(Gate(AtomicU64::new(0)));
         gate.set(&initial);
-        let settings = Arc::new(Mutex::new(initial));
+        let settings = Arc::new(Mutex::new(Settings {
+            options: initial,
+            visit,
+        }));
         let (packets, rx) = mpsc::sync_channel(96);
         let (tx, status) = watch::channel(Status::default());
         let (levels, changes) = watch::channel(BTreeMap::new());
@@ -222,7 +231,8 @@ impl Engine {
         })
     }
     pub fn configure(&self, options: Options) {
-        if let Ok(mut current) = self.settings.lock() {
+        if let Ok(mut settings) = self.settings.lock() {
+            let current = &mut settings.options;
             if *current == options {
                 return;
             }
@@ -230,7 +240,7 @@ impl Engine {
                 self.gate.0.fetch_add(NEXT_ROOM, Ordering::AcqRel);
             }
             *current = options;
-            self.gate.set(&current);
+            self.gate.set(current);
             self.sender.invalidate_capture();
             self.worker.thread().unpark();
         }
@@ -240,11 +250,12 @@ impl Engine {
     /// waiting for a server reply. Keep the native input warm for the next
     /// press. Only a subsequent configure() can reopen the gate.
     pub fn suspend_capture(&self) {
-        if let Ok(mut current) = self.settings.lock() {
+        if let Ok(mut settings) = self.settings.lock() {
+            let current = &mut settings.options;
             if current.record() {
                 current.push_to_talk = true;
                 current.pressed = false;
-                self.gate.set(&current);
+                self.gate.set(current);
                 self.worker.thread().unpark();
             }
             // An encoded packet may already be waiting on the socket task
@@ -252,14 +263,17 @@ impl Engine {
             self.sender.invalidate_capture();
         }
     }
-    pub fn switch_channel(&self) {
-        self.invalidate(NEXT_ROOM);
+    pub fn switch_channel(&self, visit: u64) {
+        self.invalidate(NEXT_ROOM, Some(visit));
     }
     pub fn reopen_devices(&self) {
-        self.invalidate(NEXT_ROUTE);
+        self.invalidate(NEXT_ROUTE, None);
     }
-    fn invalidate(&self, step: u64) {
-        if let Ok(_guard) = self.settings.lock() {
+    fn invalidate(&self, step: u64, visit: Option<u64>) {
+        if let Ok(mut settings) = self.settings.lock() {
+            if let Some(visit) = visit {
+                settings.visit = visit;
+            }
             self.gate.0.fetch_add(step, Ordering::AcqRel);
             self.sender.invalidate_capture();
             self.worker.thread().unpark();
@@ -269,15 +283,15 @@ impl Engine {
         self.levels.send_replace(levels);
         self.worker.thread().unpark();
     }
-    pub fn receive(&self, packet: Audio) {
+    pub fn receive(&self, at: Instant, packet: Audio) {
         let epoch = self.gate.revision();
-        if epoch & DEAF == 0
-            && self
-                .packets
-                .try_send((room(epoch), Instant::now(), packet))
-                .is_ok()
-        {
-            self.worker.thread().unpark();
+        if epoch & DEAF != 0 {
+            return;
+        }
+        match self.packets.try_send((room(epoch), at, packet)) {
+            Ok(()) => self.worker.thread().unpark(),
+            Err(mpsc::TrySendError::Full(_)) => self.sender.receive_drop(),
+            Err(mpsc::TrySendError::Disconnected(_)) => {}
         }
     }
     pub fn playback(&self) -> Playback {
@@ -334,7 +348,7 @@ impl Drop for Scheduling {
 struct Worker {
     meter: Arc<Meter>,
     gate: Arc<Gate>,
-    settings: Arc<Mutex<Options>>,
+    settings: Arc<Mutex<Settings>>,
     rx: mpsc::Receiver<(u64, Instant, Audio)>,
     levels: watch::Receiver<BTreeMap<u32, u16>>,
     tx: watch::Sender<Status>,
@@ -348,6 +362,7 @@ impl Worker {
         let mut mic = Microphone::with_bandwidth(bandwidth).ok();
         let mut dsp = None;
         let mut revision = 0;
+        let mut visit = 0;
         let mut opts = Options::listen_only();
         let listener = self.gate.clone();
         let render_meter = self.meter.clone();
@@ -373,13 +388,19 @@ impl Worker {
             let mut reset = next != revision;
             let mut new_input = false;
             let mut new_output = false;
+            let previous_visit = visit;
             if reset {
-                let Ok(settings) = self.settings.lock().map(|v| v.clone()) else {
+                let Ok(Settings {
+                    options: settings,
+                    visit: confirmed,
+                }) = self.settings.lock().map(|v| v.clone())
+                else {
                     break;
                 };
                 if self.gate.revision() != next {
                     continue;
                 }
+                visit = confirmed;
                 if room(next) != room(revision) {
                     mixer.clear();
                     if let Some(playback) = &mut output.stream {
@@ -408,8 +429,10 @@ impl Worker {
             reset |= input.update(now, !opts.muted, new_input, &opts.input);
             let limit = self.sender.max_bandwidth();
             if reset || limit != bandwidth {
-                if mic.as_mut().is_some_and(Microphone::stop) {
-                    let _ = self.sender.send_opus(seq, Vec::new(), true);
+                if mic.as_mut().is_some_and(Microphone::stop) && visit == previous_visit {
+                    let _ = self
+                        .sender
+                        .send_captured(capture_epoch, visit, seq, Vec::new(), true);
                     seq += 1;
                 }
                 if limit != bandwidth {
@@ -433,11 +456,12 @@ impl Worker {
                 mixer.set_levels(self.levels.borrow_and_update().clone());
             }
             for (channel, at, packet) in self.rx.try_iter().take(96) {
-                if output.stream.is_some()
-                    && channel == room(revision)
-                    && at.elapsed() <= Duration::from_millis(50)
-                {
-                    mixer.push(packet);
+                if output.stream.is_some() && channel == room(revision) {
+                    if at.elapsed() <= crate::voice::MAX_QUEUE_AGE {
+                        mixer.push(packet);
+                    } else {
+                        self.sender.receive_drop();
+                    }
                 }
             }
             let mut retry_mix = None;
@@ -488,7 +512,7 @@ impl Worker {
                         {
                             let last = payload.is_empty();
                             self.sender
-                                .send_captured(capture_epoch, seq, payload, last)?;
+                                .send_captured(capture_epoch, visit, seq, payload, last)?;
                             seq += if last { 1 } else { mic.packet_ticks() };
                         }
                     }
@@ -497,7 +521,9 @@ impl Worker {
                 if transmit().is_err() {
                     input.lost(now);
                     if mic.stop() {
-                        let _ = self.sender.send_opus(seq, Vec::new(), true);
+                        let _ =
+                            self.sender
+                                .send_captured(capture_epoch, visit, seq, Vec::new(), true);
                         seq += 1;
                     }
                 }

@@ -444,6 +444,7 @@ async fn connected(
     // Publish the emergency stop before ever allowing capture.
     let audio = Arc::new(Engine::start(
         sender.clone(),
+        roster.visit,
         intent.effective(&roster, true),
     )?);
     controls.send_modify(|v| v.engine = Arc::downgrade(&audio));
@@ -505,14 +506,15 @@ async fn connected(
                 }
                 intent=desired;
             },
-            incoming=voice.next()=>match incoming?{
-                Event::Changed=>{
+            incoming=voice.next_timed()=>match incoming?{
+                (_, Event::Changed)=>{
+                    let visit = roster.visit;
                     roster=voice.roster();
                     let channel=roster.current().map(|m|m.channel);
-                    let switched = *last_channel != channel;
+                    let switched = *last_channel != channel || visit != roster.visit;
                     if switched {
                         *last_channel=channel;
-                        audio.switch_channel();
+                        audio.switch_channel(roster.visit);
                         if moving.is_none(){current.send_replace(channel);}
                         speakers.live.clear();
                         speakers.local=None;
@@ -533,7 +535,7 @@ async fn connected(
                     cards.load(&roster, if switched { Refresh::All } else { Refresh::Roster });
                     cards.display(&roster,&intent,emit);
                 }
-                Event::Denied=>{
+                (_, Event::Denied)=>{
                     if let Some(request)=moving.take() {
                         if let Some(next)=request.queued(*last_channel) {
                             sender.join(next.sent).await?;
@@ -545,11 +547,11 @@ async fn connected(
                     }
                     emit(Update::Failure{message:"当前账号没有进入或发言的频道权限。"});
                 }
-                Event::Audio{packet,..}=>{
+                (at, Event::Audio{packet,..})=>{
                     let id=packet.sender_session;
                     if id!=roster.session && roster.members.get(&id).is_some_and(|p|Some(p.channel)==*last_channel) {
                         let stop = packet.is_terminator;
-                        audio.receive(packet);
+                        audio.receive(at, packet);
                         speakers.received(id,stop,emit);
                     }
                 }

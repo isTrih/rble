@@ -111,6 +111,8 @@ private struct SoundPreferences: View {
                         LabeledContent("接收端补帧", value: quality.playback.compensation)
                         LabeledContent("累计回收积压", value: "\(quality.playback.recoveredMs) ms")
                             .accessibilityHint("本次语音连接所有说话人累计缩短的播放缓冲时长")
+                        LabeledContent("本机队列丢包", value: "发送 \(quality.localSendDrops) · 接收 \(quality.localReceiveDrops)")
+                            .accessibilityHint("仅统计队列已满或等待超时的包，切频道和闭麦时主动清理的音频不计入")
                         let io = quality.playback
                         LabeledContent("驱动估算采集延迟", value: io.driverDelay(io.inputUs))
                         LabeledContent("驱动估算播放延迟", value: io.driverDelay(io.outputUs))

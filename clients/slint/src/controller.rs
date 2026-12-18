@@ -529,6 +529,13 @@ impl Controller {
                         .into(),
                     );
                     let state = state.network;
+                    ui.set_local_drops(
+                        format!(
+                            "本机队列丢包     发送 {}     接收 {}",
+                            state.local_send_drops, state.local_receive_drops
+                        )
+                        .into(),
+                    );
                     let rtt = if ui.get_udp() {
                         state.udp_rtt_ms
                     } else {
@@ -584,6 +591,7 @@ impl Controller {
                     ui.set_quality("".into());
                     ui.set_playback("".into());
                     ui.set_driver("".into());
+                    ui.set_local_drops("".into());
                     if connected && ui.get_panel() == 5 && self.visible {
                         self.dispatch(Command::Diagnostics);
                     }

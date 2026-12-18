@@ -82,7 +82,7 @@ fn native_state_transitions() {
     assert!(app.dispatch(Command::Diagnostics));
     next(
         &rx,
-        |e| matches!(e, Update::Quality { state } if state.network.udp_rtt_ms.is_some() && state.network.udp_fallbacks == 0 && state.playback.concealed_ms==0 && state.playback.received_ms==0),
+        |e| matches!(e, Update::Quality { state } if state.network.udp_rtt_ms.is_some() && state.network.udp_fallbacks == 0 && state.network.local_send_drops == 0 && state.network.local_receive_drops == 0 && state.playback.concealed_ms==0 && state.playback.received_ms==0),
     );
     assert!(app.dispatch(Command::Devices));
     next(
