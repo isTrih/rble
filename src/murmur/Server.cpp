@@ -4,6 +4,7 @@
 // Mumble source tree or at <https://www.mumble.info/LICENSE>.
 
 #include "Server.h"
+#include "AccountRegistry.h"
 
 #include "ACL.h"
 #include "Channel.h"
@@ -102,6 +103,7 @@ Server::Server(int snum, QObject *p) : QThread(p) {
 
 	readParams();
 	initialize();
+	AccountRegistry::start(this);
 
 	foreach (const QHostAddress &qha, qlBind) {
 		SslServer *ss = new SslServer(this);

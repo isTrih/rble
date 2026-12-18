@@ -231,6 +231,9 @@ void Server::msgAuthenticate(ServerUser *uSource, MumbleProto::Authenticate &msg
 	int id = authenticate(uSource->qsName, pw, static_cast< int >(uSource->uiSession), uSource->qslEmail,
 						  uSource->qsHash, uSource->bVerified, uSource->peerCertificateChain());
 
+	// No guest or certificate fallback if the managed account store is active.
+	if (qEnvironmentVariableIsSet("RBLE_ACCOUNTS_DB") && (id == -2 || (id > 0 && !uSource->accountRevision)))
+		id = -1;
 	uSource->iId = id >= 0 ? id : -1;
 
 	QString reason;

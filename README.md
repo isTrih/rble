@@ -63,6 +63,12 @@ systemd-ask-password 'Rble SuperUser' | sudo -u rble /usr/local/bin/rble-server 
 sudo systemctl start rble
 ```
 
+## 账号模式 · Managed accounts
+
+将 `RBLE_ACCOUNTS_DB` 设为账号服务创建的 SQLite 文件的绝对路径，进程会以只读方式打开账号库。无效路径会阻止启动。该模式下普通用户必须使用已注册的账号密码，访客密码和客户端证书不能代替账号认证。省略该变量时保留原生登录模式。可选的 `RBLE_PRESENCE_FILE` 只发布在线账号 ID 和会话号。
+
+Set `RBLE_ACCOUNTS_DB` to the absolute SQLite file produced by the account service. The voice process opens it read-only and refuses to start if it is unavailable. Regular logins require registered credentials, with no guest or certificate fallback. Omit the variable for standalone mode. The optional `RBLE_PRESENCE_FILE` publishes only online account IDs and session numbers.
+
 ## Protocol · 协议
 
 The wire contract stays compatible with 1.5. See [control](src/Mumble.proto), [media](src/MumbleUDP.proto) and [message IDs](src/MumbleProtocol.h). Ice RPC and mDNS are off in the standard build. The upstream CMake target name remains `mumble-server`. The executable is `build/rble-server`.

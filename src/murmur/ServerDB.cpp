@@ -10,6 +10,7 @@
 #endif
 
 #include "ServerDB.h"
+#include "AccountRegistry.h"
 
 #include "ACL.h"
 #include "Channel.h"
@@ -1089,6 +1090,8 @@ void Server::initialize() {
 }
 
 int Server::registerUser(const QMap< int, QString > &info) {
+	if (AccountRegistry::enabled())
+		return -1;
 	const QString &name = info.value(ServerDB::User_Name);
 
 	if (name.isEmpty())
@@ -1156,7 +1159,7 @@ int Server::registerUser(const QMap< int, QString > &info) {
 }
 
 bool Server::unregisterUserDB(int id) {
-	if (id <= 0)
+	if (id <= 0 || (AccountRegistry::enabled() && id >= 1000000000))
 		return false;
 
 	QMap< int, QString > info = getRegistration(id);
@@ -1301,6 +1304,38 @@ QMap< int, QString > Server::getRegistration(int id) {
 ///         -3 for authentication failures where the data could (temporarily) not be verified.
 int Server::authenticate(QString &name, const QString &password, int sessionId, const QStringList &emails,
 						 const QString &certhash, bool bStrongCert, const QList< QSslCertificate > &certs) {
+	// Managed identities have a stable ID in the range reserved for external
+	// accounts. Never fall through to guest, certificate or email authentication.
+	if (AccountRegistry::enabled() && name.compare(QLatin1String("SuperUser"), Qt::CaseInsensitive) != 0) {
+		qint64 revision = 0;
+		const int id = AccountRegistry::verify(name, password, revision);
+		if (id < 0)
+			return id;
+		TransactionHolder th;
+		QSqlQuery &query = *th.qsqQuery;
+		SQLPREP("SELECT `user_id`,`name` FROM `%1users` WHERE `server_id`=? AND "
+				"(`user_id`=? OR LOWER(`name`)=LOWER(?))");
+		query.addBindValue(iServerNum);
+		query.addBindValue(id);
+		query.addBindValue(name);
+		SQLEXEC();
+		if (query.next()) {
+			if (query.value(0).toInt() != id || query.value(1).toString() != name || query.next())
+				return -1;
+		} else {
+			SQLPREP("INSERT INTO `%1users` (`server_id`,`user_id`,`name`) VALUES (?,?,?)");
+			query.addBindValue(iServerNum);
+			query.addBindValue(id);
+			query.addBindValue(name);
+			if (!SOFTEXEC())
+				return -3;
+		}
+		qhUserNameCache.remove(id);
+		qhUserIDCache.remove(name);
+		if (ServerUser *user = qhUsers.value(static_cast<unsigned int>(sessionId)))
+			user->accountRevision = revision;
+		return id;
+	}
 	int res = bForceExternalAuth ? -3 : -2;
 
 	emit authenticateSig(res, name, sessionId, certs, certhash, bStrongCert, password);
@@ -1507,6 +1542,9 @@ int Server::authenticate(QString &name, const QString &password, int sessionId, 
 }
 
 bool Server::setInfo(int id, const QMap< int, QString > &setinfo) {
+	if (AccountRegistry::enabled() && id >= 1000000000
+		&& (setinfo.contains(ServerDB::User_Name) || setinfo.contains(ServerDB::User_Password)))
+		return false;
 	int res = -2;
 
 	QMap< int, QString > info = setinfo;

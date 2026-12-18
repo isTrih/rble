@@ -20,6 +20,8 @@ find_pkg(Qt5 COMPONENTS Sql REQUIRED)
 
 set(MURMUR_SOURCES
 	"main.cpp"
+	"AccountRegistry.cpp"
+	"AccountRegistry.h"
 	"AudioReceiverBuffer.cpp"
 	"AudioReceiverBuffer.h"
 	"Cert.cpp"
@@ -149,7 +151,8 @@ else()
 
 	if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
 		find_library(CAP_LIBRARY NAMES cap)
-		target_link_libraries(mumble-server PRIVATE ${CAP_LIBRARY})
+		find_library(ARGON2_LIBRARY NAMES argon2 REQUIRED)
+		target_link_libraries(mumble-server PRIVATE ${CAP_LIBRARY} ${ARGON2_LIBRARY})
 	endif()
 endif()
 
