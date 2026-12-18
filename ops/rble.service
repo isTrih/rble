@@ -12,6 +12,7 @@ StateDirectory=rble
 StateDirectoryMode=0750
 WorkingDirectory=/var/lib/rble
 ExecStart=/usr/local/bin/rble-server -fg -ini /etc/rble/rble.ini
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=65536

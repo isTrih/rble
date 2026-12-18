@@ -203,6 +203,13 @@ void UnixMurmur::handleSigHup() {
 	ssize_t len = ::read(iHupFd[1], &tmp, sizeof(tmp));
 	Q_UNUSED(len);
 
+	if (meta) {
+		if (meta->reloadLiveSettings())
+			qWarning("Rble live settings applied");
+		else
+			qWarning("Rble live settings rejected, previous values retained");
+	}
+
 	if (logToSyslog) {
 		qWarning("Caught SIGHUP, but logging to syslog");
 	} else if (!qfLog) {

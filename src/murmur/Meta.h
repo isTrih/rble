@@ -198,6 +198,9 @@ public:
 	/// Meta server's certificate and private key.
 	bool reloadSSLSettings();
 
+	/// Apply a validated subset of INI defaults on the main event loop.
+	bool reloadLiveSettings();
+
 	void bootAll();
 	bool boot(int);
 	bool banCheck(const QHostAddress &);

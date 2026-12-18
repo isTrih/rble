@@ -689,6 +689,63 @@ Meta::~Meta() {
 #endif
 }
 
+bool Meta::reloadLiveSettings() {
+	// MetaParams::read also resolves listeners and treats parse failures
+	// as fatal during startup. The running service needs a narrower path.
+	QFile file(mp.qsAbsSettingsFilePath);
+	if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > 1024 * 1024)
+		return false;
+	QSettings ini(mp.qsAbsSettingsFilePath, QSettings::IniFormat);
+	ini.setIniCodec("UTF-8");
+	ini.sync();
+	if (ini.status() != QSettings::NoError)
+		return false;
+
+	// Validate all supplied values before updating any server. Omissions leave
+	// the previous value intact. Never clear a password on a reload.
+	QMap< QString, QString > changes;
+	const QStringList keys = { "registerName", "welcometext", "serverpassword", "timeout", "textmessagelength" };
+	for (const QString &key : keys) {
+		if (!ini.contains(key))
+			continue;
+		const QVariant raw = ini.value(key);
+		if (raw.type() != QVariant::String)
+			return false;
+		const QString value = raw.toString();
+		if (value.trimmed().isEmpty() || value.contains(QChar::Null))
+			return false;
+		if (key == "timeout" || key == "textmessagelength") {
+			bool ok      = false;
+			const int n  = value.toInt(&ok);
+			const int lo = key == "timeout" ? 5 : 1;
+			const int hi = key == "timeout" ? 3600 : 65535;
+			if (!ok || n < lo || n > hi)
+				return false;
+		} else if (value.size() > (key == "welcometext" ? 8192 : 512)) {
+			return false;
+		}
+		changes.insert(key == "serverpassword" ? QStringLiteral("password") : key.toLower(), value);
+	}
+	if (changes.isEmpty() || ini.status() != QSettings::NoError)
+		return false;
+
+	for (auto it = changes.cbegin(); it != changes.cend(); ++it)
+		mp.qmConfig[it.key()] = it.value();
+	mp.qsPassword            = changes.value("password", mp.qsPassword);
+	mp.qsRegName             = changes.value("registername", mp.qsRegName);
+	mp.qsWelcomeText         = changes.value("welcometext", mp.qsWelcomeText);
+	mp.iTimeout              = mp.qmConfig.value("timeout").toInt();
+	mp.iMaxTextMessageLength = mp.qmConfig.value("textmessagelength").toInt();
+	for (Server *server : qhServers) {
+		for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+			// An existing per-server override takes precedence over INI defaults.
+			if (!server->getConf(it.key(), QVariant()).isValid())
+				server->setLiveConf(it.key(), it.value());
+		}
+	}
+	return true;
+}
+
 bool Meta::reloadSSLSettings() {
 	// Reload SSL settings.
 	if (!Meta::mp.loadSSLSettings()) {

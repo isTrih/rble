@@ -31,9 +31,25 @@ sudo systemctl enable --now rble
 sudo systemctl status rble --no-pager
 ```
 
-默认监听 `127.0.0.1:64738` 的 TCP 和 UDP。编辑 `/etc/rble/rble.ini` 后重启。对外开放前设置访客密码、证书和防火墙，先备份 `/var/lib/rble/`。安装脚本保留已有配置，升级后手动重启服务。
+默认监听 `127.0.0.1:64738` 的 TCP 和 UDP。对外开放前设置访客密码、证书和防火墙，先备份 `/var/lib/rble/`。安装脚本保留已有配置，升级后手动重启服务。
 
-The sample binds TCP and UDP on `127.0.0.1:64738`. Edit `/etc/rble/rble.ini`, then restart. Configure a guest password, trusted TLS and network access before exposing the service. Back up `/var/lib/rble/`. The installer preserves existing settings. Restart after upgrades.
+The sample binds TCP and UDP on `127.0.0.1:64738`. Configure a guest password, trusted TLS and network access before exposing the service. Back up `/var/lib/rble/`. The installer preserves existing settings. Restart after upgrades.
+
+### 热更新 · Live reload
+
+编辑 `/etc/rble/rble.ini` 后运行 `sudo systemctl reload rble`。检查日志是否出现 `Rble live settings applied`。已连接的语音会话保持在线。仅以下非空设置可热更新，省略的键保留原值，校验失败会拒绝整批更新。文件中的错误需要手动修正。
+
+Edit `/etc/rble/rble.ini` and run `sudo systemctl reload rble` (SIGHUP). Check the journal for `Rble live settings applied`. Existing sessions stay connected. Omitted keys retain their values. An invalid batch is rejected in memory. Correct the file before restarting.
+
+| INI | 语义 · Scope |
+| --- | --- |
+| `registerName` | 根频道名称 · Root channel name (1–512) |
+| `welcometext` | 新登录欢迎语 · New logins (1–8192) |
+| `serverpassword` | 新访客密码 · New guests (1–512) |
+| `timeout` | 空闲超时秒数 · Inactivity timeout (5–3600 seconds) |
+| `textmessagelength` | 文本消息长度 · Text length (1–65535) |
+
+已配置的外部证书换新后使用 `SIGUSR1`。端口、数据库及二进制文件更新需要重启。Use `SIGUSR1` to refresh an already configured external certificate. Port, database and binary changes need a restart. Virtual server overrides take precedence.
 
 ### SuperUser
 

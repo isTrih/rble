@@ -4,6 +4,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 import secrets
+import signal
 import socket
 import ssl
 import sqlite3
@@ -67,7 +68,7 @@ def instance(args, port):
                     time.sleep(0.1)
             else:
                 raise TimeoutError("No extended UDP status reply")
-        yield
+        yield process
     finally:
         process.terminate()
         try:
@@ -106,7 +107,7 @@ def test(directory):
     certificate = None
 
     @contextmanager
-    def login(name, password, reject=None):
+    def login(name, password, reject=None, *, room="Rble", welcome="Welcome to Rble"):
         nonlocal certificate
         with socket.create_connection((HOST, port), timeout=5) as tcp:
             with tls.wrap_socket(tcp, server_hostname="localhost") as stream:
@@ -124,14 +125,15 @@ def test(directory):
                 setup = control.CryptSetup.FromString(receive(stream, 15))
                 assert len(setup.key) == len(setup.client_nonce) == len(setup.server_nonce) == 16
                 root = control.ChannelState.FromString(receive(stream, 7))
-                assert root.channel_id == 0 and root.name == "Rble"
+                assert root.channel_id == 0 and root.name == room
                 sync = control.ServerSync.FromString(receive(stream, 5))
                 assert sync.session and sync.max_bandwidth == 558000
+                assert sync.welcome_text == welcome
                 send(stream, 3, control.Ping(timestamp=1234))
                 assert control.Ping.FromString(receive(stream, 3)).timestamp == 1234
                 yield stream, sync.session
 
-    with instance(args, port):
+    with instance(args, port) as process:
         with login("Guest", "", control.Reject.WrongServerPW):
             pass
         with login("SuperUser", "", control.Reject.WrongUserPW):
@@ -145,6 +147,29 @@ def test(directory):
             relayed = media.Audio.FromString(packet[1:])
             assert relayed.sender_session == session and relayed.frame_number == 42
             assert relayed.opus_data == frame.opus_data
+            original = config.read_text()
+            rotated = secrets.token_hex(16)
+            changed = original.replace(guest, rotated).replace("registerName=Rble", "registerName=Studio")
+            changed = changed.replace("Welcome to Rble", "声场 Studio")
+            config.write_text(changed)
+            process.send_signal(signal.SIGHUP)
+            assert control.ChannelState.FromString(receive(listener, 7)).name == "Studio"
+            with login("OldKey", guest, control.Reject.WrongServerPW):
+                pass
+            with login("NewKey", rotated, room="Studio", welcome="声场 Studio"):
+                pass
+            # An invalid batch must not change the room or disable the password.
+            config.write_text(original.replace("timeout=30", "timeout=-1"))
+            process.send_signal(signal.SIGHUP)
+            time.sleep(0.15)
+            with login("AfterInvalid", rotated, room="Studio", welcome="声场 Studio"):
+                pass
+            config.write_text(original)
+            process.send_signal(signal.SIGHUP)
+            assert control.ChannelState.FromString(receive(listener, 7)).name == "Rble"
+            send(speaker, 1, b"\x00" + frame.SerializeToString())
+            assert media.Audio.FromString(receive(listener, 1)[1:]).sender_session == session
+            print("PASS hot reload, password rotation, rejected invalid batch and uninterrupted audio")
     print("PASS UDP status, TLS, guest password, disabled SuperUser, state sync, ping, two-session Opus relay")
 
     subprocess.run([*args, "-readsupw"], input=(admin + "\n").encode(), check=True)
