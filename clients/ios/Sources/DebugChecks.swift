@@ -15,6 +15,31 @@ enum DebugChecks {
         throw Failure(step: step)
     }
 
+    // Simulate roster loss before a voice join. The network and both audio
+    // devices stay closed. A stale end must not undo a headset disconnect.
+    private static func interruptions(_ model: Model) throws {
+        model.receive(Data(#"{"type":"voice","phase":"reconnecting","room":null}"#.utf8))
+        model.audio.muted = false
+        model.audio.deaf = false
+        model.routeChanged(disconnected: true)
+        guard model.audio.muted, model.audio.deaf else { throw Failure(step: "unplug") }
+        model.audio.muted = false
+        model.audio.deaf = false
+        model.interruption(began: true)
+        guard model.interrupted, model.audio.muted, model.outputMuted else { throw Failure(step: "pause") }
+        model.routeChanged(disconnected: true)
+        model.interruption(began: false, shouldResume: true)
+        guard !model.interrupted, model.audio.deaf, model.audio.muted else { throw Failure(step: "headset") }
+        model.audio.deaf = false
+        model.interruption(began: true)
+        model.interruption(began: false, shouldResume: false)
+        model.interruption(began: false, shouldResume: true)
+        guard !model.interrupted, model.outputMuted, model.audio.muted else { throw Failure(step: "end") }
+        model.interruption(began: true)
+        model.leave()
+        guard !model.interrupted, model.phase == "offline" else { throw Failure(step: "canceljoin") }
+    }
+
     static func runIfRequested(_ model: Model) {
         let env = ProcessInfo.processInfo.environment
         guard !started, env["RBLE_SMOKE"] == "1", let path = env["RBLE_LOCAL_TEST"] else { return }
@@ -75,6 +100,7 @@ enum DebugChecks {
                     model.loadHistory(user.id + 1)
                     guard model.historyTarget == nil else { throw Failure(step: "privacy") }
                 }
+                try interruptions(model)
                 model.audio.muted = true
                 model.audio.deaf = true
                 model.audio.pushToTalk = true

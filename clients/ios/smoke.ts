@@ -53,7 +53,7 @@ try {
   if (!existsSync(result)) throw Error("Simulator smoke test timed out.");
   const outcome = readFileSync(result, "utf8");
   if (outcome !== "PASS") throw Error(/^FAIL [a-z]+$/.test(outcome) ? outcome : "Smoke test failed");
-  console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, card, quote, edit, withdraw, move, logout");
+  console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, interruption during reconnect, headset privacy, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, card, quote, edit, withdraw, move, logout");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

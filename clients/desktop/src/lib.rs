@@ -331,7 +331,7 @@ impl Desktop {
                 let pressed =
                     down && state.enabled && state.audio.push_to_talk && !state.audio.muted;
                 if state.audio.pressed && !pressed {
-                    state.cut_input();
+                    state.suspend(false);
                 }
                 state.audio.pressed = pressed;
             }),
@@ -339,13 +339,13 @@ impl Desktop {
                 options.pressed = false;
                 self.voice.send_modify(|state| {
                     if state.audio != options {
-                        state.cut_input();
+                        state.suspend(options.deaf || options.output != state.audio.output);
                         state.audio = options;
                     }
                 });
             }
             Command::Join { channel } => self.voice.send_modify(|state| {
-                state.cut_input();
+                state.suspend(false);
                 state.enabled = true;
                 state.channel = channel;
                 state.audio.pressed = false;
@@ -353,7 +353,7 @@ impl Desktop {
             }),
             Command::Leave => self.voice.send_modify(room::Intent::leave),
             Command::ReopenAudio => self.voice.send_modify(|state| {
-                state.cut_input();
+                state.suspend(true);
                 state.audio.pressed = false;
                 state.route = state.route.wrapping_add(1);
             }),

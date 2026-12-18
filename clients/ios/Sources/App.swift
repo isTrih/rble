@@ -1,4 +1,5 @@
 import AVFAudio
+import Combine
 import SwiftUI
 
 // Sheets are separate presentation layers. Shield each one before iOS
@@ -57,16 +58,22 @@ extension View {
                 if state == .background { model.checks.stop(); Glyphs.clear() }
                 if state == .active && model.account != nil { model.send("refresh") }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
-                guard let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
-                model.interruption(began: AVAudioSession.InterruptionType(rawValue: value) == .began)
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+                .receive(on: DispatchQueue.main)) { note in
+                guard let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
+                let flags = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let resume = AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume)
+                model.interruption(began: type == .began, shouldResume: resume)
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+                .receive(on: DispatchQueue.main)) { note in
                 let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
                 let reason = AVAudioSession.RouteChangeReason(rawValue: value)
                 model.routeChanged(disconnected: reason == .oldDeviceUnavailable, added: reason == .newDeviceAvailable)
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+                .receive(on: DispatchQueue.main)) { _ in
                 model.interruption(began: true)
                 model.interruption(began: false)
             }

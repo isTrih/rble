@@ -1,10 +1,11 @@
 // Build locally with "bun clients/slint/package.ts macos" or "... windows".
 // A release never enables the preview feature or reads the sandbox CA.
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { notices } from "../notices";
+import { archiveBundle, checkBundle } from "./archive";
 
 const platform=process.argv[2];
 if(!["macos","windows"].includes(platform)) throw new Error("Choose macos or windows.");
@@ -26,6 +27,17 @@ const archive=join(folder,"Rble-"+version+"-"+label+".zip");
 const env={...process.env} as Record<string,string>;
 delete env.SDKROOT;
 delete env.CARGO_TARGET_DIR;
+// Keep the build account and checkout directory out of panic locations.
+const flags = env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? env.RUSTFLAGS?.split(/\s+/).filter(Boolean) ?? [];
+for (const [source, label] of [[homedir(), "/build"], [root, "/rble"]])
+  flags.push("--remap-path-prefix=" + source + "=" + label);
+env.CARGO_ENCODED_RUSTFLAGS = flags.join("\x1f");
+if (!nativeWindows) {
+  // The bundled codec also embeds __FILE__ in its diagnostics.
+  const map = "-ffile-prefix-map=" + homedir() + "=/build";
+  for (const key of ["CFLAGS", "CXXFLAGS"])
+    env[key] = [env[key], map].filter(Boolean).join(" ");
+}
 if(mac) env.MACOSX_DEPLOYMENT_TARGET="26.0";
 if(!mac&&!nativeWindows){
   Object.assign(env,{
@@ -43,17 +55,28 @@ function run(program:string,args:string[],capture=false,cwd=dir){
   return result.stdout?.trim()??"";
 }
 function cargo(...args:string[]){run("rustup",["run","stable","cargo",...args]);}
-cargo("fetch","--locked");
-cargo("build","--locked","--release","--target",target);
-for(const path of [bin,resources]) mkdirSync(path,{recursive:true});
-const exe=join(bin,mac?"Rble":"Rble.exe");
-copyFileSync(join(dir,"target",target,"release",mac?"rble":"rble.exe"),exe);
 const credits: [string,string][]=[
   [join(root,"LICENSE"),"LICENSE"],
   [join(asset,"openmoji/LICENSE.txt"),"OpenMoji-License.txt"],
   [join(asset,"openmoji/README.md"),"OpenMoji-Credits.md"],
   [join(asset,"lucide/LICENSE.txt"),"Lucide-License.txt"]
 ];
+const files = mac
+  ? ["Contents/MacOS/Rble","Contents/Info.plist","Contents/Resources/AppIcon.icns","Contents/_CodeSignature/CodeResources"]
+  : ["Rble.exe"];
+for(const name of [...credits.map(([,to]) => to),"Third-Party.txt"])
+  files.push((mac?"Contents/Resources/":"Notices/")+name);
+checkBundle(product, files, false);
+cargo("fetch","--locked");
+cargo("build","--locked","--release","--target",target);
+for(const path of [bin,resources]) mkdirSync(path,{recursive:true});
+const exe=join(bin,mac?"Rble":"Rble.exe");
+copyFileSync(join(dir,"target",target,"release",mac?"rble":"rble.exe"),exe);
+const binary = readFileSync(exe);
+if (["RBLE_LOCAL_TEST", "RBLE_PREVIEW_DIR", "RBLE_SMOKE"].some(marker => binary.includes(marker)))
+  throw new Error("A development-only entry point is present in the desktop binary.");
+if (process.platform === "darwin" && binary.includes(homedir() + "/"))
+  throw new Error("Local source path in desktop binary. Rebuild cached native dependencies.");
 for(const [from,to] of credits)copyFileSync(from,join(resources,to));
 notices(dir,target,join(resources,"Third-Party.txt"));
 if(mac){
@@ -73,18 +96,10 @@ if(mac){
     throw new Error("Unexpected external library in macOS bundle.");
   run("codesign",["--force","--sign","-","--timestamp=none",product]);
   run("codesign",["--verify","--strict",product]);
-  run("ditto",["-c","-k","--keepParent",product,archive]);
-} else {
-  if(!nativeWindows){
-    const pe=run("x86_64-w64-mingw32-objdump",["-p",exe],true);
-    if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME)/i.test(pe))
-      throw new Error("Unexpected x64 runtime dependency.");
-  }
-  if(readdirSync(product).some(n=>!["Notices","Rble.exe"].includes(n)))throw new Error("Unexpected file in staging directory");
-  if(nativeWindows)run("tar.exe",["-a","-cf",archive,"Rble"],false,folder);
-  else if(process.platform==="darwin")run("ditto",["-c","-k","--keepParent",product,archive]);
-  else run("zip",["-q","-r",archive,"Rble"],false,folder);
+} else if(!nativeWindows){
+  const pe=run("x86_64-w64-mingw32-objdump",["-p",exe],true);
+  if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME)/i.test(pe))
+    throw new Error("Unexpected x64 runtime dependency.");
 }
-const hash=createHash("sha256").update(readFileSync(archive)).digest("hex");
-writeFileSync(archive+".sha256",hash+"  "+basename(archive)+"\n");
+const hash=archiveBundle(product, files, archive);
 console.log(basename(archive)+" · "+hash);

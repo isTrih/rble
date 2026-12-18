@@ -121,6 +121,20 @@ impl Gate {
         self.0
             .store((old & !15).wrapping_add(step) | flags, Ordering::Release);
     }
+    // Only close gates. The room task must confirm a new configuration
+    // before either direction is allowed to pass samples again.
+    fn suspend(&self, current: &mut Options, silence_output: bool) -> bool {
+        if !current.record() && (!silence_output || current.deaf) {
+            return false;
+        }
+        if current.record() {
+            current.push_to_talk = true;
+            current.pressed = false;
+        }
+        current.deaf |= silence_output;
+        self.set(current);
+        true
+    }
     #[cfg(test)]
     fn recording(&self) -> bool {
         self.revision() & RECORD != 0
@@ -252,12 +266,13 @@ impl Engine {
     /// waiting for a server reply. Keep the native input warm for the next
     /// press. Only a subsequent configure() can reopen the gate.
     pub fn suspend_capture(&self) {
+        self.suspend(false);
+    }
+    /// Close the playback gate as well on a headset disconnect, output
+    /// mute or leave. Pending device samples belong to the old output epoch.
+    pub fn suspend(&self, silence_output: bool) {
         if let Ok(mut settings) = self.settings.lock() {
-            let current = &mut settings.options;
-            if current.record() {
-                current.push_to_talk = true;
-                current.pressed = false;
-                self.gate.set(current);
+            if self.gate.suspend(&mut settings.options, silence_output) {
                 self.worker.thread().unpark();
             }
             // An encoded packet may already be waiting on the socket task
@@ -622,6 +637,34 @@ mod tests {
             assert_eq!(playback_target(rate, rate), rate / 20);
         }
     }
+    #[test]
+    fn emergency_silence_invalidates_output_even_with_the_mic_already_off() {
+        for muted in [true, false] {
+            let gate = Gate(AtomicU64::new(0));
+            let original = Options {
+                muted,
+                ..Options::default()
+            };
+            let mut current = original.clone();
+            gate.set(&current);
+            let playing = room(gate.revision());
+            assert_eq!(gate.suspend(&mut current, false), !muted);
+            assert!(!gate.recording() && !gate.deaf());
+            assert_eq!(room(gate.revision()), playing);
+            assert!(gate.suspend(&mut current, true));
+            let silent = gate.revision();
+            assert!(gate.deaf() && !gate.recording());
+            assert_ne!(room(silent), playing);
+            assert!(!gate.suspend(&mut current, false));
+            assert!(!gate.suspend(&mut current, true));
+            assert_eq!(gate.revision(), silent);
+            gate.set(&original);
+            assert_ne!(room(gate.revision()), playing);
+            assert!(!gate.deaf());
+            assert_eq!(gate.recording(), !muted);
+        }
+    }
+
     #[test]
     fn mute_and_ptt_never_share_capture_epochs() {
         let gate = Gate(AtomicU64::new(0));

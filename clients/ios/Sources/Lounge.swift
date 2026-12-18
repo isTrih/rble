@@ -310,7 +310,9 @@ private struct VoiceBar: View {
     @GestureState private var held = false
     var body: some View {
         VStack(spacing: 4) {
-            if model.sound.inputError || model.sound.outputError {
+            if model.interrupted {
+                Text("系统已暂停通话音频").font(.caption).foregroundStyle(.secondary)
+            } else if model.sound.inputError || model.sound.outputError {
                 Text(model.sound.inputError ? "麦克风不可用" : "音频输出不可用")
                     .font(.caption).foregroundStyle(.red)
             }
@@ -318,12 +320,11 @@ private struct VoiceBar: View {
                 Button(model.audio.muted ? "打开麦克风" : "关闭麦克风",
                        systemImage: model.audio.muted ? "mic.slash.fill" : "mic.fill") {
                     model.setMuted(!model.audio.muted)
-                }.tint(model.audio.muted ? Color.secondary : .leaf)
-                Button(model.audio.deaf ? "打开声音" : "关闭声音",
-                       systemImage: model.audio.deaf ? "speaker.slash.fill" : "speaker.wave.2.fill") {
-                    model.audio.deaf.toggle()
-                    model.configure()
-                }.tint(model.audio.deaf ? Color.secondary : .iris)
+                }.tint(model.audio.muted ? Color.secondary : .leaf).disabled(model.interrupted)
+                Button(model.outputMuted ? "打开声音" : "关闭声音",
+                       systemImage: model.outputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") {
+                    model.toggleOutput()
+                }.tint(model.outputMuted ? Color.secondary : .iris)
                 if model.audio.pushToTalk {
                     Text(model.pressing ? "松开结束" : "按住说话")
                         .foregroundStyle(model.audio.muted ? Color.secondary : .white)

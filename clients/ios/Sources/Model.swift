@@ -42,7 +42,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     @ObservationIgnored lazy var checks = DeviceCheck(self, hardware: hardware)
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
-    @ObservationIgnored private var interrupted = false
+    private(set) var interrupted = false
     @ObservationIgnored private let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
@@ -50,6 +50,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }()
 
     var connected: Bool { room != nil }
+    var outputMuted: Bool { audio.deaf || interrupted }
+    // The roster disappears during a reconnect. The Rust voice intent and
+    // its input/output settings remain live until the call is actually over.
+    private var inCall: Bool { phase != "offline" || connected }
     var status: String {
         switch phase {
         case "connecting": "正在连接"
@@ -110,15 +114,22 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             do { try hardware.activate(recording: false) }
             catch { self.error("系统音频暂时不可用。"); return }
         }
-        if !send("join", id.map { ["channel": $0] } ?? [:]), !connected { hardware.stop() }
+        if send("join", id.map { ["channel": $0] } ?? [:]) {
+            if !connected { phase = "connecting" }
+        } else if !connected { hardware.stop() }
     }
 
     func leave() {
         release()
         generation += 1
         audio.muted = true
-        configure()
-        send("leave")
+        if send("leave"), !connected {
+            // Join and cancel may coalesce before Rust publishes a roster.
+            // In that case there is no later offline event to close audio.
+            phase = "offline"
+            interrupted = false
+            hardware.stop()
+        }
     }
 
     func setMuted(_ muted: Bool) {
@@ -130,6 +141,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             configure()
             return
         }
+        guard !interrupted else { return }
         Task {
             let permitted = await AVAudioApplication.requestRecordPermission()
             guard generation == request, connected, !interrupted, !protected else { return }
@@ -150,10 +162,23 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         } catch { self.error("无法更改音频输出。") }
     }
 
+    func toggleOutput() {
+        guard connected, !protected else { return }
+        if interrupted {
+            // iOS does not always deliver an interruption-ended notification.
+            // Only an explicit tap may attempt to reactivate in that case.
+            audio.deaf = false
+            interruption(began: false, shouldResume: true)
+        } else {
+            audio.deaf.toggle()
+            configure()
+        }
+    }
+
     func configure() {
         release()
         do {
-            if connected && !interrupted && (!audio.deaf || !audio.muted) {
+            if inCall && !interrupted && (!audio.deaf || !audio.muted) {
                 try hardware.activate(recording: !audio.muted)
             }
             var settings = audio
@@ -167,6 +192,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             refreshRoute()
         } catch {
             audio.muted = true
+            audio.deaf = true
             send("audio", ["options": ["muted": true, "deaf": true]])
             self.error("请检查系统的音频输出和麦克风权限。")
         }
@@ -191,9 +217,9 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         }
     }
 
-    func interruption(began: Bool) {
+    func interruption(began: Bool, shouldResume: Bool = false) {
         if began && checks.listening { checks.stop("试音已中断") }
-        guard connected else { return }
+        guard inCall else { return }
         if began {
             generation += 1
             audio.muted = true
@@ -202,14 +228,17 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             hardware.stop()
         } else if interrupted {
             interrupted = false
+            // Never reopen a microphone automatically. Resume only listening
+            // when iOS allows it and the user has not silenced the output.
+            if !shouldResume { audio.deaf = true }
             configure()
-            send("reopen_audio")
+            if !audio.deaf { send("reopen_audio") }
         }
     }
 
     private func refreshRoute() {
         route = hardware.description
-        if connected && !interrupted && hardware.changedRoute() {
+        if inCall && !interrupted && hardware.changedRoute() {
             release()
             send("reopen_audio")
         }
@@ -217,11 +246,14 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     func routeChanged(disconnected: Bool, added: Bool = false) {
         if (disconnected || added) && checks.listening { checks.stop("音频设备已更换，请重新试音") }
-        if disconnected && connected && !interrupted {
-            // Do not unexpectedly play a private conversation through the
-            // speaker when a headset disconnects.
+        if disconnected && inCall {
+            // Losing a headset may select both the loudspeaker and the phone
+            // microphone. Invalidate any pending permission callback as well.
+            generation += 1
+            audio.muted = true
             audio.deaf = true
             configure()
+            hardware.stop()
         }
         refreshRoute()
     }

@@ -20,6 +20,7 @@ Run from the `rble` root. Use stable Rust, Bun, CMake and platform build tools. 
 
 ```sh
 cargo install cargo-about --version 0.9.3 --features cli --locked
+bun test clients/slint/archive.test.ts
 cargo test --locked --manifest-path clients/slint/Cargo.toml --features preview
 ```
 
@@ -35,6 +36,8 @@ On Windows use x64 MSVC. Cross-compiling on Mac needs MinGW-w64 and `rustup targ
 bun clients/slint/package.ts windows
 ```
 
+Packaging rejects unexpected files and links in the app directory. Inspect the staging directory if the manifest check fails. Each build creates a fresh ZIP, checks its file list and writes a SHA-256 sidecar. On macOS use `shasum -a 256 -c Rble-*.zip.sha256` in the platform output directory. Verify the extracted app with `codesign --verify --deep --strict Rble.app`. On Windows compare `Get-FileHash -Algorithm SHA256 Rble-*.zip` with the sidecar.
+
 登录后选择频道即进入语音。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
 
 ## iOS
@@ -48,6 +51,8 @@ xcodebuild -project clients/ios/Rble.xcodeproj -scheme Rble -configuration Debug
 ```
 
 Use an authorized Apple team to archive. Keep signing keys and profiles outside source control. Verify microphone and local network usage strings, privacy declarations, interruptions, background voice and headset changes on a device. A local signed export still needs an App Store Connect app record, processing and TestFlight assignment.
+
+When iOS interrupts a call, the app closes both audio directions. Only listening may resume automatically, and only with permission from iOS and an unmuted output. A disconnected headset leaves both directions off until the user explicitly enables them again. Test those transitions while switching networks, including when the roster is temporarily unavailable. A missing interruption-ended notification can be recovered by tapping the speaker control.
 
 ## Voice tests
 

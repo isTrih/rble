@@ -13,6 +13,17 @@ case "$PLATFORM_NAME" in
   *) echo "Unsupported platform."; exit 1 ;;
 esac
 if [ "$CONFIGURATION" = Release ]; then
+  # Rust stringifies source paths for diagnostics even in a stripped app.
+  # Use Cargo's argument separator so a checkout with spaces is supported.
+  maps=$(printf '%s\037%s' "--remap-path-prefix=$HOME=/build" "--remap-path-prefix=$PWD=/rble")
+  if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+    maps=$(printf '%s\037%s' "$CARGO_ENCODED_RUSTFLAGS" "$maps")
+  elif [ -n "${RUSTFLAGS:-}" ]; then
+    maps=$(printf '%s\037%s' "$(printf '%s' "$RUSTFLAGS" | tr ' ' '\037')" "$maps")
+  fi
+  export CARGO_ENCODED_RUSTFLAGS="$maps"
+  export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/build"
+  export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$HOME=/build"
   rustup run "${RBLE_RUST_TOOLCHAIN:-stable}" cargo build --locked -p rble-desktop --target "$target" --release
   # Cargo-about resolves licensing offline from the locked crate archives.
   destination="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"

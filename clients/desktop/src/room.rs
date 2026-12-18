@@ -230,10 +230,10 @@ impl Intent {
     // The watch channel can coalesce a release immediately followed by a
     // press. Close the live gate at dispatch, even in that case. Never keep
     // the voice connection alive from the UI or the preferences task.
-    pub(super) fn cut_input(&mut self) {
+    pub(super) fn suspend(&mut self, silence_output: bool) {
         self.cutoff = self.cutoff.wrapping_add(1);
         if let Some(engine) = self.engine.upgrade() {
-            engine.suspend_capture();
+            engine.suspend(silence_output);
         }
     }
     fn apply_input(
@@ -251,7 +251,7 @@ impl Intent {
         }
     }
     pub(super) fn leave(&mut self) {
-        self.cut_input();
+        self.suspend(true);
         self.enabled = false;
         self.channel = None;
         self.audio.pressed = false;
