@@ -58,12 +58,15 @@ impl ServerAddress {
         VOICE_PORT
     }
     pub fn api_root(&self) -> String {
+        format!("{}/api/v1", self.account_origin())
+    }
+    pub(crate) fn account_origin(&self) -> String {
         let label = if self.0.contains(':') {
             format!("[{}]", self.0)
         } else {
             self.0.clone()
         };
-        format!("https://{label}:{ACCOUNT_PORT}/api/v1")
+        format!("https://{label}:{ACCOUNT_PORT}")
     }
     pub(crate) fn server_name(&self) -> Result<ServerName<'static>> {
         ServerName::try_from(self.0.clone()).map_err(|_| Error::InvalidHost)

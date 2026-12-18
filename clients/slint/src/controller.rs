@@ -25,6 +25,7 @@ pub fn shutdown() {
 
 pub struct Controller {
     desktop: Desktop,
+    checks: crate::checks::Panel,
     window: MainWindow,
     login: LoginWindow,
     overlay: VoiceWindow,
@@ -58,6 +59,7 @@ impl Controller {
         window.global::<State>().set_emojis(messages::emoji_list());
         let app = Self {
             desktop,
+            checks: Default::default(),
             window: window.clone_strong(),
             login: login.clone_strong(),
             overlay: overlay.clone_strong(),
@@ -174,7 +176,18 @@ impl Controller {
         self.window.global::<State>().set_hotkey(id);
         self.configure();
     }
-    pub fn permission(&mut self, user: i64, allowed: bool) {
+    pub fn check(&mut self, action: &str) {
+        self.checks.action(action, &self.login, &self.desktop);
+    }
+    pub fn permission(&mut self, request: platform::MicRequest, allowed: bool) {
+        let user = match request {
+            platform::MicRequest::Voice(user) => user,
+            platform::MicRequest::Test(id) => {
+                return self
+                    .checks
+                    .permission(id, allowed, &self.login, &self.desktop);
+            }
+        };
         let ui = self.window.global::<State>();
         if user != self.account_id || !ui.get_connected() {
             return;
@@ -333,8 +346,9 @@ impl Controller {
             }
             "mute" => {
                 if ui.get_muted() {
-                    if let Some(granted) = platform::authorize_mic(self.account_id) {
-                        self.permission(self.account_id, granted);
+                    let request = platform::MicRequest::Voice(self.account_id);
+                    if let Some(granted) = platform::authorize_mic(request) {
+                        self.permission(request, granted);
                     }
                 } else {
                     ui.set_muted(true);
@@ -380,12 +394,20 @@ impl Controller {
         let window = self.window.clone_strong();
         let ui = window.global::<State>();
         match event {
+            Update::ConnectionCheck { .. } | Update::SoundCheck { .. } => {
+                self.checks.update(event, &self.login)
+            }
             Update::Ready { host, resumable } => {
                 let login = self.login.global::<State>();
                 login.set_host(host.into());
                 login.set_resumable(resumable);
             }
-            Update::Busy { active } => self.login.global::<State>().set_busy(active),
+            Update::Busy { active } => {
+                if active {
+                    self.check("close");
+                }
+                self.login.global::<State>().set_busy(active);
+            }
             Update::Account { user } => {
                 let opening = self.account_id == 0;
                 if opening {

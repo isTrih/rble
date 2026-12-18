@@ -6,6 +6,14 @@
 
 The Slint and SwiftUI front ends consume state changes from one Rust session. They do not link the upstream desktop SDK. A local installation ID is scoped by server. The OS vault holds a rotating login grant. The local SQLite cache holds preferences, including per-member playback levels. Enter a hostname or IP with a valid certificate for that name. Native clients use 64739 HTTPS/WSS and 64738 TLS/UDP.
 
+## Before sign-in
+
+选择登录窗的耳机图标打开“连接与声音”。“检测连接”只检查 HTTPS 就绪、语音 TLS 协议握手和一次公开 UDP 状态回显，不登录账号或占用语音连接。前两项是包含建立连接的用时。UDP 结果只说明本次探测是否有响应及其往返时间。
+
+“录 3 秒并回放”需要主动点击和系统麦克风授权。试音使用系统默认设备和独立的降噪开关，在内存中保留 300 个 10 ms Opus 包，关掉采集后才开始播放。停止或关闭页面立即切断采集和播放。声音不会写入文件、发往服务器或作为事件传给界面。试音不修改通话设置。
+
+Run the same anonymous check from the repository root with `cargo run --locked -p rble-core --example connection_check -- example.org`. Supply the Rble host without a scheme or port. The voice greeting must pass normal certificate and version checks before the client pings that socket peer. The public status reply does not establish encrypted voice quality. Use the authenticated diagnostics during a call for that.
+
 ## Desktop
 
 Run from the `rble` root. Use stable Rust, Bun, CMake and platform build tools. The Slint application has its own Cargo workspace and lockfile. Debug preview features are excluded from normal packages.
@@ -57,6 +65,8 @@ Use an idle host. `quality` uses synthetic input by default. An optional private
 Run `cargo test --locked --release -p rble-core --test latency paced_opus_relay -- --ignored --nocapture --test-threads=1` in the isolated test environment with `RBLE_TEST_ROOT` set. Two temporary members stay connected over authenticated UDP during three eight-second runs. Compare raw speech, suppression with a silent far end, and simultaneous speech. The last run decodes returning UDP audio for a simulated loudspeaker with 20 ms playout and 60 ms acoustic delay. Each direction must receive at least 99% of packets with zero local queue drops and P99 under 30 ms. These checks do not require a microphone or loudspeaker.
 
 With a private, loopback-only `RBLE_TEST_ROOT` and a 48 kHz output device, run `cargo test --locked --release -p rble-core --lib driver_clocked_relay -- --ignored --nocapture --test-threads=1`. The test creates two disposable members, sends synthetic voice through the isolated encrypted relay and uses real output callbacks as a clock. The driver receives only digital silence. No microphone opens.
+
+For the local sound check, `cargo test --locked -p rble-core --lib sound_check::` uses synthetic input. Add `-- --include-ignored --test-threads=1` to play three seconds of digital silence on the default output. Both variants leave the microphone closed.
 
 The test observes samples accepted by the device callback after age and channel checks. It fails on rejected samples and reports software shortfalls separately from native xruns. Its timing includes worker wake-up. Release of push-to-talk, mute, room changes and leave invalidate queued microphone packets directly at dispatch.
 

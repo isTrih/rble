@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		76DD733CF4708A8BDEE69F10 /* DeviceCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F4A1998C2F31D90B7CE814B /* DeviceCheck.swift */; };
 		040D804305D099ACD4CAB6CA /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A1D6AA7C769BAEB4568E9782 /* LICENSE */; };
 		0D279234F0841310FA1822D5 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 984DF2AFFC3EF113E0DC656B /* Model.swift */; };
 		1A33C41D4584A8B2CD7F2760 /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 106260B875A46D227545BD0F /* Conversation.swift */; };
@@ -27,6 +28,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		1F4A1998C2F31D90B7CE814B /* DeviceCheck.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DeviceCheck.swift; sourceTree = "<group>"; };
 		106260B875A46D227545BD0F /* Conversation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Conversation.swift; sourceTree = "<group>"; };
 		2D5F90C6A0BC1828619AE00F /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		3EDAC571BDBE7F87CA8A1927 /* Components.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
@@ -87,6 +89,7 @@
 				C8C08F391FE32791F5AC1EB3 /* AudioSession.swift */,
 				3EDAC571BDBE7F87CA8A1927 /* Components.swift */,
 				4751A551A04FC7D0A9D490D5 /* SignIn.swift */,
+				1F4A1998C2F31D90B7CE814B /* DeviceCheck.swift */,
 				D65EB8DD134BFD19A774629C /* Lounge.swift */,
 				106260B875A46D227545BD0F /* Conversation.swift */,
 				EED2554E3F128B7ACB29F3C8 /* Settings.swift */,
@@ -222,6 +225,7 @@
 				FA37F602BCF101D101E3FC63 /* AudioSession.swift in Sources */,
 				F2303012ED780E853EAB116D /* Components.swift in Sources */,
 				B9CEA9D7955A9E34C851682D /* SignIn.swift in Sources */,
+				76DD733CF4708A8BDEE69F10 /* DeviceCheck.swift in Sources */,
 				3218F4FFFD0132111C651522 /* Lounge.swift in Sources */,
 				1A33C41D4584A8B2CD7F2760 /* Conversation.swift in Sources */,
 				8E2BAC6F90296E202CB6D7B6 /* Settings.swift in Sources */,
@@ -240,7 +244,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -415,7 +419,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;

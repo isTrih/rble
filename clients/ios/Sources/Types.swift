@@ -225,6 +225,7 @@ struct Draft {
 // kinds are forward-compatible. Any malformed known event fails the entire read.
 enum NativeEvent: Decodable {
     case ready(String, Bool), busy(Bool), account(Account), signedOut
+    case connectionCheck(ConnectionReport), soundCheck(UInt32, SoundProgress)
     case quality(VoiceQuality)
     case voice(String, Room?), speaking(Set<UInt32>), sound(Sound), preferences(AudioOptions)
     case devices([LoginDevice]), history(Int64, [ConnectionRecord]), inventory([Grant], [Int64])
@@ -234,7 +235,7 @@ enum NativeEvent: Decodable {
 
     enum Key: String, CodingKey {
         case type, active, host, resumable, user, items, userId, equipped, phase, room, state, options
-        case directory, channel, snapshot, sessions, success, nonce, online, message
+        case directory, channel, snapshot, sessions, success, nonce, online, message, request
     }
 
     init(from decoder: Decoder) throws {
@@ -246,6 +247,8 @@ enum NativeEvent: Decodable {
         case "busy": try .busy(value(.active))
         case "account": try .account(value(.user))
         case "signed_out": .signedOut
+        case "connection_check": try .connectionCheck(ConnectionReport(from: decoder))
+        case "sound_check": try .soundCheck(value(.request), value(.state))
         case "quality": try .quality(value(.state))
         case "voice": try .voice(value(.phase), value(.room))
         case "speaking": try .speaking(value(.sessions))

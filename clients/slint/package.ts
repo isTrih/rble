@@ -63,6 +63,7 @@ if(mac){
   const plist=join(product,"Contents/Info.plist");
   copyFileSync(join(reference,"Info.plist"),plist);
   run("plutil",["-replace","CFBundleShortVersionString","-string",version,plist]);
+  run("plutil",["-replace","NSMicrophoneUsageDescription","-string","麦克风用于频道内语音通话和 3 秒本地试音。试音内容仅在本机回放。",plist]);
   run("plutil",["-lint",plist]);
   run("xcrun",["--sdk","macosx","swift",join(reference,"AppIcon.swift"),join(asset,"rble.svg"),iconset]);
   run("iconutil",["--convert","icns",iconset,"--output",join(resources,"AppIcon.icns")]);

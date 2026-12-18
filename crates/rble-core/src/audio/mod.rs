@@ -5,6 +5,7 @@ mod devices;
 mod dsp;
 pub mod mixer;
 mod port;
+mod sound_check;
 use crate::{Error, Result, media::Audio, voice::VoiceSender};
 pub use devices::{Devices, devices};
 use devices::{Input, Output};
@@ -12,6 +13,7 @@ pub use dsp::Processor;
 use mixer::{Microphone, Mixer};
 use port::Port;
 use serde::{Deserialize, Serialize};
+pub use sound_check::{SoundCheck, SoundPhase, SoundProgress};
 use std::{
     collections::BTreeMap,
     sync::{

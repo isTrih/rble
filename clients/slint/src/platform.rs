@@ -52,8 +52,14 @@ impl Drop for Shortcut {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum MicRequest {
+    Voice(i64),
+    Test(u32),
+}
+
 #[cfg(target_os = "macos")]
-pub fn authorize_mic(user: i64) -> Option<bool> {
+pub fn authorize_mic(request: MicRequest) -> Option<bool> {
     use block2::RcBlock;
     use objc2::runtime::Bool;
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
@@ -69,7 +75,7 @@ pub fn authorize_mic(user: i64) -> Option<bool> {
                 let handler = RcBlock::new(move |allowed: Bool| {
                     let granted = allowed.as_bool();
                     let _ = slint::invoke_from_event_loop(move || {
-                        with_app(|app| app.permission(user, granted))
+                        with_app(|app| app.permission(request, granted))
                     });
                 });
                 AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &handler);
@@ -80,7 +86,7 @@ pub fn authorize_mic(user: i64) -> Option<bool> {
     }
 }
 #[cfg(not(target_os = "macos"))]
-pub fn authorize_mic(_user: i64) -> Option<bool> {
+pub fn authorize_mic(_request: MicRequest) -> Option<bool> {
     Some(true)
 }
 

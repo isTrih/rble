@@ -30,7 +30,27 @@ enum DebugChecks {
                 guard equipment.nameplate == "👩‍💻 队长", equipment.badges.map(\.id) == [2] else {
                     throw Failure(step: "public appearance")
                 }
-                try await wait("bootstrap") { model.host == "127.0.0.1" }
+                try await wait("bootstrap") { model.host == "127.0.0.1" && !model.protected }
+                let checks = model.checks
+                checks.open()
+                checks.network()
+                let cancelled = checks.request
+                model.protect(true)
+                guard checks.mode == .idle, checks.request != cancelled else { throw Failure(step: "cancel") }
+                model.protect(false)
+                checks.network()
+                let stale = Data(#"{"type":"sound_check","request":0,"state":{"phase":"playing","progress":50,"level":75}}"#.utf8)
+                model.receive(stale)
+                guard checks.sample == nil && checks.mode == .network else { throw Failure(step: "stale") }
+                try await wait("connection") { checks.report?.request == checks.request }
+                guard let report = checks.report, report.voice.ok, report.accounts.ok, report.udp?.ok == true,
+                      model.account == nil, model.room == nil else { throw Failure(step: "anonymous") }
+                if env["RBLE_SCREENSHOT"] == "1", !admin {
+                    try "ready".write(to: base.appending(path: "checked"), atomically: true, encoding: .utf8)
+                    try await Task.sleep(for: .seconds(2))
+                }
+                checks.presented = false
+                try await Task.sleep(for: .milliseconds(500))
                 let secret = base.appending(path: "login.local")
                 let value = try String(contentsOf: secret, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
                 try FileManager.default.removeItem(at: secret)

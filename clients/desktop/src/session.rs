@@ -26,6 +26,7 @@ pub(super) async fn run(
     mut rx: mpsc::Receiver<Command>,
     voice: watch::Sender<Intent>,
     emit: &Emit,
+    checks: &super::checks::Checks,
 ) -> Result<()> {
     fs::create_dir_all(&config.directory).map_err(|_| Error::Cache)?;
     let mut cache = Cache::open(&config.directory.join("client.sqlite"))?;
@@ -35,6 +36,7 @@ pub(super) async fn run(
     } else {
         cache.recent()?.unwrap_or_default()
     };
+    checks.available(!auto_resume);
     emit(Update::Ready {
         host: recent.host().into(),
         resumable: auto_resume,
@@ -50,8 +52,12 @@ pub(super) async fn run(
         } else {
             return Ok(());
         };
+        checks.available(false);
         emit(Update::Busy { active: true });
         let result = authenticate(command, &config, &mut cache, emit).await;
+        if !matches!(result, Ok(Some(_))) {
+            checks.available(true);
+        }
         emit(Update::Busy { active: false });
         let mut login = match result {
             Ok(Some(account)) => account,
@@ -95,6 +101,7 @@ pub(super) async fn run(
         if saved {
             cleared &= security::store(host, None).is_ok();
         }
+        checks.available(true);
         emit(Update::SignedOut);
         emit(Update::Ready {
             host: host.host().into(),

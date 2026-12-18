@@ -70,7 +70,14 @@ async fn real_voice_and_identity() {
             .await
             .is_err()
     );
+    let rejected = untrusted.check_connection().await;
+    assert!(rejected.accounts_ms.is_err());
+    assert!(matches!(rejected.voice_ms, Err(Error::Certificate)));
+    assert!(rejected.udp_rtt_ms.is_none());
     let client = Client::new(host, Some(&ca)).unwrap();
+    let checked = client.check_connection().await;
+    assert!(checked.accounts_ms.is_ok() && checked.voice_ms.is_ok());
+    assert!(matches!(checked.udp_rtt_ms, Some(Ok(_))));
     let secret = format!("{:032x}", rand::random::<u128>());
     let name = format!("qa_{:08x}", rand::random::<u32>());
     let (member, proof) = client

@@ -412,22 +412,34 @@ async fn connect_udp(peer: std::net::SocketAddr) -> std::io::Result<UdpSocket> {
     socket.connect(peer).await?;
     Ok(socket)
 }
+// Stop before writing any application data. The signed-out check and the
+// real authenticated link must agree on both TLS trust and protocol version.
+pub(crate) async fn greeting(client: &Client) -> Result<(TlsStream<TcpStream>, BytesMut)> {
+    let socket = TcpStream::connect((client.server.host(), client.server.voice_port())).await?;
+    socket.set_nodelay(true)?;
+    let mut tcp = TlsConnector::from(client.tls.clone())
+        .connect(client.server.server_name()?, socket)
+        .await
+        .map_err(|_| Error::Certificate)?;
+    let mut buf = BytesMut::with_capacity(8192);
+    let (kind, raw) = frame(&mut tcp, &mut buf).await?;
+    if kind != 0 || tcp::Version::decode(raw)?.version_v2.unwrap_or_default() < (1 << 48 | 5 << 32)
+    {
+        return Err(Error::Protocol);
+    }
+    Ok((tcp, buf))
+}
+
 impl Link {
     async fn handshake(client: &Client, username: &str, credential: &str) -> Result<Self> {
-        let socket = TcpStream::connect((client.server.host(), client.server.voice_port())).await?;
-        socket.set_nodelay(true)?;
-        let peer = socket.peer_addr()?;
-        let tcp = TlsConnector::from(client.tls.clone())
-            .connect(client.server.server_name()?, socket)
-            .await
-            .map_err(|_| Error::Certificate)?;
-        let udp = connect_udp(peer).await.ok();
+        let (tcp, buf) = greeting(client).await?;
+        let udp = connect_udp(tcp.get_ref().0.peer_addr()?).await.ok();
         let mut link = Self {
             tcp,
             udp,
             cipher: None,
             wire: Vec::with_capacity(MAX_MEDIA + 6),
-            buf: BytesMut::with_capacity(8192),
+            buf,
             roster: Roster::default(),
             force_tunnel: false,
             last_udp: None,
@@ -441,12 +453,6 @@ impl Link {
             last_ping: Instant::now(),
             shared: Arc::default(),
         };
-        let (kind, raw) = frame(&mut link.tcp, &mut link.buf).await?;
-        if kind != 0
-            || tcp::Version::decode(raw)?.version_v2.unwrap_or_default() < (1 << 48 | 5 << 32)
-        {
-            return Err(Error::Protocol);
-        }
         link.send(
             0,
             &tcp::Version {

@@ -7,6 +7,8 @@ pub mod audio;
 #[cfg(feature = "cache")]
 pub mod cache;
 pub mod chat;
+mod check;
+pub use check::ConnectionCheck;
 mod crypto;
 mod endpoint;
 pub mod render;

@@ -1,5 +1,7 @@
 //! Shared, event-driven native desktop session. Only commands and projected UI
 //! state cross the platform boundary. Secrets and audio frames never cross back.
+mod checks;
+pub use checks::CheckLine;
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
 mod ffi;
@@ -10,7 +12,7 @@ mod timeline;
 
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
-    audio::{Devices, Options, Playback, Status},
+    audio::{Devices, Options, Playback, SoundPhase, SoundProgress, Status},
     chat, render,
     voice::Quality,
 };
@@ -34,6 +36,15 @@ fn remember_default() -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    CheckConnection {
+        request: u32,
+        host: String,
+    },
+    CheckSound {
+        request: u32,
+        denoise: bool,
+    },
+    CancelCheck,
     Login {
         host: String,
         username: String,
@@ -111,6 +122,16 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    ConnectionCheck {
+        request: u32,
+        accounts: CheckLine,
+        voice: CheckLine,
+        udp: Option<CheckLine>,
+    },
+    SoundCheck {
+        request: u32,
+        state: SoundProgress,
+    },
     Ready {
         host: String,
         resumable: bool,
@@ -220,8 +241,10 @@ type Emit = Arc<dyn Fn(Update) + Send + Sync>;
 pub struct Desktop {
     tx: mpsc::Sender<Command>,
     voice: watch::Sender<room::Intent>,
+    checks: Arc<checks::Checks>,
 }
 
+#[derive(Clone)]
 pub struct Configuration {
     pub directory: PathBuf,
     /// Test trust is confined to the loopback endpoint and a separate cache.
@@ -244,6 +267,7 @@ impl Configuration {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.checks.available(false);
         self.voice.send_modify(room::Intent::leave);
     }
 }
@@ -262,14 +286,20 @@ impl Desktop {
             .thread_name("rble-network")
             .enable_all()
             .build()?;
+        let checks = Arc::new(checks::Checks::new(
+            config.clone(),
+            rt.handle().clone(),
+            emit.clone(),
+        ));
+        let gate = checks.clone();
         thread::Builder::new()
             .name("rble-session".into())
             .spawn(move || {
-                if let Err(e) = rt.block_on(session::run(config, rx, state, &emit)) {
+                if let Err(e) = rt.block_on(session::run(config, rx, state, &emit, &gate)) {
                     emit(Update::failure(&e));
                 }
             })?;
-        Ok(Self { tx, voice })
+        Ok(Self { tx, voice, checks })
     }
     /// Direct, level-triggered control. Neither disk access, network calls nor
     /// the ordinary UI command queue can delay a mute, release or disconnect.
@@ -277,7 +307,26 @@ impl Desktop {
         if self.tx.is_closed() {
             return false;
         }
+        if matches!(
+            command,
+            Command::Login { .. }
+                | Command::Resume { .. }
+                | Command::Reset { .. }
+                | Command::Logout
+                | Command::Join { .. }
+                | Command::Leave
+                | Command::ReopenAudio
+        ) {
+            self.checks.cancel();
+        }
         match command {
+            Command::CheckConnection { request, host } => {
+                return !self.voice.borrow().enabled && self.checks.connection(request, host);
+            }
+            Command::CheckSound { request, denoise } => {
+                return !self.voice.borrow().enabled && self.checks.sound(request, denoise);
+            }
+            Command::CancelCheck => self.checks.cancel(),
             Command::Press { down } => self.voice.send_modify(|state| {
                 let pressed =
                     down && state.enabled && state.audio.push_to_talk && !state.audio.muted;
@@ -326,12 +375,22 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn urgent_controls_bypass_a_full_session_queue() {
+    #[tokio::test]
+    async fn urgent_controls_bypass_a_full_session_queue() {
         let (tx, _rx) = mpsc::channel(1);
         let (voice, state) = watch::channel(room::Intent::default());
-        let app = Desktop { tx, voice };
+        let checks = Arc::new(checks::Checks::new(
+            Configuration::local(PathBuf::new()),
+            tokio::runtime::Handle::current(),
+            Arc::new(|_| {}),
+        ));
+        let app = Desktop { tx, voice, checks };
         assert!(app.dispatch(Command::Refresh));
+        assert!(app.dispatch(Command::CancelCheck));
+        assert!(!app.dispatch(Command::CheckConnection {
+            request: 1,
+            host: "".into()
+        }));
         assert!(!app.dispatch(Command::Refresh));
         assert!(app.dispatch(Command::Join { channel: None }));
         let mut options = Options {

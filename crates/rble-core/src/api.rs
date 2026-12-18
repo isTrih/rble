@@ -213,6 +213,31 @@ impl Client {
     pub fn server(&self) -> &ServerAddress {
         &self.server
     }
+    pub(crate) async fn readiness(&self) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Ready {
+            ok: bool,
+        }
+        // Use the login transport (same trust, no proxy and no redirects) but
+        // never include a session, device identifier, username or password.
+        let url = format!("{}/readyz", self.server.account_origin());
+        let mut response = self.http.get(url).send().await?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Error::Api(response.status().as_u16(), "not_ready".into()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > 256 {
+                return Err(Error::Protocol);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if serde_json::from_slice::<Ready>(&bytes).is_ok_and(|state| state.ok) {
+            Ok(())
+        } else {
+            Err(Error::Protocol)
+        }
+    }
     async fn request<T: DeserializeOwned>(
         &self,
         method: Method,

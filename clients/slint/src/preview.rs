@@ -58,6 +58,22 @@ fn capture_when_ready(
             let ui = app.global::<State>();
             snapshot(&overlay, &directory.join("windows-overlay.png"))?;
             snapshot(&login, &directory.join("windows-login.png"))?;
+            let check = login.global::<crate::Tester>();
+            check.set_opened(true);
+            snapshot(&login, &directory.join("windows-check.png"))?;
+            let value = |text: &str| crate::Reading {
+                ok: true,
+                text: text.into(),
+            };
+            check.set_accounts(value("168 ms"));
+            check.set_voice(value("152 ms"));
+            check.set_udp(value("32 ms"));
+            check.set_status("正在录音".into());
+            check.set_level(66);
+            check.set_listening(true);
+            check.set_progress(42);
+            snapshot(&login, &directory.join("windows-listen.png"))?;
+            check.set_opened(false);
             let form = login.global::<State>();
             form.set_login_mode(1);
             snapshot(&login, &directory.join("windows-register.png"))?;
@@ -239,7 +255,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let weak = app.as_weak();
     let form = login.as_weak();
     let mut destination = 0;
-    let mut step = 0;
+    let mut step = -2;
     let start = std::time::Instant::now();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
@@ -252,7 +268,19 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             eprintln!("Slint test did not complete step {step}");
             std::process::exit(1);
         }
+        let tester=login.global::<crate::Tester>();
         match step {
+            -2 if auth.get_host() == "127.0.0.1" => {
+                tester.invoke_action("open".into());
+                assert!(tester.get_opened());
+                tester.invoke_action("network".into());
+                assert!(tester.get_probing());
+            }
+            -1 if !tester.get_probing() => {
+                assert!(tester.get_accounts().ok && tester.get_voice().ok && tester.get_udp().ok);
+                tester.invoke_action("close".into());
+                assert!(!tester.get_opened());
+            }
             0 if auth.get_host() == "127.0.0.1" => {
                 let n = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

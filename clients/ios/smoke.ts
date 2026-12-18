@@ -35,9 +35,14 @@ try {
     SIMCTL_CHILD_RBLE_SCREENSHOT: screenshots ? "1" : "0"
   });
   const result = join(dir, "result");
-  let captured = false;
+  let captured = false, checked = false;
   const started = Date.now();
   while (!existsSync(result) && Date.now() - started < 60000) {
+    if (screenshots && !admin && !checked && existsSync(join(dir, "checked"))) {
+      await Bun.sleep(600);
+      simulator(["io", device, "screenshot", join(sandbox, "ios-check.png")]);
+      checked = true;
+    }
     if (screenshots && !captured && existsSync(join(dir, "room"))) {
       await Bun.sleep(800);
       simulator(["io", device, "screenshot", join(sandbox, admin ? "ios-admin.png" : "ios-room.png")]);
@@ -48,7 +53,7 @@ try {
   if (!existsSync(result)) throw Error("Simulator smoke test timed out.");
   const outcome = readFileSync(result, "utf8");
   if (outcome !== "PASS") throw Error(/^FAIL [a-z]+$/.test(outcome) ? outcome : "Smoke test failed");
-  console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, card, quote, edit, withdraw, move, logout");
+  console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, card, quote, edit, withdraw, move, logout");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

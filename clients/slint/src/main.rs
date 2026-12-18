@@ -3,6 +3,7 @@
 compile_error!("Rble requires Windows x64.");
 #[cfg(not(any(target_os = "macos", windows, feature = "preview")))]
 compile_error!("Desktop releases target macOS 26 and Windows 10 22H2 x64 or newer.");
+mod checks;
 mod controller;
 mod messages;
 mod platform;
@@ -52,6 +53,8 @@ fn in_game() -> bool {
 fn bind_login(app: &LoginWindow) {
     let state = app.global::<State>();
     state.on_pieces(view::pieces);
+    app.global::<Tester>()
+        .on_action(|action| with_app(|app| app.check(&action)));
     state.on_launch(|link| {
         platform::open_browser(&link);
     });
@@ -80,7 +83,17 @@ fn bind_login(app: &LoginWindow) {
         with_app(|c| c.dispatch(command));
     });
     state.on_action(|name| with_app(|c| c.action(&name)));
+    app.window().on_winit_window_event(|window, event| {
+        if matches!(event, WindowEvent::Occluded(true) | WindowEvent::Destroyed)
+            || (matches!(event, WindowEvent::Resized(_))
+                && window.with_winit_window(|w| w.is_minimized() == Some(true)) == Some(true))
+        {
+            Timer::single_shot(Duration::ZERO, || with_app(|c| c.check("cancel")));
+        }
+        EventResult::Propagate
+    });
     app.window().on_close_requested(|| {
+        with_app(|c| c.check("close"));
         let _ = slint::quit_event_loop();
         slint::CloseRequestResponse::HideWindow
     });

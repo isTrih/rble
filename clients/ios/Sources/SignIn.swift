@@ -20,6 +20,7 @@ struct SignInView: View {
 
     var body: some View {
         @Bindable var state = model
+        @Bindable var checks = model.checks
         NavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
@@ -110,9 +111,18 @@ struct SignInView: View {
                                startPoint: .top, endPoint: .center).ignoresSafeArea()
             }
             .toolbar {
-                Button("关于", systemImage: "info.circle") { about = true }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("连接与声音", systemImage: "headphones") {
+                        focus = nil
+                        checks.open()
+                    }.disabled(model.busy)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关于", systemImage: "info.circle") { about = true }
+                }
             }
-            .sheet(isPresented: $about) { About() }
+            .sheet(isPresented: $checks.presented, onDismiss: { checks.stop() }) { DeviceCheckView() }
+            .sheet(isPresented: $about) { About().privacyShield() }
         }
     }
 

@@ -45,6 +45,19 @@ fn native_state_transitions() {
         &rx,
         |e| matches!(e,Update::Ready{host,resumable:false} if host=="127.0.0.1"),
     );
+    assert!(app.dispatch(Command::CheckConnection {
+        request: 41,
+        host: "127.0.0.1".into()
+    }));
+    let report = next(
+        &rx,
+        |u| matches!(u, Update::ConnectionCheck { request: 41, accounts, voice, udp: Some(udp) } if accounts.ok && voice.ok && udp.ok),
+    );
+    let json = serde_json::to_string(&report).unwrap();
+    for field in ["host", "user", "device", "token", "127.0.0.1"] {
+        assert!(!json.contains(field));
+    }
+    assert!(app.dispatch(Command::CancelCheck));
     let login = |invite| Command::Login {
         host: "127.0.0.1".into(),
         username: username.clone(),
@@ -58,6 +71,10 @@ fn native_state_transitions() {
         |e| matches!(e,Update::Account{user} if user.username==username),
     );
     next(&rx, |e| matches!(e, Update::Events { online: true }));
+    assert!(!app.dispatch(Command::CheckConnection {
+        request: 42,
+        host: "127.0.0.1".into()
+    }));
     assert!(app.dispatch(Command::Profile {
         nickname: "山雀 👩‍💻".into(),
         bio: "一起打游戏".into()

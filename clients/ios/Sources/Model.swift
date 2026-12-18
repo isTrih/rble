@@ -39,6 +39,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var failed = false
     var protected = false
     @ObservationIgnored private let hardware = AudioSession()
+    @ObservationIgnored lazy var checks = DeviceCheck(self, hardware: hardware)
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var interrupted = false
@@ -182,12 +183,16 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     func protect(_ inactive: Bool) {
         protected = inactive
         if inactive {
+            // iOS can briefly deactivate the scene for the permission sheet.
+            // A real move to the background always cancels a pending request.
+            if checks.mode != .permission { checks.stop() }
             release()
             clearHistory()
         }
     }
 
     func interruption(began: Bool) {
+        if began && checks.listening { checks.stop("试音已中断") }
         guard connected else { return }
         if began {
             generation += 1
@@ -210,7 +215,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         }
     }
 
-    func routeChanged(disconnected: Bool) {
+    func routeChanged(disconnected: Bool, added: Bool = false) {
+        if (disconnected || added) && checks.listening { checks.stop("音频设备已更换，请重新试音") }
         if disconnected && connected && !interrupted {
             // Do not unexpectedly play a private conversation through the
             // speaker when a headset disconnects.
@@ -282,7 +288,11 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .ready(let address, let resume):
             host = address
             resumable = resume
-        case .busy(let value): busy = value
+        case .busy(let value):
+            busy = value
+            if value { checks.stop(); checks.presented = false }
+        case .connectionCheck(let report): checks.receive(report)
+        case .soundCheck(let id, let state): checks.receive(id, state)
         case .account(let user):
             account = user
             if !user.canReadConnections && historyTarget != user.id { clearHistory() }

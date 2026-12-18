@@ -615,8 +615,11 @@ impl Output {
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
     }
+    pub fn queued_samples(&self) -> usize {
+        self.capacity - self.samples.slots()
+    }
     pub fn needs_audio(&self) -> bool {
-        self.capacity - self.samples.slots() < self.schedule.target.load(Ordering::Relaxed)
+        self.queued_samples() < self.schedule.target.load(Ordering::Relaxed)
     }
     pub fn deadline(&self) -> Option<Instant> {
         if self.grace_enabled

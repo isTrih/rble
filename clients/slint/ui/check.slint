@@ -1,0 +1,135 @@
+import { CheckBox } from "std-widgets.slint";
+import { Action, Colors, H1, Hint, Term, Tool } from "controls.slint";
+import { State } from "state.slint";
+
+export struct Reading {
+    ok: bool,
+    text: string,
+}
+export global Tester {
+    in-out property <bool> opened;
+    in-out property <bool> probing;
+    in-out property <Reading> accounts;
+    in-out property <Reading> voice;
+    in-out property <Reading> udp;
+    in-out property <bool> listening;
+    in-out property <bool> playing;
+    in-out property <bool> denoise: true;
+    in-out property <string> status;
+    in-out property <bool> warning;
+    in-out property <int> level;
+    in-out property <int> progress;
+    callback action(string);
+}
+
+component ResultRow inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> help;
+    in property <Reading> result;
+    private property <bool> known: root.result.text != "" && !Tester.probing;
+    height:36px; spacing:10px;
+    Rectangle { width:17px; Image { source:root.icon; width:17px; height:17px; colorize:Colors.subtle; } }
+    Term { text:root.label; help:root.help; font-size:14px; color:Colors.ink; }
+    Rectangle { horizontal-stretch:1; }
+    Text {
+        text:Tester.probing ? "检测中" : root.known ? root.result.text : "—";
+        font-size:14px; font-weight:600;
+        color:!root.known ? Colors.subtle : root.result.ok ? Colors.leaf : #ac5516;
+        vertical-alignment:center;
+    }
+}
+
+export component SoundPanel inherits Rectangle {
+    background:white;
+    Rectangle {
+        y:0; height:104px;
+        background:@linear-gradient(130deg,#e4e8ff,#d8e4ff 50%,#d4f5fb);
+        Tool {
+            x:16px; y:16px; icon:@image-url("../../assets/lucide/arrow-left.svg");
+            label:"返回登录"; clicked=>{Tester.action("close");}
+        }
+        H1 {x:26px; y:55px; font-size:24px; text:"连接与声音";}
+        Image { source:@image-url("../../assets/rble.svg"); x:parent.width - 114px; width:90px; height:90px; }
+    }
+    VerticalLayout {
+        y:104px; height:parent.height - 104px;
+        padding-left:26px; padding-right:26px; padding-top:18px; padding-bottom:24px;
+        spacing:12px;
+        HorizontalLayout {
+            height:36px; spacing:8px;
+            Text {
+                text:State.host == "" ? "chat.trih.top" : State.host;
+                color:Colors.ink; font-size:17px; font-weight:650;
+                overflow:elide; vertical-alignment:center; horizontal-stretch:1;
+            }
+            Action {
+                label:Tester.probing ? "取消" : Tester.accounts.text == "" ? "检测连接" : "重新检测";
+                enabled:!Tester.listening;
+                clicked=>{ Tester.action(Tester.probing ? "cancel" : "network"); }
+            }
+        }
+        VerticalLayout {
+            padding-top:2px; padding-bottom:4px;
+            ResultRow {
+                icon:@image-url("../../assets/lucide/shield-check.svg"); label:"账号服务";
+                help:"HTTPS 建连、证书验证和就绪检查的总用时。"; result:Tester.accounts;
+            }
+            ResultRow {
+                icon:@image-url("../../assets/lucide/lock-keyhole.svg"); label:"语音握手";
+                help:"TLS 建连和语音协议确认的总用时，不会登录账号或加入频道。"; result:Tester.voice;
+            }
+            ResultRow {
+                icon:@image-url("../../assets/lucide/radio.svg"); label:"UDP 往返";
+                help:"一次状态包往返时间。未响应时仍可尝试 TLS 语音。实际通话质量请看频道内的网络诊断。"; result:Tester.udp;
+            }
+        }
+        Rectangle { height:1px; background:#e2e6f1; }
+        HorizontalLayout {
+            height:35px; spacing:6px;
+            Text { text:"本地试音"; font-size:17px; font-weight:650; color:Colors.ink; vertical-alignment:center; }
+            Rectangle { width:20px; Hint { help:"使用系统默认设备。录音只在内存中保留，回放或停止后清除。"; } }
+            Rectangle { horizontal-stretch:1; }
+            CheckBox { text:"降噪"; checked<=>Tester.denoise; enabled:!Tester.listening; }
+        }
+        Rectangle {
+            height:120px; border-radius:18px; background:Colors.base;
+            VerticalLayout {
+                padding:17px; spacing:10px;
+                HorizontalLayout {
+                    spacing:8px; height:22px;
+                    Image {
+                        source:Tester.playing ? @image-url("../../assets/lucide/volume-2.svg") : @image-url("../../assets/lucide/mic.svg");
+                        width:18px; height:18px; colorize:Tester.warning ? Colors.warning : Colors.iris;
+                    }
+                    Text {
+                        text:Tester.status == "" ? "试着说一句话" : Tester.status;
+                        color:Tester.warning ? Colors.warning : Colors.ink;
+                        horizontal-stretch:1; vertical-alignment:center; font-size:14px; font-weight:600;
+                    }
+                }
+                HorizontalLayout {
+                    spacing:4px; height:24px;
+                    for count in 28: Rectangle {
+                        border-radius:3px;
+                        background:count * 100 < Tester.level * 28 ? (Tester.playing ? Colors.leaf : Colors.iris) : #dce1ee;
+                    }
+                }
+                Rectangle {
+                    height:4px; border-radius:2px; background:#dce1ee;
+                    Rectangle { x:0; border-radius:2px; width:parent.width * Tester.progress / 100; background:Tester.playing ? Colors.leaf : Colors.iris; }
+                }
+            }
+        }
+        Text {
+            text:"录音仅用于本次回放，不会上传。";
+            font-size:13px; color:Colors.subtle; horizontal-alignment:center; height:22px;
+        }
+        Rectangle {vertical-stretch:1;}
+        Action {
+            height:44px; primary:true; danger:Tester.listening; enabled:!Tester.probing; size:16px;
+            label:Tester.listening ? "停止" : "录 3 秒并回放";
+            clicked=>{ Tester.action(Tester.listening ? "cancel" : "sound"); }
+        }
+    }
+}

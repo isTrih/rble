@@ -15,7 +15,7 @@
     <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
     <key>UIBackgroundModes</key><array><string>audio</string></array>
     <key>UILaunchScreen</key><dict/>
-    <key>NSMicrophoneUsageDescription</key><string>打开麦克风后，Rble 将你的语音实时发送到当前语音频道。</string>
+    <key>NSMicrophoneUsageDescription</key><string>麦克风用于频道内语音通话和 3 秒本地试音。试音内容仅在本机回放。</string>
     <key>NSLocalNetworkUsageDescription</key><string>连接你在局域网中指定的 Rble 服务器。</string>
     <key>UISupportedInterfaceOrientations</key>
     <array>

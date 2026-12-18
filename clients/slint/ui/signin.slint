@@ -1,3 +1,4 @@
+import { SoundPanel, Tester } from "check.slint";
 import { About } from "overlays.slint";
 import { CheckBox, Palette } from "std-widgets.slint";
 import { Colors, Action, Field, H1, Brand, Banner, Rich, Tool } from "controls.slint";
@@ -7,7 +8,7 @@ component LoginForm inherits Rectangle {
     in-out property <int> mode <=> State.login-mode;
     private property <string> username;
     private property <string> invite;
-    private property <bool> ready: !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
+    private property <bool> ready: !Tester.opened && !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
     function choose(v:int) {
         root.mode = v;
         password.value = "";
@@ -34,6 +35,10 @@ component LoginForm inherits Rectangle {
         Rich {value:"🎵"; size:19px; x:root.width/2+root.mast*0.39; y:root.mast*0.28;width:26px;height:25px;}
         Rich {value:"✨";size:18px; x:root.width/2-root.mast*0.52; y:root.mast*0.48;width:26px;height:25px;}
         Text {x:22px;y:18px;text:"Rble";font-size:22px;font-weight:800;color:Colors.ink;}
+        Tool {
+            x:parent.width - 86px; y:13px; icon:@image-url("../../assets/lucide/headphones.svg");
+            enabled:!State.busy; label:"连接与声音"; clicked=>{ Tester.action("open"); }
+        }
         Tool {x:parent.width - 48px; y:13px;icon:@image-url("../../assets/lucide/info.svg");label:"关于 Rble";clicked=>{State.about=true;}}
     }
     VerticalLayout {
@@ -84,6 +89,7 @@ export component LoginWindow inherits Window {
     width:384px; height:640px; background:white;
     default-font-size:14px;
     init=>{Palette.color-scheme=ColorScheme.light;}
-    if !State.signed-in: LoginForm {}
+    if !State.signed-in: LoginForm { visible: !Tester.opened; }
+    if Tester.opened: SoundPanel {}
     if State.about: About {}
 }

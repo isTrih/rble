@@ -54,7 +54,7 @@ extension View {
             }
             .onChange(of: phase) { _, state in
                 model.protect(state != .active)
-                if state == .background { Glyphs.clear() }
+                if state == .background { model.checks.stop(); Glyphs.clear() }
                 if state == .active && model.account != nil { model.send("refresh") }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
@@ -63,7 +63,8 @@ extension View {
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
                 let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
-                model.routeChanged(disconnected: AVAudioSession.RouteChangeReason(rawValue: value) == .oldDeviceUnavailable)
+                let reason = AVAudioSession.RouteChangeReason(rawValue: value)
+                model.routeChanged(disconnected: reason == .oldDeviceUnavailable, added: reason == .newDeviceAvailable)
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
                 model.interruption(began: true)
