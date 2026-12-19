@@ -44,11 +44,14 @@ lru = "0.16"
 rtrb = { version="0.3", optional=true }
 rubato = { version="0.16", optional=true }
 rusqlite = {workspace=true,optional=true}
+webp = { version = "0.3.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["net"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation_Collections", "Graphics_Imaging", "Media_Editing", "Media_MediaProperties", "Media_Transcoding", "Storage_FileProperties", "Storage_Streams"] }
+windows-future = "0.3"
 cpal = { version = "0.18.2", features = ["realtime"], optional = true }
 [target.'cfg(any(windows, target_os = "macos", target_os = "ios"))'.dependencies]
 audio_thread_priority = { version = "0.35", default-features = false, optional = true }

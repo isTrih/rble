@@ -1,4 +1,3 @@
-import AVFoundation
 import CoreTransferable
 import ImageIO
 import PhotosUI
@@ -66,66 +65,21 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     }
     deinit { try? FileManager.default.removeItem(at: directory) }
 
-    struct Prepared: Sendable {
-        let path: String
-        var poster: String?
-        var width = 0, height = 0, duration = 0
-    }
-
-    private func write(_ frame: CGImage, to url: URL, alpha: Bool = false) throws {
-        let format = alpha ? UTType.png : UTType.jpeg
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, format.identifier as CFString, 1, nil) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        CGImageDestinationAddImage(dest, frame, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { throw CocoaError(.fileWriteUnknown) }
-    }
-
-    @concurrent func prepare() async throws -> Prepared {
+    @concurrent func prepare() async throws -> ClipEncoder.Prepared {
         try Task.checkCancellation()
         if !movie {
             let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 4096, kCGImageSourceCreateThumbnailWithTransform: true]
+                kCGImageSourceThumbnailMaxPixelSize: 2560, kCGImageSourceCreateThumbnailWithTransform: true]
             guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            let alpha = ![CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
-            let output = directory.appending(path: alpha ? "photo.png" : "photo.jpg")
-            try write(image, to: output, alpha: alpha)
-            return Prepared(path: output.path)
+            let output = directory.appending(path: "photo.png")
+            try Task.checkCancellation()
+            try ClipEncoder.write(image, to: output)
+            return ClipEncoder.Prepared(path: output.path)
         }
-        let asset = AVURLAsset(url: source)
-        let seconds = try await asset.load(.duration).seconds
-        guard seconds.isFinite, seconds > 0, seconds <= 3600,
-              let video = try await asset.loadTracks(withMediaType: .video).first else { throw CocoaError(.fileReadCorruptFile) }
-        let size = try await video.load(.naturalSize)
-        guard (1...8192).contains(size.width), (1...8192).contains(size.height),
-              size.width * size.height <= 40_000_000 else { throw CocoaError(.fileReadTooLarge) }
-        let output = directory.appending(path: "clip.mp4")
-        let poster = directory.appending(path: "cover.jpg")
-        let compatible = await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetPassthrough,
-                                                                  with: asset, outputFileType: .mp4)
-        let preset = compatible ? AVAssetExportPresetPassthrough : AVAssetExportPreset1920x1080
-        guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else { throw CocoaError(.fileReadCorruptFile) }
-        exporter.metadataItemFilter = .forSharing()
-        exporter.shouldOptimizeForNetworkUse = true
-        exporter.fileLengthLimit = 256 * 1024 * 1024
-        try await exporter.export(to: output, as: .mp4)
-        try Task.checkCancellation()
-        let clip = AVURLAsset(url: output)
-        guard let stream = try await clip.loadTracks(withMediaType: .video).first else { throw CocoaError(.fileReadCorruptFile) }
-        let (dimensions, rotation) = try await stream.load(.naturalSize, .preferredTransform)
-        let oriented = dimensions.applying(rotation)
-        let w = abs(oriented.width.rounded()), h = abs(oriented.height.rounded())
-        guard (1...8192).contains(w), (1...8192).contains(h) else { throw CocoaError(.fileReadCorruptFile) }
-        let generator = AVAssetImageGenerator(asset: clip)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 640, height: 640)
-        let frame = try await generator.image(at: .zero)
-        try write(frame.image, to: poster)
-        return Prepared(path: output.path, poster: poster.path, width: Int(w), height: Int(h),
-                        duration: max(1, Int((seconds * 1000).rounded())))
+        return try await ClipEncoder.prepare(source, in: directory)
     }
 }
 

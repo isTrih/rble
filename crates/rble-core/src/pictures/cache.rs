@@ -133,7 +133,7 @@ fn publish(path: &Path, meta: &FileMeta, raw: Vec<u8>, edge: u32) -> Result<()> 
     if w == 0 || h == 0 {
         return Err(invalid());
     }
-    let image = fit(&image, edge);
+    let image = fit(image, edge);
     let directory = path.parent().ok_or(Error::Cache)?;
     fs::create_dir_all(directory).map_err(|_| Error::Cache)?;
     let mut temp = NamedTempFile::new_in(directory).map_err(|_| Error::Cache)?;
@@ -208,11 +208,7 @@ fn verify_primary(directory: TempDir, path: PathBuf, meta: FileMeta, ext: &str) 
             let image = decode(BufReader::new(fs::File::open(&path)?), Some(&meta))?;
             // Give all platform renderers the same oriented, metadata-free
             // surface. A single viewer texture will not exceed 16 MiB.
-            let image = if image.width().max(image.height()) > 2048 {
-                fit(&image, 2048)
-            } else {
-                image
-            };
+            let image = fit(image, 2048);
             let verified = directory.path().join("view.png");
             image
                 .save_with_format(&verified, ImageFormat::Png)

@@ -14,6 +14,7 @@
 		AC10F384EE2495195427B131 /* CallOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0932367D9EAA3752851AD55 /* CallOverlay.swift */; };
 		1DDCFE455D88ADBD156AC655 /* Forum.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C42E6CBF01E3163C2EC552 /* Forum.swift */; };
 		0715EE815CD21C493916438C /* Community.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE99E536E9196C0EDFAD234A /* Community.swift */; };
+		FA15170E2E098FF27866924C /* ClipEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18CFD9875E787268A5D00CC8 /* ClipEncoder.swift */; };
 		A844909413115857F3B6C946 /* MessageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7462FFA091440F9919623D84 /* MessageEditor.swift */; };
 		FE3332663FF0528D31578BF1 /* Recipients.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88CCC2EA200221C950B1CF32 /* Recipients.swift */; };
 		9119D934F40DF8D3CBAF101B /* MediaViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C95C6B3D30DB242C5C7458 /* MediaViewer.swift */; };
@@ -77,6 +78,7 @@
 		E0932367D9EAA3752851AD55 /* CallOverlay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallOverlay.swift; sourceTree = "<group>"; };
 		66C42E6CBF01E3163C2EC552 /* Forum.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Forum.swift; sourceTree = "<group>"; };
 		FE99E536E9196C0EDFAD234A /* Community.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Community.swift; sourceTree = "<group>"; };
+		18CFD9875E787268A5D00CC8 /* ClipEncoder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClipEncoder.swift; sourceTree = "<group>"; };
 		7462FFA091440F9919623D84 /* MessageEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MessageEditor.swift; sourceTree = "<group>"; };
 		88CCC2EA200221C950B1CF32 /* Recipients.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Recipients.swift; sourceTree = "<group>"; };
 		66C95C6B3D30DB242C5C7458 /* MediaViewer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MediaViewer.swift; sourceTree = "<group>"; };
@@ -180,6 +182,7 @@
 				E0932367D9EAA3752851AD55 /* CallOverlay.swift */,
 				66C42E6CBF01E3163C2EC552 /* Forum.swift */,
 				FE99E536E9196C0EDFAD234A /* Community.swift */,
+				18CFD9875E787268A5D00CC8 /* ClipEncoder.swift */,
 				7462FFA091440F9919623D84 /* MessageEditor.swift */,
 				88CCC2EA200221C950B1CF32 /* Recipients.swift */,
 				66C95C6B3D30DB242C5C7458 /* MediaViewer.swift */,
@@ -357,6 +360,7 @@
 				AC10F384EE2495195427B131 /* CallOverlay.swift in Sources */,
 				1DDCFE455D88ADBD156AC655 /* Forum.swift in Sources */,
 				0715EE815CD21C493916438C /* Community.swift in Sources */,
+				FA15170E2E098FF27866924C /* ClipEncoder.swift in Sources */,
 				A844909413115857F3B6C946 /* MessageEditor.swift in Sources */,
 				FE3332663FF0528D31578BF1 /* Recipients.swift in Sources */,
 				9119D934F40DF8D3CBAF101B /* MediaViewer.swift in Sources */,
@@ -398,7 +402,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -573,7 +577,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -627,7 +631,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;
@@ -654,7 +658,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;

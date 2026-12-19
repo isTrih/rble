@@ -1,24 +1,44 @@
 package com.chaozj.rble
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
-import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.AudioEncoderSettings
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import java.io.File
 import java.io.InputStream
-import java.nio.ByteBuffer
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val MIB = 1024 * 1024
 
 /** Device-local, single-file work. Copy the picker URI once with a hard
  * limit, even if its provider cannot report a length. No shared storage. */
-internal suspend fun prepareMedia(dir: File, input: InputStream, movie: Boolean): JSONObject {
+internal suspend fun prepareMedia(context: Context, dir: File, input: InputStream, movie: Boolean): JSONObject {
     val raw = File(dir, if (movie) "input.mp4" else "input.image")
     val ceiling = (if (movie) 256 else 64) * MIB
     raw.outputStream().use { dst ->
@@ -34,87 +54,112 @@ internal suspend fun prepareMedia(dir: File, input: InputStream, movie: Boolean)
         }
         require(length > 0)
     }
-    if (movie) return prepareMovie(raw, dir)
+    if (movie) return prepareMovie(context, raw, dir)
     val image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(raw)) { decoder, info, _ ->
         val w = info.size.width
         val h = info.size.height
         require(w in 1..32768 && h in 1..32768 && w.toLong() * h <= 120_000_000)
-        val scale = minOf(1.0, 4096.0 / maxOf(w, h))
+        val scale = minOf(1.0, 2560.0 / maxOf(w, h))
         decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }
     val path = File(dir, "photo")
     try {
-        val format = if (image.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-        path.outputStream().use { require(image.compress(format, 95, it)) }
+        // Rust produces the single lossy WebP. This private copy preserves alpha.
+        path.outputStream().use { require(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     } finally { image.recycle() }
     return obj("path" to path.absolutePath)
 }
 
-private suspend fun prepareMovie(raw: File, dir: File): JSONObject {
-    val clip = File(dir, "video.mp4")
-    val poster = File(dir, "poster.jpg")
-    val info = MediaMetadataRetriever().use { reader ->
-        reader.setDataSource(raw.absolutePath)
-        fun number(key: Int) = reader.extractMetadata(key)?.toIntOrNull() ?: 0
-        val angle = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-        require(angle in listOf(0, 90, 180, 270))
-        val w = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-        val h = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-        val length = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
-        require(w in 1..8192 && h in 1..8192 && w * h <= 40_000_000 && length in 1..3_600_000)
-        val width = if (angle % 180 == 0) w else h
-        val height = if (angle % 180 == 0) h else w
-        val edge = minOf(640, maxOf(w, h))
-        val image = requireNotNull(reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge))
-        try {
-            poster.outputStream().use { require(image.compress(Bitmap.CompressFormat.JPEG, 92, it)) }
-        } finally { image.recycle() }
-        remux(raw, clip, angle)
-        obj("width" to width, "height" to height, "duration_ms" to length, "poster" to poster.absolutePath)
-    }
-    return obj("path" to clip.absolutePath, "info" to info)
+private data class Dimensions(
+    val width: Int, val height: Int, val duration: Int, val audio: Boolean, val frameRate: Float
+)
+
+private fun MediaMetadataRetriever.dimensions(): Dimensions {
+    fun number(key: Int) = extractMetadata(key)?.toIntOrNull() ?: 0
+    val angle = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+    require(angle == 0 || angle == 90 || angle == 180 || angle == 270)
+    val w = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+    val h = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+    val length = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
+    require(w in 1..8192 && h in 1..8192 && w * h <= 40_000_000 && length in 1..3_600_000)
+    val audio = extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+    val frames = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+    val fps = if (frames > 0) frames * 1000f / length else
+        extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull() ?: 0f
+    return if (angle % 180 == 0) Dimensions(w, h, length, audio, fps) else Dimensions(h, w, length, audio, fps)
 }
 
-// Keep only the first video and audio streams. Avoid decoding and encoding
-// entire clips during a call. Rust verifies the resulting MP4 and frontloads
-// the index before signing. Do not carry location or container metadata over.
-private suspend fun remux(source: File, destination: File, angle: Int) {
-    val input = MediaExtractor()
+@androidx.annotation.OptIn(UnstableApi::class)
+private suspend fun prepareMovie(context: Context, raw: File, dir: File): JSONObject {
+    val clip = File(dir, "video.mp4")
+    val poster = File(dir, "poster.png")
+    val original = MediaMetadataRetriever().use { reader ->
+        reader.setDataSource(raw.absolutePath)
+        reader.dimensions()
+    }
+    // Media3 binds start, completion and cancellation to one Looper. Keep
+    // codec initialization and cleanup off the UI and voice threads.
+    val worker = HandlerThread("rble-video", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
     try {
-        input.setDataSource(source.absolutePath)
-        val muxer = MediaMuxer(destination.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        withContext(Handler(worker.looper).asCoroutineDispatcher()) {
+            val long = maxOf(original.width, original.height)
+            val short = minOf(original.width, original.height)
+            val factor = minOf(1.0, 1280.0 / long, 720.0 / short)
+            fun even(side: Int) = maxOf(2, (side * factor / 2).roundToInt() * 2)
+            val width = even(original.width)
+            val height = even(original.height)
+            val effects = buildList {
+                if (factor < 1.0) add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT))
+                if (original.frameRate > 30.5f) add(FrameDropEffect.createDefaultFrameDropEffect(30f))
+            }
+            val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(raw)))
+                .setEffects(Effects(emptyList(), effects)).build()
+            // Non-default settings force encoding even for AVC/AAC inputs.
+            val bytesBudget = 240L * MIB * 8000 / original.duration - 96_000
+            val bitrate = minOf(bytesBudget, (width * height * 2L).coerceIn(350_000, 1_900_000)).toInt()
+            val encoder = DefaultEncoderFactory.Builder(context)
+                .setCodecPriority(C.PRIORITY_PROCESSING_BACKGROUND)
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder()
+                    .setBitrate(bitrate).setEncoderPerformanceParameters(30, 1).build())
+                .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(96_000).build())
+                .build()
+            val done = CompletableDeferred<ExportResult>()
+            val exporter = Transformer.Builder(context)
+                .setLooper(worker.looper).setUsePlatformDiagnostics(false)
+                .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoder)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, result: ExportResult) {
+                        done.complete(result)
+                    }
+                    override fun onError(composition: Composition, result: ExportResult, error: ExportException) {
+                        done.completeExceptionally(error)
+                    }
+                }).build()
+            try {
+                exporter.start(item, clip.absolutePath)
+                val result = withTimeout((original.duration * 3L + 30000).coerceIn(90000, 3600000)) { done.await() }
+                require(result.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED &&
+                    result.videoMimeType == MimeTypes.VIDEO_H264 && result.videoFrameCount > 0)
+                if (original.audio) require(result.audioMimeType == MimeTypes.AUDIO_AAC)
+            } finally {
+                if (!done.isCompleted) exporter.cancel()
+            }
+        }
+    } finally { worker.quitSafely() }
+    require(clip.length() in 1..256L * MIB)
+    val info = MediaMetadataRetriever().use { reader ->
+        reader.setDataSource(clip.absolutePath)
+        val result = reader.dimensions()
+        require(kotlin.math.abs(result.duration - original.duration) <= 1000 && (!original.audio || result.audio))
+        val edge = minOf(640, maxOf(result.width, result.height))
+        val image = requireNotNull(reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge))
         try {
-            val tracks = mutableMapOf<Int, Int>()
-            val kinds = mutableSetOf<String>()
-            for (index in 0 until input.trackCount) {
-                val format = input.getTrackFormat(index)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                val kind = mime.substringBefore('/')
-                if (kind !in listOf("audio", "video") || !kinds.add(kind)) continue
-                tracks[index] = muxer.addTrack(format)
-                input.selectTrack(index)
-            }
-            require("video" in kinds)
-            muxer.setOrientationHint(angle)
-            muxer.start()
-            val meta = MediaCodec.BufferInfo()
-            var buffer = ByteBuffer.allocateDirect(256 * 1024)
-            while (input.sampleTrackIndex >= 0) {
-                currentCoroutineContext().ensureActive()
-                val count = input.sampleSize
-                require(count in 1..(16 * MIB).toLong())
-                if (buffer.capacity() < count) buffer = ByteBuffer.allocateDirect(count.toInt())
-                buffer.clear()
-                val bytes = input.readSampleData(buffer, 0)
-                require(bytes.toLong() == count && input.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0)
-                val flags = if (input.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
-                    MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                meta.set(0, bytes, input.sampleTime, flags)
-                muxer.writeSampleData(tracks.getValue(input.sampleTrackIndex), buffer, meta)
-                if (!input.advance()) break
-            }
-            muxer.stop()
-        } finally { muxer.release() }
-    } finally { input.release() }
+            poster.outputStream().use { require(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { image.recycle() }
+        obj("width" to result.width, "height" to result.height,
+            "duration_ms" to result.duration, "poster" to poster.absolutePath)
+    }
+    return obj("path" to clip.absolutePath, "info" to info)
 }

@@ -60,6 +60,8 @@ Migration 012 adds one folder per visible channel. `GET /api/v1/files` returns t
 
 For downloads, obtain a fresh grant from `GET /files/{id}/download?offset=0` for each aligned 1 MiB range. No upload grant is required. Use the exact signed Range header before its 60-second expiry. Validate 206, Content-Range, length and the final SHA-256 before saving. Keep `private/` separate from all public origins. Do not log signed requests. The same authorization boundary applies to private message media at `GET /media/{id}/parts/{kind}?offset=0`.
 
+Range grant GETs share a separate limit of 2,048 requests per source IP per minute. They do not consume the 240 general requests used by voice tickets and chat. A rate-limited client waits for the 60-second retry window and retries the current grant once, keeping completed ranges. Permission failures and revoked sessions stop immediately.
+
 Migration 013 keeps optional connection measurements on the short-lived voice lease. Reported round-trip time uses existing Mumble pings. Uplink loss and late arrival come from server observations of at least 32 packets. Missing measurements remain unknown. The directory exposes no address or device details.
 
 ## Verification

@@ -63,7 +63,7 @@ const credits: [string,string][]=[
   [join(asset,"lucide/LICENSE.txt"),"Lucide-License.txt"]
 ];
 const files = mac
-  ? ["Contents/MacOS/Rble","Contents/Info.plist","Contents/Resources/AppIcon.icns","Contents/_CodeSignature/CodeResources"]
+  ? ["Contents/MacOS/Rble","Contents/MacOS/RbleMedia","Contents/Info.plist","Contents/Resources/AppIcon.icns","Contents/_CodeSignature/CodeResources"]
   : ["Rble.exe"];
 for(const name of [...credits.map(([,to]) => to),"Third-Party.txt"])
   files.push((mac?"Contents/Resources/":"Notices/")+name);
@@ -81,6 +81,15 @@ if (process.platform === "darwin" && binary.includes(homedir() + "/"))
 for(const [from,to] of credits)copyFileSync(from,join(resources,to));
 notices(dir,target,join(resources,"Third-Party.txt"));
 if(mac){
+  // Keep AVFoundation out of the idle UI and audio process. Sign the
+  // short-lived encoder before sealing the containing application.
+  const helper=join(bin,"RbleMedia");
+  run("xcrun",["--sdk","macosx","swiftc","-swift-version","6","-O","-parse-as-library",
+    "-target",(arch==="aarch64"?"arm64":"x86_64")+"-apple-macosx26.0",
+    "-debug-prefix-map",root+"=/rble",join(dir,"../ios/Sources/ClipEncoder.swift"),
+    join(dir,"MediaTool.swift"),"-o",helper]);
+  if(readFileSync(helper).includes(homedir()+"/"))throw Error("Local path in encoder");
+  run("codesign",["--force","--sign","-","--timestamp=none",helper]);
   const iconset=join(folder,"AppIcon.iconset");
   mkdirSync(iconset,{recursive:true});
   const reference=join(dir,"../macos");

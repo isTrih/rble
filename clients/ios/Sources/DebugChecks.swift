@@ -1,6 +1,7 @@
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
 import AVFAudio
+import AVFoundation
 import ActivityKit
 import UIKit
 
@@ -186,6 +187,17 @@ enum DebugChecks {
         guard let post = model.timeline?.messages.last, let id = parts.last?.uploadId else { throw Failure(step: "post") }
         files.open(id)
         try await wait("video in app") { files.opened?.video == true && files.opened?.url.isFileURL == true }
+        guard let movie = files.opened?.url else { throw Failure(step: "missing local clip") }
+        let asset = AVURLAsset(url: movie)
+        guard let video = try await asset.loadTracks(withMediaType: .video).first,
+              try await !asset.loadTracks(withMediaType: .audio).isEmpty else { throw Failure(step: "video audio track") }
+        let size = try await video.load(.naturalSize)
+        let original = try base.appending(path: "sample.mp4").resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let encoded = try movie.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard max(size.width, size.height) <= 1280, encoded > 0, encoded < original else {
+            throw Failure(step: "local compression")
+        }
+        try "\(original) \(encoded)".write(to: base.appending(path: "movie-bytes"), atomically: true, encoding: .utf8)
         files.close()
         guard let imageID = parts.first?.uploadId else { throw Failure(step: "image id") }
         files.open(imageID)

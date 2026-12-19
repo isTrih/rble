@@ -11,7 +11,7 @@ use crate::{
 };
 use image::{
     DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits,
-    codecs::jpeg::JpegEncoder, imageops::FilterType,
+    imageops::FilterType,
 };
 use std::{
     fs::File,
@@ -60,35 +60,42 @@ fn decode<R: std::io::BufRead + Seek>(
     Ok(picture)
 }
 
-fn fit(picture: &DynamicImage, edge: u32) -> DynamicImage {
+fn fit(picture: DynamicImage, edge: u32) -> DynamicImage {
     if picture.width().max(picture.height()) <= edge {
-        picture.clone()
+        picture
     } else {
         picture.resize(edge, edge, FilterType::Triangle)
     }
 }
 
-fn encode(image: &DynamicImage, path: PathBuf, jpeg: bool, max_bytes: u64) -> Result<Encoded> {
-    let mut file = File::create(&path)?;
-    let format = if jpeg {
-        JpegEncoder::new_with_quality(&mut file, 90)
-            .encode_image(&image.to_rgb8())
-            .map_err(|_| invalid())?;
-        ImageFormat::Jpeg
-    } else {
-        DynamicImage::ImageRgba8(image.to_rgba8())
-            .write_to(&mut file, ImageFormat::WebP)
-            .map_err(|_| invalid())?;
-        ImageFormat::WebP
+// All published stills, including posters and transparent images, go through
+// the same deterministic encoder. No source metadata enters the bitstream.
+const PHOTO_EDGE: u32 = 2560;
+const WEBP_QUALITY: f32 = 72.0;
+fn encode(image: &DynamicImage, path: PathBuf, max_bytes: u64) -> Result<Encoded> {
+    let (width, height) = image.dimensions();
+    // Reuse the decoded buffer for the common RGB8 and RGBA8 cases.
+    let converted;
+    let encoder = match image {
+        DynamicImage::ImageRgb8(rgb) => webp::Encoder::from_rgb(rgb, width, height),
+        DynamicImage::ImageRgba8(rgba) => webp::Encoder::from_rgba(rgba, width, height),
+        _ => {
+            converted = image.to_rgba8();
+            webp::Encoder::from_rgba(&converted, width, height)
+        }
     };
-    if file.metadata()?.len() > max_bytes {
+    let bytes = encoder
+        .encode_simple(false, WEBP_QUALITY)
+        .map_err(|_| invalid())?;
+    if bytes.is_empty() || bytes.len() as u64 > max_bytes {
         return Err(invalid());
     }
+    std::fs::write(&path, &*bytes)?;
     Ok(Encoded {
         path,
-        mime: format.to_mime_type().into(),
-        width: image.width(),
-        height: image.height(),
+        mime: ImageFormat::WebP.to_mime_type().into(),
+        width,
+        height,
         duration_ms: 0,
     })
 }
@@ -120,30 +127,28 @@ fn prepare(path: &Path, avatar: bool) -> Result<Picture> {
     let (main, preview) = if avatar {
         let (w, h) = picture.dimensions();
         let side = w.min(h);
-        let square = picture.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+        // View the center crop in place. Never allocate another full-size
+        // image to produce a small avatar.
+        let square = picture.view((w - side) / 2, (h - side) / 2, side, side);
+        let face = DynamicImage::ImageRgba8(image::imageops::resize(
+            &*square,
+            side.min(512),
+            side.min(512),
+            FilterType::Triangle,
+        ));
+        drop(picture);
         (
-            encode(
-                &fit(&square, 512),
-                dir.path().join("avatar.webp"),
-                false,
-                4 * MIB,
-            )?,
+            encode(&face, dir.path().join("avatar.webp"), 4 * MIB)?,
             None,
         )
     } else {
         // Re-encoding after applying orientation strips geotags, embedded
         // profiles and thumbnails rather than forwarding the original file.
-        let picture = if picture.width().max(picture.height()) > 4096 {
-            fit(&picture, 4096)
-        } else {
-            picture
-        };
-        let jpeg = !picture.color().has_alpha();
-        let main = encode(&picture, dir.path().join("primary"), jpeg, 24 * MIB)?;
+        let picture = fit(picture, PHOTO_EDGE);
+        let main = encode(&picture, dir.path().join("primary.webp"), 24 * MIB)?;
         let small = encode(
-            &fit(&picture, 480),
+            &fit(picture, 480),
             dir.path().join("thumbnail.webp"),
-            false,
             2 * MIB,
         )?;
         (main, Some(small))
@@ -199,7 +204,13 @@ mod tests {
         assert!(face.preview.is_none());
         let file = File::open(&face.main.path).unwrap();
         let decoded = decode(BufReader::new(file), None).unwrap();
-        assert_eq!(decoded.to_rgb8().get_pixel(0, 0).0, [40, 150, 75]);
+        let color = decoded.to_rgb8().get_pixel(4, 4).0;
+        assert!(
+            color
+                .into_iter()
+                .zip([40, 150, 75])
+                .all(|(a, b)| a.abs_diff(b) <= 5)
+        );
         let saved = face.main.path.clone();
         drop(face);
         assert!(!saved.exists());
@@ -207,7 +218,33 @@ mod tests {
         let preview = image.preview.unwrap();
         assert_eq!((preview.width, preview.height), (480, 320));
         assert_eq!(preview.mime, "image/webp");
-        assert_eq!(image.main.mime, "image/jpeg");
+        assert_eq!(image.main.mime, "image/webp");
+        for output in [&image.main, &preview] {
+            let bytes = std::fs::read(&output.path).unwrap();
+            assert_eq!(&bytes[8..16], b"WEBPVP8 ");
+            assert!(!bytes.windows(4).any(|window| window == b"EXIF"));
+        }
+    }
+
+    #[test]
+    fn transparent_photos_keep_alpha_are_bounded_and_can_be_deduplicated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("transparent.png");
+        let raw = image::RgbaImage::from_fn(3200, 400, |x, y| {
+            image::Rgba([(x * 7) as u8, y as u8, 150, if x < 1600 { 50 } else { 255 }])
+        });
+        raw.save(&source).unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let first = prepare(&source, false).unwrap();
+        let repeated = prepare(&source, false).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!((first.main.width, first.main.height), (2560, 320));
+        let bytes = std::fs::read(first.main.path).unwrap();
+        assert_eq!(bytes, std::fs::read(repeated.main.path).unwrap());
+        assert!(bytes.windows(4).any(|s| s == b"VP8 "));
+        let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(image.get_pixel(200, 24)[3], 50);
+        assert_eq!(image.get_pixel(2200, 24)[3], 255);
     }
 
     #[test]

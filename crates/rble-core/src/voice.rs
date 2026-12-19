@@ -279,7 +279,7 @@ pub struct Voice {
     pub(crate) priority: Option<crate::CallPriority>,
     sender: VoiceSender,
     roster: watch::Receiver<Roster>,
-    quality: watch::Receiver<Quality>,
+    pub(crate) quality: watch::Receiver<Quality>,
     events: mpsc::Receiver<Incoming>,
     worker: Option<JoinHandle<Result<()>>>,
 }

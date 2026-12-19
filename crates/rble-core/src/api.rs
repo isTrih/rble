@@ -569,6 +569,7 @@ impl Session {
             .call(Method::POST, "voice/tickets", Some(json!({"server":1})))
             .await?;
         let mut voice = Voice::connect(&self.client, &self.user.username, &reply.ticket).await?;
+        self.traffic.observe(voice.quality.clone());
         voice.priority = Some(priority);
         Ok(voice)
     }

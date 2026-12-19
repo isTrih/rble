@@ -356,10 +356,24 @@ async fn voice_attachments() {
             .upload_picture(root.join("photo.png"), Some(channel.instance.clone()))
             .await
             .unwrap();
+        assert!(
+            avatar
+                .objects
+                .iter()
+                .chain(&photo.objects)
+                .all(|o| o.metadata.mime == "image/webp")
+        );
+        let repeated = owner
+            .upload_picture(root.join("photo.png"), Some(channel.instance.clone()))
+            .await
+            .unwrap();
+        assert_eq!(repeated.id, photo.id);
         let video = owner
             .upload_clip(root.join("sample.mp4"), channel.instance.clone(), None)
             .await
             .unwrap();
+        assert_eq!(video.objects[0].metadata.mime, "video/mp4");
+        assert_eq!(video.objects[1].metadata.mime, "image/webp");
         assert!(matches!(
             reader.media(photo.id).await,
             Err(Error::Api(404, _))
@@ -498,6 +512,9 @@ async fn voice_attachments() {
                                         complete += 1;
                                     }
                                     Err(_) if task.is_cancelled() => break,
+                                    Err(Error::Api(code, _)) => {
+                                        panic!("load transfer HTTP {code} after {complete} files")
+                                    }
                                     Err(_) => panic!("load transfer failed"),
                                 }
                             }
@@ -505,7 +522,12 @@ async fn voice_attachments() {
                         })
                 })
             });
+            // The disposable relay's independently sampled NIC counter can
+            // now be correlated to this six-second one-speaker interval.
+            let phase = root.join("voice/qos-phase");
+            fs::write(&phase, index.to_string()).unwrap();
             paced_audio(&sending, &mut listening, index as u64 * 800, loaded).await;
+            fs::remove_file(phase).unwrap();
             task.cancel();
             if let Some(worker) = stress {
                 assert!(worker.await.unwrap() > 0)

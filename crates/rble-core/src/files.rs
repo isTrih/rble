@@ -329,6 +329,19 @@ pub(crate) struct Private<'a> {
     pub sha256: &'a str,
 }
 
+// The account service returns Retry-After: 60. Retry only the idempotent
+// grant request, never an object PUT. Dropping the future (join/cancel)
+// also drops the timer and leaves the last verified range intact.
+async fn request_part<T, F: Future<Output = Result<T>>>(mut get: impl FnMut() -> F) -> Result<T> {
+    match get().await {
+        Err(Error::Api(429, _)) => {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            get().await
+        }
+        result => result,
+    }
+}
+
 impl Private<'_> {
     pub async fn read(
         &self,
@@ -343,13 +356,8 @@ impl Private<'_> {
         {
             return Err(Error::Protocol);
         }
-        let grant: Download = session
-            .call(
-                Method::GET,
-                &format!("{}?offset={offset}", self.route),
-                None,
-            )
-            .await?;
+        let route = format!("{}?offset={offset}", self.route);
+        let grant: Download = request_part(|| session.call(Method::GET, &route, None)).await?;
         let end = (offset + DOWNLOAD_CHUNK).min(self.bytes) - 1;
         if grant.bytes != self.bytes
             || grant.sha256 != self.sha256
@@ -407,6 +415,48 @@ impl Private<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn only_rate_limited_grants_wait_one_window_and_retry_once() {
+        let limited = || Error::Api(429, "rate_limited".into());
+        for second in [Ok(42), Err(limited())] {
+            let success = second.is_ok();
+            let mut queue = [Err(limited()), second].into_iter();
+            let start = tokio::time::Instant::now();
+            let result = request_part(|| std::future::ready(queue.next().unwrap())).await;
+            assert_eq!(start.elapsed(), Duration::from_secs(60));
+            assert_eq!(queue.len(), 0);
+            if success {
+                assert_eq!(result.unwrap(), 42);
+            } else {
+                assert!(matches!(result, Err(Error::Api(429, _))));
+            }
+        }
+        for err in [
+            Error::Api(403, "forbidden".into()),
+            Error::Revoked,
+            Error::Transport,
+        ] {
+            let mut error = Some(err);
+            let start = tokio::time::Instant::now();
+            let result =
+                request_part(|| std::future::ready(Err::<(), _>(error.take().unwrap()))).await;
+            assert!(result.is_err());
+            assert_eq!(start.elapsed(), Duration::ZERO);
+        }
+        let mut attempts = 0;
+        let grant = request_part(|| {
+            attempts += 1;
+            std::future::ready(Err::<(), _>(limited()))
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), grant)
+                .await
+                .is_err()
+        );
+        tokio::time::advance(Duration::from_secs(65)).await;
+        assert_eq!(attempts, 1);
+    }
+
     #[test]
     fn labels_are_not_paths_or_content_filters() {
         for good in [

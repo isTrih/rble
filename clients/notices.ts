@@ -35,6 +35,11 @@ export function notices(cwd:string, target:string, destination:string) {
   const opus=own.find(pkg=>pkg.name==="opusic-sys");
   if(!opus) throw new Error("The audio codec is missing from the dependency graph.");
   parts.push("libopus · https://opus-codec.org/",readFileSync(join(dirname(opus.manifest_path),"opus/COPYING"),"utf8"));
+  const webp=own.find(pkg=>pkg.name==="libwebp-sys");
+  if(!webp) throw new Error("The WebP encoder is missing from the dependency graph.");
+  parts.push("libwebp · https://chromium.googlesource.com/webm/libwebp/",
+    ...["COPYING","PATENTS"].map(name=>readFileSync(join(dirname(webp.manifest_path),"vendor",name),"utf8")));
+  if(target.endsWith("-android")) parts.push("AndroidX Media3 · https://github.com/androidx/media · Apache License 2.0");
   const neteq=own.find(pkg=>pkg.name==="neteq");
   if(!neteq) throw new Error("WebRTC time-stretch dependency missing.");
   parts.push("NetEq · WebRTC",readFileSync(join(dirname(neteq.manifest_path),"LICENSE-WEBRTC"),"utf8"));

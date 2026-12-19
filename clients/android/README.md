@@ -37,7 +37,7 @@ Only the default release uses the public package name. It is unsigned. For a loc
 
 ## Photos and clips
 
-The system photo picker needs no blanket storage or photo library permission. Supported local video tracks are remuxed to MP4 on a worker. Rust validates the fast-start layout and sends the cover and video directly to S3. The picker and in-flight draft belong to one channel visit. Switching tabs preserves the draft, leaving the channel clears it. Images are resolved through authorized metadata and decoded only while the corresponding row is visible.
+The system photo picker needs no blanket storage or photo library permission. Media3 transcodes picked videos to a 720p-class AVC/AAC MP4 on a dedicated background looper, preserving audio when present. Rust validates the fast-start layout, encodes stills and posters as quality-72 WebP, and sends the outputs directly to S3. A failed or cancelled export never uploads the original. Channel files retain their original bytes. The picker and in-flight draft belong to one channel visit. Switching tabs preserves the draft, leaving the channel clears it. Images are resolved through authorized metadata and decoded only while the corresponding row is visible.
 
 ## Isolated instrumentation
 

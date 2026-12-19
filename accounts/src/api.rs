@@ -9,7 +9,8 @@ use axum::{
     Extension, Json, Router,
     body::Body,
     extract::{
-        ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State,
+        ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Path, Query,
+        Request, State,
     },
     http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
     middleware::{self, Next},
@@ -111,7 +112,24 @@ async fn protect(
             .get::<ConnectInfo<SocketAddr>>()
             .map(|v| v.0.ip().to_canonical().to_string())
             .unwrap_or_default();
-        limits.take(ip.clone(), 240)?;
+        // A single permitted 256 MiB file needs 256 independent range
+        // grants. Never charge these to the same bucket as a voice ticket,
+        // sign-in, or chat. Match the router's exact templates, not a prefix
+        // or any caller-controlled ID. Every range still goes through auth.
+        let route = req
+            .extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str);
+        if req.method() == Method::GET
+            && matches!(
+                route,
+                Some("/api/v1/files/{id}/download" | "/api/v1/media/{id}/parts/{kind}")
+            )
+        {
+            limits.take(format!("parts:{ip}"), 2048)?;
+        } else {
+            limits.take(ip.clone(), 240)?;
+        }
         match req.uri().path() {
             "/api/v1/login" | "/api/v1/register" | "/api/v1/reset" | "/api/v1/password" => {
                 limits.take(format!("{ip}{}", req.uri().path()), 15)?

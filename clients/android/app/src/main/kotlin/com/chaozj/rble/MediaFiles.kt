@@ -98,6 +98,7 @@ internal class ChatEditor {
 
 internal object MediaFiles {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var appContext: Application
     private lateinit var home: File
     private val previews = mutableMapOf<PictureKey, CompletableDeferred<String?>>()
     var opening by mutableStateOf<Long?>(null)
@@ -122,6 +123,7 @@ internal object MediaFiles {
         private set
 
     fun initialize(app: Application) {
+        appContext = app
         home = File(app.cacheDir, "compose-media")
         val old = home.listFiles().orEmpty()
         scope.launch(Dispatchers.IO) { old.forEach { it.deleteRecursively() } }
@@ -194,7 +196,7 @@ internal object MediaFiles {
             try {
                 val transfer = withContext(Dispatchers.IO) {
                     check(dir.mkdirs())
-                    requireNotNull(read()).use { prepareMedia(dir, it, movie) }
+                    requireNotNull(read()).use { prepareMedia(appContext, dir, it, movie) }
                 }
                 if (nonce != request) return@launch
                 if (!face) {

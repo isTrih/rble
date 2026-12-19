@@ -329,7 +329,9 @@ impl Update {
             Error::Api(_, s) if s == "invalid_video" => {
                 "请检查视频格式、时长和大小。单段视频最长 1 小时、最大 256 MiB。"
             }
-            Error::Api(_, s) if s == "video_tools" => "发送视频需要本机安装 FFmpeg 和 ffprobe。",
+            Error::Api(_, s) if s == "video_tools" => {
+                "系统无法转换此视频。请换用兼容的视频，或安装 FFmpeg 和 ffprobe。"
+            }
             Error::Api(_, s) if s == "media_disabled" => "此服务器未开启媒体存储。",
             Error::Api(_, s) if s == "quota_exceeded" => "你的媒体配额已用完。",
             Error::Api(_, s) if s == "storage_full" => "服务器媒体空间不足，请联系管理员。",

@@ -21,6 +21,40 @@ fn file_request(instance: &str, name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn download_grants_cannot_starve_voice_or_bypass_their_own_rate_limit() {
+    let f = super::super::media::setup(super::super::media::config(512 << 20));
+    f.bridge().await;
+    f.public_catalog().await;
+    let admin = f.admin().await;
+    let a = token(&admin);
+    let mut data = file_request(ROOT, "large.dat");
+    data["primary"]["bytes"] = json!(256 << 20);
+    let plan = f.post("files/uploads", a, data, 200).await;
+    confirm_for_policy_tests(&f, &plan);
+    let folder = f.get(&format!("files?instance={ROOT}"), a, 200).await;
+    let id = folder["files"][0]["id"].as_i64().unwrap();
+    for i in 0..256 {
+        let grant = f
+            .get(&format!("files/{id}/download?offset={}", i << 20), a, 200)
+            .await;
+        assert_eq!(
+            grant["range"],
+            format!("bytes={}-{}", i << 20, ((i + 1) << 20) - 1)
+        );
+    }
+    f.post("voice/tickets", a, json!({}), 200).await;
+    // Private attachments use the same bounded grant lane. Denied requests
+    // count too, and exhausting it cannot block another voice ticket.
+    for _ in 256..2048 {
+        f.get("media/1/parts/primary?offset=0", "", 401).await;
+    }
+    f.get(&format!("files/{id}/download?offset=0"), a, 429)
+        .await;
+    f.post("voice/tickets", a, json!({}), 200).await;
+    f.get("me", a, 200).await;
+}
+
+#[tokio::test]
 async fn folders_are_scoped_upload_is_independent_and_each_range_rechecks_access() {
     let f = super::super::media::setup(super::super::media::config(4 << 20));
     f.bridge().await;

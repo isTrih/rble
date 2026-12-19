@@ -101,6 +101,11 @@ try {
   if (outcome !== "PASS") throw Error(/^FAIL [a-z ]+$/.test(outcome) ? outcome : "Smoke test failed");
   if (switchApps && !switched) throw Error("App switch was not exercised.");
   if (switchApps) console.log("PASS listen-only routes, transient focus, draft and call continuity");
+  if(media) {
+    const sizes=readFileSync(join(dir,"movie-bytes"),"utf8");
+    if(!/^\d+ \d+$/.test(sizes))throw Error("Simulator video metrics");
+    console.log("PASS iOS local compression, audio track and dimensions, input/output bytes", sizes);
+  }
   if (activity) console.log("PASS Live Activity creation, channel switch, privacy toggle and immediate dismissal");
   if (expire) console.log("PASS 42s suspended, real server expiry, recovered room and visit, live playback, no mic");
   else if (switched) console.log("PASS 35s app switch" + (suspend ? " (21s suspended)" : "") + ", same process / session / visit, no reconnect, live playback, no mic");

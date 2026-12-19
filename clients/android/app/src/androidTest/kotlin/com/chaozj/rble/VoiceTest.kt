@@ -103,6 +103,14 @@ class VoiceTest {
         onMain { MediaFiles.open(post.files.last()) }
         waitFor("open attachment") { MediaFiles.video && MediaFiles.localPath?.let { File(it).isFile } == true }
         check(MediaFiles.link == null)
+        val encoded = File(requireNotNull(MediaFiles.localPath))
+        check(encoded.length() in 1 until clip.length())
+        android.media.MediaMetadataRetriever().use { meta ->
+            meta.setDataSource(encoded.absolutePath)
+            check(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes")
+            check(requireNotNull(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)).toInt() <= 1280)
+        }
+        File(root, "qa-media-size").writeText("${clip.length()} ${encoded.length()}")
         compose.waitUntilExactlyOneExists(hasContentDescription("关闭预览"), 3000)
         icon("关闭预览")
         waitFor("video closed") { MediaFiles.opening == null }

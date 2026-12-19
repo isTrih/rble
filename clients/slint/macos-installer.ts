@@ -15,7 +15,8 @@ if(!/^\d+\.\d+\.\d+$/.test(version)||!/^[1-9]\d*$/.test(build))throw Error("Inva
 const name="Rble-"+version+"-"+build+"-macos-arm64.pkg";
 const bundle="top.trih.rble";
 const identifier=bundle+".pkg";
-const files=["Contents/MacOS/Rble","Contents/Info.plist","Contents/_CodeSignature/CodeResources",
+const executables=["Contents/MacOS/Rble","Contents/MacOS/RbleMedia"];
+const files=[...executables,"Contents/Info.plist","Contents/_CodeSignature/CodeResources",
     ...["AppIcon.icns","LICENSE","OpenMoji-License.txt","OpenMoji-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Contents/Resources/"+f)];
 const run=(tool:string,params:string[],stderr=false) => {
   const p=Bun.spawnSync([tool,...params],{stdout:"pipe",stderr:"pipe",timeout:120000});
@@ -27,8 +28,12 @@ function verify(path:string){
   const plist=join(path,"Contents/Info.plist");
   const attr=(key:string)=>run("plutil",["-extract",key,"raw",plist]);
   if(attr("CFBundleIdentifier")!==bundle || attr("CFBundleVersion")!==build ||
-    attr("CFBundleShortVersionString")!==version || attr("LSMinimumSystemVersion")!=="26.0" ||
-    run("lipo",["-archs",join(path,"Contents/MacOS/Rble")])!=="arm64")throw Error("Wrong app or build.");
+    attr("CFBundleShortVersionString")!==version || attr("LSMinimumSystemVersion")!=="26.0")throw Error("Wrong app or build.");
+  for (const part of executables) {
+    const exe=join(path,part);
+    if ((lstatSync(exe).mode&0o555)!==0o555 || run("lipo",["-archs",exe])!=="arm64")
+      throw Error("Missing executable permission or wrong architecture.");
+  }
   run("codesign",["--verify","--deep","--strict",path]);
 }
 function modes(path:string) {
@@ -36,7 +41,7 @@ function modes(path:string) {
   if(meta.isDirectory()) {
     chmodSync(path,0o755);
     for(const part of readdirSync(path)) modes(join(path,part));
-  } else if(meta.isFile()&&meta.nlink===1)chmodSync(path,path.endsWith("/Contents/MacOS/Rble")?0o755:0o644);
+  } else if(meta.isFile()&&meta.nlink===1)chmodSync(path,executables.some(file=>path.endsWith("/"+file))?0o755:0o644);
   else throw Error("Unexpected link in app.");
 }
 verify(app);
@@ -48,6 +53,9 @@ if(!checkOnly){
   const record=run("codesign",["--display","--verbose=4",app],true);
   team=record.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1]??"";
   if(!team||!record.includes("Authority=Developer ID Application:"))throw Error("Developer ID required.");
+  const helper=run("codesign",["--display","--verbose=4",join(app,"Contents/MacOS/RbleMedia")],true);
+  if(!helper.includes("TeamIdentifier="+team) || !helper.includes("Authority=Developer ID Application:") ||
+     !helper.includes("(runtime)") || !helper.includes("Timestamp="))throw Error("Verify media helper signing.");
   const identities=run("security",["find-identity","-v","-p","basic"]).split("\n")
     .filter(s=>s.includes("Developer ID Installer:")&&s.includes("("+team+")"));
   const identity=identities[0]?.match(/\b[A-F0-9]{40}\b/)?.[0];
@@ -98,7 +106,6 @@ try {
   run("pkgutil",["--expand-full",result,unpack]);
   const installed=join(unpack,"App.pkg","Payload","Rble.app");
   verify(installed);
-  if((lstatSync(join(installed,"Contents/MacOS/Rble")).mode&0o555)!==0o555)throw Error("Application is not executable.");
   const info=readFileSync(join(unpack,"App.pkg","PackageInfo"),"utf8");
   if(!info.includes('install-location="/Applications"') || !info.includes('identifier="'+identifier+'"') ||
      info.includes("<scripts>") || info.includes("<relocate>"))throw Error("Unexpected placement or scripts.");
