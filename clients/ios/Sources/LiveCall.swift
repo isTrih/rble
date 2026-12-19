@@ -6,15 +6,27 @@ import Foundation
 final class LiveCall {
     private typealias Call = Activity<VoiceAttributes>
     private typealias State = VoiceAttributes.ContentState
-    private var activity: Call?
+    private var activityID: String?
     private var last: State?
     private var dismissed = false
     private var pending: Task<Void, Never>?
 
     init() {
-        for old in Call.activities {
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
+        for id in Call.activities.map(\.id) {
+            Task { await Self.finish(id) }
         }
+    }
+
+    // ActivityKit handles are not Sendable on every supported SDK.
+    // Acquire each handle in the isolation domain that actually uses it.
+    @concurrent private static func finish(_ id: String) async {
+        guard let call = Call.activities.first(where: { $0.id == id }) else { return }
+        await call.end(nil, dismissalPolicy: .immediate)
+    }
+
+    @concurrent private static func update(_ id: String, content: ActivityContent<State>, time: Date) async {
+        guard !Task.isCancelled, let call = Call.activities.first(where: { $0.id == id }) else { return }
+        await call.update(content, timestamp: time)
     }
 
     func close() {
@@ -22,9 +34,9 @@ final class LiveCall {
         pending = nil
         last = nil
         dismissed = false
-        if let old = activity {
-            activity = nil
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
+        if let id = activityID {
+            activityID = nil
+            Task { await Self.finish(id) }
         }
     }
 
@@ -36,8 +48,9 @@ final class LiveCall {
                           entered: visit.entered, phase: phase)
         let content = ActivityContent(state: state,
                                       staleDate: phase == .reconnecting ? Date.now.addingTimeInterval(60) : nil)
-        if let activity {
-            if activity.activityState == .dismissed || activity.activityState == .ended {
+        if let id = activityID {
+            guard let activity = Call.activities.first(where: { $0.id == id }),
+                  activity.activityState != .dismissed && activity.activityState != .ended else {
                 close()
                 dismissed = true
                 return
@@ -45,13 +58,10 @@ final class LiveCall {
             guard state != last else { return }
             pending?.cancel()
             let time = Date.now
-            pending = Task {
-                guard !Task.isCancelled else { return }
-                await activity.update(content, timestamp: time)
-            }
+            pending = Task { await Self.update(id, content: content, time: time) }
         } else {
             guard !model.protected, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-            activity = try? Call.request(attributes: VoiceAttributes(), content: content, pushType: nil)
+            activityID = try? Call.request(attributes: VoiceAttributes(), content: content, pushType: nil).id
         }
         last = state
     }
