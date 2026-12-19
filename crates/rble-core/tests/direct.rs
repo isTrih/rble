@@ -332,6 +332,45 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
     );
 }
 
+// This process starts with no in-memory gates, open views or authenticated
+// session. The parent passes only synthetic object IDs in the environment.
+#[tokio::test]
+#[ignore = "launched by voice_attachments in the disposable media lab"]
+async fn media_relaunch() {
+    let ids = std::env::var("RBLE_REOPEN_IDS").expect("parent fixture");
+    let [face, photo, video]: [i64; 3] = serde_json::from_str(&ids).unwrap();
+    let root = PathBuf::from(std::env::var_os("RBLE_MEDIA_TEST_ROOT").unwrap());
+    let ca = fs::read(root.join("certificates/ca.pem")).unwrap();
+    let client = Client::new(ServerAddress::new("127.0.0.1").unwrap(), Some(&ca)).unwrap();
+    let password = fs::read_to_string(root.join("private/test-reader.local")).unwrap();
+    let user = client
+        .login(
+            "media_reader",
+            password.trim(),
+            &Device::native("relaunch".into()),
+        )
+        .await
+        .unwrap();
+    let base = user.media_usage().await.unwrap().public_base_url.unwrap();
+    let cache = PreviewStore::new(&root, &user, &base).unwrap();
+    let size = cache.cache(false).await.unwrap();
+    assert!(size > 0);
+    for target in [
+        Preview::Avatar(face),
+        Preview::Image(photo),
+        Preview::Video(video),
+    ] {
+        assert!(cache.preview(&user, target).await.unwrap().is_file());
+    }
+    for id in [photo, video] {
+        let file = cache.open(&user, id, &Default::default()).await.unwrap();
+        assert!(file.cached && file.path.is_file());
+        assert_eq!(file.video, id == video);
+    }
+    assert_eq!(cache.cache(false).await.unwrap(), size);
+    user.logout().await.unwrap();
+}
+
 // Socket tasks run outside the transfer future, as in all native clients.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 #[ignore = "requires deploy/verify-media.ts --voice with a private loopback bucket"]
@@ -352,7 +391,9 @@ async fn voice_attachments() {
     let reader = client
         .register(
             "media_reader",
-            &chat::nonce(),
+            fs::read_to_string(root.join("private/test-reader.local"))
+                .unwrap()
+                .trim(),
             invite.trim(),
             &Device::native("direct-reader".into()),
         )
@@ -579,8 +620,7 @@ async fn voice_attachments() {
         assert!(movie.is_file());
         drop(opened);
         assert!(!movie.exists() && other.path.is_file());
-        // A new reader simulates restarting the app. The test CDN counts all
-        // GETs and will fail the lab if a second copy crosses the network.
+        // A new reader in this process must see the same original.
         let next = PreviewStore::new(&root, &reader, &base).unwrap();
         let replay = next.open(&reader, video.id, &progress).await.unwrap();
         assert!(replay.cached && replay.video && replay.path.is_file());
@@ -596,9 +636,10 @@ async fn voice_attachments() {
         assert_eq!(image::image_dimensions(&again.path).unwrap(), (800, 450));
         assert!(next.cache(false).await.unwrap() > 0);
         assert_eq!(image::image_dimensions(&picture.path).unwrap(), (800, 450));
-        (id, photo.id, video.id)
+        (id, face, photo.id, video.id)
     };
-    let (_, (id, photo, video)) = tokio::join!(relay(&sending, &mut listening, 300), transfer);
+    let (_, (id, face, photo, video)) =
+        tokio::join!(relay(&sending, &mut listening, 300), transfer);
     assert_eq!(sending.roster().session, session);
     assert_eq!(sending.quality().local_send_drops, 0);
     assert_eq!(sending.quality().udp_fallbacks, 0);
@@ -609,6 +650,14 @@ async fn voice_attachments() {
     listening.sender().join(0).await.unwrap();
     joined(&reader, &mut listening, 0).await;
     assert!(cache.preview(&reader, Preview::Image(photo)).await.is_ok());
+    // The CDN counts all GETs, including the new process. Require a matched
+    // test as the harness can also exit successfully with zero selected.
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "media_relaunch", "--ignored"])
+        .env("RBLE_REOPEN_IDS", format!("[{face},{photo},{video}]"))
+        .output()
+        .unwrap();
+    assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"));
     owner.withdraw_message(0, id).await.unwrap();
     assert!(cache.preview(&reader, Preview::Image(photo)).await.is_err());
     assert!(

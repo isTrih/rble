@@ -91,6 +91,7 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 - 共享 Rust 内核按质量 72 生成有损 WebP，保留透明通道。聊天图片最长边 2560 像素，缩略图 480，视频封面 640，头像居中裁切至不超过 512。每次只对压缩后的主文件和缩略图或封面申请直传。视频上限 256 MiB 和 1 小时。MP4 索引位于媒体数据之前。消息只带已确认的上传 ID 或外链。桌面和手机按需加载可见预览，最多同时处理 3 个任务。
 - 磁盘缓存按服务器和账号隔离，没有固定容量上限。头像、缩略图、封面和点开过的图片、视频会复用本机副本。发送端在对象确认或服务端确认复用后，将本机压缩成品存入相同的缓存，首次查看自己发出的内容也无需再次下载。同一进程的多个视图同时打开同一份素材时共用一次下载。重新打开完整附件时核对授权、大小和 SHA-256。缓存写入失败不影响已成功的上传。
 - 桌面在「音频与显示」、iOS 在「设置」、Android 在「我的」查看或清理当前账号的媒体缓存。已登录用户在服务器关闭媒体存储时仍能清理。清理会回收异常退出留下的临时预览，保留正在播放的内容和已保存的频道文件。内存与 GPU 纹理单独设限。开启本机诊断后，完整预览的来源会记为 `preview_disk` 或 `preview_downloaded`，不包含附件 ID、路径或链接。
+- 私有回环联调的 `voice_attachments` 会启动独立测试进程 `media_relaunch`，以同一普通成员重新登录，读取头像、缩略图、封面及完整图片和视频。首次冷读预期共 5 次对象下载，新进程不再下载。测试还会撤回消息，检查本机副本不能绕过权限。使用一次性测试目录，不要传入真实账号或缓存。
 - 全部上传和编解码均在音频回调之外执行。使用 `cargo test --locked -p rble-core --lib pictures::video -- --ignored` 验证本机 FFmpeg 和 MP4/WebM 预处理。
 
 ## 装扮与资源更新
@@ -123,6 +124,8 @@ cargo test --release --locked -p rble-core --test latency mixing_budget -- --ign
 Use an idle host. `quality` uses synthetic input by default. An optional private `RBLE_TEST_SPEECH` fixture contains little-endian 48 kHz mono f32 samples. The duplex simulation checks nine input/output period combinations at three relative clock rates. The longer suite checks 81 three-minute cases, including simultaneously drifting senders. Hardware and live relay tests are opt-in and require dedicated fixtures. Never run a service-interruption test against a public server.
 
 Run `cargo test --locked --release -p rble-core --test latency paced_opus_relay -- --ignored --nocapture --test-threads=1` in the isolated test environment with `RBLE_TEST_ROOT` set. Two temporary members stay connected over authenticated UDP during three eight-second runs. Compare raw speech, suppression with a silent far end, and simultaneous speech. The last run decodes returning UDP audio for a simulated loudspeaker with 20 ms playout and 60 ms acoustic delay. Each direction must receive at least 99% of packets with zero local queue drops and P99 under 30 ms. These checks do not require a microphone or loudspeaker.
+
+Read `capture clock` for drift from the nominal 10 ms sender cadence and the longest interval between inputs. Each `simulated playout` line replays the same arrivals through the mixer with a strict callback clock, without reorder grace. At 48 kHz the five block sizes are 128, 256, 480, 512 and 960 samples. Timing includes one input block, measured signal shift and playout. P99 must stay below 110 ms at every size. Compare original frames with 10 ms concealment ticks, samples trimmed by the mixer and the change in mean delay between the first and last 80 originals. These are synthetic software measurements.
 
 With a private, loopback-only `RBLE_TEST_ROOT` and a 48 kHz output device, run `cargo test --locked --release -p rble-core --lib driver_clocked_relay -- --ignored --nocapture --test-threads=1`. The test creates two disposable members, sends synthetic voice through the isolated encrypted relay and uses real output callbacks as a clock. The driver receives only digital silence. No microphone opens.
 

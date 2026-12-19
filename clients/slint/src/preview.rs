@@ -319,6 +319,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let download = dir.join("已下载.rble-test");
     let mut original = slint::SharedString::new();
     let mut reply_id = slint::SharedString::new();
+    let mut forum = slint::SharedString::new();
     let weak = app.as_weak();
     let form = login.as_weak();
     let mut destination = 0;
@@ -339,6 +340,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 "服务暂时不可用，请稍后再试。" => "server",
                 "服务器返回的数据不符合 Rble 协议。" => "protocol",
                 "当前内容有冲突，请刷新后重试。" => "conflict",
+                "频道名称已存在。" => "channel-exists",
                 _ if ui.get_error() => "client",
                 _ => "timeout",
             };
@@ -383,6 +385,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                     .unwrap()
                     .as_nanos();
                 if owner {
+                    // An interrupted run can leave a forum in the reusable
+                    // sandbox. Only the disposable media lab takes screenshots.
+                    forum=if media { "联赛讨论".into() } else { format!("联赛讨论 {n:x}").into() };
                     let secret=std::fs::read_to_string(dir.join("test-owner.local")).expect("sandbox owner missing");
                     auth.invoke_login("local_test_owner".into(),secret.into(),"".into(),0,false);
                 }else{ auth.invoke_login(
@@ -840,14 +845,14 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 if owner {
                     let channel=ui.get_admin_rows().iter().find(|r|!r.badge).unwrap();
                     ui.invoke_manage("edit".into(),channel.key);
-                    ui.invoke_manage("forum".into(), "联赛讨论".into());
+                    ui.invoke_manage("forum".into(), forum.clone());
                     step = 39;
                 } else {
                     ui.invoke_open(5);
                 }
             }
-            40 if ui.get_lanes().iter().any(|p| p.forum && p.label == "联赛讨论") => {
-                let place = ui.get_lanes().iter().find(|p| p.forum && p.label == "联赛讨论").unwrap();
+            40 => {
+                let Some(place) = ui.get_lanes().iter().find(|p| p.forum && p.label == forum) else {return};
                 assert!(place.browse && !place.enter);
                 ui.invoke_browse(place.id, "".into());
             }
@@ -888,6 +893,18 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert_eq!(ui.get_current(), destination);
                 ui.invoke_browse(if destination == 101 { 0 } else { 101 }, "".into());
                 assert_eq!(ui.get_draft(), "临时草稿");
+                ui.invoke_open(6);
+                // Steps 50–56 already belong to the asynchronous media preview.
+                step = 139;
+            }
+            140 if ui.get_panel()==6 => {
+                let Some(created)=ui.get_admin_rows().iter().find(|r|!r.badge && r.title==forum) else {return};
+                assert!(!created.active && created.subtitle=="文字论坛");
+                ui.invoke_manage("archive".into(), created.key);
+            }
+            141 if !ui.get_lanes().iter().any(|p|p.forum && p.label==forum)
+                && !ui.get_admin_rows().iter().any(|r|!r.badge && r.title==forum) => {
+                assert_eq!(ui.get_current(), destination);
                 ui.invoke_open(5);
                 step = 15;
             }
