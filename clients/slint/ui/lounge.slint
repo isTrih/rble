@@ -1,3 +1,4 @@
+import { Ornament, BadgeIcon } from "ornaments.slint";
 import { ListView, Slider, ScrollView } from "std-widgets.slint";
 import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint, Nameplate } from "controls.slint";
 import { State, Member, Lane } from "state.slint";
@@ -95,8 +96,9 @@ component RailMotion inherits Image {
 component Rail inherits Rectangle {
     background:#f6f7fc; width:232px;
     private property <bool> motion: State.theme-animations && !State.playing && State.theme-times.length>1 && !State.viewer;
-    if State.theme-static.width>0 && !motion: Image {source:State.theme-static;image-fit:cover;opacity:0.13;}
-    if motion: RailMotion {opacity:0.13;}
+    if State.theme-static.width>0 && !motion && State.own-style.backdrop=="": Image {source:State.theme-static;image-fit:cover;opacity:0.13;}
+    if motion && State.own-style.backdrop=="": RailMotion {opacity:0.13;}
+    if State.own-style.backdrop!="": Ornament {key:State.own-style.backdrop;opacity:0.13;cover:true;}
     VerticalLayout {
         padding-left:15px;padding-right:15px;padding-top:14px;padding-bottom:15px;spacing:9px;
         HorizontalLayout {
@@ -184,9 +186,10 @@ component Person inherits Rectangle {
     height:root.header-height + (expanded?73px+badge-height:1px);
     background:member.talking?#e6f9f1:expanded||touch.has-hover?#f1f3fc:transparent;
     border-radius:12px;
+    if root.expanded && member.labels.profile!="": Ornament {key:root.member.labels.profile;cover:true;opacity:0.12;}
     HorizontalLayout {
         y:0px;height:root.header-height;padding-left:10px;padding-right:10px;spacing:9px;
-        Rectangle {width:35px;Avatar {picture:root.member.picture;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
+        Rectangle {width:35px;Avatar {picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
         VerticalLayout {
             horizontal-stretch:1;alignment:center;spacing:3px;
             Rich {value:root.member.name+(root.member.mine?"  · 我":"");size:14px;weight:610;height:21px;}
@@ -212,9 +215,9 @@ component Person inherits Rectangle {
     }
     if root.expanded: VerticalLayout {
         y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;
-        for name in root.member.labels.badges: HorizontalLayout {
+        for name[index] in root.member.labels.badges: HorizontalLayout {
             height:22px;spacing:6px;
-            Image {width:14px;image-fit:contain;source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;}
+            BadgeIcon {key:root.member.labels.badge-art[index];}
             Rich {
                 value:name;size:12px;ink:#176c59;horizontal-stretch:1;
                 Tooltip {text:@markdown("\{name}");}

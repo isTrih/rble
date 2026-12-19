@@ -1,0 +1,114 @@
+import { ComboBox, TextEdit, LineEdit, ListView, ScrollView, CheckBox } from "std-widgets.slint";
+import { Action, Caption, Colors, Field, Hint, Rich } from "controls.slint";
+import { State } from "state.slint";
+import { Ornament } from "ornaments.slint";
+
+component AssetForm inherits VerticalLayout {
+    spacing:12px;
+    private property <bool> ready: !State.catalog-busy && !State.catalog-uploading && State.catalog-confirm=="";
+    HorizontalLayout {
+        height:35px;spacing:12px;
+        Action {label:"返回列表";light:true;enabled:root.ready;clicked=>{State.catalog-action("back","");}}
+        Rectangle {horizontal-stretch:1;}
+        CheckBox {text:"上架";checked<=>State.catalog-active;enabled:root.ready;}
+        Action {label:"保存装扮";primary:true;
+            enabled:root.ready && State.catalog-asset!="" && State.catalog-name!="" && (State.catalog-kind!=1 || State.catalog-title!="");
+            clicked=>{State.catalog-action("save","");}}
+    }
+    ScrollView {
+        VerticalLayout {
+            spacing:15px;padding-right:12px;alignment:start;
+            HorizontalLayout {
+                spacing:10px;height:80px;
+                Rectangle {width:80px;border-radius:14px;background:Colors.base;clip:true;
+                    if State.catalog-preview.width>0: Image {width:parent.width;height:parent.height;source:State.catalog-preview;image-fit:contain;}
+                    if State.catalog-edit-key!="": Ornament {key:State.catalog-edit-key;}
+                }
+                VerticalLayout {spacing:5px;alignment:center;
+                    HorizontalLayout {alignment:start;spacing:7px;height:35px;
+                        if !State.catalog-uploading: Action {label:State.catalog-asset==""?"选择图片":"更换图片";
+                            enabled:root.ready && State.media-ready && !State.uploading && !State.avatar-busy;
+                            clicked=>{State.choose("cosmetic");}}
+                        if State.catalog-uploading: Action {label:"取消上传";light:true;clicked=>{State.catalog-action("cancel-upload","");}}
+                        Hint {help:"选择 PNG、JPEG 或 WebP 后直传至对象存储。动态 WebP 会自动生成首帧。保存后才会更新装扮库。";}
+                    }
+                    Caption {text:State.catalog-uploading?"正在处理…":State.catalog-summary;}
+                }
+                VerticalLayout {alignment:center;spacing:7px;width:158px;
+                    Caption {text:"装扮类型";}
+                    ComboBox {model:["徽章","头衔","头像","头像框","聊天气泡","资料卡背景","界面背景"];
+                        enabled:root.ready && !State.catalog-existing;
+                        current-index<=>State.catalog-kind;selected(value)=>{State.catalog-action("kind","");}}
+                }
+            }
+            HorizontalLayout {spacing:12px;
+                Field {enabled:root.ready;caption:"名称";value<=>State.catalog-name;horizontal-stretch:1;}
+                Field {enabled:root.ready;caption:"排序";value<=>State.catalog-order;width:94px;}
+            }
+            if State.catalog-kind==1: Field {enabled:root.ready;caption:"头衔文字";value<=>State.catalog-title;}
+            Field {enabled:root.ready;caption:"说明";value<=>State.catalog-detail;}
+            CheckBox {enabled:root.ready;text:"高级设置";checked<=>State.catalog-advanced;}
+            if State.catalog-advanced: VerticalLayout {
+                spacing:8px;
+                Caption {text:"样式 · JSON";}
+                TextEdit {enabled:root.ready;text<=>State.catalog-style;height:125px;wrap:word-wrap;}
+                Caption {text:"素材与渲染参数 · JSON";}
+                TextEdit {enabled:root.ready;text<=>State.catalog-asset;height:155px;wrap:word-wrap;}
+            }
+        }
+    }
+}
+
+export component CatalogAdmin inherits VerticalLayout {
+    spacing:12px;
+    private property <bool> ready:!State.catalog-busy && State.catalog-confirm=="";
+    if !State.catalog-edit: HorizontalLayout {
+        height:36px;spacing:8px;
+        if State.catalog-member!="": Action {label:"返回装扮库";light:true;enabled:root.ready;clicked=>{State.catalog-action("load","");}}
+        Caption {text:State.catalog-member!=""?"成员 #"+State.catalog-member+" 持有":State.catalog-busy?"正在读取…":"全部装扮";horizontal-stretch:1;color:Colors.ink;}
+        if State.can-catalog && State.catalog-member=="": Action {label:"新增装扮";primary:true;enabled:root.ready;clicked=>{State.catalog-action("new","");}}
+    }
+    if !State.catalog-edit && State.can-grant && State.catalog-member=="": HorizontalLayout {
+        spacing:8px;height:36px;
+        LineEdit {enabled:root.ready;text<=>State.catalog-target;placeholder-text:"成员 ID";accessible-label:"成员 ID";min-width:60px;horizontal-stretch:1;}
+        Action {label:"我";light:true;enabled:root.ready;clicked=>{State.catalog-action("self","");}}
+        LineEdit {enabled:root.ready;text<=>State.catalog-days;placeholder-text:"天数";accessible-label:"有效天数";width:72px;}
+        Hint {help:"发放天数留空表示长期有效。可先查看成员已持有的装扮，再决定是否发放。";}
+        Action {label:"查看持有";enabled:root.ready && State.catalog-target!="";clicked=>{State.catalog-action("holdings","");}}
+    }
+    if State.catalog-confirm!="": VerticalLayout {
+        spacing:8px;
+        Text {text:State.catalog-confirm;color:Colors.ink;wrap:word-wrap;}
+        HorizontalLayout {height:34px;alignment:end;spacing:8px;
+            Action {label:"取消";light:true;clicked=>{State.catalog-action("cancel","");}}
+            Action {label:"确认";primary:true;clicked=>{State.catalog-action("confirm","");}}
+        }
+    }
+    if State.catalog-edit: AssetForm {}
+    if !State.catalog-edit && State.catalog-rows.length==0 && !State.catalog-busy: Caption {text:"暂无装扮";}
+    if !State.catalog-edit: ListView {
+        for row in State.catalog-rows: Rectangle {
+            height:79px;
+            Rectangle {height:71px;background:Colors.base;border-radius:12px;
+                HorizontalLayout {padding-left:12px;padding-right:12px;spacing:12px;
+                    Rectangle {width:46px;
+                        if row.art!="": Ornament {key:row.art;width:46px;height:46px;}
+                        if row.art=="": Image {width:22px;height:22px;image-fit:contain;
+                            source:@image-url("../../assets/lucide/badge-check.svg");colorize:Colors.subtle;}
+                    }
+                    VerticalLayout {alignment:center;spacing:4px;horizontal-stretch:1;
+                        Rich {value:row.item.title;weight:620;size:15px;}
+                        Caption {text:row.item.subtitle;}
+                    }
+                    if State.can-catalog && State.catalog-member=="": Action {label:"编辑";light:true;enabled:root.ready;
+                        clicked=>{State.catalog-action("edit",row.item.key);}}
+                    if State.can-grant && row.item.active && State.catalog-member=="": Action {label:"发放";enabled:root.ready && State.catalog-target!="";
+                        clicked=>{State.catalog-action("grant",row.item.key);}}
+                    if State.can-grant && State.catalog-member!="": Action {label:"回收";danger:true;enabled:root.ready;
+                        clicked=>{State.catalog-action("revoke",row.item.key);}}
+                }
+            }
+        }
+    }
+    if State.catalog-more && !State.catalog-edit: Action {label:"加载更多";light:true;enabled:root.ready;clicked=>{State.catalog-action("more","");}}
+}

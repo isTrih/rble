@@ -5,7 +5,9 @@ use rble_core::{
     Error, Identity, Result, Session,
     chat::Attachment,
     files::{Progress, Transfer},
-    pictures::{Opened, Preview, PreviewStore, VideoInfo},
+    pictures::{
+        Decoration, DecorationKey, ImportedCosmetic, Opened, Preview, PreviewStore, VideoInfo,
+    },
     upload::Purpose,
 };
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,9 @@ pub enum MediaAction {
     Preview {
         target: Preview,
     },
+    Decoration {
+        key: DecorationKey,
+    },
     Open {
         upload_id: i64,
     },
@@ -36,6 +41,10 @@ pub enum MediaAction {
     Avatar {
         request: String,
         path: Option<PathBuf>,
+    },
+    Cosmetic {
+        request: String,
+        path: PathBuf,
     },
     Attach {
         request: String,
@@ -63,6 +72,10 @@ pub enum MediaEvent {
         target: Preview,
         path: Option<PathBuf>,
     },
+    Decoration {
+        key: DecorationKey,
+        artwork: Option<Box<Decoration>>,
+    },
     Loading {
         upload_id: i64,
         state: Progress,
@@ -78,18 +91,30 @@ pub enum MediaEvent {
         request: String,
         success: bool,
         attachment: Option<Attachment>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cosmetic: Option<Box<ImportedCosmetic>>,
     },
 }
 fn send(emit: &Emit, event: MediaEvent) {
     emit(Update::Media { event })
 }
-fn done(emit: &Emit, request: String, success: bool, attachment: Option<Attachment>) {
+fn done(emit: &Emit, request: String, result: Option<Output>) {
+    let success = result.is_some();
+    let mut attachment = None;
+    let mut cosmetic = None;
+    match result {
+        Some(Output::Attachment(value)) => attachment = Some(value),
+        Some(Output::Profile(user)) => emit(Update::Account { user }),
+        Some(Output::Cosmetic(value)) => cosmetic = Some(value),
+        None => {}
+    }
     send(
         emit,
         MediaEvent::Done {
             request,
             success,
             attachment,
+            cosmetic,
         },
     );
 }
@@ -97,6 +122,7 @@ pub(super) fn refused(action: MediaAction, emit: &Emit) {
     match action {
         MediaAction::Cache { .. } => send(emit, MediaEvent::Cache { bytes: None }),
         MediaAction::Preview { target } => send(emit, MediaEvent::Preview { target, path: None }),
+        MediaAction::Decoration { key } => send(emit, Read::Art(key).missing()),
         MediaAction::Cancel { .. } | MediaAction::Close { .. } => (),
         MediaAction::Open { upload_id } => send(
             emit,
@@ -107,23 +133,53 @@ pub(super) fn refused(action: MediaAction, emit: &Emit) {
                 cached: false,
             },
         ),
-        other => {
-            if let MediaAction::Attach { request, .. } | MediaAction::Avatar { request, .. } = other
-            {
-                done(emit, request, false, None);
-            }
+        MediaAction::Attach { request, .. }
+        | MediaAction::Avatar { request, .. }
+        | MediaAction::Cosmetic { request, .. } => {
+            done(emit, request, None);
             emit(Update::Failure {
                 message: "正在处理其他文件，请稍后重试。",
             });
         }
     }
 }
+// Stills, attachment thumbnails and decorations share three workers. A
+// gallery of badges cannot create a second unbounded pool of CDN requests.
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+enum Read {
+    Picture(Preview),
+    Art(DecorationKey),
+}
+impl Read {
+    fn missing(self) -> MediaEvent {
+        match self {
+            Self::Picture(target) => MediaEvent::Preview { target, path: None },
+            Self::Art(key) => MediaEvent::Decoration { key, artwork: None },
+        }
+    }
+    async fn fetch(self, store: &PreviewStore, session: &Session) -> MediaEvent {
+        match self {
+            Self::Picture(target) => MediaEvent::Preview {
+                target,
+                path: store.preview(session, target).await.ok(),
+            },
+            Self::Art(key) => MediaEvent::Decoration {
+                key,
+                artwork: store.decoration(session, key).await.ok().map(Box::new),
+            },
+        }
+    }
+}
 enum Output {
     Profile(Box<Identity>),
+    Cosmetic(Box<ImportedCosmetic>),
     Attachment(Attachment),
 }
 async fn transfer(session: &Session, action: MediaAction) -> Result<Output> {
     match action {
+        MediaAction::Cosmetic { path, .. } => Ok(Output::Cosmetic(Box::new(
+            session.upload_cosmetic(path).await?,
+        ))),
         MediaAction::Avatar { path, .. } => {
             let upload = match path {
                 Some(path) => Some(session.upload_picture(path, None).await?.id),
@@ -196,21 +252,26 @@ pub(super) async fn run(
     let mut work: JoinSet<Result<Output>> = JoinSet::new();
     let mut pending: Pending = None;
     let mut previews = JoinSet::new();
+    let mut ornaments = JoinSet::new();
     let mut opening: JoinSet<Result<Opened>> = JoinSet::new();
     let mut opened = None;
     let mut viewing = None;
-    let mut requested = HashSet::new();
-    let mut waiting = VecDeque::new();
+    let mut requested = HashSet::<Read>::new();
+    let mut waiting = VecDeque::<Read>::new();
     let mut channel = selected.borrow_and_update().clone();
     loop {
         // Leave control commands (in particular cancellation) responsive even
         // if all three network slots are waiting on a slow CDN.
-        while previews.len() < 3 {
+        while previews.len() + ornaments.len() < 3 {
             let Some(target) = waiting.pop_front() else {
                 break;
             };
             let (store, session) = (store.clone(), session.clone());
-            previews.spawn(async move { (target, store.preview(&session, target).await.ok()) });
+            let jobs = match target {
+                Read::Picture(_) => &mut previews,
+                Read::Art(_) => &mut ornaments,
+            };
+            jobs.spawn(async move { (target, target.fetch(&store, &session).await) });
         }
         tokio::select! {
             changed=selected.changed()=>{
@@ -218,10 +279,12 @@ pub(super) async fn run(
                 let active=selected.borrow_and_update().clone();
                 if active==channel {continue}
                 channel=active.clone();
-                waiting.clear();
+                // The voice roster and profile stay visible across text
+                // channels. Only the attachment reads belong to this page.
+                waiting.retain(|r| matches!(r, Read::Art(_)));
                 if pending.as_ref().is_some_and(|(_,room)|room.is_some() && *room!=active) {
                     work=JoinSet::new();
-                    if let Some((request,_))=pending.take(){done(emit,request,false,None)}
+                    if let Some((request,_))=pending.take(){done(emit,request,None)}
                 }
                 opening=JoinSet::new();
                 drop(opened.take());
@@ -229,24 +292,32 @@ pub(super) async fn run(
                     send(emit,MediaEvent::Open{upload_id,path:None,video:false,cached:false});
                 }
                 previews=JoinSet::new();
-                for target in requested.drain(){send(emit,MediaEvent::Preview{target,path:None});}
+                requested.retain(|target| match target {
+                    Read::Art(_) => true,
+                    Read::Picture(_) => {
+                        send(emit,target.missing());
+                        false
+                    }
+                });
             }
             Some(result)=work.join_next(), if !work.is_empty()=>{
                 let Some((request,_))=pending.take() else {continue};
                 match result.unwrap_or(Err(Error::Cache)){
-                    Ok(Output::Profile(user))=>{
-                        emit(Update::Account {user});
-                        done(emit,request,true,None);
-                    }
-                    Ok(Output::Attachment(item))=>done(emit,request,true,Some(item)),
+                    Ok(value)=>done(emit,request,Some(value)),
                     Err(Error::Revoked)=>return Err(Error::Revoked),
-                    Err(e)=>{done(emit,request,false,None);emit(Update::failure(&e));}
+                    Err(e)=>{done(emit,request,None);emit(Update::failure(&e));}
                 }
             }
             Some(result)=previews.join_next(), if !previews.is_empty()=>{
-                if let Ok((target,path))=result{
+                if let Ok((target,event))=result{
                     requested.remove(&target);
-                    send(emit,MediaEvent::Preview{target,path});
+                    send(emit,event);
+                }
+            }
+            Some(result)=ornaments.join_next(), if !ornaments.is_empty()=>{
+                if let Ok((target,event))=result{
+                    requested.remove(&target);
+                    send(emit,event);
                 }
             }
             Some(result)=opening.join_next(), if !opening.is_empty()=>{
@@ -268,11 +339,16 @@ pub(super) async fn run(
                 let Some(action)=action else{return Ok(())};
                 match action {
                     MediaAction::Cache{..}=>unreachable!("handled by the session"),
-                    MediaAction::Preview{target}=>{
+                    op @ (MediaAction::Preview{..} | MediaAction::Decoration{..})=>{
+                        let target = match op {
+                            MediaAction::Preview{target} => Read::Picture(target),
+                            MediaAction::Decoration{key} => Read::Art(key),
+                            _=>unreachable!(),
+                        };
                         if requested.insert(target) {
                             if waiting.len()>=48 && let Some(old)=waiting.pop_front() {
                                 requested.remove(&old);
-                                send(emit,MediaEvent::Preview{target:old,path:None});
+                                send(emit,old.missing());
                             }
                             waiting.push_back(target);
                         }
@@ -298,7 +374,7 @@ pub(super) async fn run(
                         if pending.as_ref().is_some_and(|(nonce,_)| *nonce==request) {
                             work=JoinSet::new();
                             pending=None;
-                            done(emit,request,false,None);
+                            done(emit,request,None);
                         }
                     }
                     op=>{
@@ -310,7 +386,7 @@ pub(super) async fn run(
                                 }
                                 (request,active)
                             },
-                            MediaAction::Avatar{request,..}=>(request,None),
+                            MediaAction::Avatar{request,..}|MediaAction::Cosmetic{request,..}=>(request,None),
                             _=>unreachable!(),
                         };
                         if pending.is_some() || request.is_empty() || request.len()>64 ||

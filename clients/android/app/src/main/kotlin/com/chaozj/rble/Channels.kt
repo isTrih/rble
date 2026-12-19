@@ -56,9 +56,18 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
     val target = room?.people?.find { it.user == selected && it.user != null }
     if (target != null) {
         val slider = rememberSliderState(value = target.volume.toFloat(), trackRange = 0f..200f)
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text(target.display) },
+        AlertDialog(onDismissRequest = { selected = null }, title = {
+            Box(Modifier.fillMaxWidth()) {
+                decoration(target.worn.profile)?.let { Art(it.base, Modifier.matchParentSize(), 0.12f, cover = true) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Monogram(target.display, asset = target.avatar, worn = target.worn)
+                    Text(target.display)
+                }
+            }
+        },
             text = {
                 Column {
+                    Nameplate(target.worn, all = true)
                     Text("播放音量  ${slider.value.roundToInt()}%")
                     Slider(slider, { slider.value = it })
                     TextButton(onClick = { slider.value = 100f }) { Text("恢复默认") }
@@ -70,7 +79,10 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
             }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } })
     }
-    if (state.theme.background.isNotBlank()) {
+    val backdrop = decoration(state.account?.worn?.background)
+    if (backdrop != null) {
+        Art(backdrop.base, Modifier.fillMaxSize(), 0.13f, cover = true)
+    } else if (state.theme.background.isNotBlank()) {
         ThemeArtwork(state.theme.background, Modifier.fillMaxSize(),
             state.theme.motion.takeIf { state.theme.animations }, alpha = 0.13f)
     }
@@ -140,12 +152,12 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                                 selected = member.user
                             }.padding(start = 20.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Monogram(member.display, speaking, asset = member.avatar)
+                                Monogram(member.display, speaking, asset = member.avatar, worn = member.worn)
                                 Column(Modifier.weight(1f)) {
                                     Text(member.display + if (myself) "（我）" else "", fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val detail = listOf(member.title, member.location).filter(String::isNotBlank).joinToString(" · ")
-                                    if (detail.isNotEmpty()) Small(detail)
+                                    Nameplate(member.worn)
+                                    if (member.location.isNotBlank()) Small(member.location)
                                 }
                                 LinkBadge(lane.people.firstOrNull { it.id == member.user }?.quality)
                                 if (member.volume != 100) Small("${member.volume}%")

@@ -1,6 +1,11 @@
 //! Per-account disk cache. Ask the service for authorized metadata before a
 //! read, including on a cache hit. No user-supplied URL is fetched implicitly.
+mod decoration;
+pub use decoration::{Artwork, Decoration, DecorationKey};
 mod motion;
+mod resources;
+pub(super) use motion::animation_frames;
+pub use resources::{ResourceFeed, ResourcePack};
 mod view;
 use super::{MIB, decode, fit, invalid};
 use crate::files::{Private, Transfer};
@@ -231,8 +236,61 @@ fn copy_to_cache(source: &Path, dest: &Path) {
     }
 }
 
-fn publish(path: &Path, meta: &FileMeta, raw: Vec<u8>, edge: u32) -> Result<()> {
-    if meta.bytes != raw.len() as u64 || format!("{:x}", Sha256::digest(&raw)) != meta.sha256 {
+fn read_bytes(path: &Path, meta: &FileMeta) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let info = fs::symlink_metadata(path)?;
+    if !info.is_file() || info.len() != meta.bytes {
+        return Err(invalid());
+    }
+    let mut raw = Vec::with_capacity(meta.bytes as usize);
+    fs::File::open(path)?
+        .take(meta.bytes + 1)
+        .read_to_end(&mut raw)?;
+    Ok(raw)
+}
+
+// An encoded visual can back a theme, an ornament and a signed resource.
+// Keep a single original beside its derived stills and sprite sheet.
+fn save_visual(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut file = NamedTempFile::new_in(path.parent().ok_or(Error::Cache)?)?;
+    file.write_all(bytes)?;
+    file.persist(path).map_err(|_| Error::Cache)?;
+    Ok(())
+}
+
+fn verified_visual(target: &Path, meta: &FileMeta) -> Option<Vec<u8>> {
+    read_bytes(target, meta).ok().filter(|raw| valid(raw, meta))
+}
+
+fn valid(bytes: &[u8], info: &FileMeta) -> bool {
+    bytes.len() as u64 == info.bytes && format!("{:x}", Sha256::digest(bytes)) == info.sha256
+}
+
+fn cached_picture(file: &Path, source: Option<&Path>, meta: &FileMeta, edge: u32) -> Result<bool> {
+    ensure_account(file.parent().ok_or(Error::Cache)?, false)?;
+    if fs::symlink_metadata(file).is_ok_and(|m| {
+        m.is_file() && (1..=(if edge > 640 { 8 } else { 2 }) * MIB).contains(&m.len())
+    }) && image::image_dimensions(file)
+        .is_ok_and(|(w, h)| (1..=edge).contains(&w) && (1..=edge).contains(&h))
+    {
+        return Ok(true);
+    }
+    if let Some(saved) = source
+        && let Ok(raw) = read_bytes(saved, meta)
+    {
+        match publish(file, meta, raw, edge) {
+            Ok(()) => return Ok(true),
+            Err(Error::Cache) => return Err(Error::Cache),
+            Err(_) => {}
+        }
+    }
+    Ok(false)
+}
+
+fn publish(path: &Path, meta: &FileMeta, raw: impl AsRef<[u8]>, edge: u32) -> Result<()> {
+    let raw = raw.as_ref();
+    if !valid(raw, meta) {
         return Err(invalid());
     }
     let image = decode(Cursor::new(raw), Some(meta))?;
@@ -397,6 +455,26 @@ fn seed_upload(
     ensure_account(directory, true)?;
     let meta = &objects.first().ok_or(Error::Protocol)?.metadata;
     let (path, meta, edge) = match purpose {
+        Purpose::Cosmetic => {
+            retain(main, &directory.join(format!("{}.media", meta.sha256)));
+            publish(
+                &directory.join(format!("{}-160.png", meta.sha256)),
+                meta,
+                read_bytes(main, meta)?,
+                160,
+            )?;
+            if let (Some(part), Some(path)) = (objects.get(1), variant) {
+                let hash = &part.metadata.sha256;
+                retain(path, &directory.join(format!("{hash}.media")));
+                motion::compile(
+                    &directory.join(format!("{hash}-motion.png")),
+                    &directory.join(format!("{hash}-motion.json")),
+                    &part.metadata,
+                    read_bytes(path, &part.metadata)?,
+                )?;
+            }
+            return Ok(());
+        }
         Purpose::Avatar => (main, meta, 160),
         Purpose::Image | Purpose::Video => {
             // Only client-generated WebP/MP4 files reach this path. The
@@ -418,12 +496,7 @@ fn seed_upload(
     };
     validate_meta(meta, purpose == Purpose::Avatar)?;
     let dest = directory.join(format!("{}-{edge}.png", meta.sha256));
-    let mut raw = Vec::with_capacity(meta.bytes as usize);
-    use std::io::Read;
-    fs::File::open(path)?
-        .take(meta.bytes + 1)
-        .read_to_end(&mut raw)?;
-    publish(&dest, meta, raw, edge)
+    publish(&dest, meta, read_bytes(path, meta)?, edge)
 }
 
 impl PreviewStore {
@@ -509,15 +582,29 @@ impl PreviewStore {
     ) -> Result<PathBuf> {
         self.check_account(session)?;
         let meta = snapshot.resources.get(key).ok_or(Error::Protocol)?;
-        let edge = if icon { 256 } else { 1280 };
         if !snapshot.valid()
+            || (icon && (meta.width != meta.height || meta.bytes > 4 * MIB || meta.width > 2048))
+        {
+            return Err(invalid());
+        }
+        self.visual_image(session, key, meta, if icon { 256 } else { 1280 })
+            .await
+    }
+
+    async fn visual_image(
+        &self,
+        session: &Session,
+        key: &str,
+        meta: &FileMeta,
+        edge: u32,
+    ) -> Result<PathBuf> {
+        if !meta.visual(key)
             || !matches!(
                 meta.mime.as_str(),
                 "image/webp" | "image/jpeg" | "image/png"
             )
             || meta.duration_ms != 0
             || meta.bytes > 12 * MIB
-            || (icon && (meta.width != meta.height || meta.bytes > 4 * MIB || meta.width > 2048))
         {
             return Err(invalid());
         }
@@ -535,7 +622,13 @@ impl PreviewStore {
         preview: Option<Preview>,
     ) -> Result<PathBuf> {
         let file = self.directory.join(format!("{}-{edge}.png", meta.sha256));
-        let pending = download_gate(&file);
+        // One cosmetic can be a theme, a badge and a frame. The surface sizes
+        // differ, but the signed source bytes are identical. Keep them under the
+        // same object lock and derive each requested resolution locally.
+        let source_cache = preview
+            .is_none()
+            .then(|| self.directory.join(format!("{}.media", meta.sha256)));
+        let pending = download_gate(source_cache.as_deref().unwrap_or(&file));
         let guard = match pending.clone().try_lock_owned() {
             Ok(guard) => guard,
             Err(_) => {
@@ -549,19 +642,13 @@ impl PreviewStore {
                 guard
             }
         };
-        let check = file.clone();
-        let hit = tokio::task::spawn_blocking(move || {
-            ensure_account(check.parent().ok_or(Error::Cache)?, false)?;
-            Ok::<_, Error>(
-                fs::symlink_metadata(&check).is_ok_and(|m| {
-                    m.is_file() && (1..=(if edge > 640 { 8 } else { 2 }) * MIB).contains(&m.len())
-                }) && image::image_dimensions(check)
-                    .is_ok_and(|(w, h)| (1..=edge).contains(&w) && (1..=edge).contains(&h)),
-            )
+        let (check, saved, info) = (file.clone(), source_cache.clone(), meta.clone());
+        if tokio::task::spawn_blocking(move || {
+            cached_picture(&check, saved.as_deref(), &info, edge)
         })
         .await
-        .map_err(|_| Error::Cache)??;
-        if hit {
+        .map_err(|_| Error::Cache)??
+        {
             return Ok(file);
         }
         let mut raw = Vec::with_capacity(meta.bytes as usize);
@@ -569,7 +656,11 @@ impl PreviewStore {
         let target = file.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            publish(&target, &meta, raw, edge)
+            publish(&target, &meta, &raw, edge)?;
+            if let Some(saved) = source_cache {
+                let _ = save_visual(&saved, &raw);
+            }
+            Ok::<_, Error>(())
         })
         .await
         .map_err(|_| Error::Cache)??;

@@ -67,6 +67,7 @@ enum Glyphs {
 
     static func clear() {
         cache.removeAllObjects()
+        ThemeArtwork.clear()
         rble_discard_images()
     }
 
@@ -113,15 +114,10 @@ struct Nameplate: View {
             let badges = equipment.badges
             if equipment.nameplate != nil || !badges.isEmpty {
                 HStack(spacing: 6) {
-                    if let title = equipment.nameplate {
-                        Glyphs.label(title).fontWeight(.semibold).foregroundStyle(Color.iris)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.softIris, in: .rect(cornerRadius: 5))
-                            .accessibilityLabel("头衔 \(title)")
-                    }
+                    if let title = equipment.title?.first, title.text != nil { TitlePlate(item: title) }
                     if let first = badges.first?.text {
                         HStack(spacing: 3) {
-                            Image(systemName: "rosette").accessibilityHidden(true)
+                            Emblem(key: badges.first?.art)
                             Glyphs.label(first)
                             if badges.count > 1 { Text("+\(badges.count - 1)").fixedSize() }
                         }
@@ -141,6 +137,7 @@ struct Avatar: View {
     var talking = false
     var size: CGFloat = 42
     var asset: Int64?
+    var equipment: Equipment?
     var body: some View {
         Glyphs.label(String(name.prefix(1)))
             .font(.system(size: size * 0.43, weight: .semibold))
@@ -148,9 +145,26 @@ struct Avatar: View {
             .frame(width: size, height: size)
             .background((talking ? Color.leaf : .iris).opacity(0.12), in: .circle)
             .overlay {
-                if let asset {
-                    LocalPicture(key: PictureKey(kind: "avatar", id: asset), fill: true)
-                        .frame(width: size, height: size).clipShape(.circle)
+                if let key = equipment?.avatar?.first?.art ?? asset.map({ DecorationKey(assetId: $0, revision: 0) }) {
+                    DecorationReader(key: key) { skin in
+                        if let skin {
+                            ArtworkView(art: skin.base, cover: true).frame(width: size, height: size).clipShape(.circle)
+                        }
+                    }
+                }
+            }
+            .overlay {
+                if let key = equipment?.avatarFrame?.first?.art {
+                    DecorationReader(key: key) { skin in
+                        if let skin {
+                            ZStack {
+                                ArtworkView(art: skin.base)
+                                ForEach(Array(skin.layers.enumerated()), id: \.offset) { _, image in
+                                    ArtworkView(art: image)
+                                }
+                            }.frame(width: size * 1.16, height: size * 1.16)
+                        }
+                    }
                 }
             }
             .overlay(Circle().strokeBorder(talking ? Color.leaf : .clear, lineWidth: 2))

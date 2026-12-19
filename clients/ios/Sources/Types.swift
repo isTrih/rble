@@ -23,6 +23,7 @@ struct ServerTheme: Decodable, Equatable {
 struct Account: Decodable, Identifiable {
     let id: Int64
     let avatarAssetId: Int64?
+    let equipment: Equipment?
     let username, nickname, bio, permissions: String
     let level, xp: Int64
     let roles: [Int64]
@@ -141,6 +142,12 @@ struct Equipment: Decodable {
     struct Item: Decodable, Identifiable {
         let id: Int64
         let label: String?
+        let assetId, revision: Int64?
+
+        var art: DecorationKey? {
+            guard let assetId, let revision, assetId > 0, revision > 0 else { return nil }
+            return DecorationKey(assetId: assetId, revision: revision)
+        }
 
         var text: String? {
             guard let value = label?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -149,7 +156,7 @@ struct Equipment: Decodable {
             return value
         }
     }
-    let title, badge: [Item]?
+    let title, badge, avatar, avatarFrame, chatBubble, profileBackground, uiBackground: [Item]?
     var nameplate: String? { title?.first?.text }
     var badges: [Item] { Array((badge ?? []).prefix(16).filter { $0.text != nil }) }
 }
@@ -217,6 +224,11 @@ struct ConnectionRecord: Decodable, Identifiable {
 
 struct Grant: Decodable, Identifiable {
     let grantId, cosmeticId: Int64
+    let assetId, revision: Int64?
+    var art: DecorationKey? {
+        guard let assetId, let revision, assetId > 0, revision > 0 else { return nil }
+        return DecorationKey(assetId: assetId, revision: revision)
+    }
     let kind, name: String
     let expiresAt: Int64?
     var id: Int64 { grantId }

@@ -145,6 +145,7 @@ impl Controller {
         }
         if ui.get_uploading()
             || ui.get_avatar_busy()
+            || ui.get_catalog_uploading()
             || ui.get_pending()
             || ui.get_forwarding()
             || ui.get_viewer()
@@ -165,11 +166,14 @@ impl Controller {
             || ui.get_new_chat()
             || ui.get_config_dirty()
             || ui.get_config_busy()
+            || ui.get_catalog_busy()
+            || ui.get_catalog_edit()
+            || !ui.get_catalog_confirm().is_empty()
             || ui.get_release_busy()
             || ui.get_release_confirm()
             || ui.get_ext_ticket()
             || ui.get_ext_busy()
-            || matches!(ui.get_panel(), 1 | 6 | 8 | 9)
+            || matches!(ui.get_panel(), 1 | 6 | 8 | 9 | 11)
         {
             return Some("请先处理草稿并退出编辑。");
         }

@@ -79,6 +79,12 @@ enum Record {
     State {
         kind: &'static str,
     },
+    Appearance {
+        revision: i64,
+        resource_revision: u64,
+        background: bool,
+        animation: bool,
+    },
     Voice {
         phase: &'static str,
         udp: Option<bool>,
@@ -202,6 +208,7 @@ impl Trace {
                 MediaAction::Attach { video: true, .. } => "upload_video",
                 MediaAction::Attach { .. } => "upload_image",
                 MediaAction::Avatar { .. } => "avatar",
+                MediaAction::Cosmetic { .. } => "upload_cosmetic",
                 MediaAction::Cancel { .. } => "cancel_upload",
                 MediaAction::Open { .. } => "preview",
                 MediaAction::Cache { clear: true } => "cache_clear",
@@ -213,7 +220,14 @@ impl Trace {
     }
     pub fn update(&self, update: &Update) {
         self.state(match update {
-            Update::Appearance { .. } => "appearance",
+            Update::Appearance { theme } => {
+                return self.log(Record::Appearance {
+                    revision: theme.revision,
+                    resource_revision: theme.resource_revision,
+                    background: theme.background.is_some(),
+                    animation: theme.motion.is_some(),
+                });
+            }
             Update::Ready { .. } => "ready",
             Update::Account { .. } => "account_ready",
             Update::SignedOut => "signed_out",

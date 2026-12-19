@@ -102,6 +102,7 @@ internal object MediaFiles {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var appContext: Application
     private lateinit var home: File
+    private val ornaments = mutableMapOf<DecorationKey, CompletableDeferred<Decoration?>>()
     private val previews = mutableMapOf<PictureKey, CompletableDeferred<String?>>()
     var opening by mutableStateOf<Long?>(null)
         private set
@@ -123,6 +124,9 @@ internal object MediaFiles {
         private set
     var avatar by mutableStateOf(false)
         private set
+    private var imported: ((JSONObject) -> Unit)? = null
+    var importingArt by mutableStateOf(false)
+        private set
 
     fun initialize(app: Application) {
         appContext = app
@@ -136,6 +140,8 @@ internal object MediaFiles {
         request = null
         busy = false
         avatar = false
+        importingArt = false
+        imported = null
         task?.cancel()
         task = null
         directory?.let { dir -> scope.launch(Dispatchers.IO) { dir.deleteRecursively() } }
@@ -178,12 +184,17 @@ internal object MediaFiles {
             cacheBytes = null
             checkingCache = false
         }
-        if (busy && (account || !avatar)) {
+        if (busy && (account || (!avatar && !importingArt))) {
             if (account) finish() else cancel()
         }
         editor = ChatEditor()
         previews.values.toList().forEach { it.complete(null) }
         previews.clear()
+        if (account) {
+            ornaments.values.toList().forEach { it.complete(null) }
+            ornaments.clear()
+            ArtBitmaps.clear()
+        }
         link = null
         close(notify = !account)
     }
@@ -196,35 +207,43 @@ internal object MediaFiles {
             avatar = true
         }
     }
-    fun select(face: Boolean, movie: Boolean, read: () -> InputStream?) {
+    fun select(face: Boolean, movie: Boolean, cosmetic: ((JSONObject) -> Unit)? = null, read: () -> InputStream?) {
         val current = Calls.current
         val page = current.chat
         if (busy || !current.media || (face && (!current.canAvatar || movie))) return
-        if (!face && (page?.upload != true || !(page.send || page.forum && page.createTopic) || editor.pending.value != null || editor.parts.size == 4)) return
+        if (cosmetic != null && (face || movie || current.account?.has(5) != true)) return
+        if (!face && cosmetic == null && (page?.upload != true || !(page.send || page.forum && page.createTopic) || editor.pending.value != null || editor.parts.size == 4)) return
         val nonce = UUID.randomUUID().toString()
         request = nonce
         busy = true
         avatar = face
+        imported = cosmetic
+        importingArt = cosmetic != null
         task = scope.launch {
             val dir = File(home, nonce)
             var handedOff = false
             try {
                 val transfer = withContext(Dispatchers.IO) {
                     check(dir.mkdirs())
-                    requireNotNull(read()).use { prepareMedia(appContext, dir, it, movie) }
+                    requireNotNull(read()).use {
+                        if (cosmetic == null) prepareMedia(appContext, dir, it, movie)
+                        else obj("path" to copyPicked(it, File(dir, "art.image"), 32).absolutePath)
+                    }
                 }
                 if (nonce != request) return@launch
-                if (!face) {
+                if (cosmetic != null && Calls.current.account?.has(5) != true) return@launch
+                if (!face && cosmetic == null) {
                     if (Calls.current.chat?.destination != page?.destination || Calls.current.chat?.upload != true) return@launch
                     transfer.put("instance", page?.instance).put("channel", page?.channel).put("video", movie)
                 }
-                transfer.put("kind", if (face) "avatar" else "attach").put("request", nonce)
+                transfer.put("kind", if (cosmetic != null) "cosmetic" else if (face) "avatar" else "attach").put("request", nonce)
                 handedOff = action(transfer)
                 if (handedOff) directory = dir
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (nonce == request) Calls.notice("无法处理文件。请选择照片或 256 MiB 以内的 MP4 视频。")
+                if (nonce == request) Calls.notice(if (cosmetic == null) "无法处理文件。请选择照片或 256 MiB 以内的 MP4 视频。"
+                    else "请选择 32 MiB 以内的 PNG、JPEG 或 WebP。")
             } finally {
                 if (!handedOff) {
                     if (request == nonce) finish()
@@ -232,6 +251,14 @@ internal object MediaFiles {
                 }
             }
         }
+    }
+    suspend fun decoration(key: DecorationKey): Decoration? {
+        if (!Calls.current.media) return null
+        val reply = ornaments[key] ?: run {
+            if (!action(obj("kind" to "decoration", "key" to key.json()))) return null
+            CompletableDeferred<Decoration?>().also { ornaments[key] = it }
+        }
+        return withTimeoutOrNull(30_000) { reply.await() }
     }
     suspend fun preview(key: PictureKey): String? {
         if (!Calls.current.media) return null
@@ -282,7 +309,9 @@ internal object MediaFiles {
                 cacheBytes = update.optLong("bytes", -1L).takeIf { it >= 0 }
             }
             "done" -> if (update.optString("request") == request) {
-                if (update.optBoolean("success") && !avatar) {
+                if (importingArt && update.optBoolean("success") && Calls.current.account?.has(5) == true) {
+                    update.optJSONObject("cosmetic")?.let { imported?.invoke(it) }
+                } else if (update.optBoolean("success") && !avatar && !importingArt) {
                     update.optJSONObject("attachment")?.let { editor.add(Attachment.parse(it)) }
                 }
                 finish()
@@ -296,6 +325,11 @@ internal object MediaFiles {
                 val path = update.text("path")
                 if (path.startsWith('/') && update.optBoolean("video") == video) localPath = path
                 else close()
+            }
+            "decoration" -> {
+                val key = update.optJSONObject("key")?.decorationKey() ?: return
+                val reply = ornaments.remove(key) ?: return
+                reply.complete(update.optJSONObject("artwork")?.let { runCatching { it.decoration() }.getOrNull() })
             }
             "preview" -> {
                 val key = update.optJSONObject("target") ?: return

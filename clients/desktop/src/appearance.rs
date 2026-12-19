@@ -5,7 +5,7 @@ use rble_core::{
     Device, Error, Result, Session,
     cache::Cache,
     config::{Font, Shortcut, Snapshot},
-    pictures::{Motion, PreviewStore},
+    pictures::{Motion, PreviewStore, ResourceFeed, ResourcePack},
 };
 use serde::Serialize;
 use std::{
@@ -20,6 +20,7 @@ use tokio::{
 #[derive(Clone, Debug, Serialize)]
 pub struct Appearance {
     pub revision: i64,
+    pub resource_revision: u64,
     pub accent: Option<u32>,
     pub tint: Option<u32>,
     pub font: Option<Font>,
@@ -36,31 +37,47 @@ pub struct Appearance {
 }
 
 fn rgb(value: Option<&str>, dark: bool) -> Option<u32> {
+    use rble_core::render::{Tone, readable_rgb};
     let n = u32::from_str_radix(value?.strip_prefix('#')?, 16).ok()?;
-    // Bound contrast against both the white and tinted mobile backgrounds.
-    let mut color = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    loop {
-        let [r, g, b] = color.map(|byte| {
-            let x = byte as f64 / 255.;
-            if x <= 0.04045 {
-                x / 12.92
-            } else {
-                ((x + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        if (dark && light <= 0.145) || (!dark && light >= 0.84) {
-            break;
-        }
-        color = color.map(|x| if dark { x * 9 / 10 } else { (x * 9 + 264) / 10 });
-    }
-    Some((color[0] << 16) | (color[1] << 8) | color[2])
+    Some(readable_rgb(
+        n,
+        if dark { Tone::Accent } else { Tone::Tint },
+    ))
 }
 
 impl Appearance {
     /// Render a validated draft without changing the active session or loading assets.
     pub fn preview(snapshot: &Snapshot) -> Option<Self> {
         snapshot.valid().then(|| Self::from_snapshot(snapshot))
+    }
+
+    fn resolve(snapshot: &Snapshot, defaults: Option<&ResourcePack>) -> Self {
+        let mut theme = Self::from_snapshot(snapshot);
+        let Some(pack) = defaults else { return theme };
+        let data = &snapshot.settings;
+        let base = &pack.manifest;
+        theme.resource_revision = base.revision;
+        if data.colors.is_none() {
+            let palette = Self::from_snapshot(&Snapshot::new(0, None, base.settings(), false));
+            theme.accent = palette.accent;
+            theme.tint = palette.tint;
+        }
+        if theme.font.is_none() {
+            theme.font = base.font;
+        }
+        if data.welcome.is_none() && data.features.as_ref().and_then(|f| f.welcome) != Some(false) {
+            theme.welcome = base.welcome.clone().unwrap_or_default();
+        }
+        if data.splash.is_none() {
+            theme.splash = pack.splash.clone();
+        }
+        if data.background.is_none() {
+            theme.background = pack.background.clone();
+            if theme.animations {
+                theme.motion = pack.motion.clone();
+            }
+        }
+        theme
     }
 
     fn from_snapshot(snapshot: &Snapshot) -> Self {
@@ -84,6 +101,7 @@ impl Appearance {
         });
         Self {
             revision: snapshot.revision,
+            resource_revision: 0,
             accent,
             tint,
             font: data.font,
@@ -106,7 +124,13 @@ impl Default for Appearance {
     }
 }
 
-async fn visuals(session: &Session, root: &Path, snapshot: &Snapshot, emit: &Emit) -> Result<()> {
+async fn visuals(
+    session: &Session,
+    root: &Path,
+    snapshot: &Snapshot,
+    mut appearance: Appearance,
+    emit: &Emit,
+) -> Result<()> {
     if snapshot.resources.is_empty() {
         return Ok(());
     }
@@ -117,7 +141,6 @@ async fn visuals(session: &Session, root: &Path, snapshot: &Snapshot, emit: &Emi
         .filter(|_| usage.enabled)
         .ok_or(Error::Protocol)?;
     let store = PreviewStore::new(root, session, base)?;
-    let mut appearance = Appearance::from_snapshot(snapshot);
     let settings = &snapshot.settings;
     let apply = |theme: &Appearance| {
         emit(Update::Appearance {
@@ -174,25 +197,105 @@ pub(super) async fn follow(
     emit: &Emit,
     changes: watch::Receiver<()>,
 ) -> Result<()> {
-    let (tx, mut rx) = watch::channel(None);
+    let (tx, mut rx) = watch::channel(Snapshot::new(0, None, Default::default(), false));
+    let (published, mut defaults) = watch::channel(None);
     let update = async {
-        loop {
-            let snapshot: Option<Box<Snapshot>> = rx.borrow_and_update().clone();
-            if let Some(item) = snapshot {
-                // A replacement cancels any previous download before it can
-                // hand a stale background or icon to a platform view.
+        let changed =
+            async |rx: &mut watch::Receiver<Snapshot>,
+                   defaults: &mut watch::Receiver<Option<ResourcePack>>| {
                 tokio::select! {
-                    biased;
-                    _=rx.changed()=>continue,
-                    _=visuals(session,root,&item,emit)=>{}
+                    changed=rx.changed()=>changed,
+                    changed=defaults.changed()=>changed,
                 }
+                .map_err(|_| Error::Disconnected)
+            };
+        changed(&mut rx, &mut defaults).await?;
+        loop {
+            let item = rx.borrow_and_update().clone();
+            let appearance = Appearance::resolve(&item, defaults.borrow_and_update().as_ref());
+            emit(Update::Appearance {
+                theme: Box::new(appearance.clone()),
+            });
+            // Cancel stale visual downloads immediately if the app receives
+            // new community settings or a different signed resource pack.
+            tokio::select! {
+                biased;
+                result=changed(&mut rx,&mut defaults)=>result?,
+                _=visuals(session, root, &item, appearance, emit)=>changed(&mut rx,&mut defaults).await?,
             }
-            rx.changed().await.map_err(|_| Error::Disconnected)?;
         }
     };
     tokio::select! {
-        result=refresh(session,device,cache,emit,changes,tx)=>result,
+        result=refresh(session,device,cache,changes.clone(),tx)=>result,
+        result=resources(session,root,changes,published)=>result,
         result=update=>result,
+    }
+}
+
+async fn resources(
+    session: &Session,
+    root: &Path,
+    mut changes: watch::Receiver<()>,
+    published: watch::Sender<Option<ResourcePack>>,
+) -> Result<()> {
+    let Some(feed) = ResourceFeed::new(root, session) else {
+        return std::future::pending().await;
+    };
+    let mut current = feed.restore().await.unwrap_or(None);
+    if current.is_some() {
+        published.send_replace(current.clone());
+    }
+    // Keep login and the initial UDP handshake ahead of optional artwork.
+    use tokio::time::{Instant, sleep_until};
+    const RETRY: Duration = Duration::from_secs(15 * 60);
+    const PERIOD: Duration = Duration::from_secs(6 * 3600);
+    let mut next = Instant::now() + Duration::from_secs(12);
+    let mut earliest = next;
+    loop {
+        let expiry = current.as_ref().map(|p| {
+            Duration::from_secs(
+                p.manifest
+                    .expires
+                    .saturating_sub(super::session::now() as u64),
+            )
+        });
+        let check = async {
+            loop {
+                tokio::select! {
+                    _ = sleep_until(next) => break,
+                    changed = changes.changed() => {
+                        changed.map_err(|_| Error::Disconnected)?;
+                        if Instant::now() >= earliest { break; }
+                    }
+                }
+            }
+            Ok::<_, Error>(feed.refresh(current.as_ref()).await)
+        };
+        // Expiry also wins during a slow download. An expired pack must not
+        // remain visible just because the network is offline.
+        let result = match expiry {
+            Some(limit) => match timeout(limit, check).await {
+                Ok(value) => value?,
+                Err(_) => {
+                    current = None;
+                    published.send_replace(None);
+                    next = Instant::now();
+                    continue;
+                }
+            },
+            None => check.await?,
+        };
+        let now = Instant::now();
+        earliest = now + RETRY;
+        next = if result.is_ok() {
+            now + PERIOD
+        } else {
+            earliest
+        };
+        if let Ok(Some(pack)) = result {
+            current = Some(pack);
+            published.send_replace(current.clone());
+        }
     }
 }
 
@@ -200,9 +303,8 @@ async fn refresh(
     session: &Session,
     device: &Device,
     cache: &Cache,
-    emit: &Emit,
     mut changes: watch::Receiver<()>,
-    assets: watch::Sender<Option<Box<Snapshot>>>,
+    assets: watch::Sender<Snapshot>,
 ) -> Result<()> {
     let host = session.server();
     let user = session.user.id;
@@ -210,10 +312,7 @@ async fn refresh(
         .client_config(host, user, device, super::session::now())
         .unwrap_or(None);
     let render = |snapshot: &Snapshot| {
-        emit(Update::Appearance {
-            theme: Box::new(Appearance::from_snapshot(snapshot)),
-        });
-        assets.send_replace(Some(Box::new(snapshot.clone())));
+        assets.send_replace(snapshot.clone());
     };
     if let Some(cached) = &current {
         render(cached)
@@ -240,10 +339,7 @@ async fn refresh(
         if let Some(at) = current.as_ref().and_then(|v| v.next_change) {
             if at <= now {
                 current = None;
-                assets.send_replace(None);
-                emit(Update::Appearance {
-                    theme: Box::default(),
-                });
+                assets.send_replace(Snapshot::new(0, None, Default::default(), false));
                 delay = 30;
             } else {
                 delay = delay.min(at - now);
@@ -264,6 +360,34 @@ async fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn community_defaults_and_member_choices_win_over_signed_art() {
+        let manifest=serde_json::from_value(serde_json::json!({"schema":"rble.resources.v1","channel":"preview",
+            "issued":1,"expires":20,"revision":7,"font":"rounded","welcome":"集合","colors":{"accent":"#005777"}})).unwrap();
+        let pack = ResourcePack {
+            manifest,
+            splash: Some("banner.png".into()),
+            background: Some("night.png".into()),
+            motion: None,
+        };
+        let mut snapshot = Snapshot::new(9, None, Default::default(), false);
+        let view = Appearance::resolve(&snapshot, Some(&pack));
+        assert_eq!(view.resource_revision, 7);
+        assert_eq!(view.accent, Some(0x005777));
+        assert_eq!(view.welcome, "集合");
+        assert_eq!(view.background, pack.background);
+        snapshot.settings=serde_json::from_value(serde_json::json!({
+            "font":"system","colors":{"accent":"#103579"},"background":{"static_key":"media/example/primary"},
+            "features":{"welcome":false,"animations":false}
+        })).unwrap();
+        let view = Appearance::resolve(&snapshot, Some(&pack));
+        assert_eq!(view.revision, 9);
+        assert_eq!(view.accent, Some(0x103579));
+        assert_eq!(view.font, Some(Font::System));
+        assert!(view.welcome.is_empty() && !view.animations && view.background.is_none());
+        assert_eq!(view.splash, pack.splash);
+        assert_eq!(Appearance::resolve(&snapshot, None).resource_revision, 0);
+    }
     #[test]
     fn preserves_readability_and_local_fallback() {
         assert!(rgb(Some("#ffffff"), true).unwrap() < 0x777777);

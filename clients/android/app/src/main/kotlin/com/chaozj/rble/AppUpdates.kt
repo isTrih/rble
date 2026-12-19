@@ -32,6 +32,8 @@ internal object AppUpdates {
     private var next = 0L
     private var lastCheck: Long? = null
     private var foreground: Application? = null
+    private enum class Prompt { Permission, Installer }
+    private var prompt: Prompt? = null
     private var ready by mutableStateOf<Package?>(null)
     var busy by mutableStateOf(false)
         private set
@@ -52,6 +54,15 @@ internal object AppUpdates {
     // not start another download. A background worker never opens any UI.
     suspend fun monitor(app: Application) {
         if (!enabled) return
+        // An unchanged process returning from the system still has the old APK.
+        // Preserve the verified download, but never reopen an installer by itself.
+        if (ready != null && !busy) when (prompt) {
+            Prompt.Permission -> status = if (app.packageManager.canRequestPackageInstalls())
+                "已允许安装，请再次确认更新。" else "尚未允许安装，已保留安装包。"
+            Prompt.Installer -> status = "未完成更新，已保留安装包。"
+            null -> Unit
+        }
+        prompt = null
         delay(8_000L)
         foreground = app
         try {
@@ -171,11 +182,13 @@ internal object AppUpdates {
                 if (!app.packageManager.canRequestPackageInstalls()) {
                     status = "请在系统设置允许安装，返回后再次点安装更新。"
                     activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.packageName)))
+                    prompt = Prompt.Permission
                     return@launch
                 }
                 val uri = FileProvider.getUriForFile(app, app.packageName + ".updates", update.file)
                 activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                prompt = Prompt.Installer
                 status = "请在系统安装器中确认。"
             } catch (_: RuntimeException) {
                 status = "无法启动系统安装器，请检查安装权限。"

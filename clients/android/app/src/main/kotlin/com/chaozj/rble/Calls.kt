@@ -19,7 +19,7 @@ internal object Calls {
 
     fun initialize(application: Application) { app = application; MediaFiles.initialize(application); ChannelFiles.initialize(application) }
     fun hasMic() = app.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    fun notice(message: String) { state.value = current.copy(notice = message) }
+    fun notice(message: String) { state.value = current.copy(notice = message, noticeOnPage = false) }
 
     fun output(route: CallRoute) {
         if (current.inCall) state.value = current.copy(route = route)
@@ -147,7 +147,7 @@ internal object Calls {
         if (destination == current.selection && current.chat != null) return true
         if (!Native.command("browse", "destination" to destination?.json())) return false
         MediaFiles.switch(current.selection, destination)
-        state.value = current.copy(selection = destination, chat = null)
+        state.value = current.selecting(destination)
         return true
     }
 

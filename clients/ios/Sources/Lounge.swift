@@ -29,7 +29,7 @@ struct Lounge: View {
                         Button {
                             settings = true
                         } label: {
-                            Avatar(name: model.account?.nickname ?? "", size: 32, asset: model.account?.avatarAssetId)
+                            Avatar(name: model.account?.nickname ?? "", size: 32, asset: model.account?.avatarAssetId, equipment: model.account?.equipment)
                         }.accessibilityLabel("我的设置")
                     }
                 }
@@ -200,7 +200,7 @@ struct MemberList: View {
                 PeerPage(session: peer.id)
             } label: {
                 HStack(spacing: 12) {
-                    Avatar(name: peer.display, talking: model.talking.contains(peer.id), asset: peer.avatarAssetId)
+                    Avatar(name: peer.display, talking: model.talking.contains(peer.id), asset: peer.avatarAssetId, equipment: peer.equipment)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Glyphs.label(peer.display).font(.headline).lineLimit(1)
@@ -234,15 +234,21 @@ private struct PeerPage: View {
             if let room = model.room, let member = room.participants.first(where: { $0.id == session }) {
                 Section {
                     HStack(spacing: 14) {
-                        Avatar(name: member.display, talking: model.talking.contains(session), size: 60, asset: member.avatarAssetId)
+                        Avatar(name: member.display, talking: model.talking.contains(session), size: 60, asset: member.avatarAssetId, equipment: member.equipment)
                         VStack(alignment: .leading, spacing: 4) {
                             Glyphs.label(member.display).font(.headline)
                             Text("@\(member.username)").font(.callout).foregroundStyle(.secondary)
                             if !member.location.isEmpty { Glyphs.label(member.location).font(.subheadline) }
                         }
                     }
-                    if let title = member.equipment?.nameplate {
-                        LabeledContent("头衔") { Glyphs.label(title).foregroundStyle(Color.iris) }
+                    .listRowBackground(DecorationReader(key: member.equipment?.profileBackground?.first?.art) { skin in
+                        ZStack {
+                            Color(uiColor: .secondarySystemGroupedBackground)
+                            if let skin { ArtworkView(art: skin.base, cover: true).opacity(0.12) }
+                        }
+                    })
+                    if let title = member.equipment?.title?.first, title.text != nil {
+                        LabeledContent("头衔") { TitlePlate(item: title) }
                     }
                     if let level = member.level { LabeledContent("等级", value: "\(level)") }
                     if let quality = model.places?.first(where: { $0.id == room.current })?
@@ -255,7 +261,7 @@ private struct PeerPage: View {
                         ForEach(badges) { badge in
                             if let text = badge.text {
                                 Label { Glyphs.label(text) } icon: {
-                                    Image(systemName: "rosette").foregroundStyle(Color.leaf)
+                                    Emblem(key: badge.art, size: 24)
                                 }
                             }
                         }

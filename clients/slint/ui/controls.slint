@@ -1,4 +1,5 @@
 import { State, Labels } from "state.slint";
+import { Ornament, BadgeIcon } from "ornaments.slint";
 import { LineEdit } from "std-widgets.slint";
 
 export global Colors {
@@ -98,6 +99,7 @@ export component Action inherits Rectangle {
     }
 }
 export component Field inherits VerticalLayout {
+    in property <bool> enabled: true;
     in property <string> caption;
     in property <string> placeholder;
     in property <bool> secret;
@@ -107,6 +109,7 @@ export component Field inherits VerticalLayout {
     vertical-stretch: 0;
     Text { text: root.caption; font-size: 14px; font-weight: 600; color: Colors.ink; }
     edit := LineEdit {
+        enabled: root.enabled;
         min-width: 0px;
         height: 40px;
         font-size: 15px;
@@ -206,10 +209,12 @@ export component Nameplate inherits Rectangle {
         if root.labels.title!="": Rectangle {
             height:20px;
             width:min(title-label.content-width + 12px,root.compact?77px:110px);
-            background:#edeefe;border-radius:5px;
+            background:#edeefe;border-radius:5px;clip:true;
+            if plaque.ready: Rectangle {background:@linear-gradient(110deg,plaque.skin.fade-from,plaque.skin.fade-to);opacity:0.11;}
+            plaque:=Ornament {key:root.labels.title-art;opacity:0.12;}
             title-label:=Rich {
                 x:6px;width:parent.width - 12px;value:root.labels.title;
-                size:12px;weight:620;ink:#4d50b8;
+                size:12px;weight:620;ink:plaque.ready?plaque.skin.ink:#383b8c;
             }
             Tooltip {text:@markdown("\{root.labels.title}");}
         }
@@ -218,7 +223,7 @@ export component Nameplate inherits Rectangle {
             width:root.compact&&root.labels.title!=""?38px:min(118px,badges.content-width+20px);
             HorizontalLayout {
                 spacing:4px;
-                Image {width:14px;image-fit:contain;source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;}
+                BadgeIcon {key:root.labels.badge-art[0];}
                 badges:=Rich {
                     horizontal-stretch:1;
                     value:root.compact&&root.labels.title!=""?""+root.labels.badges.length:
@@ -243,6 +248,7 @@ export component Preview inherits Image {
 }
 export component Avatar inherits Rectangle {
     in property <string> picture;
+    in property <Labels> worn;
     in property <string> letter;
     in property <length> side: 36px;
     in property <bool> mine;
@@ -254,7 +260,10 @@ export component Avatar inherits Rectangle {
     background: root.mine ? #e6e8ff : #dcf5ed;
     Rectangle {
         width:root.width - 4px;height:self.width;border-radius:self.width/2;clip:true;
-        preview:=Preview { key:root.picture; width:parent.width; height:parent.height; image-fit:cover; }
+        preview:=Ornament {key:root.worn.avatar!=""?root.worn.avatar:root.picture;cover:true;}
     }
-    if preview.source.width==0: Rich {value:root.letter; size:root.side*0.44; width: root.side*0.5; weight:650; ink:root.mine?Colors.iris:#177761;}
+    if !preview.ready: Rich {value:root.letter; size:root.side*0.44; width: root.side*0.5; weight:650; ink:root.mine?Colors.iris:#177761;}
+    if root.worn.frame!="": Ornament {
+        key:root.worn.frame; x:-3px;y:-3px;width:root.width + 6px;height:root.height + 6px;
+    }
 }

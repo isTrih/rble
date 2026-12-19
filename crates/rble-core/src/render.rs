@@ -78,9 +78,56 @@ impl<K: Eq + Hash, V> TexturePool<K, V> {
         self.bytes = 0;
     }
 }
+/// Native clients use a light surface. Bound foreground luminance even
+/// over dark artwork or gradients. Preserve a legible color unchanged.
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Accent,
+    Tint,
+    Ink,
+}
+
+pub fn readable_rgb(n: u32, tone: Tone) -> u32 {
+    let mut color = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    let dark = !matches!(tone, Tone::Tint);
+    loop {
+        let [r, g, b] = color.map(|byte| {
+            let x = byte as f64 / 255.;
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if match tone {
+            Tone::Accent => light <= 0.145,
+            Tone::Tint => light >= 0.84,
+            Tone::Ink => light <= 0.06,
+        } {
+            break;
+        }
+        color = color.map(|x| if dark { x * 9 / 10 } else { (x * 9 + 264) / 10 });
+    }
+    (color[0] << 16) | (color[1] << 8) | color[2]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ink_stays_legible_over_tinted_artwork() {
+        for rgb in [0xffffff, 0xffff00, 0xff80bc, 0x00ddfe, 0x331144] {
+            let ink = readable_rgb(rgb, Tone::Ink);
+            assert_eq!(readable_rgb(ink, Tone::Ink), ink);
+            let [r, g, b] = [(ink >> 16) & 255, (ink >> 8) & 255, ink & 255]
+                .map(|v| ((v as f64 / 255.0 + 0.055) / 1.055).powf(2.4));
+            let contrast = (0.45 + 0.05) / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05);
+            assert!(contrast >= 4.5);
+        }
+        assert_eq!(readable_rgb(0x163045, Tone::Ink), 0x163045);
+    }
+
     #[test]
     fn freezes_and_evicts_to_a_hard_byte_limit() {
         let mut policy = Rendering::default();

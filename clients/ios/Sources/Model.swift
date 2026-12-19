@@ -434,6 +434,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }
 
     private func selectPage(from old: Destination?) {
+        if !failed && !message.isEmpty { clearMessage() }
         if let old, account != nil, places?.contains(where: { $0.instance == old.instance && $0.canBrowse }) == true,
            draft.valid || !draft.title.isEmpty || draft.editing != nil || draft.replyingTo != nil || draft.pending != nil {
             if drafts.count >= 16, let first = drafts.keys.first { drafts.removeValue(forKey: first) }
@@ -441,7 +442,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         }
         timeline = nil
         recipients.clear()
-        files.discardPreviews()
+        files.discardPreviews(includeArtwork: false)
         draft = path.last.flatMap { drafts.removeValue(forKey: $0) } ?? Draft()
         if let dest = path.last, let data = try? object(dest) {
             send("browse", ["destination": data])

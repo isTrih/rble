@@ -35,6 +35,10 @@ internal object ChannelFiles {
     private var copy: Job? = null
     private var operation by mutableStateOf("")
     var shown by mutableStateOf(false)
+    var receipt by mutableStateOf("")
+    private fun success(message: String) {
+        if (shown) receipt = message
+    }
     var folder by mutableStateOf<String?>(null)
         private set
     var page by mutableStateOf<FilePage?>(null)
@@ -91,6 +95,7 @@ internal object ChannelFiles {
         staging = null
     }
     fun reset() {
+        receipt = ""
         shown = false
         folder = null
         page = null
@@ -178,7 +183,7 @@ internal object ChannelFiles {
                         app.contentResolver.openOutputStream(uri, "wt")!!.use { stream(input, it) }
                     }
                 }
-                Calls.notice("文件已保存。")
+                success("文件已保存。")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { Calls.notice("保存失败，请检查存储空间与访问权限。") }
             finally { if (working == request) finish() }
@@ -206,10 +211,9 @@ internal object ChannelFiles {
                     if (operation == "download") {
                         operation = "export"
                         status = "选择保存位置"
-                        if (!shown) Calls.notice("文件已下载，打开服务器文件选择保存位置。")
                         return
                     }
-                    Calls.notice(if (operation == "upload") "文件已上传。" else "文件已移除。")
+                    success(if (operation == "upload") "文件已上传。" else "文件已移除。")
                     if (shown) { history = emptyList(); refresh() }
                 }
                 finish()

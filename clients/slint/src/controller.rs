@@ -55,7 +55,8 @@ pub fn shutdown() {
     });
 }
 
-mod artwork;
+pub(crate) mod artwork;
+mod catalog;
 mod cloud;
 mod community;
 mod delivery;
@@ -67,6 +68,7 @@ mod releases;
 pub mod tray_test;
 pub struct Controller {
     artwork: artwork::Artwork,
+    catalog: catalog::Catalog,
     cloud: cloud::Editor,
     extensions: extensions::Manager,
     releases: releases::Manager,
@@ -124,6 +126,7 @@ impl Controller {
             local_down: false,
             shortcut: Default::default(),
             artwork: Default::default(),
+            catalog: Default::default(),
             cloud: Default::default(),
             extensions: Default::default(),
             releases: Default::default(),
@@ -174,6 +177,7 @@ impl Controller {
         }
         self.visible = true;
         let ui = self.window.global::<State>();
+        ui.set_painting(true);
         self.render_community();
         if let Some(snapshot) = &self.snapshot {
             messages::display(&ui, snapshot, self.account_id);
@@ -182,6 +186,7 @@ impl Controller {
             self.seen();
         } else {
             self.visible = false;
+            ui.set_painting(false);
         }
     }
     pub fn hide(&mut self) {
@@ -204,6 +209,8 @@ impl Controller {
         ui.set_confirm_logout(false);
         ui.set_removing("".into());
         self.editor.dismiss(&ui);
+        ui.set_painting(false);
+        crate::media::ornaments::clear(&ui);
         self.artwork.suspend(&ui);
         self.files.suspend(&self.desktop, &ui);
         view::release_images();
@@ -391,7 +398,8 @@ impl Controller {
         if panel != 6 && self.window.global::<State>().get_panel() == 6 {
             self.clear_admin();
         }
-        let ui = self.window.global::<State>();
+        let window = self.window.clone_strong();
+        let ui = window.global::<State>();
         self.history_target = None;
         self.history.clear();
         ui.set_history(ModelRc::default());
@@ -404,6 +412,9 @@ impl Controller {
         }
         if ui.get_panel() == 10 {
             self.releases.clear(&ui);
+        }
+        if ui.get_panel() == 11 {
+            self.clear_catalog();
         }
         ui.set_panel(panel);
         ui.set_error(false);
@@ -439,6 +450,8 @@ impl Controller {
                 }
             }
             6 => self.dispatch(Command::AdminDirectory),
+            11 if ui.get_can_catalog() || ui.get_can_grant() => self.catalog_action("load", ""),
+            11 => ui.set_panel(2),
             10 if ui.get_can_release() => self.release_action("load"),
             9 if ui.get_can_plugins() || ui.get_can_bots() => {
                 ui.set_ext_plugins(ui.get_can_plugins());
@@ -562,6 +575,14 @@ impl Controller {
                 }
             }
             Update::Files { event } => self.library_update(event),
+            Update::Media {
+                event:
+                    rble_desktop::MediaEvent::Done {
+                        request, cosmetic, ..
+                    },
+            } if self.catalog.upload.as_deref() == Some(request.as_str()) => {
+                self.catalog.uploaded(&ui, cosmetic);
+            }
             Update::Media { event } => {
                 self.files
                     .update(&self.desktop, self.window.window(), &ui, event)
@@ -591,6 +612,8 @@ impl Controller {
                 }
                 self.account_id = user.id;
                 ui.set_avatar(crate::media::avatar(user.avatar_asset_id));
+                let equipped = serde_json::from_value(user.equipment).unwrap_or_default();
+                ui.set_own_style(view::labels(&equipped));
                 ui.set_initial(rble_desktop::emoji::initial(&user.nickname).into());
                 ui.set_username(user.username.into());
                 ui.set_nickname(user.nickname.into());
@@ -600,6 +623,14 @@ impl Controller {
                 ui.set_upload_avatar(mask & (1 << 11) != 0);
                 ui.set_can_view_ip(mask & (1 << 18) != 0);
                 ui.set_can_manage(mask & (1 << 19) != 0);
+                let catalog = mask & (1 << 5) != 0;
+                let grant = mask & (1 << 6) != 0;
+                let changed = catalog != ui.get_can_catalog() || grant != ui.get_can_grant();
+                ui.set_can_catalog(catalog);
+                ui.set_can_grant(grant);
+                if changed && ui.get_panel() == 11 {
+                    self.open(if catalog || grant { 11 } else { 2 }, None);
+                }
                 ui.set_can_plugins(mask & (1 << 16) != 0);
                 ui.set_can_bots(mask & (1 << 17) != 0);
                 if ui.get_panel() == 9
@@ -642,6 +673,9 @@ impl Controller {
                 self.appearance(Default::default());
                 self.cloud.clear(&ui);
                 self.extensions.clear(&ui);
+                self.clear_catalog();
+                ui.set_can_catalog(false);
+                ui.set_can_grant(false);
                 ui.set_can_plugins(false);
                 ui.set_can_bots(false);
                 ui.set_can_configure(false);
@@ -666,6 +700,9 @@ impl Controller {
                 ui.set_can_manage(false);
                 ui.set_signed_in(false);
                 ui.set_media_ready(false);
+                ui.set_own_style(Default::default());
+                ui.set_painting(false);
+                crate::media::ornaments::clear(&ui);
                 ui.set_cache_size("".into());
                 ui.set_cache_busy(false);
                 ui.set_avatar_busy(false);
@@ -930,7 +967,9 @@ impl Controller {
             }
             Update::TopicGone { destination } => self.topic_gone(destination),
             Update::Management { request, data } => {
-                if self.releases.pending == Some(request) {
+                if self.catalog.pending == Some(request) {
+                    self.catalog_reply(data);
+                } else if self.releases.pending == Some(request) {
                     self.releases.reply(&ui, data);
                 } else if self.extensions.accepts(request) {
                     self.extension_reply(request, data);
@@ -1009,6 +1048,19 @@ impl Controller {
         self.room.as_ref().map(|r| r.session)
     }
 
+    pub fn skin_ready(&self) {
+        let ui = self.window.global::<State>();
+        ui.set_skin_revision(ui.get_skin_revision().wrapping_add(1));
+    }
+    pub fn decoration(&self, key: rble_desktop::DecorationKey) -> bool {
+        let ui = self.window.global::<State>();
+        self.visible
+            && ui.get_media_ready()
+            && (!key.motion || (!ui.get_playing() && ui.get_theme_animations()))
+            && self.desktop.dispatch(Command::Media {
+                action: Box::new(rble_desktop::MediaAction::Decoration { key }),
+            })
+    }
     pub fn preview(&mut self, target: rble_desktop::Preview) {
         if self.visible && self.window.global::<State>().get_media_ready() {
             self.files.preview(&self.desktop, target);
@@ -1076,16 +1128,35 @@ impl Controller {
         (self.visible
             && self.account_id > 0
             && ui.get_media_ready()
-            && (if kind == "avatar" {
+            && (if kind == "cosmetic" {
+                ui.get_panel() == 11
+                    && ui.get_catalog_edit()
+                    && ui.get_can_catalog()
+                    && !ui.get_catalog_busy()
+                    && !ui.get_catalog_uploading()
+                    && ui.get_catalog_confirm().is_empty()
+                    && !ui.get_uploading()
+                    && !ui.get_avatar_busy()
+            } else if kind == "avatar" {
                 ui.get_can_avatar() && ui.get_panel() == 1
             } else {
                 ui.get_allow_file() && ui.get_panel() == 0
             }))
-        .then_some((self.account_id, self.files.generation))
+        .then_some((
+            self.account_id,
+            if kind == "cosmetic" {
+                u64::from(self.admin_serial)
+            } else {
+                self.files.generation
+            },
+        ))
     }
     #[cfg(any(target_os = "macos", windows))]
     pub fn selected(&mut self, kind: &str, context: (i64, u64), path: std::path::PathBuf) {
         if self.selection(kind) == Some(context) {
+            if kind == "cosmetic" {
+                return self.upload_art(path);
+            }
             self.files.start(
                 &self.desktop,
                 &self.window.global::<State>(),

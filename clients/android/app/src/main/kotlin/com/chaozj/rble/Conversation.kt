@@ -82,10 +82,10 @@ private fun AnnotatedString.Builder.appendEmoji(
 }
 
 @Composable
-private fun RichText(message: Message) {
+private fun RichText(message: Message, skin: Decoration?) {
     val font = LocalEmojiFont.current
     val palette = colors
-    val (rich, icons) = remember(message, font, palette) {
+    val (rich, icons) = remember(message, font, palette, skin?.ink, skin?.link) {
         val inline = mutableMapOf<String, InlineTextContent>()
         buildAnnotatedString {
             for (run in message.runs) {
@@ -94,12 +94,12 @@ private fun RichText(message: Message) {
                     fontStyle = if (run.italic) FontStyle.Italic else null,
                     fontFamily = if (run.code) FontFamily.Monospace else null,
                     textDecoration = if (run.strike) TextDecoration.LineThrough else null,
-                    color = if (run.mention != null) palette.primary else if (run.quote) palette.onSurfaceVariant else palette.onSurface,
+                    color = if (run.mention != null) palette.primary else if (run.quote) palette.onSurfaceVariant else skin?.ink ?: palette.onSurface,
                     background = if (run.code) palette.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent,
                 )
                 withStyle(style) {
                     if (safeLink(run.url)) withLink(LinkAnnotation.Url(run.url,
-                        TextLinkStyles(SpanStyle(color = palette.primary, textDecoration = TextDecoration.Underline)))) {
+                        TextLinkStyles(SpanStyle(color = skin?.link ?: palette.primary, textDecoration = TextDecoration.Underline)))) {
                         appendEmoji(run.text, font, inline)
                     } else appendEmoji(run.text, font, inline)
                 }
@@ -133,7 +133,7 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
     val active = item.text != null
     Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Monogram(item.nickname, size = 36, asset = item.avatar)
+        Monogram(item.nickname, size = 36, asset = item.avatar, worn = item.worn)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
@@ -147,10 +147,13 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                 if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 15, colors.primary)
                 if (item.floor == null) Small(clock(item.at * 1000) + if (item.edited) " · 已编辑" else "", maxLines = 1)
             }
+            Nameplate(item.worn)
             if (active) {
-                item.quote?.let { Small("┃ " + it) }
-                RichText(item)
-                item.files.forEach { AttachmentTile(it) }
+                Bubble(item.worn.bubble.takeIf { item.floor == null }) { style ->
+                    item.quote?.let { Small("┃ " + it) }
+                    RichText(item, style)
+                    item.files.forEach { AttachmentTile(it) }
+                }
             } else Small(if (item.floor != null) "本楼内容已撤回" else "消息已撤回")
             if (item.floor != null) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

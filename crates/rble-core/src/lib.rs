@@ -19,6 +19,23 @@ mod crypto;
 mod endpoint;
 pub mod render;
 pub mod voice;
+use rble_protocol::release::Channel;
+
+// Selected at build time. Neither a community nor a remote theme can opt
+// someone into another channel.
+pub fn release_channel() -> Channel {
+    const TRACK: Channel = match option_env!("RBLE_RELEASE_CHANNEL") {
+        None => Channel::Preview,
+        Some(value) => match value.as_bytes() {
+            b"stable" => Channel::Stable,
+            b"beta" => Channel::Beta,
+            b"preview" => Channel::Preview,
+            _ => panic!("invalid build channel"),
+        },
+    };
+    TRACK
+}
+
 pub use api::{
     Client, ConnectionRecord, Device, EventSocket, Grant, Identity, Inventory, Location,
     LoginDevice, MemberCard, Renewal, Session,

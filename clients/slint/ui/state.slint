@@ -25,7 +25,19 @@ export struct Discussion {
     key: string, title: string, tags: string, summary: string, detail: string,
     pinned: bool, locked: bool, archived: bool,
 }
+export struct ArtworkLayer {
+    still: image, frames: [image], delays: [int], looping: bool,
+    zoom: float, dx: float, dy: float, alpha: float,
+}
+export struct Skin {
+    base: ArtworkLayer, layers: [ArtworkLayer], corner: ArtworkLayer,
+    playable: bool, loaded-motion: bool,
+    top: int, right: int, bottom: int, left: int,
+    ink: color, link: color, fade-from: color, fade-to: color,
+}
 export struct Labels {
+    title-art: string, badge-art: [string], frame: string, bubble: string,
+    avatar: string, profile: string, backdrop: string,
     title: string,
     badges: [string],
     all-badges: string,
@@ -63,6 +75,12 @@ export struct ListRow {
     subtitle: string,
     badge: bool,
     active: bool,
+}
+export struct WardrobeRow {
+    earlier: bool,
+    later: bool,
+    item: ListRow,
+    art: string,
 }
 export struct Post {
     picture: string,
@@ -171,7 +189,7 @@ export global State {
     in-out property <[ListRow]> devices;
     in-out property <[ListRow]> history;
     in-out property <bool> more-history;
-    in-out property <[ListRow]> wardrobe;
+    in-out property <[WardrobeRow]> wardrobe;
     in-out property <string> history-title;
     in-out property <bool> audio-devices-loaded;
     in-out property <[string]> inputs: ["系统默认"];
@@ -209,6 +227,11 @@ export global State {
     in-out property <bool> avatar-busy;
     in-out property <[Attachment]> files;
     in-out property <int> preview-revision;
+    in-out property <bool> painting;
+    in-out property <int> skin-revision;
+    in-out property <Labels> own-style;
+    pure callback skin(string, int) -> Skin;
+    callback load-skin(string, bool);
     in-out property <bool> viewer;
     in-out property <bool> video;
     in-out property <bool> viewing;
@@ -234,6 +257,31 @@ export global State {
     in-out property <bool> can-moderate;
     in-out property <bool> can-plugins;
     in-out property <bool> can-bots;
+    in-out property <bool> can-catalog;
+    in-out property <bool> can-grant;
+    in-out property <bool> catalog-busy;
+    in-out property <bool> catalog-uploading;
+    in-out property <bool> catalog-edit;
+    in-out property <bool> catalog-existing;
+    in-out property <bool> catalog-active;
+    in-out property <bool> catalog-advanced;
+    in-out property <bool> catalog-more;
+    in-out property <int> catalog-kind;
+    in-out property <[WardrobeRow]> catalog-rows;
+    in-out property <string> catalog-member;
+    in-out property <string> catalog-target;
+    in-out property <string> catalog-days;
+    in-out property <string> catalog-confirm;
+    in-out property <string> catalog-edit-key;
+    in-out property <string> catalog-name;
+    in-out property <string> catalog-order;
+    in-out property <string> catalog-title;
+    in-out property <string> catalog-detail;
+    in-out property <string> catalog-style;
+    in-out property <string> catalog-asset;
+    in-out property <string> catalog-summary;
+    in-out property <image> catalog-preview;
+    callback catalog-action(string,string);
     in-out property <bool> ext-plugins;
     in-out property <bool> ext-busy;
     in-out property <bool> ext-ticket;

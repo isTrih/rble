@@ -209,21 +209,9 @@ impl Snapshot {
             names.insert(key);
         }
         names.len() == self.resources.len()
-            && names.into_iter().all(|k| {
-                self.resources.get(k).is_some_and(|file| {
-                    (1..=32 * 1024 * 1024).contains(&file.bytes)
-                        && (1..=4096).contains(&file.width)
-                        && (1..=4096).contains(&file.height)
-                        && file.duration_ms <= 120_000
-                        && file.sha256.len() == 64
-                        && file
-                            .sha256
-                            .bytes()
-                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-                        && (k.ends_with("/animated") && file.duration_ms > 0
-                            || k.ends_with("/primary") && file.duration_ms == 0)
-                })
-            })
+            && names
+                .into_iter()
+                .all(|k| self.resources.get(k).is_some_and(|file| file.visual(k)))
     }
     pub fn valid(&self) -> bool {
         self.schema_version == 1

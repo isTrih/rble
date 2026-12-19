@@ -7266,13 +7266,68 @@
                 "type": "null"
               }
             ]
+          },
+          "resources": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FileMeta"
+            },
+            "maxProperties": 10,
+            "description": "Confirmed files bound to this public visual, including its animation, frame layers or bubble corner. The static_file field is retained for older clients. Unmanaged paths have no download metadata."
+          },
+          "cosmetic": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "avatar",
+                      "avatar_frame",
+                      "badge",
+                      "title",
+                      "chat_bubble",
+                      "profile_background",
+                      "ui_background"
+                    ]
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "style": {
+                    "$ref": "#/components/schemas/Style"
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "revision",
+                  "style"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only active catalog items include a style. No ownership or user information is returned."
           }
         },
         "required": [
           "id",
           "revision",
           "asset",
-          "static_file"
+          "static_file",
+          "resources",
+          "cosmetic"
         ]
       },
       "MediaList": {
@@ -10231,6 +10286,12 @@
                       "type": "null"
                     }
                   ]
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "description": "The same plain-text fallback shown on public member cards."
                 }
               },
               "required": [
@@ -10281,6 +10342,12 @@
                       "type": "null"
                     }
                   ]
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "description": "The same plain-text fallback shown on public member cards."
                 }
               },
               "required": [

@@ -134,7 +134,7 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
             Pane {
                 Row(Modifier.fillMaxWidth().clickable { sheet = "编辑资料" }.padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Monogram(account.nickname, size = 54, asset = account.avatar)
+                    Monogram(account.nickname, size = 54, asset = account.avatar, worn = account.worn)
                     Column(Modifier.weight(1f)) {
                         Text(account.nickname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
                         Small("@${account.name} · Lv.${account.level}")
@@ -240,7 +240,31 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                             items(state.grants, key = { it.id }) { grant ->
                                 val wearing = grant.id in state.worn
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    decoration(grant.art)?.let { skin ->
+                                        Box(Modifier.size(36.dp)) {
+                                            Art(skin.base, Modifier.matchParentSize())
+                                            skin.layers.forEach { Art(it, Modifier.matchParentSize()) }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     Text(grant.name, Modifier.weight(1f))
+                                    if (wearing && grant.kind == "badge") {
+                                        val badges = state.worn.filter { id -> state.grants.any { it.id == id && it.kind == "badge" } }
+                                        val index = badges.indexOf(grant.id)
+                                        for (change in listOf(-1, 1)) {
+                                            val target = badges.getOrNull(index + change) ?: continue
+                                            TextButton(onClick = {
+                                                val updated = state.worn.map { id -> when (id) {
+                                                    target -> grant.id
+                                                    grant.id -> target
+                                                    else -> id
+                                                } }
+                                                Native.command("wear", "grant_ids" to JSONArray(updated))
+                                            }, modifier = Modifier.widthIn(min = 44.dp), contentPadding = PaddingValues(3.dp)) {
+                                                Text(if (change == -1) "上移" else "下移")
+                                            }
+                                        }
+                                    }
                                     TextButton(onClick = {
                                         val same = state.grants.filter { it.kind == grant.kind }.map { it.id }.toSet()
                                         val updated = when {

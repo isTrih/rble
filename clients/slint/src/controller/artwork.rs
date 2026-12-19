@@ -13,7 +13,7 @@ enum Layer {
     Motion,
 }
 
-fn read(path: &Path) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+pub(crate) fn decode(path: &Path) -> Option<image::RgbaImage> {
     let mut reader = image::ImageReader::open(path).ok()?;
     reader.set_format(image::ImageFormat::Png);
     let mut limits = image::Limits::default();
@@ -21,7 +21,11 @@ fn read(path: &Path) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     limits.max_image_height = Some(2048);
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
-    let picture = reader.decode().ok()?.into_rgba8();
+    Some(reader.decode().ok()?.into_rgba8())
+}
+
+fn read(path: &Path) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let picture = decode(path)?;
     Some(SharedPixelBuffer::clone_from_slice(
         picture.as_raw(),
         picture.width(),

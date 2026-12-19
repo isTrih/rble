@@ -15,7 +15,7 @@ pub struct Motion {
     pub delays: Vec<u32>,
 }
 impl Motion {
-    fn read(path: &Path, timings: &Path) -> Option<Self> {
+    pub(super) fn read(path: &Path, timings: &Path) -> Option<Self> {
         if !fs::symlink_metadata(timings).is_ok_and(|m| m.is_file() && m.len() <= 512)
             || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 16 * MIB)
         {
@@ -46,12 +46,11 @@ impl Motion {
     }
 }
 
-fn compile(path: &Path, timings: &Path, meta: &FileMeta, data: Vec<u8>) -> Result<Motion> {
-    if meta.bytes != data.len() as u64 || format!("{:x}", Sha256::digest(&data)) != meta.sha256 {
-        return Err(invalid());
-    }
-    let mut decoder = WebPDecoder::new(Cursor::new(data)).map_err(|_| invalid())?;
-    if !decoder.has_animation() || decoder.dimensions() != (meta.width, meta.height) {
+pub(in crate::pictures) fn animation_frames<R: std::io::BufRead + std::io::Seek>(
+    mut decoder: WebPDecoder<R>,
+) -> Result<(Vec<RgbaImage>, Vec<u32>)> {
+    let (width, height) = decoder.dimensions();
+    if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
         return Err(invalid());
     }
     let mut limits = image::Limits::default();
@@ -63,8 +62,7 @@ fn compile(path: &Path, timings: &Path, meta: &FileMeta, data: Vec<u8>) -> Resul
     let mut delays = Vec::new();
     for item in decoder.into_frames() {
         if frames.len() >= (GRID * GRID) as usize
-            || (frames.len() as u64 + 1) * u64::from(meta.width) * u64::from(meta.height)
-                > 24_000_000
+            || (frames.len() as u64 + 1) * u64::from(width) * u64::from(height) > 24_000_000
         {
             return Err(invalid());
         }
@@ -76,7 +74,7 @@ fn compile(path: &Path, timings: &Path, meta: &FileMeta, data: Vec<u8>) -> Resul
                 .clamp(100, 120_000),
         );
         let pixels = frame.into_buffer();
-        if pixels.dimensions() != (meta.width, meta.height) {
+        if pixels.dimensions() != (width, height) {
             return Err(invalid());
         }
         frames.push(fit(image::DynamicImage::ImageRgba8(pixels), EDGE).into_rgba8());
@@ -84,6 +82,23 @@ fn compile(path: &Path, timings: &Path, meta: &FileMeta, data: Vec<u8>) -> Resul
     if frames.len() < 2 {
         return Err(invalid());
     }
+    Ok((frames, delays))
+}
+
+pub(super) fn compile(
+    path: &Path,
+    timings: &Path,
+    meta: &FileMeta,
+    data: Vec<u8>,
+) -> Result<Motion> {
+    if !valid(&data, meta) {
+        return Err(invalid());
+    }
+    let decoder = WebPDecoder::new(Cursor::new(data)).map_err(|_| invalid())?;
+    if !decoder.has_animation() || decoder.dimensions() != (meta.width, meta.height) {
+        return Err(invalid());
+    }
+    let (frames, delays) = animation_frames(decoder)?;
     let (w, h) = frames[0].dimensions();
     let mut sheet = RgbaImage::new(w * GRID, h * (frames.len() as u32).div_ceil(GRID));
     for (i, frame) in frames.into_iter().enumerate() {
@@ -121,8 +136,20 @@ impl PreviewStore {
         key: &str,
     ) -> Result<Motion> {
         self.check_account(session)?;
-        let meta = snapshot.resources.get(key).ok_or(Error::Protocol)?.clone();
-        if !snapshot.valid()
+        let meta = snapshot.resources.get(key).ok_or(Error::Protocol)?;
+        if !snapshot.valid() {
+            return Err(invalid());
+        }
+        self.visual_motion(session, key, meta.clone()).await
+    }
+
+    pub(super) async fn visual_motion(
+        &self,
+        session: &Session,
+        key: &str,
+        meta: FileMeta,
+    ) -> Result<Motion> {
+        if !meta.visual(key)
             || meta.mime != "image/webp"
             || meta.duration_ms == 0
             || meta.width > 1024
@@ -134,11 +161,18 @@ impl PreviewStore {
         let source = Origin::Public(object_url(&self.base, key, "animated")?);
         let png = self.directory.join(format!("{}-motion.png", meta.sha256));
         let timings = self.directory.join(format!("{}-motion.json", meta.sha256));
-        let guard = download_gate(&png).lock_owned().await;
+        let raw = self.directory.join(format!("{}.media", meta.sha256));
+        let guard = download_gate(&raw).lock_owned().await;
         let (path, info) = (png.clone(), timings.clone());
+        let (saved, file) = (raw.clone(), meta.clone());
         let hit = tokio::task::spawn_blocking(move || {
             ensure_account(path.parent().ok_or(Error::Cache)?, false)?;
-            Ok::<_, Error>(Motion::read(&path, &info))
+            if let Some(sheet) = Motion::read(&path, &info) {
+                return Ok(Some(sheet));
+            }
+            verified_visual(&saved, &file)
+                .map(|bytes| compile(&path, &info, &file, bytes))
+                .transpose()
         })
         .await
         .map_err(|_| Error::Cache)??;
@@ -149,6 +183,8 @@ impl PreviewStore {
         self.fetch(session, source, &meta, &mut data, None).await?;
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
+            ensure_account(raw.parent().ok_or(Error::Cache)?, true)?;
+            let _ = save_visual(&raw, &data);
             compile(&png, &timings, &meta, data)
         })
         .await

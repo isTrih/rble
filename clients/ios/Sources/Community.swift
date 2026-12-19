@@ -1,64 +1,4 @@
 import SwiftUI
-import ImageIO
-
-/// The shared Rust layer supplies bounded local PNGs only. A sheet has a
-/// single decoded buffer. No display link runs while the scene is inactive.
-private struct ThemeArtwork: View {
-    let path: String
-    var animation: ThemeMotion?
-    @State private var still: CGImage?
-    @State private var frame: CGImage?
-    @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    private var motion: ThemeMotion? { phase == .active && !reduced ? animation : nil }
-
-    nonisolated private static func load(_ file: String) async -> CGImage? {
-        await Task.detached(priority: .utility) {
-            guard let source = CGImageSourceCreateWithURL(URL(filePath: file) as CFURL, nil),
-                  let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let width = info[kCGImagePropertyPixelWidth] as? Int, (1...2048).contains(width),
-                  let height = info[kCGImagePropertyPixelHeight] as? Int, (1...2048).contains(height)
-            else { return nil }
-            return CGImageSourceCreateImageAtIndex(source, 0,
-                [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        }.value
-    }
-
-    var body: some View {
-        GeometryReader { box in
-            if let image = frame ?? still {
-                Image(decorative: image, scale: 1).resizable().scaledToFill()
-                    .frame(width: box.size.width, height: box.size.height).clipped()
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .task(id: path) {
-            still = nil
-            let image = await Self.load(path)
-            if !Task.isCancelled { still = image }
-        }
-        .task(id: motion) {
-            frame = nil
-            guard let motion, let sheet = await Self.load(motion.path),
-                  motion.columns > 0, !motion.delays.isEmpty else { return }
-            while !Task.isCancelled {
-                for (n, delay) in motion.delays.enumerated() {
-                    guard !Task.isCancelled else { return }
-                    let area = CGRect(x: n % motion.columns * motion.width,
-                                      y: n / motion.columns * motion.height,
-                                      width: motion.width, height: motion.height)
-                    guard let next = sheet.cropping(to: area) else { return }
-                    frame = next
-                    do { try await Task.sleep(for: .milliseconds(max(100, delay))) }
-                    catch { return }
-                }
-            }
-        }
-    }
-}
-
 
 /// Render names and announcements directly from the permission-filtered
 /// directory. Viewing another channel never changes the active call.
@@ -154,11 +94,15 @@ struct CommunityList: View {
                 }
             }
         }
-        .scrollContentBackground(model.theme.background == nil ? .automatic : .hidden)
+        .scrollContentBackground(model.theme.background == nil && model.account?.equipment?.uiBackground?.first?.art == nil ? .automatic : .hidden)
         .background {
-            if let path = model.theme.background {
-                ThemeArtwork(path: path, animation: model.theme.animations ? model.theme.motion : nil)
-                    .id(path).opacity(0.13)
+            DecorationReader(key: model.account?.equipment?.uiBackground?.first?.art) { skin in
+                if let skin {
+                    ArtworkView(art: skin.base, cover: true).opacity(0.13)
+                } else if let path = model.theme.background {
+                    ThemeArtwork(path: path, animation: model.theme.animations ? model.theme.motion : nil)
+                        .id(path).opacity(0.13)
+                }
             }
         }
         .listSectionSpacing(10)

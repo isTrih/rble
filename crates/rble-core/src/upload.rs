@@ -228,6 +228,9 @@ pub struct Asset {
     pub asset: Value,
     #[serde(default)]
     pub static_file: Option<FileMeta>,
+    #[serde(default)]
+    pub resources: crate::config::Resources,
+    pub cosmetic: Option<Value>,
 }
 
 impl Session {

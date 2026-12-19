@@ -1,8 +1,13 @@
 //! Local file preparation and verified, bounded previews. The relay and the
 //! account API are never in the media byte path. All decoding runs off audio.
 mod cache;
+mod cosmetic;
+pub use cosmetic::ImportedCosmetic;
 mod video;
-pub use cache::{Motion, Opened, Preview, PreviewStore};
+pub use cache::{
+    Artwork, Decoration, DecorationKey, Motion, Opened, Preview, PreviewStore, ResourceFeed,
+    ResourcePack,
+};
 pub use video::VideoInfo;
 
 use crate::{

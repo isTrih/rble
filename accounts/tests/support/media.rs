@@ -384,6 +384,21 @@ async fn verify_asset_lifecycle(f: &Fixture, admin: &Value, http: &reqwest::Clie
         };
         let descriptor = f.get(&format!("assets/{key}"), m, 200).await;
         assert_eq!(descriptor["asset"]["animated_format"], "rive");
+        let resources = descriptor["resources"].as_object().unwrap();
+        assert_eq!(resources.len(), 2);
+        for item in result["objects"].as_array().unwrap() {
+            assert_eq!(resources[item["key"].as_str().unwrap()], item["metadata"]);
+        }
+        assert_eq!(descriptor["static_file"], result["objects"][0]["metadata"]);
+        let cosmetic = &descriptor["cosmetic"];
+        if purpose == "avatar" {
+            assert!(cosmetic.is_null());
+        } else {
+            assert_eq!(cosmetic["kind"], "badge");
+            assert_eq!(cosmetic["revision"], 1);
+            assert!(cosmetic["style"].is_object());
+            assert_eq!(cosmetic.as_object().unwrap().len(), 4);
+        }
         assert_eq!(
             descriptor["asset"]["static_key"],
             result["objects"][0]["key"]

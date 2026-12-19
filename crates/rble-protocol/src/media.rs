@@ -32,6 +32,23 @@ pub struct FileMeta {
     pub duration_ms: u32,
 }
 
+impl FileMeta {
+    /// Metadata for a primary still or animation. Validate before using a digest in a cache path.
+    pub fn visual(&self, key: &str) -> bool {
+        (1..=32 * 1024 * 1024).contains(&self.bytes)
+            && (1..=4096).contains(&self.width)
+            && (1..=4096).contains(&self.height)
+            && self.duration_ms <= 120_000
+            && self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            && (key.ends_with("/animated") && self.duration_ms > 0
+                || key.ends_with("/primary") && self.duration_ms == 0)
+    }
+}
+
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Upload {

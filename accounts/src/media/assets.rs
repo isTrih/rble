@@ -8,7 +8,7 @@ use crate::{
     policy::{Actor, Permissions},
     users,
 };
-use rble_protocol::media::Purpose;
+use rble_protocol::{config::Resources, media::Purpose};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,28 +34,47 @@ pub(crate) fn avatar_id(
 }
 
 pub(crate) fn asset(db: &Connection, id: i64) -> Result<Value> {
-    let (raw, revision): (String, i64) = db.query_row(
-        "SELECT descriptor,revision FROM assets WHERE id=?1 AND
-            (EXISTS (SELECT 1 FROM personal_avatars p JOIN accounts a ON p.account=a.id
-               WHERE p.asset_id=?1 AND p.selected AND NOT a.disabled)
-             OR EXISTS (SELECT 1 FROM cosmetics WHERE asset_id=?1 AND active))",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (raw, revision, cosmetic): (String, i64, Option<String>) = db
+        .prepare_cached(
+            "SELECT a.descriptor,a.revision,CASE WHEN c.id IS NOT NULL THEN
+           json_object('id',c.id,'kind',c.kind,'revision',c.revision,'style',json(c.style)) END
+         FROM assets a LEFT JOIN cosmetics c ON c.asset_id=a.id AND c.active
+         WHERE a.id=?1 AND (c.id IS NOT NULL OR EXISTS (
+             SELECT 1 FROM personal_avatars p JOIN accounts u ON p.account=u.id
+             WHERE p.asset_id=?1 AND p.selected AND NOT u.disabled))",
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let descriptor: Value = serde_json::from_str(&raw)?;
-    // Managed assets carry verification data from the confirmed object. A
-    // legacy, manually provisioned descriptor has no trusted file digest.
-    let file: Option<String> = db
-        .query_row(
-            "SELECT json_extract(i.request,'$.primary') FROM media_objects o
-         JOIN upload_intents i ON i.id=o.upload_id
-         WHERE o.object_key=? AND o.kind='primary' AND i.state='confirmed'",
-            [descriptor["static_key"].as_str().ok_or(Error::INTERNAL)?],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let cosmetic = cosmetic
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
+        .transpose()?;
+    // Only follow confirmed upload groups bound when the asset was saved.
+    // A descriptor is never an authority to read arbitrary object metadata.
+    let mut files = Resources::new();
+    let mut q = db.prepare_cached(
+        "SELECT o.object_key, json_extract(i.request, CASE o.kind
+             WHEN 'primary' THEN '$.primary' ELSE '$.variant' END)
+         FROM media_objects o JOIN upload_intents i ON i.id=o.upload_id
+         WHERE o.upload_id IN (
+           SELECT upload_id FROM cosmetic_media WHERE cosmetic=?1
+           UNION ALL SELECT upload_id FROM personal_avatars WHERE asset_id=?2 AND selected)
+         AND i.state='confirmed' AND o.kind IN ('primary','animated')
+         AND json_extract(i.request,'$.purpose') IN ('cosmetic','avatar')",
+    )?;
+    let mut rows = q.query(params![
+        cosmetic.as_ref().and_then(|c| c["id"].as_i64()),
+        id
+    ])?;
+    while let Some(row) = rows.next()? {
+        files.insert(
+            row.get(0)?,
+            serde_json::from_str(&row.get::<_, String>(1)?)?,
+        );
+    }
+    let primary = descriptor["static_key"].as_str().ok_or(Error::INTERNAL)?;
     Ok(json!({"id":id,"revision":revision,"asset":descriptor,
-        "static_file": file.as_deref().map(serde_json::from_str::<Value>).transpose()?}))
+        "static_file":files.get(primary),"cosmetic":cosmetic,"resources":files}))
 }
 
 fn changed(db: &Connection, now: i64, actor: i64, account: i64) -> Result<()> {

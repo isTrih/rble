@@ -18,8 +18,12 @@ mod files;
 pub use files::{FileAction, FileEvent};
 mod media;
 pub use media::{MediaAction, MediaEvent};
-pub use rble_core::admin::{Operation, PluginAction, ReleaseChannel, plugin_file};
-pub use rble_core::pictures::{Motion, Preview};
+pub use rble_core::admin::{
+    List as AdminList, Operation, PluginAction, ReleaseChannel, plugin_file,
+};
+pub use rble_core::pictures::{
+    Artwork, Decoration, DecorationKey, ImportedCosmetic, Motion, Preview,
+};
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
 mod room;

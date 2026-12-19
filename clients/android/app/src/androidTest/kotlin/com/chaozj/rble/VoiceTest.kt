@@ -261,6 +261,45 @@ class VoiceTest {
         check(Calls.current.room?.session == session && Calls.current.room?.udp == true)
     }
 
+    private fun ornaments() {
+        waitFor("worn art") { it.media && it.account?.worn?.title?.label == "领航员" }
+        var imported: JSONObject? = null
+        onMain {
+            MediaFiles.select(false, false, cosmetic = { imported = it }) {
+                File(root,"qa-media-photo").inputStream()
+            }
+        }
+        waitFor("admin upload") { !MediaFiles.busy }
+        val item = checkNotNull(imported)
+        val asset = item.getJSONObject("asset")
+        check(asset.getInt("width") == 800 && asset.getInt("height") == 450)
+        check(asset.text("static_key").startsWith("media/") && asset.text("static_format") == "webp")
+        check(File(item.getString("preview")).isFile && MediaFiles.editor.parts.isEmpty())
+        val worn = checkNotNull(Calls.current.account?.worn)
+        check(worn.badges.single().label == "星火")
+        val refs = listOfNotNull(worn.avatar, worn.frame, worn.title?.key, worn.badges.single().key,
+            worn.bubble, worn.profile, worn.background)
+        check(refs.size == 7)
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                for (ref in refs) {
+                    val art = checkNotNull(MediaFiles.decoration(ref))
+                    check(art.base.motion == null && ArtBitmaps.get(art.base.path)?.width == 96)
+                    if (ref == worn.bubble) {
+                        check(art.insets == listOf(9,9,9,9) && art.padding == listOf(8,20,8,12) && art.corner != null)
+                    }
+                    if (ref == worn.frame) check(art.layers.size == 1)
+                    if (ref == worn.avatar || ref == worn.badges.single().key) continue
+                    check(art.canAnimate)
+                    val moving = checkNotNull(MediaFiles.decoration(ref.copy(motion = true)))
+                    check(moving.base.path == art.base.path)
+                    val sheet = checkNotNull(moving.base.motion)
+                    check(sheet.delays.size == 2 && ArtBitmaps.get(sheet.path)?.width == sheet.width * sheet.columns)
+                }
+            }
+        }
+    }
+
     private fun management(user: Long) {
         check(Calls.current.host == "10.0.2.2" && File(root, "loopback.pem").isFile)
         click("频道")
@@ -275,6 +314,7 @@ class VoiceTest {
         onMain { Native.command("login", "host" to "10.0.2.2", "username" to "local_test_owner",
             "password" to pass, "remember" to false) }
         waitFor("owner") { it.account?.has(19) == true && it.live && it.places != null }
+        if (InstrumentationRegistry.getArguments().getString("ornaments") == "true") ornaments()
         icon("管理中心")
         compose.onNodeWithText("成员管理").assertIsDisplayed()
         icon("返回")
@@ -379,6 +419,11 @@ class VoiceTest {
         waitFor("forum reply") { it.chat?.topic?.replies == 1 }
         check(Calls.current.chat?.moderate == true)
         check(Calls.current.chat?.messages?.map { it.floor } == listOf(1, 2))
+        check(ChannelFiles.receipt.isEmpty())
+        for (notice in listOf("频道变更已生效。", "文件已保存。", "文件已移除。", "文件已下载，打开服务器文件选择保存位置。")) {
+            check(Calls.current.notice != notice)
+            compose.onNodeWithText(notice).assertDoesNotExist()
+        }
         screenshot("thread")
         settleKeyboard()
         compose.waitUntil(6000) { Calls.current.notice.isEmpty() }

@@ -164,6 +164,41 @@ enum DebugChecks {
         model.toggleOutput()
     }
 
+    private static func ornaments(_ model: Model, base: URL) async throws {
+        try await wait("artwork enabled") { model.files.enabled }
+        var importResult: ImportedCosmetic?
+        model.files.importArt(base.appending(path: "photo.png")) { importResult = $0 }
+        try await wait("cosmetic import") { !model.files.busy }
+        guard let chosen = importResult, chosen.asset.width == 800, chosen.asset.height == 450,
+              chosen.asset.staticKey.hasPrefix("media/"), chosen.asset.staticFormat == "webp",
+              let file = chosen.preview, UIImage(contentsOfFile: file)?.cgImage?.width == 160,
+              model.draft.attachments.isEmpty else { throw Failure(step: "admin upload") }
+        guard let worn = model.account?.equipment, worn.nameplate == "领航员",
+              worn.badges.first?.text == "星火" else { throw Failure(step: "worn names") }
+        let refs = [worn.avatar, worn.avatarFrame, worn.title, worn.badge, worn.chatBubble,
+                    worn.profileBackground, worn.uiBackground].compactMap { $0?.first?.art }
+        guard refs.count == 7 else { throw Failure(step: "equipment keys") }
+        for var key in refs {
+            guard let still = await model.files.decoration(key), still.base.motion == nil,
+                  UIImage(contentsOfFile: still.base.path)?.cgImage?.width == 96 else {
+                throw Failure(step: "still image")
+            }
+            if still.kind == "chat_bubble" {
+                guard still.insets == [9, 9, 9, 9], still.padding == [8, 20, 8, 12],
+                      still.corner != nil else { throw Failure(step: "nine slice") }
+            }
+            if still.kind == "avatar_frame", still.layers.count != 1 { throw Failure(step: "frame layer") }
+            if still.kind == "title", (still.textColor ?? 0xFFFFFF) >= 0x555555 { throw Failure(step: "contrast") }
+            if still.kind == "badge" || still.kind == "avatar" { continue }
+            key.motion = true
+            guard still.canAnimate, let moving = await model.files.decoration(key),
+                  moving.base.path == still.base.path, let tile = moving.base.motion, tile.delays.count == 2,
+                  UIImage(contentsOfFile: tile.path)?.cgImage?.width == tile.width * tile.columns else {
+                throw Failure(step: "animated artwork")
+            }
+        }
+    }
+
     private static func media(_ model: Model, base: URL) async throws {
         let files = model.files
         try await wait("media permissions") { files.canAvatar && files.allowFile }
@@ -474,6 +509,7 @@ enum DebugChecks {
                 try await wait("account") { model.account != nil && model.online }
                 guard let user = model.account, user.canManageChannels == admin,
                       user.canReadConnections == admin else { throw Failure(step: "roles") }
+                if admin && env["RBLE_ORNAMENTS"] == "1" { try await ornaments(model, base: base) }
                 if !admin {
                     model.send("profile", ["nickname": "云雀 🎙️", "bio": "语音联调"])
                     try await wait("profile") { model.account?.nickname == "云雀 🎙️" }

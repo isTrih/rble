@@ -565,10 +565,71 @@ fn live_client_config_follows_ws_and_keeps_udp() {
             let Update::Appearance{theme}=next(&rx,|u|matches!(u,Update::Appearance{theme} if theme.revision as u64==expected+1&&theme.motion.is_some())) else {unreachable!()};
             assert!(theme.splash.is_some() && theme.splash==theme.background);
             assert!(theme.custom_icon.as_ref().unwrap().is_file());
-            assert!(theme.motion.as_ref().unwrap().path.is_file());
+            let sheet=&theme.motion.as_ref().unwrap().path;
+            assert!(sheet.is_file());
+            if expected == revision+1 {
+                // Missing derivatives must rebuild from the verified compressed
+                // source, even across a new configuration and a new reader.
+                std::fs::remove_file(sheet).unwrap();
+                std::fs::remove_file(theme.background.as_ref().unwrap()).unwrap();
+            }
             assert_eq!(theme.preset_icon_id,"mint");
         }
+        // The same upload now appears in three roles and at several resolutions.
+        // The outer loopback CDN asserts that no additional objects were fetched.
+        use rble_desktop::{MediaAction,MediaEvent,DecorationKey};
+        let descriptor=json!({"static_key":art.objects[0].key,"static_format":"webp",
+            "animated_key":art.objects[1].key,"animated_format":"animated_webp",
+            "width":32,"height":16,"render":{"looping":true,"opacity":0.8}});
+        let load=|key:DecorationKey|{
+            assert!(app.dispatch(Command::Media{action:Box::new(MediaAction::Decoration{key})}));
+            let Update::Media{event:MediaEvent::Decoration{artwork,..}}=next(&rx,|update|
+                matches!(update,Update::Media{event:MediaEvent::Decoration{key:k,..}} if *k==key)) else {unreachable!()};
+            artwork
+        };
+        let mut keys=Vec::new();
+        for (kind,style) in [
+            ("chat_bubble",json!({"insets":[3,4,3,4],"padding":[6,8,6,8],"text_color":"#163045",
+                "link_color":"#2355CC","corner":descriptor})),
+            ("avatar_frame",json!({"layers":[descriptor],"scale":1.1,"offset":[2,1]})),
+            ("badge",json!({})),
+            ("title",json!({"text":"深海","color":"#ffffff","gradient":["#245183","#9278B2"]})),
+            ("profile_background",json!({})),("ui_background",json!({})),("avatar",json!({}))
+        ]{
+            let out=owner.administer(Operation::Cosmetic{id:None,body:json!({
+                "name":kind,"kind":kind,"asset":descriptor,"style":style
+            })}).await.unwrap();
+            let catalog=owner.administer(Operation::List{resource:rble_core::admin::List::Catalog,cursor:0,q:String::new(),user:None}).await.unwrap();
+            let item=catalog["items"].as_array().unwrap().iter().find(|v| v["id"]==out["id"]).unwrap();
+            let key=DecorationKey{asset_id:item["asset_id"].as_i64().unwrap(),revision:1,motion:false};
+            let first=load(key).unwrap();
+            assert_eq!(first.kind,kind);
+            assert!(first.base.path.is_file() && first.base.motion.is_none() && first.can_animate);
+            let animated=load(DecorationKey{motion:true,..key}).unwrap();
+            assert!(animated.base.motion.unwrap().path.is_file());
+            assert_eq!(animated.base.path,first.base.path);
+            match kind{
+                "chat_bubble"=>{
+                    assert_eq!(animated.insets,Some([3,4,3,4]));
+                    assert_eq!(animated.text_color,Some(0x163045));
+                    assert!(animated.corner.unwrap().motion.is_some());
+                }
+                "avatar_frame"=>{
+                    assert_eq!(animated.layers.len(),1);
+                    assert!(animated.layers[0].motion.is_some());
+                    assert_eq!(animated.base.dx,2./32.);
+                }
+                "title"=>{
+                    assert_eq!(animated.gradient,[0x245183,0x9278B2]);
+                    assert!(animated.text_color.unwrap() < 0x555555);
+                }
+                _=>{}
+            }
+            assert!(load(DecorationKey{revision:2,..key}).is_none());
+            keys.push(key);
+        }
         owner.administer(Operation::RemoveMedia{id:art.id as u64}).await.unwrap();
+        for key in keys{assert!(load(key).is_none());}
         next(&rx, |u|matches!(u,Update::Appearance{theme} if theme.revision as u64==revision+3 &&
             theme.custom_icon.is_some()&&theme.motion.is_none()&&theme.splash.is_none()&&theme.background.is_none()));
         owner.administer(Operation::RestoreConfig{expected_revision:revision+3,revision}).await.unwrap();

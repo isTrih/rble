@@ -38,9 +38,8 @@ private const val MIB = 1024 * 1024
 
 /** Device-local, single-file work. Copy the picker URI once with a hard
  * limit, even if its provider cannot report a length. No shared storage. */
-internal suspend fun prepareMedia(context: Context, dir: File, input: InputStream, movie: Boolean): JSONObject {
-    val raw = File(dir, if (movie) "input.mp4" else "input.image")
-    val ceiling = (if (movie) 256 else 64) * MIB
+internal suspend fun copyPicked(input: InputStream, raw: File, maximumMiB: Int): File {
+    val ceiling = maximumMiB * MIB
     raw.outputStream().use { dst ->
         val buffer = ByteArray(64 * 1024)
         var length = 0
@@ -54,6 +53,11 @@ internal suspend fun prepareMedia(context: Context, dir: File, input: InputStrea
         }
         require(length > 0)
     }
+    return raw
+}
+
+internal suspend fun prepareMedia(context: Context, dir: File, input: InputStream, movie: Boolean): JSONObject {
+    val raw = copyPicked(input, File(dir, if (movie) "input.mp4" else "input.image"), if (movie) 256 else 64)
     if (movie) return prepareMovie(context, raw, dir)
     val image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(raw)) { decoder, info, _ ->
         val w = info.size.width

@@ -2,7 +2,9 @@ package com.chaozj.rble
 
 import android.animation.ValueAnimator
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.Canvas
+import android.util.LruCache
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -18,23 +20,55 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+// One decoder for verified, bounded PNGs. A long thread of matching
+// decorations shares each sprite sheet and never allocates per-frame bitmaps.
+internal object ArtBitmaps {
+    private val decoder = Dispatchers.IO.limitedParallelism(1)
+    private val images = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+    @Volatile private var epoch = 0
+    fun clear() {
+        epoch++
+        images.evictAll()
+    }
+    suspend fun get(path: String): ImageBitmap? {
+        val current = epoch
+        return withContext(decoder) {
+            if (current != epoch) return@withContext null
+            images[path]?.let { return@withContext it }
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, options)
+            if (options.outWidth !in 1..2048 || options.outHeight !in 1..2048) return@withContext null
+            val bitmap = BitmapFactory.decodeFile(path)?.asImageBitmap() ?: return@withContext null
+            if (current == epoch) images.put(path, bitmap)
+            bitmap
+        }
+    }
+}
+
 @Composable
 private fun localImage(path: String?): ImageBitmap? {
     val image by produceState<ImageBitmap?>(null, path) {
         value = null
         if (path == null) return@produceState
-        value = withContext(Dispatchers.IO) {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, options)
-            if (options.outWidth !in 1..2048 || options.outHeight !in 1..2048) null
-            else BitmapFactory.decodeFile(path)?.asImageBitmap()
-        }
+        value = ArtBitmaps.get(path)
     }
     return image
 }
 
+// Every source must retain at least a one-pixel stretchable center.
+internal fun sliceAxis(start: Int, end: Int, scale: Float, length: Int): IntArray {
+    if (length <= 0) return intArrayOf(0, 0, 0, 0)
+    val left = (start * scale).roundToInt().coerceIn(0, length - 1)
+    val right = (end * scale).roundToInt().coerceIn(0, length - left - 1)
+    return intArrayOf(0, left, length - right, length)
+}
+
 @Composable
-internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMotion? = null, alpha: Float = 1f) {
+internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMotion? = null, alpha: Float = 1f,
+    looping: Boolean = true, cover: Boolean = true, insets: List<Int> = emptyList(),
+    sourceWidth: Int = 1, sourceHeight: Int = 1) {
     val active by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (active < Lifecycle.State.STARTED) return
     val still = key(path) { localImage(path) }
@@ -42,30 +76,65 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
         active == Lifecycle.State.RESUMED && ValueAnimator.areAnimatorsEnabled() &&
             it.delays.size in 2..36 && it.columns > 0 && it.width > 0 && it.height > 0
     }
-    val sheet = key(motion?.path) { localImage(motion?.path) }
+    val sheet = key(motion?.path) { localImage(motion?.path) }?.takeIf {
+        motion != null && it.width == motion.columns * motion.width &&
+            it.height == ((motion.delays.size + motion.columns - 1) / motion.columns) * motion.height
+    }
     val frame = remember(motion) { mutableIntStateOf(0) }
     if (sheet != null && motion != null) {
-        LaunchedEffect(motion) {
-            while (true) {
+        LaunchedEffect(motion, looping) {
+            while (looping || frame.intValue + 1 < motion.delays.size) {
                 delay(motion.delays[frame.intValue].coerceAtLeast(100))
                 frame.intValue = (frame.intValue + 1) % motion.delays.size
             }
         }
     }
-    Canvas(modifier) {
-        val picture = sheet ?: still ?: return@Canvas
-        val sprite = if (sheet != null) motion else null
-        val w = sprite?.width ?: picture.width
-        val h = sprite?.height ?: picture.height
-        val origin = if (sprite != null) IntOffset(frame.intValue % sprite.columns * w,
+    val picture = sheet ?: still ?: return
+    val sprite = if (sheet != null) motion else null
+    val w = sprite?.width ?: picture.width
+    val h = sprite?.height ?: picture.height
+    // Only the origin depends on the current frame. Calculate the nine-slice
+    // rectangles on layout or asset changes, never on the animation clock.
+    Spacer(modifier.drawWithCache {
+        val width = size.width.roundToInt()
+        val height = size.height.roundToInt()
+        if (width < 1 || height < 1) return@drawWithCache onDrawBehind {}
+        fun origin(): IntOffset = if (sprite != null) IntOffset(frame.intValue % sprite.columns * w,
             frame.intValue / sprite.columns * h) else IntOffset.Zero
-        if (origin.x + w > picture.width || origin.y + h > picture.height) return@Canvas
-        val scale = maxOf(size.width / w, size.height / h)
-        val dest = IntSize((w * scale).roundToInt(), (h * scale).roundToInt())
-        clipRect {
-            drawImage(picture, srcOffset = origin, srcSize = IntSize(w, h),
-                dstOffset = IntOffset((size.width.toInt() - dest.width) / 2, (size.height.toInt() - dest.height) / 2),
-                dstSize = dest, alpha = alpha)
+        if (insets.size == 4 && sourceWidth > 0 && sourceHeight > 0) {
+            val (top, right, bottom, left) = insets
+            val x = sliceAxis(left, right, w.toFloat() / sourceWidth, w)
+            val y = sliceAxis(top, bottom, h.toFloat() / sourceHeight, h)
+            val dx = destinationAxis(left, right, x, density, width)
+            val dy = destinationAxis(top, bottom, y, density, height)
+            onDrawBehind {
+                val offset = origin()
+                for (col in 0..2) for (row in 0..2) {
+                    val src = IntSize(x[col + 1] - x[col], y[row + 1] - y[row])
+                    val dst = IntSize(dx[col + 1] - dx[col], dy[row + 1] - dy[row])
+                    if (src.width > 0 && src.height > 0 && dst.width > 0 && dst.height > 0) {
+                        drawImage(picture, srcOffset = offset + IntOffset(x[col], y[row]), srcSize = src,
+                            dstOffset = IntOffset(dx[col], dy[row]), dstSize = dst, alpha = alpha)
+                    }
+                }
+            }
+        } else {
+            val scale = maxOf(size.width / w, size.height / h)
+            val dest = if (cover) IntSize((w * scale).roundToInt(), (h * scale).roundToInt()) else IntSize(width, height)
+            val offset = IntOffset((width - dest.width) / 2, (height - dest.height) / 2)
+            onDrawBehind {
+                clipRect {
+                    drawImage(picture, srcOffset = origin(), srcSize = IntSize(w, h),
+                        dstOffset = offset, dstSize = dest, alpha = alpha)
+                }
+            }
         }
-    }
+    })
+}
+
+// A cap rounded away by the decoder cannot cover a strip of the destination.
+internal fun destinationAxis(start: Int, end: Int, source: IntArray, density: Float, length: Int): IntArray {
+    val left = if (source[1] == 0) 0 else start
+    val right = if (source[2] == source[3]) 0 else end
+    return sliceAxis(left, right, minOf(density, (length - 1f) / maxOf(left + right, 1)), length)
 }

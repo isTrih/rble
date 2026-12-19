@@ -14,20 +14,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-// Selected at build time. Neither a community nor a remote theme can opt
-// someone into another channel.
-pub fn channel() -> Channel {
-    const TRACK: Channel = match option_env!("RBLE_RELEASE_CHANNEL") {
-        None => Channel::Preview,
-        Some(value) => match value.as_bytes() {
-            b"stable" => Channel::Stable,
-            b"beta" => Channel::Beta,
-            b"preview" => Channel::Preview,
-            _ => panic!("invalid build channel"),
-        },
-    };
-    TRACK
-}
+pub use crate::release_channel as channel;
 pub fn channel_label() -> &'static str {
     match channel() {
         Channel::Preview => "预览版",

@@ -38,6 +38,7 @@ try {
   const processName = simulator(["launch", "--terminate-running-process", device, bundle, "-AppleLanguages", "(zh-Hans)"], {
     SIMCTL_CHILD_RBLE_LOCAL_TEST: dir,
     SIMCTL_CHILD_RBLE_SMOKE: "1",
+    SIMCTL_CHILD_RBLE_ORNAMENTS: flags.includes("--ornaments") ? "1" : "0",
     SIMCTL_CHILD_RBLE_MEDIA: media ? "1" : "0",
     SIMCTL_CHILD_RBLE_SMOKE_OWNER: admin ? "1" : "0",
     SIMCTL_CHILD_RBLE_SWITCH_APPS: switchApps ? "1" : "0",

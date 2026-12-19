@@ -1,0 +1,50 @@
+import { State, ArtworkLayer, Skin } from "state.slint";
+
+// Only realized rows request artwork. A game or tray transition replaces
+// the current frame with the first still and stops the timer immediately.
+export component ArtLayer inherits Rectangle {
+    in property <ArtworkLayer> art;
+    in property <bool> cover;
+    private property <int> step:0;
+    private property <bool> moving: State.painting && State.theme-animations && !State.playing
+        && !State.viewer && art.frames.length>1 && art.delays.length==art.frames.length;
+    changed moving => { root.step=0; }
+    // A refresh of a different row must not restart a non-looping animation.
+    private property <image> still: art.still;
+    changed still => { root.step=0; }
+    clip:true;
+    if art.still.width>0: Image {
+        width:root.width*root.art.zoom; height:root.height*root.art.zoom;
+        x:(root.width - self.width)/2 + root.width*root.art.dx;
+        y:(root.height - self.height)/2 + root.height*root.art.dy;
+        source:root.moving && root.step<root.art.frames.length ? root.art.frames[root.step] : root.art.still;
+        image-fit:root.cover?ImageFit.cover:ImageFit.fill;
+        opacity:root.art.alpha;
+    }
+    Timer {
+        running:root.moving && (root.art.looping || root.step+1<root.art.frames.length);
+        interval:root.moving && root.step<root.art.delays.length ? max(100, root.art.delays[root.step])*1ms : 1s;
+        triggered=>{ root.step=mod(root.step+1,max(1,root.art.frames.length)); }
+    }
+}
+
+export component Ornament inherits Rectangle {
+    in property <string> key;
+    in property <bool> cover;
+    private property <string> wanted:State.media-ready && State.painting ? key : "";
+    out property <Skin> skin:State.skin(wanted,State.skin-revision);
+    out property <bool> ready:skin.base.still.width>0;
+    private property <string> motion-key: ready && skin.playable && !skin.loaded-motion
+        && State.theme-animations && !State.playing && !State.viewer ? wanted : "";
+    init => { if root.wanted!="" { State.load-skin(root.wanted,root.motion-key!=""); } }
+    changed wanted => { if root.wanted!="" { State.load-skin(root.wanted,false); } }
+    changed motion-key => { if root.motion-key!="" { State.load-skin(root.motion-key,true); } }
+    ArtLayer {art:root.skin.base;cover:root.cover;}
+    for item in root.skin.layers: ArtLayer {art:item;cover:root.cover;}
+}
+export component BadgeIcon inherits Rectangle {
+    in property <string> key;
+    width:15px; height:15px;
+    badge:=Ornament {key:root.key;}
+    if !badge.ready: Image {image-fit:contain;source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;}
+}

@@ -468,11 +468,17 @@ pub fn inventory(db: &Connection, now: i64, user: i64, page: &Page) -> Result<Va
 }
 pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
     let private = loadout(db, user, now, |r| {
-        Ok(json!({
+        let mut item = json!({
             "id": r.get::<_,i64>(1)?, "asset_id": r.get::<_,i64>(2)?,
             "revision": r.get::<_,i64>(3)?, "grant_id": r.get::<_,i64>(4)?,
             "expires_at": r.get::<_,Option<i64>>(5)?
-        }))
+        });
+        // Use the same fallback text in the wearer's own profile as other
+        // members see. Ownership fields still exist only in this projection.
+        if let Some(label) = r.get::<_, Option<String>>(6)? {
+            item["label"] = Value::String(label);
+        }
+        Ok(item)
     })?;
     Ok(json!(private))
 }

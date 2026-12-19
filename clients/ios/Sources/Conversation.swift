@@ -132,11 +132,11 @@ struct MessageRow: View {
         let own = post.author == model.account?.id
         let thread = post.floor != nil
         HStack(alignment: .top, spacing: 10) {
-            if !own && !thread { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId) }
+            if !own && !thread { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId, equipment: post.equipment) }
             VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 5) {
                 HStack(spacing: 5) {
                     if let floor = post.floor {
-                        Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId)
+                        Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId, equipment: post.equipment)
                         Glyphs.label(post.nickname).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         if post.author == model.timeline?.topic?.author {
                             Text("楼主").foregroundStyle(Color.iris).fontWeight(.semibold)
@@ -175,10 +175,7 @@ struct MessageRow: View {
                             CardView(card: card) { raw in external = webLink(raw) }
                         }
                     }
-                    .padding(.vertical, thread ? 2 : 10).padding(.horizontal, thread ? 0 : 13)
-                    .frame(maxWidth: thread ? .infinity : nil, alignment: .leading)
-                    .background(thread ? Color.clear : own ? Color.softIris : Color(uiColor: .secondarySystemBackground),
-                                in: .rect(cornerRadius: 17))
+                    .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own))
                     .contextMenu { actions(content, own: own) }
                     .accessibilityActions { actions(content, own: own) }
                     if thread {

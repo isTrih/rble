@@ -20,7 +20,20 @@ struct PictureKey: Codable, Hashable {
     let id: Int64
 }
 
+struct ImportedCosmetic: Decodable {
+    struct Asset: Decodable {
+        let staticKey, staticFormat: String
+        let animatedKey, animatedFormat: String?
+        let width, height: Int
+        struct Render: Decodable { let durationMs: Int? }
+        let render: Render
+    }
+    let asset: Asset
+    let preview: String?
+}
+
 struct MediaUpdate: Decodable {
+    let cosmetic: ImportedCosmetic?
     let kind: String
     let enabled, success: Bool?
     let bytes: Int64?
@@ -29,6 +42,8 @@ struct MediaUpdate: Decodable {
     struct Progress: Decodable { let done, total: UInt64 }
     let state: Progress?
     let target: PictureKey?
+    let key: DecorationKey?
+    let artwork: Decoration?
     let attachment: Attachment?
     let uploadId: Int64?
 }
@@ -66,6 +81,15 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     }
     deinit { try? FileManager.default.removeItem(at: directory) }
 
+    @concurrent static func cosmetic(_ url: URL) async throws -> PickedMedia {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= 32 * 1024 * 1024 else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        return try PickedMedia(url, movie: false)
+    }
+
     @concurrent func prepare() async throws -> ClipEncoder.Prepared {
         try Task.checkCancellation()
         if !movie {
@@ -97,10 +121,13 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     var canAvatar: Bool { enabled && model.account?.has(11) == true }
     private(set) var uploading = false
     private(set) var changingAvatar = false
-    var busy: Bool { uploading || changingAvatar }
+    @ObservationIgnored private var imported: ((ImportedCosmetic) -> Void)?
+    private(set) var importingArt = false
+    var busy: Bool { uploading || changingAvatar || importingArt }
     @ObservationIgnored private var item: PickedMedia?
     @ObservationIgnored private var preparation: Task<Void, Never>?
     @ObservationIgnored private var request: String?
+    @ObservationIgnored private var ornaments = [DecorationKey: [CheckedContinuation<Decoration?, Never>]]()
     @ObservationIgnored private var waiting = [PictureKey: [CheckedContinuation<String?, Never>]]()
     private(set) var opening: Int64?
     private(set) var progress: Double?
@@ -123,10 +150,16 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             enabled = event.enabled == true
         case "done":
             guard let request, request == event.request else { return }
+            if importingArt, model.account?.has(5) == true, event.success == true, let art = event.cosmetic {
+                imported?(art)
+            }
             if uploading, event.success == true, let attachment = event.attachment {
                 append(attachment)
             }
             finish()
+        case "decoration":
+            guard let key = event.key else { return }
+            ornaments.removeValue(forKey: key)?.forEach { $0.resume(returning: event.artwork) }
         case "preview":
             guard let key = event.target else { return }
             waiting.removeValue(forKey: key)?.forEach { $0.resume(returning: event.path) }
@@ -182,7 +215,22 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             waiting[key, default: []].append(result)
         }
     }
-    func discardPreviews() {
+    func decoration(_ key: DecorationKey) async -> Decoration? {
+        guard enabled, !model.background, !Task.isCancelled else { return nil }
+        return await withCheckedContinuation { reply in
+            if ornaments[key] == nil && !action(["kind": "decoration", "key": [
+                "asset_id": key.assetId, "revision": key.revision, "motion": key.motion] as [String: Any]]) {
+                reply.resume(returning: nil)
+                return
+            }
+            ornaments[key, default: []].append(reply)
+        }
+    }
+    func discardPreviews(includeArtwork: Bool = true) {
+        if includeArtwork {
+            for callbacks in ornaments.values { callbacks.forEach { $0.resume(returning: nil) } }
+            ornaments.removeAll()
+        }
         close()
         for callbacks in waiting.values { callbacks.forEach { $0.resume(returning: nil) } }
         waiting.removeAll()
@@ -193,6 +241,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         enabled = false
         checkingCache = false
         cacheBytes = nil
+        ThemeArtwork.clear()
         discardPreviews()
     }
     func cancelDraft() { if uploading { cancel() } }
@@ -207,6 +256,30 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         request = nil
         changingAvatar = false
         uploading = false
+        imported = nil
+        importingArt = false
+    }
+
+    func importArt(_ url: URL, apply: @escaping (ImportedCosmetic) -> Void) {
+        guard enabled, !busy, model.account?.has(5) == true else { return }
+        model.clearMessage()
+        let id = UUID().uuidString
+        request = id
+        importingArt = true
+        imported = apply
+        preparation = Task {
+            do {
+                let file = try await PickedMedia.cosmetic(url)
+                guard request == id, !Task.isCancelled else { return }
+                guard model.account?.has(5) == true else { finish(); return }
+                item = file
+                if !action(["kind": "cosmetic", "request": id, "path": file.source.path]) { finish() }
+            } catch {
+                guard request == id else { return }
+                if !Task.isCancelled { model.error("请选择 32 MiB 以内的 PNG、JPEG 或 WebP。") }
+                finish()
+            }
+        }
     }
     func clearAvatar() {
         guard canAvatar, !busy else { return }

@@ -25,7 +25,7 @@ cargo test --release --locked -p rble-core --test quality -- --ignored --test-th
 cargo test --release --locked -p rble-core --test latency duplex:: -- --ignored --test-threads=1
 ```
 
-首版面向 Linux 服务端、Windows 10 22H2+ x64、macOS 26+ 和 iOS 26+。Web 管理台可选。Android 14+ 的 64 位 ARM 客户端进入内部验证。暂无 Web 成员端。音频回调、UDP 中继和账号服务互相独立。详见[语音测试](clients/README.md#voice-tests)。
+Linux 提供语音与社区服务。原生客户端支持 Windows 10 22H2+ x64、macOS 26+ Apple 芯片、Android 14+ arm64-v8a 和 iOS 26+。桌面和 Android 提供[公开预览](https://istrih.github.io/rble-docs/downloads/)，iOS 仅限内部 TestFlight。Web 管理台可选，暂无 Web 成员端。音频回调、UDP 中继和账号服务互相独立。详见[语音测试](clients/README.md#voice-tests)。
 
 ### 上游参考源码 · Upstream source for reference
 

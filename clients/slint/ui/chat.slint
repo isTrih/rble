@@ -1,4 +1,5 @@
 import { Editor } from "editor.slint";
+import { Ornament, ArtLayer } from "ornaments.slint";
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { State, Post, Attachment, Discussion } from "state.slint";
 import { Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate, Preview } from "controls.slint";
@@ -62,7 +63,7 @@ component Message inherits Rectangle {
         HorizontalLayout {
             padding-left:20px; padding-right:18px; padding-top:10px; padding-bottom:10px;spacing:12px;
             Rectangle {width:38px;
-                Avatar {picture:root.item.picture;y:3px;side:37px;letter:root.item.initial;mine:root.item.mine;}
+                Avatar {picture:root.item.picture;worn:root.item.labels;y:3px;side:37px;letter:root.item.initial;mine:root.item.mine;}
             }
             rowBody:=VerticalLayout {
                 horizontal-stretch:1;spacing:4px;
@@ -88,13 +89,29 @@ component Message inherits Rectangle {
                     Caption {x:10px;width:parent.width - 20px;text:root.item.quote; }
                 }
                 if root.item.removed: Caption {text:"消息已撤回";font-italic:true;height:22px;}
-                if root.item.emoji-line!="" && root.item.plain!="": Rich {
-                    value:root.item.emoji-line;size:15px; height:24px;
-                }
-                if root.item.emoji-line=="" && root.item.plain!="": StyledText {
-                    text:root.item.body;default-color:#2a324a;default-font-size:15px;
-                    link-color:Colors.iris;min-width:0px;
-                    link-clicked(target)=>{State.pending-link=target;}
+                if root.item.plain!="": Rectangle {
+                    height:surface.height;
+                    surface:=Rectangle {
+                        x:0px; height:content.preferred-height;
+                        width:bubble.ready?min(parent.width,max(54px,measure.preferred-width*1.08
+                            + (bubble.skin.left+bubble.skin.right)*1px + 3px)):parent.width;
+                        measure:=Text {visible:false;text:bubble.ready?root.item.plain:"";font-size:15px;}
+                        background:bubble.ready?white:transparent;
+                        bubble:=Ornament {key:root.item.floor==0?root.item.labels.bubble:""; opacity:0.19;}
+                        if bubble.skin.corner.still.width>0: ArtLayer {
+                            x:parent.width - self.width;y:0px;width:18px;height:18px;art:bubble.skin.corner;
+                        }
+                        content:=VerticalLayout {
+                            padding-top:bubble.skin.top*1px; padding-bottom:bubble.skin.bottom*1px;
+                            padding-left:bubble.skin.left*1px; padding-right:bubble.skin.right*1px;
+                            if root.item.emoji-line!="": Rich {value:root.item.emoji-line;size:15px;height:24px;}
+                            if root.item.emoji-line=="": StyledText {
+                                text:root.item.body;default-color:bubble.ready?bubble.skin.ink:#2a324a;default-font-size:15px;
+                                link-color:bubble.ready?bubble.skin.link:Colors.iris;min-width:0px;
+                                link-clicked(target)=>{State.pending-link=target;}
+                            }
+                        }
+                    }
                 }
                 if root.item.card-title!="": Card { item:root.item; }
                 for part in root.item.files: AttachmentTile { part:part; }

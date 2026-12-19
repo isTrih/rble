@@ -2,13 +2,16 @@ import AVFAudio
 import Combine
 import SwiftUI
 
-extension ServerTheme {
-    private func color(_ rgb: UInt32) -> Color {
+extension Color {
+    static func artwork(_ rgb: UInt32) -> Color {
         Color(.sRGB, red: Double(rgb >> 16 & 255) / 255,
               green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
     }
-    var activeColor: Color { accent.map(color) ?? .iris }
-    var surface: Color { tint.map(color) ?? .softIris }
+}
+
+extension ServerTheme {
+    var activeColor: Color { accent.map(Color.artwork) ?? .iris }
+    var surface: Color { tint.map(Color.artwork) ?? .softIris }
     var design: Font.Design {
         switch font {
         case "rounded": .rounded

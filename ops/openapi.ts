@@ -30,9 +30,9 @@ const savedDevice={...device,platform:enumeration(...device.platform.enum,"web_a
 const equip = (priv:boolean) => {
   const item={id,asset_id:id,revision:id,...(priv?{grant_id:id,expires_at:optional(stamp)}:{})};
   return object(Object.fromEntries(kind.enum.map(k=>{
-    const shown = !priv && (k==="badge" || k==="title");
-    const props = shown ? {...item,label:{...text(64,1),description:k==="title"?"Title text":"Badge name"}} : item;
-    return [k,list(object(props), k==="badge"?16:1)];
+    const shown = k==="badge" || k==="title";
+    const props = shown ? {...item,label:{...text(64,1),description:priv?"The same plain-text fallback shown on public member cards.":k==="title"?"Title text":"Badge name"}} : item;
+    return [k,list(object(props,Object.keys(priv?item:props)), k==="badge"?16:1)];
   })),[]);
 };
 const account = {id,username,nickname:text(48),level:integer(),xp:integer(),disabled:flag,createdAt:stamp,lastLoginAt:optional(stamp)};
@@ -163,7 +163,11 @@ const schemas:Record<string,Schema>={
   MediaObject:object({kind:part,key,metadata:ref("FileMeta")}),
   Media:object({id,purpose:enumeration(...mediaPurpose.enum,"file"),objects:list(ref("MediaObject"),2,1),public_base_url:httpLink,confirmed_at:stamp}),
   Avatar:object({upload_id:id}),
-  Asset:object({id,revision:id,asset:ref("AssetDescriptor"),static_file:optional(ref("FileMeta"))}),
+  Asset:object({id,revision:id,asset:ref("AssetDescriptor"),static_file:optional(ref("FileMeta")),
+    resources:{type:"object",additionalProperties:ref("FileMeta"),maxProperties:10,
+      description:"Confirmed files bound to this public visual, including its animation, frame layers or bubble corner. The static_file field is retained for older clients. Unmanaged paths have no download metadata."},
+    cosmetic:{...optional(object({id,kind,revision:id,style:ref("Style")})),
+      description:"Only active catalog items include a style. No ownership or user information is returned."}}),
   MediaList:object({totals:object({used_bytes:integer(),reserved_bytes:integer(),awaiting_cleanup:integer(),user_quota_bytes:{...optional(integer()),description:"Null when disabled. Zero means no personal quota."},total_quota_bytes:optional(integer())}),
     items:list(object({id,owner:id,state:enumeration("pending","publishing","confirmed","expired","removed"),
     bytes:id,purpose:enumeration(...mediaPurpose.enum,"file"),created_at:stamp,confirmed_at:optional(stamp),cleanup_pending:flag}),100)}),

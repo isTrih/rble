@@ -140,6 +140,13 @@ pub fn official(bytes: &[u8], channel: Channel, now: u64) -> Result<Verified> {
 /// Verify a release against an already trusted public key. Production callers
 /// use official() exclusively. The key must never come from a network response.
 pub fn verify(bytes: &[u8], key: &[u8], now: u64) -> Result<Verified> {
+    let (payload, signature) = signed_payload(bytes, key)?;
+    parse(payload, signature, now)
+}
+
+// Binary and data feeds have disjoint, strictly typed payloads. Always verify
+// the exact bytes received before interpreting a channel, filename or URL.
+pub(crate) fn signed_payload(bytes: &[u8], key: &[u8]) -> Result<(Vec<u8>, String)> {
     if bytes.len() > MAX_INDEX || key.len() != 32 {
         return Err(Issue::Invalid);
     }
@@ -151,6 +158,9 @@ pub fn verify(bytes: &[u8], key: &[u8], now: u64) -> Result<Verified> {
     UnparsedPublicKey::new(&ED25519, key)
         .verify(&payload, &sig)
         .map_err(|_| Issue::Invalid)?;
+    Ok((payload, envelope.signature))
+}
+fn parse(payload: Vec<u8>, signature: String, now: u64) -> Result<Verified> {
     let m: Manifest = serde_json::from_slice(&payload).map_err(|_| Issue::Invalid)?;
     if !matches!(m.schema, 2 | 3)
         || (m.schema == 2 && m.channel != Channel::Preview)
@@ -220,7 +230,7 @@ pub fn verify(bytes: &[u8], key: &[u8], now: u64) -> Result<Verified> {
     Ok(Verified {
         manifest: m,
         digest: format!("{:x}", Sha256::digest(&payload)),
-        signature: envelope.signature,
+        signature,
     })
 }
 

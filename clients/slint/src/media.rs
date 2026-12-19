@@ -17,6 +17,8 @@ pub fn paste_image() -> bool {
 }
 use std::{cell::RefCell, collections::HashSet, path::PathBuf};
 
+pub mod ornaments;
+
 thread_local! {
     static SURFACES:RefCell<TexturePool<Preview, Image>>=RefCell::new(TexturePool::new(16*1024*1024));
 }
@@ -74,7 +76,9 @@ pub fn choose(kind: SharedString) {
         let Some(context) = context else { return };
         let dialog = rfd::FileDialog::new();
         let selected = match kind.as_str() {
-            "image" | "avatar" => dialog.add_filter("图片", &["jpg", "jpeg", "png", "webp"]),
+            "image" | "avatar" | "cosmetic" => {
+                dialog.add_filter("图片", &["jpg", "jpeg", "png", "webp"])
+            }
             "video" => dialog.add_filter("视频", &["mp4", "mov", "m4v", "webm", "mkv"]),
             _ => return,
         }
@@ -226,6 +230,7 @@ impl Files {
         event: MediaEvent,
     ) {
         match event {
+            MediaEvent::Decoration { key, artwork } => ornaments::accept(key, artwork),
             MediaEvent::Cache { bytes } => {
                 ui.set_cache_busy(false);
                 ui.set_cache_size(
@@ -289,6 +294,7 @@ impl Files {
                 request,
                 success,
                 attachment,
+                ..
             } => {
                 if self.pending.as_deref() != Some(request.as_str()) {
                     return;

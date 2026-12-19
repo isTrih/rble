@@ -100,6 +100,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        ArtBitmaps.clear()
+    }
+
     override fun onResume() {
         super.onResume()
         Native.command("lifecycle", "state" to "shown")
@@ -142,13 +147,21 @@ internal fun Brand(size: Int) {
 }
 
 @Composable
-internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, asset: Long? = null) {
+internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, asset: Long? = null, worn: Worn = Worn()) {
     val initial = if (name.isEmpty()) "R" else name.substring(0, name.offsetByCodePoints(0, 1))
     Box(Modifier.size(size.dp).background(if (talking) colors.tertiary else colors.primaryContainer, CircleShape),
         contentAlignment = Alignment.Center) {
         Text(initial, color = if (talking) colors.onTertiary else colors.onPrimaryContainer,
             fontSize = (size * 0.4f).sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        if (asset != null) LocalPicture(PictureKey("avatar", asset), Modifier.size((size - 4).dp).clip(CircleShape), fill = true)
+        val face = worn.avatar ?: asset?.let { DecorationKey(it, 0) }
+        decoration(face)?.let {
+            Art(it.base, Modifier.size((size - 4).dp).clip(CircleShape), cover = true)
+        }
+        decoration(worn.frame)?.let { frame ->
+            val layout = Modifier.requiredSize((size * 1.16f).dp)
+            Art(frame.base, layout)
+            frame.layers.forEach { Art(it, layout) }
+        }
     }
 }
 
@@ -197,13 +210,24 @@ private fun Rble(picture: CallPicture) {
             mic.launch(Manifest.permission.RECORD_AUDIO)
         } else Calls.audio(state.audio.copy(muted = !state.audio.muted))
     }
-    LaunchedEffect(state.notice) {
+    // Keep file confirmations in their sheet. A permission or voice error
+    // still follows the member when they leave the file browser.
+    val receipt = when {
+        ChannelFiles.shown -> ChannelFiles.receipt
+        ChannelFiles.saveRequest != null -> "文件已下载，打开服务器文件选择保存位置。"
+        else -> ""
+    }
+    LaunchedEffect(state.notice, receipt) {
+        snackbar.currentSnackbarData?.dismiss()
         if (state.notice.isNotEmpty()) {
-            snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar(state.notice)
-            Calls.notice("")
+            if (Calls.current.notice == state.notice) Calls.notice("")
+        } else if (receipt.isNotEmpty()) {
+            snackbar.showSnackbar(receipt)
+            if (ChannelFiles.receipt == receipt) ChannelFiles.receipt = ""
         }
     }
+    LaunchedEffect(ChannelFiles.shown) { if (!ChannelFiles.shown) ChannelFiles.receipt = "" }
     LaunchedEffect(state.phase) {
         if (state.phase == "connected" && !requestedNotice && !waitingForMic &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -229,7 +253,7 @@ private fun Rble(picture: CallPicture) {
             titleMedium = base.titleMedium.copy(fontFamily = family), titleLarge = base.titleLarge.copy(fontFamily = family))
     }
     MaterialTheme(colorScheme = palette, typography = typography) {
-        CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMemberQuality provides theme.memberQuality, LocalMediaReady provides state.media) {
+        CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMemberQuality provides theme.memberQuality, LocalMediaReady provides state.media, LocalAnimations provides theme.animations) {
             Scaffold(
                 containerColor = colors.background,
                 contentWindowInsets = WindowInsets.safeDrawing,

@@ -472,7 +472,19 @@ async fn all_cosmetics_validate_ownership_order_and_expiry() {
     assert_eq!(visible["badge"][1]["label"], "先锋");
     assert_eq!(visible["title"][0]["label"], "早期成员");
     assert!(visible["avatar_frame"][0].get("label").is_none());
-    assert!(equipped["equipment"]["title"][0].get("label").is_none());
+    assert_eq!(
+        equipped["equipment"]["title"][0]["label"],
+        visible["title"][0]["label"]
+    );
+    assert_eq!(
+        equipped["equipment"]["badge"][0]["label"],
+        visible["badge"][0]["label"]
+    );
+    assert!(
+        equipped["equipment"]["avatar_frame"][0]
+            .get("label")
+            .is_none()
+    );
     for list in visible.as_object().unwrap().values() {
         for reference in list.as_array().unwrap() {
             assert!(

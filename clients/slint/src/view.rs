@@ -63,21 +63,39 @@ pub fn stamp(t: i64) -> String {
     )
 }
 pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
-    let names = |slot: &str| {
+    let key = |item: &rble_desktop::CosmeticRef| {
+        SharedString::from(format!("{}/{}", item.asset_id, item.revision))
+    };
+    let first = |slot: &str| {
+        equipment
+            .get(slot)
+            .and_then(|v| v.first())
+            .map(key)
+            .unwrap_or_default()
+    };
+    let named = |slot: &str| {
         equipment
             .get(slot)
             .into_iter()
             .flatten()
-            .filter_map(|entry| entry.label.as_deref())
-            .map(str::trim)
-            .filter(|v| {
-                !v.is_empty() && v.chars().count() <= 64 && !v.chars().any(char::is_control)
+            .filter_map(|entry| {
+                let v = entry.label.as_deref()?.trim();
+                (!v.is_empty() && v.chars().count() <= 64 && !v.chars().any(char::is_control))
+                    .then(|| (v, key(entry)))
             })
     };
-    let badges = names("badge").take(16).collect::<Vec<_>>();
+    let (badges, images): (Vec<_>, Vec<_>) = named("badge").take(16).unzip();
+    let (title, title_art) = named("title").next().unwrap_or_default();
     Labels {
-        title: names("title").next().unwrap_or_default().into(),
+        title: title.into(),
+        title_art,
+        frame: first("avatar_frame"),
+        avatar: first("avatar"),
+        bubble: first("chat_bubble"),
+        profile: first("profile_background"),
+        backdrop: first("ui_background"),
         all_badges: badges.join("  ·  ").into(),
+        badge_art: ModelRc::new(VecModel::from(images)),
         badges: ModelRc::new(VecModel::from(
             badges
                 .into_iter()
@@ -226,17 +244,35 @@ pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
             let rank = equipped.iter().position(|id| *id == grant.grant_id);
             (
                 rank.unwrap_or(usize::MAX),
-                ListRow {
-                    key: grant.grant_id.to_string().into(),
-                    title: grant.name.as_str().into(),
-                    subtitle: format!("{kind}{expiry}").into(),
-                    badge: grant.kind == "badge",
-                    active: rank.is_some(),
+                crate::WardrobeRow {
+                    earlier: false,
+                    later: false,
+                    art: if grant.revision > 0 {
+                        format!("{}/{}", grant.asset_id, grant.revision).into()
+                    } else {
+                        Default::default()
+                    },
+                    item: ListRow {
+                        key: grant.grant_id.to_string().into(),
+                        title: grant.name.as_str().into(),
+                        subtitle: format!("{kind}{expiry}").into(),
+                        badge: grant.kind == "badge",
+                        active: rank.is_some(),
+                    },
                 },
             )
         })
         .collect::<Vec<_>>();
     rows.sort_by_key(|(k, _)| *k);
+    let mut previous: Option<&mut crate::WardrobeRow> = None;
+    for (_, row) in &mut rows {
+        if row.item.active && row.item.badge {
+            row.earlier = previous.is_some();
+            if let Some(last) = previous.replace(row) {
+                last.later = true;
+            }
+        }
+    }
     ui.set_wardrobe(ModelRc::new(VecModel::from(
         rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
     )));
@@ -299,6 +335,7 @@ mod tests {
             name: String::new(),
             expires_at: None,
             asset_id: 1,
+            revision: 1,
         }
     }
     #[test]

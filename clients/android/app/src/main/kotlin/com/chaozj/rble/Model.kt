@@ -11,7 +11,7 @@ internal data class AudioOptions(
 }
 
 internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int,
-    val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(),
+    val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(), val worn: Worn = Worn(),
 ) {
     fun has(bit: Int) = permissions and (1L shl bit) != 0L
     val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18, 19, 21, 22).any(::has)
@@ -58,7 +58,7 @@ private fun topic(t: JSONObject) = Topic(t.getLong("id"), t.text("title"), t.str
 internal data class Lane(val id: Long?, val name: String, val avatar: String, val depth: Int, val canEnter: Boolean, val voiceOnly: Boolean)
 internal data class Member(
     val session: Long, val user: Long?, val channel: Long, val display: String,
-    val location: String, val muted: Boolean, val volume: Int, val title: String, val avatar: Long? = null,
+    val location: String, val muted: Boolean, val volume: Int, val avatar: Long? = null, val worn: Worn = Worn(),
 )
 internal data class Room(
     val channel: Long, val session: Long, val udp: Boolean,
@@ -76,7 +76,7 @@ internal data class Card(val title: String, val icon: String, val fields: List<P
 internal data class Message(
     val id: Long, val author: Long, val nickname: String, val at: Long, val edited: Boolean,
     val pinned: Boolean, val text: String?, val runs: List<Run>, val quote: String?, val card: Card?,
-    val avatar: Long? = null, val files: List<Attachment> = emptyList(), val floor: Int? = null,
+    val avatar: Long? = null, val files: List<Attachment> = emptyList(), val floor: Int? = null, val worn: Worn = Worn(),
 )
 internal data class Chat(
     val channel: Long, val instance: String, val announcement: String, val description: String,
@@ -89,7 +89,7 @@ internal data class Chat(
     val forum get() = mode == "forum" && topic == null
 }
 internal data class Device(val id: String, val name: String, val current: Boolean, val expires: Long)
-internal data class Grant(val id: Long, val kind: String, val name: String)
+internal data class Grant(val id: Long, val kind: String, val name: String, val art: DecorationKey? = null)
 internal data class Connection(val id: Long, val time: Long, val source: String, val ip: String, val region: String)
 
 internal data class ThemeMotion(val path: String, val width: Int, val height: Int, val columns: Int, val delays: List<Long>)
@@ -113,10 +113,12 @@ internal data class CallState(
     val devices: List<Device> = emptyList(), val history: List<Connection> = emptyList(),
     val grants: List<Grant> = emptyList(), val worn: List<Long> = emptyList(),
     val debugEnabled: Boolean = true, val debugPath: String = "", val debugExport: Int = 0,
-    val diagnostics: String = "", val notice: String = "",
+    val diagnostics: String = "", val notice: String = "", val noticeOnPage: Boolean = false,
     val inputCallbacks: Long = 0, val outputCallbacks: Long = 0,
     val media: Boolean = false,
 ) {
+    fun selecting(destination: Destination?) = copy(selection = destination, chat = null,
+        notice = if (noticeOnPage) "" else notice, noticeOnPage = false)
     val canAvatar get() = media && account?.has(11) == true
     val selected get() = places?.firstOrNull { it.instance == selection?.instance }
     val inCall get() = phase != "offline"
@@ -151,10 +153,10 @@ private fun room(r: JSONObject) = Room(
     r.rows("navigation") { lane -> Lane(lane.number("id"), lane.getString("name"), lane.text("avatar"),
         lane.getInt("depth"), lane.getBoolean("can_enter"), lane.getBoolean("voice_only")) },
     r.rows("members") { peer ->
-        val title = peer.optJSONObject("equipment")?.optJSONArray("title")?.optJSONObject(0)?.text("label").orEmpty()
+        val worn = peer.equipment()
         Member(peer.getLong("session"), peer.number("user_id"), peer.getLong("channel"), peer.getString("display"),
             peer.text("flag") + peer.text("region"), peer.getBoolean("muted") || peer.getBoolean("self_muted")
-                || peer.getBoolean("suppressed"), peer.getInt("volume"), title, peer.number("avatar_asset_id"))
+                || peer.getBoolean("suppressed"), peer.getInt("volume"), peer.number("avatar_asset_id"), worn)
     },
 )
 
@@ -175,7 +177,7 @@ private fun message(item: JSONObject): Message {
         }) }.orEmpty()
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
         !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
-        item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt())
+        item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt(), item.equipment())
 }
 
 private fun chat(s: JSONObject): Chat {
@@ -204,15 +206,14 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
             p.text("welcome"), p.getBoolean("member_quality"), p.getBoolean("animations"),
             p.strings("shortcuts"), p.getString("preset_icon_id"), p.getBoolean("icon_update_required"), received = true,
             background = p.text("background"), splash = p.text("splash"),
-            motion = p.optJSONObject("motion")?.let { sheet -> ThemeMotion(sheet.text("path"), sheet.getInt("width"),
-                sheet.getInt("height"), sheet.getInt("columns"), sheet.ids("delays")) },
+            motion = p.motion(),
         )
         change { if (it.account == null) it else it.copy(theme = theme) }
     }
     "account" -> {
         val u = event.getJSONObject("user")
         val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"), u.number("avatar_asset_id"),
-            u.optLong("permissions"), u.ids("roles"))
+            u.optLong("permissions"), u.ids("roles"), u.equipment())
         change { state ->
             val allowed = state.historyTarget == user.id || user.has(18)
             state.copy(account = user, historyTarget = state.historyTarget.takeIf { allowed },
@@ -274,7 +275,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
             if (state.selection == gone) {
                 val next = gone.copy(topic = null)
                 val opened = Native.command("browse", "destination" to next.json())
-                state.copy(selection = next.takeIf { opened }, chat = null, notice = "讨论已移除。")
+                state.copy(selection = next.takeIf { opened }, chat = null, notice = "讨论已移除。", noticeOnPage = true)
             } else state
         }
     }
@@ -326,7 +327,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         change { it.copy(devices = devices) }
     }
     "inventory" -> {
-        val grants = event.rows("items") { Grant(it.getLong("grant_id"), it.text("kind"), it.text("name")) }
+        val grants = event.rows("items") { Grant(it.getLong("grant_id"), it.text("kind"), it.text("name"), it.decorationKey()?.takeIf { k -> k.revision > 0 }) }
         change { it.copy(grants = grants, worn = event.ids("equipped")) }
     }
     "debug" -> {
@@ -335,7 +336,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         val path = event.text("path")
         change { it.copy(debugEnabled = enabled, debugPath = path,
             debugExport = it.debugExport + if (path.isNotEmpty()) 1 else 0,
-            notice = if (clear) "已清空本机诊断记录。" else it.notice) }
+            notice = if (clear) "已清空本机诊断记录。" else it.notice, noticeOnPage = clear || it.noticeOnPage) }
     }
     "quality" -> {
         val q = event.getJSONObject("state")
@@ -347,6 +348,6 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         val output = playback.getLong("output_callbacks")
         change { it.copy(diagnostics = text, inputCallbacks = input, outputCallbacks = output) }
     }
-    "failure", "notice" -> change { it.copy(notice = event.text("message")) }
+    "failure", "notice" -> change { it.copy(notice = event.text("message"), noticeOnPage = event.text("type") == "notice") }
     else -> null
 }

@@ -65,7 +65,7 @@ struct SettingsPage: View {
                         EditProfile(nickname: user.nickname, bio: user.bio)
                     } label: {
                         HStack(spacing: 14) {
-                            Avatar(name: user.nickname, size: 54, asset: user.avatarAssetId)
+                            Avatar(name: user.nickname, size: 54, asset: user.avatarAssetId, equipment: user.equipment)
                             VStack(alignment: .leading, spacing: 4) {
                                 Glyphs.label(user.nickname).font(.headline).lineLimit(1)
                                 Text("@\(user.username) · Lv.\(user.level) · \(user.xp) XP")
@@ -131,7 +131,7 @@ private struct EditProfile: View {
             if model.files.canAvatar {
                 Section {
                     HStack {
-                        Avatar(name: nickname, size: 56, asset: model.account?.avatarAssetId)
+                        Avatar(name: nickname, size: 56, asset: model.account?.avatarAssetId, equipment: model.account?.equipment)
                         if model.files.changingAvatar {
                             ProgressView()
                             Button("取消") { model.files.cancel() }
@@ -279,7 +279,8 @@ private struct Wardrobe: View {
         .task { model.send("inventory") }
     }
 
-    private func summary(_ item: Grant) -> some View {
+    @ViewBuilder private func summary(_ item: Grant) -> some View {
+        Emblem(key: item.art, size: 36)
         VStack(alignment: .leading, spacing: 4) {
             Glyphs.label(item.name)
             Text(item.category).font(.caption).foregroundStyle(.secondary)

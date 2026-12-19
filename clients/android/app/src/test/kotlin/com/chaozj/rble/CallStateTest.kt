@@ -5,11 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CallStateTest {
+    @Test fun changingPagesClearsOnlyLocalSuccessNotices() {
+        val success = CallState(notice = "已保存", noticeOnPage = true)
+        assertTrue(success.selecting(null).notice.isEmpty())
+        val warning = CallState(notice = "耳机已断开")
+        assertEquals(warning.notice, warning.selecting(null).notice)
+    }
+
     private fun room(id: Long, session: Long = 7) = Room(
         id, session, true, listOf(Lane(null, "分类", "", 0, false, true),
             Lane(id, "大厅", "", 1, true, false)),
-        listOf(Member(session, 1, id, "我", "", true, 100, ""),
-            Member(8, 2, id + 1, "其他", "", false, 100, "")))
+        listOf(Member(session, 1, id, "我", "", true, 100),
+            Member(8, 2, id + 1, "其他", "", false, 100)))
 
     @Test fun communicationOutputPrefersConnectedAccessoriesThenSpeaker() {
         val receiver = CallDevice(1, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)

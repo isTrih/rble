@@ -359,7 +359,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             extension("confirm", "");
         };
         let entry=|name:&str|ui.get_ext_items().iter().find(|v|v.title==name);
-        if (90..=104).contains(&step) {
+        let catalog=|op:&str, id:&str| ui.invoke_catalog_action(op.into(),id.into());
+        let cosmetic=|name:&str| ui.get_catalog_rows().iter().find(|r|r.item.title==name);
+        if (90..=104).contains(&step) || (120..=128).contains(&step) {
             assert!(ui.get_connected() && ui.get_udp() && ui.get_muted() && ui.get_deaf());
             with_app(|c| assert_eq!(c.test_session(), voice_session));
         }
@@ -392,7 +394,15 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 );}
             }
             1 if ui.get_signed_in() && ui.get_online() => {
-                if !owner {ui.invoke_edit("云雀 👩‍💻".into(), "私有联调".into());}
+                if !owner {
+                    assert!(!ui.get_can_catalog() && !ui.get_can_grant());
+                    ui.invoke_open(11);
+                    assert_ne!(ui.get_panel(),11);
+                    catalog("new","");
+                    assert!(!ui.get_catalog_edit());
+                    ui.invoke_open(0);
+                    ui.invoke_edit("云雀 👩‍💻".into(), "私有联调".into());
+                }
             }
             2 if (owner || ui.get_nickname() == "云雀 👩‍💻") && ui.get_lanes().iter().any(|p|p.id==0 && p.enter) => {
                 ui.set_deaf(true);
@@ -423,7 +433,20 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                         .row_data(0)
                         .is_some_and(|v| !v.title.contains('•'))
                 );
+                if check_config {
+                    let labels=ui.get_own_style();
+                    assert_eq!(labels.title,"领航员");
+                    assert_eq!(labels.badges.row_data(0).as_deref(),Some("星火"));
+                    assert!(!labels.frame.is_empty() && !labels.bubble.is_empty() && !labels.avatar.is_empty());
+                    assert!(!labels.backdrop.is_empty() && !labels.profile.is_empty());
+                    with_app(|c| voice_session = c.test_session());
+                    ui.set_game(true);
+                }
                 with_app(Controller::hide);
+                if check_config {
+                    assert!(!ui.get_painting());
+                    assert_eq!(ui.invoke_skin(ui.get_own_style().frame,ui.get_skin_revision()).base.still.size().width,0);
+                }
             }
             5 if ui.get_connected()
                 && ui.get_members().row_count() == 0
@@ -440,7 +463,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(ui.get_avatar_busy());
                 step=29;
             }
-            30 if !ui.get_avatar_busy() && ui.invoke_picture(ui.get_avatar(),ui.get_preview_revision()).size().width>0=>{
+            30 if !ui.get_avatar_busy() && ui.invoke_skin(ui.get_avatar(),ui.get_skin_revision()).base.still.size().width>0=>{
                 ui.invoke_open(0);
                 with_app(|c|{
                     let stamp=c.selection("image").unwrap();
@@ -566,6 +589,32 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert_eq!(ui.get_draft(),"收到");
                 ui.set_draft("现在就来".into());ui.invoke_submit();
             }
+            9 if check_config && !ui.get_pending() && ui.get_playing() && last().is_some_and(|p|p.key==reply_id&&p.plain=="现在就来")=>{
+                let labels=last().unwrap().labels;
+                let skin=|id|ui.invoke_skin(id,ui.get_skin_revision());
+                let frame=skin(labels.frame);
+                let bubble=skin(labels.bubble);
+                if frame.base.still.size().width==0 || bubble.base.still.size().width==0 {return}
+                assert!(frame.playable && !frame.loaded_motion && frame.layers.row_count()==1);
+                assert!(bubble.playable && !bubble.loaded_motion && bubble.left==12 && bubble.right==20);
+                assert!(bubble.corner.still.size().width>0);
+                assert_eq!(labels.title,"领航员");
+                capture("frozen");
+                ui.set_game(false);
+                step=109;
+            }
+            110 if ui.get_connected() && ui.get_udp() && !ui.get_playing()=>{
+                let labels=ui.get_own_style();
+                let skin=|id|ui.invoke_skin(id,ui.get_skin_revision());
+                if [labels.frame,labels.bubble,labels.title_art,labels.backdrop].iter().any(|id| {
+                    let art=skin(id.clone());
+                    !art.loaded_motion || art.base.frames.row_count()!=2
+                }) {return}
+                assert!(skin(labels.badge_art.row_data(0).unwrap()).base.still.size().width>0);
+                with_app(|c|assert_eq!(c.test_session(),voice_session));
+                capture("ornaments");
+                step=8;
+            }
             9 if !ui.get_pending() && last().is_some_and(|p|p.key==reply_id&&p.plain=="现在就来")=>{
                 if owner {
                     assert!(ui.get_can_pin());ui.invoke_post("pin".into(),original.clone());
@@ -593,9 +642,94 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 ui.set_ptt(false);ui.invoke_audio();assert!(!ui.get_hotkey_ready());
                 if check_config {
                     assert!(ui.get_can_configure());
-                    ui.invoke_open(8);
-                    step = 79;
+                    ui.invoke_open(11);
+                    step = 119;
                 } else if owner {ui.invoke_open(6);}
+            }
+            120 if !ui.get_catalog_busy() && ui.get_catalog_rows().row_count()>=7 => {
+                assert!(ui.get_can_catalog() && ui.get_can_grant());
+                capture("catalog");
+                catalog("new","");
+                assert!(ui.get_catalog_edit() && !ui.get_catalog_existing());
+                ui.set_catalog_kind(1);
+                catalog("kind","");
+                ui.set_catalog_title("领队".into());
+                ui.set_catalog_name("联赛领队".into());
+                ui.set_catalog_detail("本周活动限定".into());
+                with_app(|c|{
+                    let context=c.selection("cosmetic").unwrap();
+                    c.selected("cosmetic",context,dir.parent().unwrap().join("rim-720.webp"));
+                    assert!(c.selection("cosmetic").is_none());
+                });
+                assert!(ui.get_catalog_uploading());
+            }
+            121 if !ui.get_catalog_uploading() => {
+                assert!(ui.get_catalog_preview().size().width>0);
+                assert!(ui.get_catalog_asset().contains("animated_webp"));
+                assert!(ui.get_catalog_summary().contains("含动效"));
+                step=129;
+            }
+            130 => {
+                capture("catalog-upload");
+                catalog("save","");
+                step=121;
+            }
+            122 if !ui.get_catalog_busy() && !ui.get_catalog_edit() => {
+                let title=cosmetic("联赛领队").expect("new title");
+                catalog("edit",&title.item.key);
+                assert!(ui.get_catalog_existing());
+                assert_eq!(ui.get_catalog_title(),"领队");
+                ui.set_catalog_name("联赛队长".into());
+                ui.set_catalog_title("队长".into());
+                ui.set_catalog_advanced(true);
+                catalog("save","");
+            }
+            123 if !ui.get_catalog_busy() && !ui.get_catalog_edit() => {
+                assert!(!ui.get_catalog_advanced());
+                let title=cosmetic("联赛队长").expect("edited title");
+                catalog("self","");
+                ui.set_catalog_days("7".into());
+                catalog("grant",&title.item.key);
+                assert!(ui.get_catalog_confirm().contains("7 天"));
+                catalog("cancel","");
+                assert!(ui.get_catalog_confirm().is_empty() && !ui.get_catalog_busy());
+                catalog("grant",&title.item.key);
+                capture("catalog-grant");
+                catalog("confirm","");
+            }
+            124 if !ui.get_catalog_busy() && !ui.get_catalog_member().is_empty() => {
+                assert_eq!(ui.get_catalog_member(),ui.get_catalog_target());
+                let title=cosmetic("联赛队长").expect("granted title");
+                assert!(title.item.subtitle.contains("到期"));
+                catalog("revoke",&title.item.key);
+                assert!(ui.get_catalog_confirm().contains("回收"));
+                catalog("confirm","");
+            }
+            125 if !ui.get_catalog_busy() => {
+                assert!(!ui.get_catalog_member().is_empty());
+                assert!(cosmetic("联赛队长").is_none());
+                catalog("load","");
+            }
+            126 if !ui.get_catalog_busy() => {
+                assert!(ui.get_catalog_member().is_empty());
+                let title=cosmetic("联赛队长").unwrap();
+                catalog("edit",&title.item.key);
+                ui.set_catalog_active(false);
+                catalog("save","");
+                assert!(ui.get_catalog_confirm().contains("下架"));
+                catalog("confirm","");
+            }
+            127 if !ui.get_catalog_busy() && !ui.get_catalog_edit() => {
+                assert!(!cosmetic("联赛队长").unwrap().item.active);
+                ui.invoke_open(2);
+                assert_eq!(ui.get_catalog_rows().row_count(),0);
+                assert!(ui.get_catalog_target().is_empty() && ui.get_catalog_confirm().is_empty());
+            }
+            128 if ui.get_wardrobe().row_count()>=7 => {
+                capture("wardrobe");
+                assert_eq!(ui.get_draft(),"临时草稿");
+                ui.invoke_open(8);
+                step=79;
             }
             80 if !ui.get_config_busy() && !ui.get_config_revision().is_empty() => {
                 revision = ui.get_config_revision().parse().unwrap();

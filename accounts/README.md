@@ -42,6 +42,8 @@ A member can read their own connection history. Another member's history require
 
 `POST /api/v1/members/cards` and channel messages return `profile_revision` and an ordered `equipment` map. Each entry contains `id`, `asset_id`, `revision` and optionally a plain-text `label` for a title or badge. Inventory responses are private. Never copy ownership, grants or expiry data into a public card or message.
 
+Authenticated members resolve an active catalog item or selected avatar with `GET /api/v1/assets/{id}`. The response retains `static_file` for older clients. `resources` maps bound, confirmed object keys to their digests and dimensions. `cosmetic` contains the active catalog revision and styling or is null for personal avatars. An arbitrary path in a descriptor grants no access to an upload. Compare the catalog revision with the public reference before painting. On a mismatch refresh the card. Withdrawing a linked upload invalidates all affected equipment.
+
 On a visible change, the active voice channel receives an `appearance.changed` invalidation with the member id, profile revision and empty payload. Apply a newer card to that author's roster row, history and pins without advancing the channel revision. The notification is available in voice-only channels as well. Reading or replaying chat still requires a mixed channel and the appropriate permissions.
 
 ## Direct media and channel access

@@ -1,5 +1,8 @@
 package com.chaozj.rble
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,6 +82,30 @@ internal fun EditAsset(hub: AdminHub) {
     var style by remember { mutableStateOf(original.formatted("style")) }
     var render by remember { mutableStateOf(asset.formatted("render")) }
     var preview by remember { mutableStateOf(false) }
+    var manual by remember { mutableStateOf(false) }
+    var thumbnail by remember { mutableStateOf<String?>(null) }
+    val resolver = LocalContext.current.contentResolver
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null || Calls.current.account?.id != hub.actor.id) return@rememberLauncherForActivityResult
+        MediaFiles.select(false, false, cosmetic = { uploaded ->
+            val item = uploaded.getJSONObject("asset")
+            base = item.getString("static_key")
+            width = item.getInt("width").toString()
+            height = item.getInt("height").toString()
+            format = item.getString("static_format")
+            animation = item.text("animated_key")
+            motion = item.text("animated_format").ifBlank { "animated_webp" }
+            val props = render.asObject() ?: JSONObject()
+            props.put("looping", animation.isNotEmpty())
+            props.put("duration_ms", item.getJSONObject("render").number("duration_ms"))
+            render = props.toString(2)
+            thumbnail = uploaded.text("preview").takeIf { it.startsWith('/') }
+            preview = false
+        }) { resolver.openInputStream(uri) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { if (MediaFiles.importingArt) MediaFiles.cancel() }
+    }
     fun payload(): JSONObject? {
         val still = obj("static_key" to base.trim(), "static_format" to format,
             "width" to (width.toIntOrNull() ?: return null), "height" to (height.toIntOrNull() ?: return null),
@@ -90,21 +117,46 @@ internal fun EditAsset(hub: AdminHub) {
     AdminForm {
         Choices("类型", kind, categories, !original.has("id")) { kind = it; style = template(it) }
         AdminField("名称", name) { name = it }
+        if (kind == "title") AdminField("头衔文字", style.asObject()?.text("text").orEmpty()) { value ->
+            style.asObject()?.let { style = it.put("text", value).toString(2) }
+        }
         AdminField("说明", description, 4) { description = it }
         AdminField("排序", order) { order = it }
         Option("上架", active) { active = it }
-        Small("静态基图")
-        AdminField("存储对象路径", base) { base = it }
-        Choices("静态格式", format, listOf("webp", "avif", "png", "jpeg").associateWith { it }) { format = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) { AdminField("宽度", width) { width = it } }
-            Box(Modifier.weight(1f)) { AdminField("高度", height) { height = it } }
+        if (Calls.current.media) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val local = thumbnail
+                if (local != null) ThemeArtwork(local, Modifier.size(46.dp), cover = false)
+                else if (original.optBoolean("active") && base == asset.text("static_key")) {
+                    decoration(original.decorationKey())?.let { Art(it.base, Modifier.size(46.dp)) }
+                }
+                if (MediaFiles.importingArt) {
+                    CircularProgressIndicator(Modifier.size(20.dp))
+                    TextButton(onClick = MediaFiles::cancel) { Text("取消上传") }
+                } else {
+                    OutlinedButton(enabled = !MediaFiles.busy && !hub.busy, onClick = {
+                        picker.launch(arrayOf("image/webp", "image/jpeg", "image/png"))
+                    }) { Text(if (base.isBlank()) "选择图片" else "更换图片") }
+                }
+                if (base.isNotBlank()) Small("$width × $height · " + if (animation.isEmpty()) format.uppercase() else "动效")
+            }
+            if (base.isBlank()) Small("选取后直传素材，动态 WebP 自动生成静态首帧。")
         }
-        AdminField("动态对象路径（可选）", animation) { animation = it }
-        if (animation.isNotBlank()) Choices("动效格式", motion, listOf("rive", "dotlottie", "animated_webp",
-            "animated_avif", "hevc_alpha", "webm_alpha").associateWith { it }) { motion = it }
-        AdminField("样式 · JSON", style, 8) { style = it }
-        AdminField("渲染参数 · JSON", render, 8) { render = it }
+        TextButton(onClick = { manual = !manual }) { Text(if (manual) "收起手动配置" else "手动配置") }
+        if (manual) {
+            Small("静态基图")
+            AdminField("存储对象路径", base) { base = it }
+            Choices("静态格式", format, listOf("webp", "avif", "png", "jpeg").associateWith { it }) { format = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f)) { AdminField("宽度", width) { width = it } }
+                Box(Modifier.weight(1f)) { AdminField("高度", height) { height = it } }
+            }
+            AdminField("动态对象路径（可选）", animation) { animation = it }
+            if (animation.isNotBlank()) Choices("动效格式", motion, listOf("rive", "dotlottie", "animated_webp",
+                "animated_avif", "hevc_alpha", "webm_alpha").associateWith { it }) { motion = it }
+            AdminField("样式 · JSON", style, 8) { style = it }
+            AdminField("渲染参数 · JSON", render, 8) { render = it }
+        }
         TextButton(onClick = { preview = !preview }) { Text(if (preview) "收起" else "预览元数据") }
         if (preview) Text(payload()?.toString(2) ?: "请检查数字和 JSON 格式。")
         Button(onClick = {
@@ -115,6 +167,6 @@ internal fun EditAsset(hub: AdminHub) {
                 if (!active && original.optBoolean("active")) hub.ask("下架并让所有成员卸下此装扮？", save)
                 else save()
             }
-        }, enabled = !hub.busy && base.isNotBlank() && name.isNotBlank()) { Text("保存装扮") }
+        }, enabled = !hub.busy && !MediaFiles.importingArt && base.isNotBlank() && name.isNotBlank()) { Text("保存装扮") }
     }
 }
