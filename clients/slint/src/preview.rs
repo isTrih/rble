@@ -359,7 +359,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             extension("confirm", "");
         };
         let entry=|name:&str|ui.get_ext_items().iter().find(|v|v.title==name);
-        if (90..=103).contains(&step) {
+        if (90..=104).contains(&step) {
             assert!(ui.get_connected() && ui.get_udp() && ui.get_muted() && ui.get_deaf());
             with_app(|c| assert_eq!(c.test_session(), voice_session));
         }
@@ -689,7 +689,16 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
             103 if !ui.get_ext_busy() => {
                 assert!(entry("欢迎新成员").is_none());
+                assert!(ui.get_can_release());
+                ui.invoke_open(10);
+            }
+            104 if !ui.get_release_busy() && !ui.get_release_title().is_empty() => {
                 assert_eq!(ui.get_draft(), "临时草稿");
+                assert!(ui.get_release_title().contains("还没有通知"));
+                assert!(!ui.get_release_changed());
+                ui.set_release_channel(2);
+                ui.invoke_release_action("select".into());
+                capture("releases");
                 ui.invoke_open(6);
                 step = 14;
             }

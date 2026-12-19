@@ -200,6 +200,12 @@ class VoiceTest {
             compose.waitUntilExactlyOneExists(hasText(label), 5000)
             compose.onNodeWithText(label).performScrollTo().assertIsEnabled().performClick()
         }
+        if (manage(obj("kind" to "status")).optLong("schema") >= 16) {
+            tap("版本分发")
+            compose.waitUntilExactlyOneExists(hasText("本社区还没有通知过这个通道。"), 5000)
+            compose.onNodeWithText("核验并预览").assertIsEnabled()
+            icon("返回")
+        }
         val before = manage(obj("kind" to "client_config"))
         check(before.getJSONArray("rules").length() == 0)
         val version = before.getLong("revision")

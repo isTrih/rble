@@ -375,6 +375,7 @@ pub fn router_with_admin(
         .expose_headers([header::ETAG]);
     let routes=Router::new()
         .merge(crate::extensions::routes())
+        .merge(crate::releases::routes())
         .route("/register",post(register))
         .route("/media",get(|State(s):App,k:Bearer|async move{
             let service=s.clone();

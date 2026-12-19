@@ -83,8 +83,10 @@ pub fn visible(
             {
                 continue;
             }
-        } else if !matches!(kind.as_str(), "directory.changed" | "config.changed")
-            && r.get::<_, Option<i64>>(10)? != Some(actor.id)
+        } else if !matches!(
+            kind.as_str(),
+            "directory.changed" | "config.changed" | "release.changed"
+        ) && r.get::<_, Option<i64>>(10)? != Some(actor.id)
         {
             continue;
         }

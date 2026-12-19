@@ -7,6 +7,7 @@ import { roles, overrides } from "./access.js"
 import { rooms } from "./rooms.js"
 import { wardrobe } from "./wardrobe.js"
 import { media } from "./media.js"
+import { releases } from "./releases.js"
 import { config } from "./config.js"
 import { bots, plugins } from "./extensions.js"
 
@@ -106,6 +107,7 @@ function dashboard() {
     ["cosmetics",t("装扮库","Cosmetics"),wardrobe,has(5)],
     ["media",t("媒体存储","Media storage"),media,has(21)],
     ["config",t("客户端云控","Client configuration"),config,has(14)],
+    ["releases",t("版本分发","Releases"),releases,has(15)],
     ["plugins",t("插件","Plugins"),plugins,has(16)],
     ["bots",t("机器人","Bots"),bots,has(17)],
     ["status",t("运行状态","Service status"),statusPage,has(22)],

@@ -75,6 +75,7 @@ impl Actor {
                 | P::AUDIT_READ
                 | P::MEDIA_MANAGE
                 | P::CONFIG_PUBLISH
+                | P::RELEASE_PUBLISH
                 | P::BOTS_MANAGE
                 | P::PLUGINS_MANAGE
                 | P::STATUS_VIEW

@@ -189,6 +189,7 @@ pub(super) async fn run(
         }
         return Ok(());
     };
+    let session = session.clone().with_upload_cache(directory);
     let mut work: JoinSet<Result<Output>> = JoinSet::new();
     let mut pending: Pending = None;
     let mut previews = JoinSet::new();

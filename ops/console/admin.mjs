@@ -59,10 +59,13 @@ try {
    await details.click()
  }
  await page.setViewportSize({width:1320,height:860})
- for(const label of ["邀请码","角色","权限覆写","语音频道","装扮库","媒体存储","客户端云控","插件","机器人","运行状态","操作审计","我的会话"]) {
+ for(const label of ["邀请码","角色","权限覆写","语音频道","装扮库","媒体存储","客户端云控","版本分发","插件","机器人","运行状态","操作审计","我的会话"]) {
    await go(label); await width()
    assert.ok(await page.locator(".content table,.content .empty").count())
  }
+ await go("版本分发")
+ await wait("核验并预览")
+ await axe("release catalog")
  if(process.argv.includes("--extensions")) {
    const {exercise}=await import("./extensions.mjs")
    await exercise({click,fill,wait,dialog,page,go,close,mark:s=>step=s,axe,width})

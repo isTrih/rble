@@ -1,4 +1,18 @@
 use super::*;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use rble_protocol::release::{MIB, PLATFORMS, ROOT};
+
+fn validate(
+    bytes: &[u8],
+    key: &[u8],
+    target: &str,
+    running: &str,
+    build: u32,
+    now: u64,
+) -> Result<Option<Offer>> {
+    let m = release::verify(bytes, key, now)?.manifest;
+    select(&m, target, running, build, now, 0)
+}
 use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
@@ -131,6 +145,65 @@ async fn checks_signed_version_origin_arch_time_and_reuses_validated_installers(
 }
 
 #[test]
+fn v3_checks_rollout_start_minimum_channel_and_monotonic_revisions() {
+    let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let signer = Ed25519KeyPair::from_pkcs8(secret.as_ref()).unwrap();
+    let now = clock().unwrap();
+    let inspect = |m: &Value| {
+        let bytes = serde_json::to_vec(m).unwrap();
+        let envelope=serde_json::to_vec(&json!({"payload":B64.encode(&bytes),"signature":B64.encode(signer.sign(&bytes).as_ref())})).unwrap();
+        assert!(release::official(&envelope, Channel::Preview, now).is_err());
+        release::verify(&envelope, signer.public_key().as_ref(), now)
+    };
+    let mut m = fixture(now, &vec![0; MIB as usize]);
+    m["schema"] = json!(3);
+    assert!(inspect(&m).is_err());
+    for item in m["packages"].as_array_mut().unwrap() {
+        item["policy"] =
+            json!({"minimum_build":3,"starts_at":now+10,"rollout_bps":200,"icon_pack_version":2});
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for track in [Channel::Preview, Channel::Beta, Channel::Stable] {
+        m["channel"] = json!(track);
+        let verified = inspect(&m).unwrap();
+        let manifest = verified.manifest;
+        assert_eq!(manifest.channel, track);
+        let offer =
+            |build, bucket, t| select(&manifest, "windows-x64", "0.1.0", build, t, bucket).unwrap();
+        assert!(offer(2, 9999, now).is_none());
+        assert!(offer(2, 9999, now + 10).unwrap().required());
+        assert!(offer(3, 200, now + 10).is_none());
+        assert!(!offer(4, 199, now + 10).unwrap().required());
+        let bucket = remember(dir.path(), &manifest).unwrap();
+        assert!(bucket < 10_000);
+        assert_eq!(remember(dir.path(), &manifest).unwrap(), bucket);
+        let mut next = manifest.clone();
+        next.issued += 1;
+        next.packages[1].policy.as_mut().unwrap().rollout_bps = 10_000;
+        assert_eq!(remember(dir.path(), &next).unwrap(), bucket);
+        assert_eq!(remember(dir.path(), &manifest), Err(Issue::Stale));
+        next.issued += 1;
+        next.packages[1].full.sha256 = "c".repeat(64);
+        assert_eq!(remember(dir.path(), &next), Err(Issue::Stale));
+    }
+    for (field, value) in [
+        ("minimum_build", json!(6)),
+        ("minimum_build", json!(0)),
+        ("icon_pack_version", json!(0)),
+        ("rollout_bps", json!(10001)),
+        ("starts_at", json!(now + 8000)),
+        ("script", json!("x")),
+    ] {
+        let mut copy = m.clone();
+        copy["packages"][0]["policy"][field] = value;
+        assert!(inspect(&copy).is_err());
+    }
+    m["schema"] = json!(2);
+    m["channel"] = json!("preview");
+    assert!(inspect(&m).is_err());
+}
+
+#[test]
 fn patch_checks_installed_bytes_and_bounds_output_before_atomic_replace() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -183,6 +256,17 @@ fn signed_release_roundtrips() {
     let base = PathBuf::from(std::env::var_os("RBLE_DELTA_BASES").unwrap());
     let index = fs::read(dir.join("updates-v2.json")).unwrap();
     let key = B64.decode(ROOT.trim()).unwrap();
+    let v3 = fs::read(dir.join("updates-preview-v3.json")).unwrap();
+    let current = release::official(&v3, Channel::Preview, clock().unwrap()).unwrap();
+    let legacy = release::verify(&index, &key, clock().unwrap()).unwrap();
+    let mut packages = current.manifest.packages.clone();
+    for p in &mut packages {
+        let rule = p.policy.take().unwrap();
+        assert_eq!(rule.rollout_bps, 10_000);
+        assert_eq!(rule.icon_pack_version, 2);
+        assert_eq!(rule.minimum_build, 1);
+    }
+    assert_eq!(packages, legacy.manifest.packages);
     for (platform, _) in PLATFORMS {
         let offer = validate(&index, &key, platform, "0.0.0", 0, clock().unwrap())
             .unwrap()
@@ -223,13 +307,16 @@ fn signed_release_roundtrips() {
 #[ignore = "requires published installers and network access"]
 async fn published_installers_match_trusted_index() {
     for (platform, _) in PLATFORMS {
-        let offer = check(platform, "0.0.0", 0).await.unwrap().unwrap();
         let dir = tempfile::tempdir().unwrap();
+        let offer = check(platform, "0.0.0", 0, dir.path())
+            .await
+            .unwrap()
+            .unwrap();
         let path = offer.download(dir.path(), None, |_| {}).await.unwrap();
         offer.verified(&path).unwrap();
         println!("{platform} full verified {}", offer.name());
         if let Some(root) = std::env::var_os("RBLE_DELTA_BASES") {
-            let older = check(platform, "0.0.0", offer.build() - 1)
+            let older = check(platform, "0.0.0", offer.build() - 1, dir.path())
                 .await
                 .unwrap()
                 .unwrap();

@@ -188,8 +188,15 @@ fn retain(source: &Path, dest: &Path) {
         return;
     }
     // Filesystems without hard links still get atomic publication.
+    copy_to_cache(source, dest);
+}
+
+// System encoders may return a caller-owned video path. Keep an independent
+// file so edits to the export cannot mutate a cached or currently playing copy.
+fn copy_to_cache(source: &Path, dest: &Path) {
     let Some(dir) = dest.parent() else { return };
-    if let Ok(temp) = NamedTempFile::new_in(dir)
+    if fs::symlink_metadata(source).is_ok_and(|m| m.is_file())
+        && let Ok(temp) = NamedTempFile::new_in(dir)
         && fs::copy(source, temp.path()).is_ok()
     {
         let _ = temp.persist(dest);
@@ -296,12 +303,88 @@ fn verify_primary(directory: TempDir, path: PathBuf, meta: FileMeta, ext: &str) 
     })
 }
 
+fn account_directory(root: &Path, session: &Session) -> PathBuf {
+    let namespace = format!(
+        "{:x}",
+        Sha256::digest(format!("{}:{}", session.server().host(), session.user.id))
+    );
+    root.join("previews").join(namespace)
+}
+
+impl Session {
+    /// Opt a media worker into reusing its own confirmed encodes. The
+    /// caller supplies the application directory, never a server path.
+    pub fn with_upload_cache(mut self, root: &Path) -> Self {
+        self.upload_cache = Some(std::sync::Arc::new(account_directory(root, &self)));
+        self
+    }
+
+    pub(super) async fn upload_prepared(
+        &self,
+        purpose: Purpose,
+        channel: Option<String>,
+        primary: super::Encoded,
+        variant: Option<super::Encoded>,
+    ) -> Result<super::Media> {
+        let main = primary.path.clone();
+        let preview = variant.as_ref().map(|v| v.path.clone());
+        // upload() verifies the confirmed (or deduplicated) metadata against
+        // both local digests. Never populate the cache from an unconfirmed PUT.
+        let media = self.upload(purpose, channel, primary, variant).await?;
+        if let Some(directory) = self.upload_cache.clone() {
+            let parts = media.objects.clone();
+            // A full disk or cache failure must not turn a successful upload
+            // into an error or cause the member to send a duplicate.
+            let _ = tokio::task::spawn_blocking(move || {
+                seed_upload(&directory, purpose, &parts, &main, preview.as_deref())
+            })
+            .await;
+        }
+        Ok(media)
+    }
+}
+
+fn seed_upload(
+    directory: &Path,
+    purpose: Purpose,
+    objects: &[crate::upload::Object],
+    main: &Path,
+    variant: Option<&Path>,
+) -> Result<()> {
+    ensure_account(directory, true)?;
+    let meta = &objects.first().ok_or(Error::Protocol)?.metadata;
+    let (path, meta, edge) = match purpose {
+        Purpose::Avatar => (main, meta, 160),
+        Purpose::Image | Purpose::Video => {
+            // Only client-generated WebP/MP4 files reach this path. The
+            // original camera roll or file picker source is never linked.
+            primary_extension(meta, purpose == Purpose::Video)?;
+            let dest = directory.join(format!("{}.media", meta.sha256));
+            if purpose == Purpose::Video {
+                copy_to_cache(main, &dest);
+            } else {
+                retain(main, &dest);
+            }
+            (
+                variant.ok_or(Error::Protocol)?,
+                &objects.get(1).ok_or(Error::Protocol)?.metadata,
+                640,
+            )
+        }
+        _ => return Err(Error::Protocol),
+    };
+    validate_meta(meta, purpose == Purpose::Avatar)?;
+    let dest = directory.join(format!("{}-{edge}.png", meta.sha256));
+    let mut raw = Vec::with_capacity(meta.bytes as usize);
+    use std::io::Read;
+    fs::File::open(path)?
+        .take(meta.bytes + 1)
+        .read_to_end(&mut raw)?;
+    publish(&dest, meta, raw, edge)
+}
+
 impl PreviewStore {
     pub fn new(root: &Path, session: &Session, base: &str) -> Result<Self> {
-        let namespace = format!(
-            "{:x}",
-            Sha256::digest(format!("{}:{}", session.server().host(), session.user.id))
-        );
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
@@ -309,7 +392,7 @@ impl PreviewStore {
             .read_timeout(Duration::from_secs(20))
             .build()?;
         Ok(Self {
-            directory: root.join("previews").join(namespace),
+            directory: account_directory(root, session),
             client,
             base: public_url(base)?,
         })
@@ -577,6 +660,17 @@ mod tests {
             assert!(public_url(bad).is_err());
         }
     }
+    #[test]
+    fn uploaded_clip_is_independent_of_the_system_export() {
+        let root = tempfile::tempdir().unwrap();
+        let export = root.path().join("export.mp4");
+        let dest = root.path().join("clip.media");
+        fs::write(&export, b"original").unwrap();
+        copy_to_cache(&export, &dest);
+        fs::write(&export, b"modified").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+    }
+
     #[test]
     fn disk_cache_has_no_budget_and_clearing_keeps_active_views() {
         let root = tempfile::tempdir().unwrap();

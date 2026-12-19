@@ -41,7 +41,7 @@ internal fun Login(state: CallState) {
     var register by rememberSaveable { mutableStateOf(false) }
     var reset by rememberSaveable { mutableStateOf(false) }
     val enabled = state.ready && !state.busy
-    val submit = enabled && (reset || username.isNotBlank()) && password.text.isNotEmpty() &&
+    val submit = enabled && !AppUpdates.required && (reset || username.isNotBlank()) && password.text.isNotEmpty() &&
         ((!register && !reset) || invite.text.isNotBlank())
     val focus = LocalFocusManager.current
     val context = LocalContext.current
@@ -120,11 +120,11 @@ internal fun Login(state: CallState) {
             if (state.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             else Text(when { reset -> "确认重置"; register -> "注册并登录"; else -> "登录" }, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
-        if (state.resume && !register && !reset && !state.busy && host == state.host)
+        if (state.resume && !AppUpdates.required && !register && !reset && !state.busy && host == state.host)
             TextButton(onClick = { Native.command("resume", "host" to host) }) { Text("恢复上次登录") }
         TextButton(onClick = { register = !register && !reset; reset = false; invite.clearText(); password.clearText() }, enabled = enabled) {
             Text(if (register || reset) "返回登录" else "使用邀请码注册")
         }
-        if (!register && !reset) UpdateButton(editing = username.isNotEmpty() || password.text.isNotEmpty() || showHost)
+        if (AppUpdates.required || (!register && !reset)) UpdateButton(editing = username.isNotEmpty() || password.text.isNotEmpty() || invite.text.isNotEmpty() || showHost)
     }
 }

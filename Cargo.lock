@@ -2734,6 +2734,8 @@ name = "rble-protocol"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "ring",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

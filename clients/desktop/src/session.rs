@@ -530,6 +530,12 @@ async fn stream(
                 delay = 1;
                 cursor = event["cursor"].as_u64().or(cursor);
                 let kind = event["type"].as_str().unwrap_or("");
+                #[cfg(not(target_os = "ios"))]
+                if kind == "release.changed"
+                    && event["payload"]["channel"] == rble_core::updates::channel().name()
+                {
+                    emit(Update::ReleaseChanged);
+                }
                 if matches!(kind, "config.changed" | "profile.level_changed")
                     || kind.starts_with("role.")
                 {

@@ -11,7 +11,7 @@ component LoginForm inherits Rectangle {
     private property <bool> dirty: root.username != "" || root.invite != "" || password.value != "" || root.mode != 0;
     changed dirty => { State.login-editing = root.dirty; }
     init => { State.login-editing = false; }
-    private property <bool> ready: !Tester.opened && !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
+    private property <bool> ready: !State.update-required && !Tester.opened && !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
     function choose(v:int) {
         root.mode = v;
         password.value = "";
@@ -42,7 +42,7 @@ component LoginForm inherits Rectangle {
             x:parent.width - 86px; y:13px; icon:@image-url("../../assets/lucide/headphones.svg");
             enabled:!State.busy; label:"连接与声音"; clicked=>{ Tester.action("open"); }
         }
-        if State.update-ready: Action { x:18px; y:56px; width:86px; height:29px; size:12px; label:"更新就绪";clicked=>{State.about=true;} }
+        if State.update-ready: Action { x:18px; y:56px; width:86px; height:29px; size:12px; label:State.update-required?"必须更新":"更新就绪";clicked=>{State.about=true;} }
         Tool {x:parent.width - 48px; y:13px;icon:@image-url("../../assets/lucide/info.svg");label:"关于 Rble";clicked=>{State.about=true;}}
     }
     VerticalLayout {
@@ -84,7 +84,7 @@ component LoginForm inherits Rectangle {
             label:State.busy?"正在连接…":root.mode==1?"注册并登录":root.mode==2?"重置密码":"登录";
             clicked=>{root.submit();}
         }
-        if State.resumable && root.mode==0 && !State.busy: Action {label:"恢复已保存的会话";light:true; clicked=>{State.action("resume");}}
+        if State.resumable && !State.update-required && root.mode==0 && !State.busy: Action {label:"恢复已保存的会话";light:true; clicked=>{State.action("resume");}}
     }
 }
 

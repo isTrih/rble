@@ -196,6 +196,7 @@ struct ManagementHome: View {
                     }
                     if user.has(5) { NavigationLink { CosmeticsAdmin() } label: { Label("装扮库", systemImage: "sparkles") } }
                     if user.has(14) { NavigationLink { RemoteConfigAdmin() } label: { Label("客户端云控", systemImage: "paintpalette") } }
+                    if user.has(15) { NavigationLink { ReleaseAdmin() } label: { Label("版本分发", systemImage: "shippingbox") } }
                     if user.has(16) { NavigationLink { ExtensionsAdmin(plugins: true) } label: { Label("插件", systemImage: "puzzlepiece.extension") } }
                     if user.has(17) { NavigationLink { ExtensionsAdmin(plugins: false) } label: { Label("机器人", systemImage: "cpu") } }
                     if user.has(21) { NavigationLink { StorageAdmin() } label: { Label("媒体存储", systemImage: "externaldrive") } }

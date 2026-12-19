@@ -59,6 +59,10 @@ const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. Mention s
 const directory={layout:ref("Layout"),channels:list(object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode}))};
 const listing=object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode:enumeration(...mode.enum,"direct")});
 const digest={...text(64,64),pattern:"^[0-9a-f]{64}$"};
+const track=enumeration("preview","beta","stable");
+const artifact=object({file:text(200,1),size:integer(1,160*1048576),sha256:digest});
+const releaseRevision={revision:id,actor:id,published_at:stamp,digest};
+const verified={manifest:ref("SignedRelease"),signature:text(86,86),digest};
 const configColor={...text(7,7),pattern:"^#[0-9a-fA-F]{6}$"};
 const configAccount=integer(1000000000,1999999999);
 const configId={...text(48,1),pattern:"^[a-zA-Z0-9_.-]+$"};
@@ -77,6 +81,15 @@ const pluginInput={name:text(32,1),revision:integer(),manifest:ref("PluginManife
   module:{...text(1398104,12),contentEncoding:"base64",contentMediaType:"application/wasm",writeOnly:true,
     description:"Up to 1 MiB raw. Standard Base64. Omit on replacement to reconfigure the installed module with the same digest."}};
 const schemas:Record<string,Schema>={
+  SignedRelease:object({schema:{const:3},channel:track,issued:stamp,expires:stamp,packages:list(object({
+    platform:enumeration("windows-x64","macos-arm64","android-arm64"),version:text(64,5),build:integer(1,4294967295),
+    full:artifact,deltas:list(object({format:{const:"zstd-prefix-v1"},from_build:id,base_size:integer(1048576,96*1048576),
+    base_sha256:digest,patch:artifact,result:artifact}),4),
+    policy:object({minimum_build:id,icon_pack_version:id,rollout_bps:integer(0,10000),starts_at:stamp})}),3,3)}),
+  ReleaseCatalog:object({items:list(object({...releaseRevision,...verified}),3),history:list(object({...releaseRevision,channel:track}),30)}),
+  ReleasePreview:object({expected_revision:integer(),changed:flag,...verified}),
+  ReleaseTrack:object({channel:track}),
+  ReleaseAnnouncement:object({channel:track,expected_revision:integer(),digest}),
   ExtensionOptions:object({channels:list(object({id:channelNumber,instance,name:text(128),mode,send:flag,moderate:flag})),events:list(extensionEvent,32)}),
   BotScope:scopes(false), PluginScope:scopes(true),
   BotCreate:object({name:text(32,1),scope:ref("BotScope"),valid_days:integer(1,365)}),
@@ -335,6 +348,9 @@ operation("get","admin/plugins","List plugin revisions, manifests, counters and 
 operation("post","admin/plugins","Validate, compile, initialize and activate an ABI 1 module. JSON limit 1440 KiB.","PluginChange","PluginInstall","PLUGINS_MANAGE and delegated permissions");
 operation("put","admin/plugins/{id}","Replace an owned plugin or reconfigure its installed binary. JSON limit 1440 KiB.","PluginChange","PluginReplace","PLUGINS_MANAGE and sponsor");
 operation("post","admin/plugins/{id}/{action}","Change the lifecycle using its current revision","PluginChange","PluginRevision","PLUGINS_MANAGE and sponsor or owner");
+operation("get","admin/releases","Read the latest verified announcement per track and recent revisions","ReleaseCatalog",undefined,"RELEASE_PUBLISH");
+operation("post","admin/releases/preview","Fetch the pinned official channel and verify its Ed25519 signature without publishing","ReleasePreview","ReleaseTrack","RELEASE_PUBLISH");
+operation("put","admin/releases","Recheck the signed channel and announce its digest atomically. Stale preview or revision returns 409.","ReleaseCatalog","ReleaseAnnouncement","RELEASE_PUBLISH");
 operation("get","admin/config","Read active rules and recent revisions","ConfigDocument",undefined,"CONFIG_PUBLISH");
 operation("put","admin/config","Publish rules atomically. Stale expected_revision returns 409.","ConfigDocument","ConfigDraft","CONFIG_PUBLISH");
 operation("post","admin/config/preview","Preview saved or draft rules against a registered device without publishing","ConfigResult","ConfigPreview","CONFIG_PUBLISH. Other accounts also require MEMBERS_VIEW and USERS_MANAGE");

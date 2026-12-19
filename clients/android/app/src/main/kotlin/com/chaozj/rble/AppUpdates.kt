@@ -30,26 +30,40 @@ internal object AppUpdates {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val enabled get() = !BuildConfig.DEBUG && BuildConfig.APPLICATION_ID == CHANNEL
     private var next = 0L
+    private var lastCheck: Long? = null
+    private var foreground: Application? = null
     private var ready by mutableStateOf<Package?>(null)
     var busy by mutableStateOf(false)
         private set
     var status by mutableStateOf("")
         private set
     val label get() = ready?.name
+    val required get() = ready?.required == true
+
+    // A community notification only requests an independent check. A hostile
+    // server cannot provide a URL or cause a network request per event.
+    fun announced() {
+        if (!enabled || busy || lastCheck?.let { SystemClock.elapsedRealtime() - it < RETRY } == true) return
+        next = 0L
+        foreground?.let(::check)
+    }
 
     // Resume schedules a check but rotation and returning from settings do
     // not start another download. A background worker never opens any UI.
     suspend fun monitor(app: Application) {
         if (!enabled) return
         delay(8_000L)
-        while (currentCoroutineContext().isActive) {
-            val left = next - SystemClock.elapsedRealtime()
-            if (left <= 0 && !busy) check(app)
-            delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(60_000L))
-        }
+        foreground = app
+        try {
+            while (currentCoroutineContext().isActive) {
+                val left = next - SystemClock.elapsedRealtime()
+                if (left <= 0 && !busy) check(app)
+                delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(60_000L))
+            }
+        } finally { foreground = null }
     }
 
-    private data class Package(val file: File, val hash: String, val build: Long, val name: String, val expires: Long) {
+    private data class Package(val file: File, val hash: String, val build: Long, val name: String, val expires: Long, val required: Boolean) {
         fun valid(app: Application): Boolean {
             if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || build <= BuildConfig.VERSION_CODE ||
                 Instant.now().epochSecond >= expires) return false
@@ -82,7 +96,7 @@ internal object AppUpdates {
                 val name = data.getString("file")
                 require(File(name).name == name && name.endsWith("-android-arm64.apk"))
                 val update = Package(File(folder, name), data.getString("sha256"), data.getLong("build"),
-                    data.getString("name"), data.getLong("expires"))
+                    data.getString("name"), data.getLong("expires"), data.getBoolean("required"))
                 require(update.valid(app))
                 "ready" to update
             }
@@ -102,6 +116,7 @@ internal object AppUpdates {
         }
         busy = true
         status = "正在检查并下载更新…"
+        lastCheck = SystemClock.elapsedRealtime()
         next = SystemClock.elapsedRealtime() + RETRY
         Native.command("lifecycle", "state" to "update_started")
         scope.launch {

@@ -18,7 +18,7 @@ mod files;
 pub use files::{FileAction, FileEvent};
 mod media;
 pub use media::{MediaAction, MediaEvent};
-pub use rble_core::admin::{Operation, PluginAction, plugin_file};
+pub use rble_core::admin::{Operation, PluginAction, ReleaseChannel, plugin_file};
 pub use rble_core::pictures::{Motion, Preview};
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
@@ -200,6 +200,7 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    ReleaseChanged,
     Appearance {
         theme: Box<Appearance>,
     },
@@ -353,6 +354,11 @@ impl Update {
             Error::Api(_, s) if s == "invalid_config" => {
                 "请检查生效范围、时间、配色及素材是否可用。"
             }
+            Error::Api(_, s) if s == "release_unavailable" => {
+                "该通道暂无清单或更新服务暂时不可达。"
+            }
+            Error::Api(_, s) if s == "invalid_release" => "更新清单无效或已过期。",
+            Error::Api(_, s) if s == "release_changed" => "版本已变更，请重新预览。",
             Error::Api(409, s) if s == "config_changed" => {
                 "其他管理员已发布新版本。请保留修改并重新载入。"
             }

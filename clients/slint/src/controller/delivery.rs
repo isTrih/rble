@@ -30,6 +30,7 @@ const RETRY: Duration = Duration::from_secs(15 * 60);
 pub(super) struct Delivery {
     ready: Option<(Box<Offer>, PathBuf)>,
     busy: bool,
+    last_check: Option<std::time::Instant>,
     check: Timer,
     pending: Timer,
 }
@@ -58,10 +59,10 @@ fn check_and_download() -> Result<Reply> {
         .enable_all()
         .build()?;
     let current = BUILD.parse().map_err(|_| Issue::Invalid)?;
-    let Some(offer) = rt.block_on(updates::check(TARGET, VERSION, current))? else {
+    let folder = crate::configuration()?.directory.join("Updates");
+    let Some(offer) = rt.block_on(updates::check(TARGET, VERSION, current, &folder))? else {
         return Ok(Reply::Current);
     };
-    let folder = crate::configuration()?.directory.join("Updates");
     let source = std::env::current_exe().ok();
     let path = rt.block_on(offer.download(&folder, source.as_deref(), |p| {
         let _ = slint::invoke_from_event_loop(move || {
@@ -73,11 +74,24 @@ fn check_and_download() -> Result<Reply> {
 
 impl Controller {
     pub(super) fn init_delivery(&self) {
-        let what = format!("{VERSION} · 预览版 {BUILD}");
+        let what = format!("{VERSION} · {} {BUILD}", updates::channel_label());
         for ui in [self.window.global::<State>(), self.login.global::<State>()] {
             ui.set_build_label(what.as_str().into());
         }
         self.schedule_check(Duration::from_secs(12));
+    }
+    // A server event can only advance our normal check. Cap how often even
+    // a compromised community can make clients contact the official origin.
+    pub(super) fn release_changed(&mut self) {
+        if AUTOMATIC
+            && !self.delivery.busy
+            && self
+                .delivery
+                .last_check
+                .is_none_or(|last| last.elapsed() >= RETRY)
+        {
+            self.start_delivery(false)
+        }
     }
     fn schedule_check(&self, delay: Duration) {
         if AUTOMATIC {
@@ -99,6 +113,12 @@ impl Controller {
         let ready = self.delivery.ready.is_some();
         for ui in [self.window.global::<State>(), self.login.global::<State>()] {
             ui.set_update_ready(ready);
+            ui.set_update_required(
+                self.delivery
+                    .ready
+                    .as_ref()
+                    .is_some_and(|(offer, _)| offer.required()),
+            );
             ui.set_update_label(
                 if ready {
                     "退出并安装"
@@ -145,6 +165,8 @@ impl Controller {
             || ui.get_new_chat()
             || ui.get_config_dirty()
             || ui.get_config_busy()
+            || ui.get_release_busy()
+            || ui.get_release_confirm()
             || ui.get_ext_ticket()
             || ui.get_ext_busy()
             || matches!(ui.get_panel(), 1 | 6 | 8 | 9)
@@ -173,6 +195,9 @@ impl Controller {
         } else {
             None
         };
+        if !install {
+            self.delivery.last_check = Some(std::time::Instant::now());
+        }
         self.delivery.pending.stop();
         self.delivery.check.stop();
         self.delivery.busy = true;

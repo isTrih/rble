@@ -417,6 +417,8 @@ async fn voice_attachments() {
     );
     ok.unwrap();
     assert!(fs::read(&other).unwrap() == bytes);
+    let owner = owner.with_upload_cache(&root);
+    let sender_cache = PreviewStore::new(&root, &owner, &base).unwrap();
     let transfer = async {
         let avatar = owner
             .upload_picture(root.join("photo.png"), None)
@@ -428,7 +430,13 @@ async fn voice_attachments() {
             .unwrap()
             .avatar_asset_id
             .unwrap();
+        assert_eq!(cache.cache(false).await.unwrap(), 0);
+        let own = sender_cache
+            .preview(&owner, Preview::Avatar(face))
+            .await
+            .unwrap();
         let path = cache.preview(&reader, Preview::Avatar(face)).await.unwrap();
+        assert_ne!(own, path);
         assert_eq!(image::image_dimensions(path).unwrap(), (160, 160));
         let photo = owner
             .upload_picture(root.join("photo.png"), Some(channel.instance.clone()))
@@ -492,6 +500,26 @@ async fn voice_attachments() {
             )
             .await
             .unwrap();
+        // Every local encoded part can be opened after the upload. Only
+        // the separate recipient's five public GETs may reach the test CDN.
+        let own = PreviewStore::new(&root, &owner, &base).unwrap();
+        let progress = Transfer::default();
+        for (target, id) in [
+            (Preview::Image(photo.id), photo.id),
+            (Preview::Video(video.id), video.id),
+        ] {
+            assert!(own.preview(&owner, target).await.unwrap().is_file());
+            assert!(
+                own.open(&owner, id, &progress)
+                    .await
+                    .unwrap()
+                    .path
+                    .is_file()
+            );
+        }
+        assert!(own.cache(false).await.unwrap() > 0);
+        assert_eq!(own.cache(true).await.unwrap(), 0);
+        assert!(cache.cache(false).await.unwrap() > 0);
         let view = reader.channel(0, None, None).await.unwrap();
         let post = view.messages.iter().find(|m| m.id == id).unwrap();
         assert!(post.content.as_ref().unwrap().attachments == attachments);

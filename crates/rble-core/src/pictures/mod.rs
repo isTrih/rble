@@ -168,7 +168,7 @@ impl Session {
         let picture = tokio::task::spawn_blocking(move || prepare(&path, avatar))
             .await
             .map_err(|_| invalid())??;
-        self.upload(
+        self.upload_prepared(
             if avatar {
                 Purpose::Avatar
             } else {

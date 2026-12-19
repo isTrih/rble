@@ -129,6 +129,7 @@ pub extern "system" fn Java_com_chaozj_rble_Native_fetchUpdate<'local>(
                     "android-arm64",
                     &version.to_string(),
                     build.try_into().map_err(|_| Issue::Invalid)?,
+                    &folder,
                 ))?
                 else {
                     return Ok(json!({"state":"current"}));
@@ -136,7 +137,7 @@ pub extern "system" fn Java_com_chaozj_rble_Native_fetchUpdate<'local>(
                 rt.block_on(offer.download(&folder, Some(&source), |_| {}))?;
                 Ok(
                     json!({"state":"ready","file":offer.file(),"name":offer.name(),
-                "build":offer.build(),"sha256":offer.sha256(),"expires":offer.expires_at()}),
+                "build":offer.build(),"required":offer.required(),"sha256":offer.sha256(),"expires":offer.expires_at()}),
                 )
             };
             let result = download().unwrap_or_else(|e| {

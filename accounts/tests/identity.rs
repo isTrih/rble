@@ -1076,6 +1076,49 @@ async fn password_limit_is_per_account_and_does_not_return_input_on_errors() {
 }
 
 #[tokio::test]
+async fn release_management_has_no_member_access_or_arbitrary_sources() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let user = f.register("ReleaseGuest", SEED, 201).await;
+    let (a, u) = (token(&admin), token(&user));
+    assert_eq!(
+        f.get("admin/releases", a, 200).await,
+        json!({"items":[],"history":[]})
+    );
+    f.get("admin/releases", u, 403).await;
+    f.post(
+        "admin/releases/preview",
+        u,
+        json!({"channel":"preview"}),
+        403,
+    )
+    .await;
+    f.call(
+        "PUT",
+        "admin/releases",
+        u,
+        json!({"channel":"preview","expected_revision":0,"digest":"a".repeat(64)}),
+        403,
+    )
+    .await;
+    for body in [
+        json!({"channel":"preview","url":"https://untrusted.invalid"}),
+        json!({"channel":"../beta"}),
+        json!({"channel":"testflight"}),
+    ] {
+        f.post("admin/releases/preview", a, body, 400).await;
+    }
+    f.call(
+        "PUT",
+        "admin/releases",
+        a,
+        json!({"channel":"preview","expected_revision":-1,"digest":""}),
+        400,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn openapi_matches_live_routes_and_requires_bearer() {
     let f = Fixture::new();
     let request = Request::get("/openapi.json").body(Body::empty()).unwrap();
@@ -1086,6 +1129,7 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
     assert_eq!(doc["openapi"], "3.1.0");
     let routes = [
         include_str!("../src/api.rs"),
+        include_str!("../src/releases.rs"),
         include_str!("../src/extensions/mod.rs"),
         include_str!("../src/extensions/bots.rs"),
         include_str!("../src/extensions/plugins.rs"),
@@ -1271,6 +1315,7 @@ async fn console_is_opt_in_origin_bound_and_ephemeral() {
         "/admin/app.js",
         "/admin/people.js",
         "/admin/config.js",
+        "/admin/releases.js",
         "/admin/extensions.js",
         "/admin/admin.css",
         "/admin/rble.svg",

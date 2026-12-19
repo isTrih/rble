@@ -254,6 +254,10 @@ enum DebugChecks {
         let state = try await request(["kind": "status"])
         guard state.flag("voice_online"), state.number("voice_members") > 0,
               state.flag("media_configured"), state.number("schema") >= 10 else { throw Failure(step: "server status") }
+        if state.number("schema") >= 16 {
+            let releases = try await request(["kind": "releases"])
+            guard releases.raw["history"] is [Fields], releases.items("items").isEmpty else { throw Failure(step: "release catalog") }
+        }
         if state.number("schema") >= 15, FileManager.default.fileExists(atPath: base.appending(path: "welcome.wasm").path) {
             let session = model.room?.session
             let catalogue = try await request(["kind": "extensions", "plugins": false])

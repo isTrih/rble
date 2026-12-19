@@ -66,6 +66,12 @@ With the default metered policy, range grant GETs share a separate limit of 2,04
 
 Migration 013 keeps optional connection measurements on the short-lived voice lease. Reported round-trip time uses existing Mumble pings. Uplink loss and late arrival come from server observations of at least 32 packets. Missing measurements remain unknown. The directory exposes no address or device details.
 
+## 版本分发通知
+
+迁移 016 保存签名清单和社区通知历史。需要权限位 15（`RELEASE_PUBLISH`）。用 `GET /api/v1/admin/releases` 查看目录，向 `POST /api/v1/admin/releases/preview` 提交 `channel`（`preview`、`beta` 或 `stable`）。核对完整包、差分包、最低构建、图标库版本、时间窗和灰度后，将相同通道与返回的 `expected_revision`、`digest` 提交到 `PUT /api/v1/admin/releases`。清单已变化时须重新预览。
+
+预览与通知分别从官方 HTTPS 源获取并验证签名。管理员只能通知已签名的版本，不能在社区上传安装包、替换公钥或指定任意下载源。`release.changed` 只提示客户端重新检查所选通道。下载与安装由客户端自行校验和安排。iOS 继续使用 TestFlight 或 App Store。
+
 ## 插件与机器人
 
 数据库迁移 015 增加独立的扩展身份、权限范围、消费进度与错误记录，默认没有启用的扩展。管理权限位为 16 和 17。见 [Rust SDK、Bun 示例与 ABI](../sdk/README.md)。模块由管理员通过管理 API 加载。不要将机器人凭据、密钥等写入插件配置。Wasmtime 许可见 [Apache 2.0 with LLVM exceptions](../3rdPartyLicenses/wasmtime_license.txt)。

@@ -1,0 +1,46 @@
+import { ComboBox, TextEdit, ListView } from "std-widgets.slint";
+import { Action, Caption, Colors, Hint } from "controls.slint";
+import { State } from "state.slint";
+
+export component ReleaseAdmin inherits VerticalLayout {
+    spacing:12px;
+    HorizontalLayout {
+        height:36px;spacing:10px;
+        ComboBox {
+            model:["预览版","测试版","正式版"];current-index<=>State.release-channel;
+            enabled:!State.release-busy && !State.release-confirm;
+            selected(text)=>{State.release-action("select");}
+        }
+        Action {label:"核验并预览";enabled:!State.release-busy && !State.release-confirm;clicked=>{State.release-action("preview");}}
+        Hint {help:"从官方更新源校验清单。通知只会让对应通道的客户端检查更新。通话中不会安装。";}
+        Rectangle {horizontal-stretch:1;}
+        if State.release-changed && !State.release-confirm: Action {label:"通知检查更新";primary:true;enabled:!State.release-busy;clicked=>{State.release-confirm=true;}}
+        if State.release-confirm: Action {label:"取消";light:true;clicked=>{State.release-confirm=false;}}
+        if State.release-confirm: Action {label:"确认通知";primary:true;clicked=>{State.release-action("publish");}}
+    }
+    Caption {text:State.release-busy?"正在核对…":State.release-title;color:Colors.iris;height:24px;}
+    for item in State.release-packages: Rectangle {
+        height:76px;border-radius:12px;background:Colors.base;
+        VerticalLayout {
+            alignment:center;padding-left:15px;padding-right:15px;spacing:7px;
+            HorizontalLayout {
+                Caption {text:item.title;color:Colors.ink;horizontal-stretch:1;font-weight:650;}
+                Caption {text:item.key;color:Colors.iris;}
+            }
+            Caption {text:item.subtitle;font-size:13px;}
+        }
+    }
+    HorizontalLayout {
+        spacing:14px;
+        VerticalLayout {
+            spacing:7px;horizontal-stretch:2;
+            Caption {text:"签名与文件摘要";}
+            TextEdit {text:State.release-info;read-only:true;wrap:word-wrap;vertical-stretch:1;}
+        }
+        VerticalLayout {
+            spacing:7px;width:210px;
+            Caption {text:"通知记录";}
+            TextEdit {text:State.release-history;read-only:true;wrap:word-wrap;vertical-stretch:1;}
+        }
+    }
+}

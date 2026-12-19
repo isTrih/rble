@@ -15,6 +15,7 @@ mod extensions;
 mod geo;
 mod media;
 mod policy;
+mod releases;
 mod rich;
 mod security;
 mod users;

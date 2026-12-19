@@ -62,12 +62,14 @@ mod delivery;
 mod editor;
 mod extensions;
 pub mod library;
+mod releases;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
 pub struct Controller {
     artwork: artwork::Artwork,
     cloud: cloud::Editor,
     extensions: extensions::Manager,
+    releases: releases::Manager,
     admin_serial: u32,
     inbox: community::Inbox,
     editor: editor::Editor,
@@ -124,6 +126,7 @@ impl Controller {
             artwork: Default::default(),
             cloud: Default::default(),
             extensions: Default::default(),
+            releases: Default::default(),
             admin_serial: 0,
             inbox: Default::default(),
             editor: Default::default(),
@@ -399,6 +402,9 @@ impl Controller {
         if ui.get_panel() == 9 {
             self.extensions.clear(&ui);
         }
+        if ui.get_panel() == 10 {
+            self.releases.clear(&ui);
+        }
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
@@ -435,6 +441,7 @@ impl Controller {
                 }
             }
             6 => self.dispatch(Command::AdminDirectory),
+            10 if ui.get_can_release() => self.release_action("load"),
             9 if ui.get_can_plugins() || ui.get_can_bots() => {
                 ui.set_ext_plugins(ui.get_can_plugins());
                 self.extension_action("load", "");
@@ -606,6 +613,10 @@ impl Controller {
                 {
                     self.open(0, None)
                 }
+                ui.set_can_release(mask & (1 << 15) != 0);
+                if !ui.get_can_release() && ui.get_panel() == 10 {
+                    self.open(0, None);
+                }
                 ui.set_can_configure(mask & (1 << 14) != 0);
                 ui.set_can_preview_others(mask & 6 == 6);
                 if !ui.get_can_configure() {
@@ -636,6 +647,8 @@ impl Controller {
                 ui.set_can_plugins(false);
                 ui.set_can_bots(false);
                 ui.set_can_configure(false);
+                self.releases.clear(&ui);
+                ui.set_can_release(false);
                 ui.set_can_preview_others(false);
                 self.global_down = false;
                 self.local_down = false;
@@ -919,7 +932,9 @@ impl Controller {
             }
             Update::TopicGone { destination } => self.topic_gone(destination),
             Update::Management { request, data } => {
-                if self.extensions.accepts(request) {
+                if self.releases.pending == Some(request) {
+                    self.releases.reply(&ui, data);
+                } else if self.extensions.accepts(request) {
                     self.extension_reply(request, data);
                 } else {
                     self.cloud.reply(&ui, request, data);
@@ -974,6 +989,7 @@ impl Controller {
                     self.channel = Some(channel);
                 }
             }
+            Update::ReleaseChanged => self.release_changed(),
             Update::Events { online } => ui.set_online(online),
             Update::Notice { message } => {
                 let ui = self.active_ui();

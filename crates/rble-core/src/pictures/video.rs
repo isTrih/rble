@@ -108,7 +108,7 @@ impl Session {
         })
         .await
         .map_err(|_| invalid())??;
-        self.upload(Purpose::Video, Some(channel), main, Some(poster))
+        self.upload_prepared(Purpose::Video, Some(channel), main, Some(poster))
             .await
     }
 }

@@ -1,6 +1,7 @@
 //! Native administration. An explicit operation allowlist keeps paths, HTTP
 //! verbs and credentials inside Rust. Authorization is rechecked by the server.
 use crate::{Error, Result, Session};
+pub use rble_protocol::release::Channel as ReleaseChannel;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,6 +55,15 @@ pub enum Operation {
         id: u64,
         revision: u64,
         action: PluginAction,
+    },
+    Releases,
+    PreviewRelease {
+        channel: ReleaseChannel,
+    },
+    AnnounceRelease {
+        channel: ReleaseChannel,
+        expected_revision: u64,
+        digest: String,
     },
     ClientConfig,
     PreviewConfig {
@@ -145,6 +155,23 @@ impl Session {
                 Method::POST,
                 format!("admin/plugins/{id}/{}", action.path()),
                 Some(json!({"revision":revision})),
+            ),
+            Releases => (Method::GET, "admin/releases".into(), None),
+            PreviewRelease { channel } => (
+                Method::POST,
+                "admin/releases/preview".into(),
+                Some(json!({"channel":channel})),
+            ),
+            AnnounceRelease {
+                channel,
+                expected_revision,
+                digest,
+            } => (
+                Method::PUT,
+                "admin/releases".into(),
+                Some(
+                    json!({"channel":channel,"expected_revision":expected_revision,"digest":digest}),
+                ),
             ),
             ClientConfig => (Method::GET, "admin/config".into(), None),
             PreviewConfig { mut body } => {

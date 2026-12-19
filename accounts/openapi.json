@@ -878,6 +878,117 @@
         }
       }
     },
+    "/api/v1/admin/releases": {
+      "get": {
+        "operationId": "getAdminReleases",
+        "summary": "Read the latest verified announcement per track and recent revisions",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "RELEASE_PUBLISH",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseCatalog"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putAdminReleases",
+        "summary": "Recheck the signed channel and announce its digest atomically. Stale preview or revision returns 409.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseAnnouncement"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "RELEASE_PUBLISH",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseCatalog"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/releases/preview": {
+      "post": {
+        "operationId": "postAdminReleasesPreview",
+        "summary": "Fetch the pinned official channel and verify its Ed25519 signature without publishing",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseTrack"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "RELEASE_PUBLISH",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleasePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/admin/config": {
       "get": {
         "operationId": "getAdminConfig",
@@ -4490,6 +4601,417 @@
       }
     },
     "schemas": {
+      "SignedRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "const": 3
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "beta",
+              "stable"
+            ]
+          },
+          "issued": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "expires": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "platform": {
+                  "type": "string",
+                  "enum": [
+                    "windows-x64",
+                    "macos-arm64",
+                    "android-arm64"
+                  ]
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 5,
+                  "maxLength": 64
+                },
+                "build": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "full": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 167772160
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "minLength": 64,
+                      "maxLength": 64,
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "size",
+                    "sha256"
+                  ]
+                },
+                "deltas": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "format": {
+                        "const": "zstd-prefix-v1"
+                      },
+                      "from_build": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "base_size": {
+                        "type": "integer",
+                        "minimum": 1048576,
+                        "maximum": 100663296
+                      },
+                      "base_sha256": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64,
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "patch": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 167772160
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "minLength": 64,
+                            "maxLength": 64,
+                            "pattern": "^[0-9a-f]{64}$"
+                          }
+                        },
+                        "required": [
+                          "file",
+                          "size",
+                          "sha256"
+                        ]
+                      },
+                      "result": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 167772160
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "minLength": 64,
+                            "maxLength": 64,
+                            "pattern": "^[0-9a-f]{64}$"
+                          }
+                        },
+                        "required": [
+                          "file",
+                          "size",
+                          "sha256"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "format",
+                      "from_build",
+                      "base_size",
+                      "base_sha256",
+                      "patch",
+                      "result"
+                    ]
+                  },
+                  "maxItems": 4
+                },
+                "policy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "minimum_build": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "icon_pack_version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "rollout_bps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000
+                    },
+                    "starts_at": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "Unix time in seconds (UTC)"
+                    }
+                  },
+                  "required": [
+                    "minimum_build",
+                    "icon_pack_version",
+                    "rollout_bps",
+                    "starts_at"
+                  ]
+                }
+              },
+              "required": [
+                "platform",
+                "version",
+                "build",
+                "full",
+                "deltas",
+                "policy"
+              ]
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "schema",
+          "channel",
+          "issued",
+          "expires",
+          "packages"
+        ]
+      },
+      "ReleaseCatalog": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "actor": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "published_at": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Unix time in seconds (UTC)"
+                },
+                "digest": {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64,
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "manifest": {
+                  "$ref": "#/components/schemas/SignedRelease"
+                },
+                "signature": {
+                  "type": "string",
+                  "minLength": 86,
+                  "maxLength": 86
+                }
+              },
+              "required": [
+                "revision",
+                "actor",
+                "published_at",
+                "digest",
+                "manifest",
+                "signature"
+              ]
+            },
+            "maxItems": 3
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "actor": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "published_at": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Unix time in seconds (UTC)"
+                },
+                "digest": {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64,
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "channel": {
+                  "type": "string",
+                  "enum": [
+                    "preview",
+                    "beta",
+                    "stable"
+                  ]
+                }
+              },
+              "required": [
+                "revision",
+                "actor",
+                "published_at",
+                "digest",
+                "channel"
+              ]
+            },
+            "maxItems": 30
+          }
+        },
+        "required": [
+          "items",
+          "history"
+        ]
+      },
+      "ReleasePreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/SignedRelease"
+          },
+          "signature": {
+            "type": "string",
+            "minLength": 86,
+            "maxLength": 86
+          },
+          "digest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "changed",
+          "manifest",
+          "signature",
+          "digest"
+        ]
+      },
+      "ReleaseTrack": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "beta",
+              "stable"
+            ]
+          }
+        },
+        "required": [
+          "channel"
+        ]
+      },
+      "ReleaseAnnouncement": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "beta",
+              "stable"
+            ]
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "digest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "channel",
+          "expected_revision",
+          "digest"
+        ]
+      },
       "ExtensionOptions": {
         "type": "object",
         "additionalProperties": false,
