@@ -86,7 +86,36 @@ pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
         )),
     }
 }
-pub fn room(ui: &State, room: &Room, active: &[u32]) {
+pub fn connection(quality: Option<rble_desktop::chat::LinkQuality>) -> crate::Connection {
+    use rble_desktop::chat::{LinkGrade, VoiceTransport};
+    let Some(quality) = quality else {
+        return Default::default();
+    };
+    let stats = quality.stats;
+    let (grade, label) = match quality.grade {
+        LinkGrade::Good => (1, "良好"),
+        LinkGrade::Fair => (2, "一般"),
+        LinkGrade::Poor => (3, "较差"),
+    };
+    let transport = match stats.transport {
+        VoiceTransport::Udp => "UDP",
+        VoiceTransport::Tls => "TCP / TLS",
+    };
+    let mut details = format!("{label} · {transport} 往返 {} ms", stats.rtt_ms);
+    if let (Some(loss), Some(late)) = (stats.loss_per_mille, stats.late_per_mille) {
+        details.push_str(&format!(
+            " · 上行丢包 {:.1}% · 迟到 {:.1}%",
+            f64::from(loss) / 10.,
+            f64::from(late) / 10.
+        ));
+    }
+    crate::Connection {
+        grade,
+        delay: format!("{} ms", stats.rtt_ms).into(),
+        details: details.into(),
+    }
+}
+pub fn room(ui: &State, room: &Room, active: &[u32], occupants: &[rble_desktop::chat::Occupant]) {
     ui.set_current(room.current as i32);
     ui.set_udp(room.udp);
     ui.set_channel_name(
@@ -99,6 +128,10 @@ pub fn room(ui: &State, room: &Room, active: &[u32]) {
     if ui.get_browsing() != room.current as i32 {
         return;
     }
+    let links: std::collections::HashMap<_, _> = occupants
+        .iter()
+        .filter_map(|p| Some((p.id, p.quality?)))
+        .collect();
     let members = room
         .members
         .iter()
@@ -106,6 +139,7 @@ pub fn room(ui: &State, room: &Room, active: &[u32]) {
         .map(|m| {
             let u = &m.member;
             Member {
+                connection: connection(u.user_id.and_then(|id| links.get(&i64::from(id)).copied())),
                 picture: crate::media::avatar(m.avatar_asset_id),
                 labels: labels(&m.equipment),
                 id: u.session as i32,

@@ -65,8 +65,14 @@ pub fn nonce() -> String {
 
 impl Session {
     pub async fn community(&self) -> Result<Community> {
-        let view: Community = self.call(Method::GET, "community", None).await?;
-        if view
+        let view: Community = self.call(Method::GET, "community?inbox=true", None).await?;
+        if view.direct.iter().any(|d| {
+            d.room.id < 2_100_000_000
+                || d.room.id > i32::MAX as u32
+                || d.room.mode != Mode::Direct
+                || d.preview.can_join
+                || admin_path(&d.room.instance).is_err()
+        }) || view
             .directory
             .channels
             .iter()
@@ -75,6 +81,37 @@ impl Session {
             return Err(Error::Protocol);
         }
         Ok(view)
+    }
+    pub async fn targets(&self, instance: Option<&str>, q: &str) -> Result<Vec<TargetChoice>> {
+        let mut route = String::from("community/targets?q=");
+        if q.chars().count() > 64 {
+            return Err(Error::Protocol);
+        }
+        route.extend(form_urlencoded::byte_serialize(q.as_bytes()));
+        if let Some(key) = instance {
+            admin_path(key)?;
+            route.push_str("&instance=");
+            route.push_str(key);
+        }
+        let choices: Vec<TargetChoice> = self.call(Method::GET, &route, None).await?;
+        if choices.len() > 48 || choices.iter().any(|v| v.name.chars().count() > 96) {
+            return Err(Error::Protocol);
+        }
+        Ok(choices)
+    }
+    pub async fn direct(&self, member: i64) -> Result<Direct> {
+        let direct: Direct = self
+            .call(Method::PUT, &format!("direct/{member}"), None)
+            .await?;
+        if direct.room.id < 2_100_000_000
+            || direct.room.id > i32::MAX as u32
+            || direct.room.mode != Mode::Direct
+            || direct.preview.can_join
+        {
+            return Err(Error::Protocol);
+        }
+        admin_path(&direct.room.instance)?;
+        Ok(direct)
     }
     pub async fn directory(&self) -> Result<Directory> {
         self.call(Method::GET, "channels", None).await
@@ -111,7 +148,7 @@ impl Session {
             route.push(if route.contains('?') { '&' } else { '?' });
             route.push_str(&query);
         }
-        let page: Snapshot = self.call(Method::GET, &route, None).await?;
+        let mut page: Snapshot = self.call(Method::GET, &route, None).await?;
         if page.channel.id != dest.channel
             || (!dest.instance.is_empty() && dest.instance != page.channel.instance)
             || page.topic.as_ref().map(|t| t.id) != dest.topic
@@ -123,6 +160,15 @@ impl Session {
             || page.messages.windows(2).any(|m| m[0].id >= m[1].id)
         {
             return Err(Error::Protocol);
+        }
+        if let Some(first) = page.opener.take() {
+            if Some(first.id) != dest.topic
+                || first.floor != Some(1)
+                || page.messages.first().is_some_and(|m| m.id <= first.id)
+            {
+                return Err(Error::Protocol);
+            }
+            page.messages.insert(0, *first);
         }
         Ok(page)
     }

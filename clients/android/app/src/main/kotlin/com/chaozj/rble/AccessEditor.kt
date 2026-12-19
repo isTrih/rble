@@ -18,8 +18,8 @@ import org.json.JSONArray
 internal val scopes = linkedMapOf("channel" to "频道", "server" to "服务器", "group" to "分组（预留）", "resource" to "资源（预留）")
 private val bits = listOf("连接语音", "查看成员", "管理账号", "管理邀请", "管理角色", "管理装扮库", "发放与回收装扮",
     "查看审计", "查看频道", "发送消息", "创建话题", "上传媒体", "提及全员", "管理消息",
-    "发布配置", "发布版本", "管理插件", "管理机器人", "查看成员 IP", "管理频道", "公共置顶", "管理媒体", "查看运行状态")
-private val scoped = listOf(0, 8, 9, 10, 11, 12, 13, 20)
+    "发布配置", "发布版本", "管理插件", "管理机器人", "查看成员 IP", "管理频道", "公共置顶", "管理媒体", "查看运行状态", "上传频道文件")
+private val scoped = listOf(0, 8, 9, 10, 11, 12, 13, 20, 23)
 
 internal fun Account.canManageRole(id: Long, priority: Long, mask: Long, highest: Long): Boolean = when (id) {
     1L -> false

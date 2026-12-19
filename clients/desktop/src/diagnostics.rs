@@ -184,6 +184,13 @@ impl Trace {
                 ChatAction::Pin { .. } => "pin",
                 _ => return,
             },
+            Command::Files { action, .. } => match **action {
+                super::FileAction::Upload { .. } => "file_upload",
+                super::FileAction::Download { .. } => "file_download",
+                super::FileAction::Cancel => "file_cancel",
+                super::FileAction::Remove { .. } => "file_remove",
+                _ => return,
+            },
             Command::Media { action } => match **action {
                 MediaAction::Attach { video: true, .. } => "upload_video",
                 MediaAction::Attach { .. } => "upload_image",
@@ -216,6 +223,21 @@ impl Trace {
                     output_error: state.output_error,
                 });
             }
+            Update::Files {
+                event: super::FileEvent::Progress { state, .. },
+            } if state.phase == rble_core::files::Phase::Paused => "file_paused_for_voice",
+            Update::Files {
+                event:
+                    super::FileEvent::Finished {
+                        cancelled: true, ..
+                    },
+            } => "file_cancelled",
+            Update::Files {
+                event: super::FileEvent::Finished { success: true, .. },
+            } => "file_complete",
+            Update::Files {
+                event: super::FileEvent::Finished { .. },
+            } => "file_failed",
             Update::Submission { success: true, .. } => "submission_ok",
             Update::Submission { .. } => "submission_failed",
             Update::Media {

@@ -1066,7 +1066,9 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
             .replace("{channel}", "0")
             .replace("{instance}", "00000000000000000000000000000001")
             .replace("{action}", "disable")
-            .replace("{role}", "3");
+            .replace("{role}", "3")
+            .replace("{member}", "1")
+            .replace("{kind}", "primary");
         for (method, op) in operations.as_object().unwrap() {
             let request = Request::builder()
                 .method(method.to_ascii_uppercase().as_str())

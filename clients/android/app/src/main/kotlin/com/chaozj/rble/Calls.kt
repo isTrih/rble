@@ -17,7 +17,7 @@ internal object Calls {
     var service: VoiceService? = null
     private var requested = false
 
-    fun initialize(application: Application) { app = application; MediaFiles.initialize(application) }
+    fun initialize(application: Application) { app = application; MediaFiles.initialize(application); ChannelFiles.initialize(application) }
     fun hasMic() = app.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     fun notice(message: String) { state.value = current.copy(notice = message) }
 
@@ -35,9 +35,11 @@ internal object Calls {
     fun apply(change: Change) {
         val before = current
         val next = change(before)
+        if (next === before) return
         if (next.inCall && !requested) return
         if (before.account?.id != next.account?.id) {
             MediaFiles.clear(true)
+            ChannelFiles.reset()
         } else if (before.selection != next.selection) {
             MediaFiles.switch(null, next.selection)
         }

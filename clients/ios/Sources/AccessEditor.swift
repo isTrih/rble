@@ -2,8 +2,8 @@ import SwiftUI
 
 private let labels = ["连接语音", "查看成员", "管理账号", "管理邀请", "管理角色", "管理装扮库", "发放与回收装扮",
                       "查看审计", "查看频道", "发送消息", "创建话题", "上传媒体", "提及全员", "管理消息",
-                      "发布配置", "发布版本", "管理插件", "管理机器人", "查看成员 IP", "管理频道", "公共置顶", "管理媒体", "查看运行状态"]
-private let scoped = [0, 8, 9, 10, 11, 12, 13, 20]
+                      "发布配置", "发布版本", "管理插件", "管理机器人", "查看成员 IP", "管理频道", "公共置顶", "管理媒体", "查看运行状态", "上传频道文件"]
+private let scoped = [0, 8, 9, 10, 11, 12, 13, 20, 23]
 
 private func manageable(_ role: Entry, by user: Account?, roles: [Entry]) -> Bool {
     guard let user, role.id != 1 else { return false }

@@ -136,6 +136,7 @@ pub fn manage(db: &Connection, now: i64, actor: &Actor, id: i64, action: &str) -
                 "UPDATE accounts SET disabled=? WHERE id=?",
                 params![action == "disable", id],
             )?;
+            crate::directory::changed(db, now, Some(actor.id))?;
             if action == "disable" {
                 "account.disabled"
             } else {

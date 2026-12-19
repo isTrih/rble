@@ -590,6 +590,7 @@ fn sample_equipment(author: i64) -> rble_desktop::Equipment {
 fn sample_chat(ui: &State) {
     use rble_desktop::chat::*;
     let make = |id: i64, author, text: &str| Message {
+        floor: None,
         id,
         author,
         profile_revision: 1,
@@ -680,6 +681,8 @@ fn sample_chat(ui: &State) {
         topics: vec![],
         topic: None,
         more_topics: None,
+        peer_read: None,
+        opener: None,
     };
     crate::messages::display(ui, &snapshot, 1);
 }

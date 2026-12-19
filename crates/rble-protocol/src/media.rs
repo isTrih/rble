@@ -14,6 +14,7 @@ pub enum Purpose {
     Theme,
     Release,
     Patch,
+    File,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -52,6 +53,82 @@ impl Upload {
         };
         std::iter::once(("primary", &self.primary)).chain(self.variant.as_ref().map(|v| (kind, v)))
     }
+}
+
+/// Reuse is deliberately owner scoped. A stranger cannot probe a private
+/// attachment by providing its digest.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Reservation {
+    Upload { ticket: Ticket },
+    Reused { media: Media },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileRequest {
+    pub instance: String,
+    pub name: String,
+    pub primary: FileMeta,
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct Folder {
+    pub instance: String,
+    pub channel: u32,
+    pub name: String,
+    pub count: u32,
+    pub can_upload: bool,
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct ChannelFile {
+    pub id: i64,
+    pub name: String,
+    pub bytes: u64,
+    pub created_at: i64,
+    pub uploader: String,
+    pub sha256: String,
+    pub can_delete: bool,
+}
+#[derive(Serialize, Deserialize, Clone)]
+pub struct FilePage {
+    pub folders: Vec<Folder>,
+    pub current: Option<Folder>,
+    pub files: Vec<ChannelFile>,
+    pub before: Option<i64>,
+}
+
+/// A range is signed and must be sent exactly. Each chunk requires fresh
+/// authorization. Applications must never store, share or log this URL.
+pub const DOWNLOAD_CHUNK: u64 = 1024 * 1024;
+#[derive(Serialize, Deserialize)]
+pub struct Download {
+    pub url: String,
+    pub range: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+pub fn safe_file_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|p| {
+        stem.strip_prefix(p).is_some_and(|v| {
+            matches!(
+                v,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    !name.is_empty() && name.len()<=240 && name.chars().count()<=180 && name.trim()==name
+        && !name.ends_with('.') && !reserved && !name.chars().any(|c|c.is_control() ||
+            matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200e}'|'\u{200f}'))
 }
 
 /// Deliberately no Debug impl. A grant is a short-lived bearer capability.

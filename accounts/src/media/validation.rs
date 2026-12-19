@@ -41,7 +41,7 @@ pub(super) fn validate(input: &Upload) -> Result<u64> {
         .channel
         .as_ref()
         .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-        || input.channel.is_some() && !matches!(input.purpose, Image | Video)
+        || input.channel.is_some() && !matches!(input.purpose, Image | Video | File)
     {
         return Err(BAD);
     }
@@ -87,6 +87,15 @@ pub(super) fn validate(input: &Upload) -> Result<u64> {
                 return Err(BAD);
             }
             still(file, 4, 2048)?;
+        }
+        File => {
+            if input.channel.is_none()
+                || variant.is_some()
+                || file.mime != "application/octet-stream"
+            {
+                return Err(BAD);
+            }
+            validate_file(file, 256, 0, 0)?;
         }
         Theme | Release | Patch => {
             if variant.is_some()

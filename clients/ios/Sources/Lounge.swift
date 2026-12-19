@@ -6,10 +6,16 @@ struct Lounge: View {
 
     var body: some View {
         @Bindable var state = model
+        @Bindable var library = model.library
         NavigationStack(path: $state.path) {
             CommunityList()
                 .navigationTitle("频道")
                 .toolbar {
+                    if model.files.enabled {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("服务器文件", systemImage: library.busy ? "arrow.up.arrow.down.circle" : "folder") { library.show() }
+                        }
+                    }
                     if model.account?.manages == true {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("管理中心", systemImage: "shield.lefthalf.filled") { model.showAdmin = true }
@@ -28,6 +34,7 @@ struct Lounge: View {
                 }
         }
         .overlay { CallOverlay() }
+        .sheet(isPresented: $library.presented) { FileBrowser() }
         .sheet(isPresented: $settings) { SettingsPage() }
         .sheet(isPresented: $state.showAdmin) { SettingsPage(managing: true) }
         .sheet(isPresented: $state.callSheet) { CallSheet().withNotices() }
@@ -62,7 +69,7 @@ private struct ChannelScreen: View {
                                 .disabled(place?.canJoin != true)
                             Section("语音中 · \(place?.members.count ?? 0) 人") {
                                 ForEach(place?.members ?? []) { peer in
-                                    HStack { Avatar(name: peer.nickname, size: 36); Glyphs.label(peer.nickname) }
+                                    OccupantRow(peer: peer)
                                 }
                             }
                         }
@@ -107,7 +114,12 @@ private struct ChannelScreen: View {
             if place?.forum == false && destination.topic == nil && model.timeline?.topics.isEmpty == false {
                 Button("子话题", systemImage: "bubble.left.and.bubble.right") { discussions = true }
             }
-            Button("频道信息", systemImage: "info.circle") { info = true }
+            if place?.mode != "direct" {
+                if model.files.enabled && place?.canBrowse == true {
+                    Button("频道文件", systemImage: "folder") { model.library.show(destination.instance) }
+                }
+                Button("频道信息", systemImage: "info.circle") { info = true }
+            }
         }
         .sheet(isPresented: $info) { PlaceInfo(instance: destination.instance) }
         .sheet(isPresented: $discussions) {
@@ -136,11 +148,47 @@ private struct ChannelScreen: View {
     }
 }
 
+struct LinkBadge: View {
+    let quality: VoiceLink?
+    var body: some View {
+        if let quality {
+            Text("\(quality.rttMs) ms").font(.caption.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(quality.grade == "good" ? Color.leaf :
+                                 quality.grade == "fair" ? Color(red: 0.56, green: 0.32, blue: 0.04) : Color.red)
+                .fixedSize().accessibilityLabel(quality.detail)
+        }
+    }
+}
+
+struct OccupantRow: View {
+    let peer: Place.Occupant
+    @State private var expanded = false
+
+    var body: some View {
+        Button {
+            expanded.toggle()
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Avatar(name: peer.nickname, size: 36)
+                    Glyphs.label(peer.nickname).lineLimit(1)
+                    Spacer()
+                    LinkBadge(quality: peer.quality)
+                }
+                if expanded, let q = peer.quality {
+                    Text(q.detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(peer.quality == nil)
+    }
+}
+
 struct MemberList: View {
     @Environment(Model.self) private var model
     let room: Room
 
     var body: some View {
+        let links = model.places?.first { $0.id == room.current }?.members ?? []
         List(room.participants) { peer in
             NavigationLink {
                 PeerPage(session: peer.id)
@@ -158,6 +206,7 @@ struct MemberList: View {
                         }
                     }
                     Spacer()
+                    LinkBadge(quality: links.first { $0.id == peer.userId }?.quality)
                     if peer.deafened || peer.selfDeafened { Image(systemName: "speaker.slash.fill").foregroundStyle(.secondary) }
                     if peer.muted || peer.selfMuted || peer.suppressed {
                         Image(systemName: "mic.slash.fill").foregroundStyle(.secondary)
@@ -190,6 +239,10 @@ private struct PeerPage: View {
                         LabeledContent("头衔") { Glyphs.label(title).foregroundStyle(Color.iris) }
                     }
                     if let level = member.level { LabeledContent("等级", value: "\(level)") }
+                    if let quality = model.places?.first(where: { $0.id == room.current })?
+                        .members.first(where: { $0.id == member.userId })?.quality {
+                        LabeledContent("语音连接", value: quality.detail)
+                    }
                 }
                 if let badges = member.equipment?.badges, !badges.isEmpty {
                     Section("徽章") {

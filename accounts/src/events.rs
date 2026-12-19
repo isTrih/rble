@@ -76,7 +76,10 @@ pub fn visible(
             };
             if visible.is_none()
                 || (visible == Some(false)
-                    && !matches!(kind.as_str(), "appearance.changed" | "presence.changed"))
+                    && !matches!(
+                        kind.as_str(),
+                        "appearance.changed" | "presence.changed" | "file.added" | "file.removed"
+                    ))
             {
                 continue;
             }

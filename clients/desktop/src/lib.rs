@@ -11,6 +11,8 @@ pub use diagnostics::{DebugAction, Memory, memory};
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
 mod ffi;
+mod files;
+pub use files::{FileAction, FileEvent};
 mod media;
 pub use media::{MediaAction, MediaEvent};
 pub use rble_core::pictures::Preview;
@@ -22,7 +24,7 @@ mod timeline;
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
     audio::{Devices, Options, Playback, SoundPhase, SoundProgress, Status},
-    chat, render, updates,
+    chat, files as storage, render, updates,
     voice::Quality,
 };
 use rble_core::{Error, Result, ServerAddress};
@@ -85,6 +87,10 @@ pub enum Command {
         cursor: i64,
     },
     Inventory,
+    Files {
+        request: u32,
+        action: Box<FileAction>,
+    },
     Media {
         action: Box<MediaAction>,
     },
@@ -158,6 +164,9 @@ pub enum Update {
         action: DebugAction,
         enabled: bool,
         path: Option<PathBuf>,
+    },
+    Files {
+        event: FileEvent,
     },
     Media {
         event: MediaEvent,

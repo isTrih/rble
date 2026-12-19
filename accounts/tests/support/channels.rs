@@ -5,6 +5,9 @@ use tokio::{
     net::UnixStream,
 };
 
+#[path = "files.rs"]
+mod files;
+
 const ROOT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOUNGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const REUSED: &str = "cccccccccccccccccccccccccccccccc";
@@ -194,6 +197,21 @@ async fn cards_shared_pins_edits_quotes_and_withdrawal_are_channel_scoped() {
         403,
     )
     .await;
+    f.call(
+        "PATCH",
+        &msg,
+        u,
+        json!({"text":"remove card by omission"}),
+        403,
+    )
+    .await;
+    // Restore a plain historical message for the quote/delta assertions.
+    f.db()
+        .execute(
+            "UPDATE messages SET content=json_remove(content,'$.card') WHERE id=?",
+            [original["id"].as_i64().unwrap()],
+        )
+        .unwrap();
     f.call("PATCH", &msg, u, json!({"text":"*changed*"}), 200)
         .await;
     let delta = f
@@ -688,6 +706,77 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn voice_quality_is_ephemeral_filtered_and_never_breaks_admission() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let bob = f.register("bobby", SEED, 201).await;
+    let b = token(&bob);
+    f.admit(&alice, ALICE, ROOT).await;
+    let refresh = |seq: i64, q: Value| {
+        f.voice_request(json!({"op":"refresh","server":1,
+        "connections":[{"connection":ALICE,"sequence":seq,"channel":0,"instance":ROOT,
+            "text":true,"quality":q}]}))
+    };
+    let quality = json!({"transport":"udp","rtt_ms":32,"loss_per_mille":12,"late_per_mille":1});
+    assert_eq!(refresh(2, quality.clone()).await["live"], json!([ALICE]));
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][ROOT]["members"],
+        json!([])
+    );
+    f.public_catalog().await;
+    let mut expected = quality.clone();
+    expected["grade"] = json!("fair");
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][ROOT]["members"][0]["quality"],
+        expected
+    );
+    assert!(f.presence(ALICE, 1, ROOT, true).await);
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][ROOT]["members"][0]["quality"],
+        expected
+    );
+    for (i, bad) in [
+        json!({"transport":"udp","rtt_ms":10001}),
+        json!({"transport":"udp","rtt_ms":1,"loss_per_mille":10}),
+        json!({"transport":"udp","rtt_ms":25,"grade":"good"}),
+        json!({"transport":"udp","rtt_ms":1,"loss_per_mille":1001,"late_per_mille":0}),
+        json!({"transport":"tls","rtt_ms":20,"loss_per_mille":0,"late_per_mille":0}),
+        json!("unknown"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(refresh(i as i64 + 3, bad).await["live"], json!([ALICE]));
+        assert_eq!(
+            f.get("community", b, 200).await["previews"][ROOT]["members"],
+            json!([{"id":id(&alice),"nickname":"alice"}])
+        );
+    }
+    assert_eq!(
+        refresh(9, json!({"transport":"tls","rtt_ms":215})).await["live"],
+        json!([ALICE])
+    );
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][ROOT]["members"][0]["quality"]["grade"],
+        "poor"
+    );
+    assert!(f.presence(ALICE, 10, ROOT, true).await);
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][ROOT]["members"],
+        json!([{"id":id(&alice),"nickname":"alice"}])
+    );
+    assert_eq!(refresh(11, quality).await["live"], json!([ALICE]));
+    f.db()
+        .execute("UPDATE voice_sessions SET last_seen=last_seen-7", [])
+        .unwrap();
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][ROOT]["members"],
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn browse_and_send_without_voice_or_in_another_channel() {
     let f = Fixture::new();
     f.bridge().await;
@@ -895,4 +984,254 @@ async fn text_forums_and_message_threads_share_moderation_but_not_the_timeline()
     f.post(&format!("admin/channels/{key}/archive"), a, json!({}), 202)
         .await;
     f.get(&route, m, 404).await;
+}
+
+#[tokio::test]
+async fn private_pair_cannot_be_read_or_moderated_by_an_outsider() {
+    let f = Fixture::new();
+    f.bridge().await;
+    f.public_catalog().await;
+    let owner = f.admin().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let bob = f.register("bob", SEED, 201).await;
+    let (a, b, admin) = (token(&alice), token(&bob), token(&owner));
+    let peer = format!("direct/{}", id(&bob));
+    f.call("PUT", &peer, b, Value::Null, 404).await;
+    let pair = f.call("PUT", &peer, a, Value::Null, 200).await;
+    let key = pair["room"]["instance"].as_str().unwrap();
+    let channel = pair["room"]["id"].as_u64().unwrap();
+    assert!(channel >= 2_100_000_000);
+    let base = format!("channels/{channel}");
+    let route = format!("{base}?instance={key}");
+    let post = format!("{base}/messages?instance={key}");
+    assert!(
+        !f.get("community?inbox=true", b, 200)
+            .await
+            .to_string()
+            .contains(key)
+    );
+    assert!(!f.get("community", a, 200).await.to_string().contains(key));
+    assert!(
+        !f.get("admin/channels", admin, 200)
+            .await
+            .to_string()
+            .contains(key)
+    );
+    f.get(&route, admin, 404).await;
+    f.get(&base, b, 404).await;
+    f.post(&post, admin, draft(1, "no"), 404).await;
+    let sent = f.post(&post, a, draft(1, "内部私聊"), 200).await["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        f.get("community?inbox=true", b, 200).await["direct"][0]["preview"]["unread"],
+        1
+    );
+    let reciprocal = f
+        .call(
+            "PUT",
+            &format!("direct/{}", id(&alice)),
+            b,
+            Value::Null,
+            200,
+        )
+        .await;
+    assert_eq!(reciprocal["room"]["instance"], key);
+    f.call(
+        "DELETE",
+        &format!("{base}/messages/{sent}?instance={key}"),
+        admin,
+        Value::Null,
+        404,
+    )
+    .await;
+    f.call(
+        "PUT",
+        &format!("{base}/messages/{sent}/pin?instance={key}"),
+        a,
+        Value::Null,
+        403,
+    )
+    .await;
+    let page = f.get(&route, a, 200).await;
+    assert!(page["peer_read"].is_null());
+    f.call(
+        "PUT",
+        &format!("{base}/read/{sent}?instance={key}"),
+        b,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        f.get(&format!("{route}&since={}", page["revision"]), a, 200)
+            .await["peer_read"],
+        sent
+    );
+    assert_eq!(
+        f.get("community?inbox=true", b, 200).await["direct"][0]["preview"]["unread"],
+        0
+    );
+    f.db()
+        .execute("UPDATE accounts SET disabled=1 WHERE id=?", [id(&bob)])
+        .unwrap();
+    f.get(&route, a, 404).await;
+    assert!(
+        !f.get("community?inbox=true", a, 200)
+            .await
+            .to_string()
+            .contains(key)
+    );
+}
+
+#[tokio::test]
+async fn mention_candidates_enforce_the_browsed_channel_and_stable_read_cursor() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let owner = f.admin().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let bob = f.register("bob", SEED, 201).await;
+    let (a, b, admin) = (token(&alice), token(&bob), token(&owner));
+    let targets = format!("community/targets?instance={LOUNGE}&q=bob");
+    let post = format!("channels/1/messages?instance={LOUNGE}");
+    let tag = format!("@{{member:{}}}", id(&bob));
+    f.admit(&alice, ALICE, LOUNGE).await;
+    f.admit(&bob, BOB, ROOT).await;
+    assert_eq!(f.get(&targets, a, 200).await, json!([]));
+    f.post(&post, a, draft(1, &tag), 404).await;
+    f.public_catalog().await;
+    let choice = f.get(&targets, a, 200).await;
+    assert_eq!(choice[0]["target"]["id"], id(&bob));
+    assert_eq!(choice[0]["name"], "bob");
+    f.post(&post, a, draft(2, "@{all}"), 403).await;
+    f.post(
+        &post,
+        a,
+        draft(3, &format!("`{tag}` [{tag}](https://example.invalid)")),
+        200,
+    )
+    .await;
+    let mentions = || async {
+        f.get("community", b, 200).await["previews"][LOUNGE]["mentions"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(mentions().await, 0);
+    let msg = f
+        .post(&post, a, draft(4, &format!("**{tag}** {tag}")), 200)
+        .await["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(mentions().await, 1);
+    let rows = f.get("channels/1", b, 200).await;
+    assert_eq!(rows["messages"][1]["content"]["runs"][0]["text"], "@bob");
+    f.call(
+        "PUT",
+        &format!("channels/1/read/{msg}?instance={LOUNGE}"),
+        b,
+        Value::Null,
+        200,
+    )
+    .await;
+    f.call(
+        "PATCH",
+        &format!("channels/1/messages/{msg}?instance={LOUNGE}"),
+        a,
+        json!({"text":tag}),
+        200,
+    )
+    .await;
+    assert_eq!(mentions().await, 0);
+    f.call("PUT","admin/overrides",admin,json!({"scope":"channel","resource":1,"subject":"user","subject_id":id(&bob),"allow":"0","deny":"256"}),200).await;
+    assert_eq!(f.get(&targets, a, 200).await, json!([]));
+    f.post(&post, a, draft(5, &tag), 404).await;
+    f.post(&post, admin, draft(6, "@{all}"), 200).await;
+    assert_eq!(
+        f.db()
+            .query_row(
+                "SELECT count(*) FROM message_mentions WHERE account=?",
+                [id(&bob)],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn thread_keeps_its_opener_and_numbers_after_withdrawal_and_pagination() {
+    let f = Fixture::new();
+    f.bridge().await;
+    f.public_catalog().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let bob = f.register("bob", SEED, 201).await;
+    let (a, b) = (token(&alice), token(&bob));
+    let first = f
+        .post("channels/1/messages", a, draft(1, "第一楼"), 200)
+        .await["id"]
+        .as_i64()
+        .unwrap();
+    f.post(
+        "channels/1/topics",
+        a,
+        json!({"title":"讨论","source":first,"tags":[]}),
+        200,
+    )
+    .await;
+    let to = format!("topic={first}&instance={LOUNGE}");
+    let mut last = first;
+    for n in 2..=36 {
+        let text = if n == 35 {
+            format!("@{{member:{}}}", id(&bob))
+        } else {
+            format!("第{n}楼")
+        };
+        last = f
+            .post(
+                &format!("channels/1/messages?{to}"),
+                a,
+                draft(n, &text),
+                200,
+            )
+            .await["id"]
+            .as_i64()
+            .unwrap();
+    }
+    f.call(
+        "DELETE",
+        &format!("channels/1/messages/{}?{to}", last - 4),
+        a,
+        Value::Null,
+        200,
+    )
+    .await;
+    let view = f.get(&format!("channels/1?{to}"), b, 200).await;
+    assert_eq!(view["opener"]["floor"], 1);
+    assert_eq!(view["messages"][31]["floor"], 36);
+    assert!(view["messages"][27]["content"].is_null());
+    assert_eq!(view["messages"][27]["floor"], 32);
+    f.call(
+        "PUT",
+        &format!("channels/1/read/{first}?instance={LOUNGE}"),
+        b,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][LOUNGE]["mention_topic"],
+        first
+    );
+    f.call(
+        "PUT",
+        &format!("channels/1/read/{last}?{to}"),
+        b,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][LOUNGE]["mentions"],
+        0
+    );
 }

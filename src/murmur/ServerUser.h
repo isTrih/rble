@@ -122,6 +122,11 @@ public:
 	QElapsedTimer accountLease;
 	bool accountCanViewIp = false;
 	quint64 accountRosterVersion = 0;
+	// Control-thread snapshots taken in msgPing while the counters are locked.
+	// Never request a crypto lock from the periodic directory refresh.
+	QElapsedTimer accountPing;
+	quint32 accountGood = 0, accountLost = 0, accountLate = 0;
+	int accountLossPermille = -1, accountLatePermille = -1;
 	ClientType m_clientType;
 	operator QString() const;
 

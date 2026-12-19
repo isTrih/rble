@@ -6,6 +6,7 @@ export function vectors(destination: string) {
   const out = join(destination,"res","drawable");
   mkdirSync(out,{recursive:true});
   const icons = [
+    "file","folder","folder-open","download","upload","refresh-cw","bold","italic","strikethrough","code","quote","at-sign","forward","message-circle-plus",
     "mic","mic-off","volume-2","volume-x","phone-off","radio","messages-square",
     "send-horizontal","chevron-right","headphones","plus","pin","user-round","smartphone",
     "shield-check","check","ellipsis","square-pen","info","globe","headset","x","palette",

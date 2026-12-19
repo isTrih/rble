@@ -1,6 +1,7 @@
 import { ListView, Slider, ScrollView } from "std-widgets.slint";
 import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint, Nameplate } from "controls.slint";
 import { State, Member, Lane } from "state.slint";
+import { Library } from "library.slint";
 import { Settings } from "settings.slint";
 import { Conversation } from "chat.slint";
 
@@ -88,10 +89,15 @@ component Rail inherits Rectangle {
             padding-left:10px;spacing:9px;height:30px;
             Rectangle {width:8px;Rectangle {height:8px;border-radius:4px;background:State.online?Colors.leaf:#e1a348;}}
             Caption {text:State.host;horizontal-stretch:1;}
+            if State.media-ready: Tool {label:"服务器文件";icon:@image-url("../../assets/lucide/folder.svg");size:17px;selected:State.panel==7;clicked=>{State.library("root","");}}
             if State.can-manage: Tool {label:"管理频道";icon:@image-url("../../assets/lucide/layout-list.svg");size:16px;selected:State.panel==6;clicked=>{State.open(6);}}
         }
         Rectangle {height:1px;background:#e5e8f3;}
         ListView {for c in State.lanes: LaneItem {lane:c;}}
+        if State.file-status!="" && State.panel!=7: Action {
+            label: State.file-status;size:12px;
+            clicked=>{State.library("progress","");}
+        }
         if !State.connected: Action {
             primary:true;label:State.phase=="offline"?"加入默认语音":State.phase=="connecting"?"取消连接":"取消重连";
             clicked=>{if State.phase=="offline" {State.join(-1);}else{State.action("leave");}}
@@ -133,7 +139,14 @@ component Person inherits Rectangle {
             horizontal-stretch:1;alignment:center;spacing:3px;
             Rich {value:root.member.name+(root.member.mine?"  · 我":"");size:14px;weight:610;height:21px;}
             if root.decorated: Nameplate {labels:root.member.labels;compact:true;}
-            Rich {value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;height:18px;}
+            HorizontalLayout {height:18px;spacing:4px;
+                Rich {horizontal-stretch:1;value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;}
+                if root.member.connection.grade>0: Text {
+                    text:root.member.connection.delay;font-size:11px;font-weight:600;
+                    color:root.member.connection.grade==1?#147354:root.member.connection.grade==2?#965607:#bb324a;
+                    vertical-alignment:center;
+                }
+            }
         }
         if root.member.id>0: Image {width:16px;image-fit:contain;colorize:root.member.talking?Colors.leaf:#838da8;
             source:root.member.talking?@image-url("../../assets/lucide/audio-lines.svg"):
@@ -141,7 +154,10 @@ component Person inherits Rectangle {
                 root.member.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
         }
     }
-    touch:=TouchArea {y:0px;height:root.header-height;enabled:root.member.id>0;mouse-cursor:pointer;clicked=>{root.expanded=!root.expanded;}}
+    touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:root.member.id>0?pointer:default;
+        clicked=>{if root.member.id>0 {root.expanded=!root.expanded;}}
+        Tooltip {text:@markdown("\{root.member.connection.details}");}
+    }
     if root.expanded: VerticalLayout {
         y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;
         for name in root.member.labels.badges: HorizontalLayout {
@@ -200,6 +216,9 @@ component Channel inherits VerticalLayout {
             icon:@image-url("../../assets/lucide/messages-square.svg");label:"子话题";selected:State.show-topics;
             clicked=>{State.show-topics=!State.show-topics;State.pins-visible=false;}
         }
+        if State.media-ready && State.may-browse && !State.direct: Tool {
+            label:"频道文件";icon:@image-url("../../assets/lucide/folder.svg");clicked=>{State.library("here","");}
+        }
         if State.description!="": Tool {icon:@image-url("../../assets/lucide/info.svg");label:"频道说明";selected:State.details;clicked=>{State.details=!State.details;}}
         if !State.voice-only && !State.show-topics && State.topic.key=="" && State.pins.length>0: HorizontalLayout {
             spacing:0px;
@@ -250,7 +269,8 @@ export component Lounge inherits HorizontalLayout {
             Caption {text:State.host;horizontal-alignment:center;}
             Action {label:"刷新频道";clicked=>{State.action("directory");}}
         }
-        if State.panel!=0: VerticalLayout {
+        if State.panel==7: Library {}
+        if State.panel!=0 && State.panel!=7: VerticalLayout {
             padding:28px;
             Settings {}
         }

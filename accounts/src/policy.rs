@@ -31,6 +31,7 @@ bitflags! {
         const MESSAGES_PIN=1<<20;
         const MEDIA_MANAGE=1<<21;
         const STATUS_VIEW=1<<22;
+        const FILES_UPLOAD=1<<23;
     }
 }
 use Permissions as P;
@@ -41,6 +42,7 @@ const SCOPED: P = P::VOICE_CONNECT
     .union(P::MESSAGES_SEND)
     .union(P::THREADS_CREATE)
     .union(P::MEDIA_UPLOAD)
+    .union(P::FILES_UPLOAD)
     .union(P::MENTION_ALL)
     .union(P::MESSAGES_MODERATE)
     .union(P::MESSAGES_PIN);

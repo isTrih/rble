@@ -69,6 +69,7 @@ internal fun Forum(state: CallState, page: Chat, back: () -> Unit) {
             IconButton(onClick = returnToList) { Glyph(R.drawable.ic_arrow_left, "返回") }
             Text(if (writing) "发布帖子" else state.selected?.name.orEmpty(), Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (state.media && !writing) FilesButton(page.destination.instance)
             if (!page.forum) Small("子话题")
         }
         if (writing && page.forum && page.createTopic) {

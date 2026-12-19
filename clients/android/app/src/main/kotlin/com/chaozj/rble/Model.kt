@@ -19,10 +19,27 @@ internal data class Account(val id: Long, val name: String, val nickname: String
 internal data class Destination(val channel: Long, val instance: String, val topic: Long? = null) {
     fun json() = obj("channel" to channel, "instance" to instance, "topic" to topic)
 }
+internal data class VoiceLink(
+    val transport: String, val grade: String, val delay: Int, val loss: Int?, val late: Int?,
+) {
+    val detail get() = buildString {
+        append(when (grade) { "good" -> "良好"; "fair" -> "一般"; else -> "较差" })
+        append(if (transport == "udp") " · UDP" else " · TCP / TLS")
+        append(" 往返 $delay ms")
+        if (loss != null && late != null) append(" · 上行丢包 ${loss / 10.0}% · 迟到 ${late / 10.0}%")
+    }
+}
+internal data class Occupant(val id: Long, val name: String, val quality: VoiceLink?)
+private fun occupant(data: JSONObject) = Occupant(data.getLong("id"), data.text("nickname"),
+    data.optJSONObject("quality")?.let {
+        VoiceLink(it.text("transport"), it.text("grade"), it.getInt("rtt_ms"),
+            it.number("loss_per_mille")?.toInt(), it.number("late_per_mille")?.toInt())
+    })
+
 internal data class Place(
     val id: Long?, val instance: String, val name: String, val avatar: String, val mode: String,
     val join: Boolean, val browse: Boolean, val announcement: String, val description: String,
-    val people: List<String>, val latest: String, val unread: Int,
+    val people: List<Occupant>, val latest: String, val unread: Int,
 ) {
     val destination get() = id?.takeIf { browse }?.let { Destination(it, instance) }
     val forum get() = mode == "forum"
@@ -189,7 +206,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "community" -> {
         val places = event.rows("items") { p -> Place(p.number("id"), p.text("instance"), p.text("name"),
             p.text("avatar"), p.text("mode"), p.optBoolean("can_join"), p.optBoolean("can_browse"),
-            p.text("announcement"), p.text("description"), p.rows("members") { it.text("nickname") },
+            p.text("announcement"), p.text("description"), p.rows("members", ::occupant),
             p.text("latest"), p.optInt("unread")) }
         change { state ->
             val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
@@ -221,6 +238,11 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "messages" -> {
         val page = event.optJSONObject("snapshot")?.let(::chat)
         change { state -> if (page == null || page.destination == state.selection) state.copy(chat = page) else state }
+    }
+    "files" -> {
+        val response = event.getJSONObject("event")
+        val list = response.optJSONObject("page")?.let(FilePage::parse)
+        change { ChannelFiles.receive(response, list); it }
     }
     "media" -> {
         val response = event.getJSONObject("event")

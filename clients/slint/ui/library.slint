@@ -1,0 +1,74 @@
+import { ListView } from "std-widgets.slint";
+import { State, ListRow } from "state.slint";
+import { Action, Tool, Caption, H1, Colors } from "controls.slint";
+
+component Entry inherits Rectangle {
+    in property <ListRow> data;
+    height:72px;
+    border-radius:12px;
+    background:State.file-delete==data.key?#fff3f4:touch.has-hover?Colors.base:white;
+    touch:=TouchArea {
+        enabled:root.data.active;
+        mouse-cursor:pointer;
+        clicked=>{State.library("folder",root.data.key);}
+    }
+    HorizontalLayout {
+        padding:12px;spacing:14px;
+        Rectangle {
+            width:44px;height:44px;border-radius:11px;background:root.data.active?Colors.lilac:#eef3f8;
+            Image {width:22px;height:22px;image-fit:contain;colorize:root.data.active?Colors.iris:#506f90;
+                source:root.data.active?@image-url("../../assets/lucide/folder.svg"):@image-url("../../assets/lucide/file.svg");}
+        }
+        VerticalLayout {horizontal-stretch:1;spacing:4px;alignment:center;
+            Caption {text:root.data.title;color:Colors.ink;font-size:15px;font-weight:620; Tooltip {text:@markdown("\{root.data.title}");}}
+            Caption {text:root.data.subtitle;font-size:12px;}
+        }
+        if root.data.active: Tool {label:"打开目录";icon:@image-url("../../assets/lucide/chevron-right.svg");clicked=>{State.library("folder",root.data.key);}}
+        if !root.data.active && State.file-delete!=root.data.key: HorizontalLayout {
+            spacing:5px;padding-top:6px;padding-bottom:6px;
+            Action {label:"下载";enabled:State.file-status=="";clicked=>{State.library("save",root.data.key);}}
+            if root.data.badge: Tool {label:"移除文件";icon:@image-url("../../assets/lucide/trash-2.svg");enabled:State.file-status=="";danger:true;clicked=>{State.file-delete=root.data.key;}}
+        }
+        if !root.data.active && State.file-delete==root.data.key: HorizontalLayout {
+            spacing:5px;padding-top:6px;padding-bottom:6px;
+            Action {label:"取消";light:true;clicked=>{State.file-delete="";}}
+            Action {label:"确认移除";primary:true;danger:true;clicked=>{State.library("remove",root.data.key);}}
+        }
+    }
+}
+
+export component Library inherits VerticalLayout {
+    padding:26px;spacing:16px;
+    HorizontalLayout {height:40px;spacing:10px;
+        if State.folder-name!="": Tool {icon:@image-url("../../assets/lucide/arrow-left.svg");label:"所有频道";clicked=>{State.library("root","");}}
+        H1 {text:State.folder-name==""?"服务器文件":State.folder-name;overflow:elide;horizontal-stretch:1;}
+        Tool {label:"刷新";icon:@image-url("../../assets/lucide/refresh-cw.svg");enabled:!State.folder-busy;clicked=>{State.library("refresh","");}}
+        if State.folder-upload: Action {label:"上传文件";primary:true;enabled:!State.folder-busy && State.file-status=="";
+            clicked=>{State.library("upload","");}}
+        Tool {label:"返回聊天";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.open(0);}}
+    }
+    if State.file-status!="": Rectangle {
+        height:70px;border-radius:12px;background:Colors.base;
+        VerticalLayout {padding:12px;spacing:7px;
+            HorizontalLayout {spacing:12px;
+                Caption {text:State.file-label;horizontal-stretch:1;color:Colors.ink;}
+                Caption {text:State.file-status;color:Colors.iris;}
+                if State.file-cancellable: Tool {label:"取消传输";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.library("cancel","");}}
+            }
+            Rectangle {height:4px;background:#dce0f1;border-radius:2px;
+                Rectangle {x:0;width:parent.width * State.file-progress / 100;background:Colors.iris;border-radius:2px;}
+            }
+        }
+    }
+    Rectangle {height:1px;background:#e9edf7;}
+    if State.library-rows.length>0: ListView {for row in State.library-rows: Entry { data:row; }}
+    if State.library-rows.length==0: VerticalLayout {
+        alignment:center;spacing:14px;
+        Image {source:@image-url("../../assets/lucide/folder-open.svg");height:48px;image-fit:contain;colorize:#9fa9c7;}
+        Caption {horizontal-alignment:center;text:State.folder-busy?"正在读取目录…":State.folder-name==""?"暂无可见的频道目录":"这个频道还没有文件";}
+    }
+    if State.folder-next || State.folder-prev: HorizontalLayout {alignment:end;spacing:10px;
+        Action {label:"上一页";enabled:State.folder-prev && !State.folder-busy;clicked=>{State.library("prev","");}}
+        Action {label:"下一页";enabled:State.folder-next && !State.folder-busy;clicked=>{State.library("next","");}}
+    }
+}

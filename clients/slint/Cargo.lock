@@ -4457,6 +4457,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cpal",
+ "form_urlencoded",
  "futures-util",
  "image",
  "lru",

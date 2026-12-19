@@ -2076,6 +2076,30 @@ void Server::msgPing(ServerUser *uSource, MumbleProto::Ping &msg) {
 	uSource->dTCPPingVar  = msg.tcp_ping_var();
 	uSource->uiTCPPackets = msg.tcp_packets();
 
+	if (!uSource->accountConnection.isEmpty()) {
+		// Use only server-observed uplink counters. Skip thin samples, resets
+		// and counter wraps. Reordered packets can reduce cumulative loss.
+		const auto &state = *uSource->csCrypt;
+		uSource->accountLossPermille = uSource->accountLatePermille = -1;
+		if (uSource->accountPing.isValid() && uSource->accountPing.elapsed() < 12000
+		    && state.uiGood >= uSource->accountGood && state.uiLate >= uSource->accountLate) {
+			const quint64 good = state.uiGood - uSource->accountGood;
+			const quint64 late = state.uiLate - uSource->accountLate;
+			const quint64 lost = state.uiLost > uSource->accountLost ? state.uiLost - uSource->accountLost : 0;
+			if (good + lost >= 32 && late <= good) {
+				const auto permille = [total = good + lost](quint64 count) {
+					return static_cast< int >((count * 1000 + total / 2) / total);
+				};
+				uSource->accountLossPermille = permille(lost);
+				uSource->accountLatePermille = permille(late);
+			}
+		}
+		uSource->accountGood = state.uiGood;
+		uSource->accountLost = state.uiLost;
+		uSource->accountLate = state.uiLate;
+		uSource->accountPing.start();
+	}
+
 	quint64 ts = msg.timestamp();
 
 	msg.Clear();

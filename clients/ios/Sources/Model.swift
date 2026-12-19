@@ -55,6 +55,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var callSheet = false
     var showAdmin = false
     @ObservationIgnored lazy var files = MediaFiles(self)
+    @ObservationIgnored lazy var library = ChannelFiles(self)
     var draft = Draft() {
         didSet { if oldValue.id != draft.id { files.cancelDraft() } }
     }
@@ -500,8 +501,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if !user.manages { showAdmin = false }
             if !user.canReadConnections && historyTarget != user.id { clearHistory() }
             if !user.canManageChannels { directory = nil; channel = nil }
+        case .files(let event): library.receive(event)
         case .media(let event): files.receive(event)
         case .signedOut:
+            library.reset()
             files.signOut()
             joining &+= 1
             cancelInput()

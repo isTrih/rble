@@ -320,6 +320,7 @@ async fn signed_in(
     let (notify, notifications) = watch::channel(timeline::Invalidation::default());
     let (chat, commands) = mpsc::channel(16);
     let (files, media_actions) = mpsc::channel(64);
+    let (library, file_actions) = mpsc::channel(8);
     // Native voice observes the latest controls directly. SQLite writes can
     // coalesce while locked, and key-down transitions are never persisted.
     let mut driver = tokio::task::JoinSet::new();
@@ -356,6 +357,11 @@ async fn signed_in(
             };
             match command {
                 Command::Logout => return Ok(()),
+                Command::Files { request, action } => {
+                    if let Err(e) = library.try_send((request, *action)) {
+                        super::files::refused(request, &e.into_inner().1, emit)
+                    }
+                }
                 Command::Media { action } => {
                     if let Err(e) = files.try_send(*action) {
                         media::refused(e.into_inner(), emit);
@@ -423,6 +429,7 @@ async fn signed_in(
         result=stream(session,emit,&tx,&notify,voice,&selected)=>result,
         result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone())=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
+        result=super::files::run(session,file_actions,emit)=>result,
         result=media::run(session,directory,media_actions,current.clone(),emit)=>result,
         result=timeline::run(session,current,notifications,commands,cards,emit)=>result,
         result=maintain(session,&login.device,&mut login.proof,&mut login.saved,emit)=>result,
@@ -503,7 +510,10 @@ async fn stream(
                             .await
                             .map_err(|_| Error::Disconnected)?;
                     }
-                } else if kind.starts_with("message.") || kind.starts_with("topic.") {
+                } else if kind.starts_with("message.")
+                    || kind.starts_with("topic.")
+                    || kind == "direct.read"
+                {
                     let visible = selected
                         .borrow()
                         .as_ref()
@@ -518,6 +528,15 @@ async fn stream(
                     "presence.changed" | "channel.read" | "appearance.changed"
                 ) {
                     changes.send_modify(|_| {});
+                }
+                if matches!(kind, "file.added" | "file.removed")
+                    && let Some(channel) = event["payload"]["channel"]
+                        .as_u64()
+                        .and_then(|v| u32::try_from(v).ok())
+                {
+                    emit(Update::Files {
+                        event: super::FileEvent::Changed { channel },
+                    })
                 }
                 if kind == "appearance.changed"
                     && let Some(id) = event["aggregate_id"].as_i64().filter(|n| *n > 0)

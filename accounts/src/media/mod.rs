@@ -1,6 +1,7 @@
 //! A complete media group is published together. S3 calls never hold the
 //! registry mutex. Permissions and session validity are checked again after I/O.
 mod assets;
+pub(crate) mod files;
 mod storage;
 mod validation;
 pub(crate) use assets::{Avatar, asset, avatar_id, select_avatar};
@@ -13,7 +14,7 @@ use crate::{
     users::Page,
 };
 use axum::http::StatusCode;
-use rble_protocol::media::{Media, Object, Purpose, Ticket, Upload};
+use rble_protocol::media::{Media, Object, Purpose, Reservation, Ticket, Upload, safe_file_name};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -24,6 +25,14 @@ const EXPIRED: Error = Error::new(StatusCode::GONE, "upload_expired");
 const CONFIRM_WINDOW: i64 = 900;
 
 fn authorize(db: &Connection, now: i64, a: &Actor, upload: &Upload) -> Result<()> {
+    if upload.purpose == Purpose::File {
+        return files::authorize(
+            db,
+            now,
+            a,
+            upload.channel.as_deref().ok_or(validation::BAD)?,
+        );
+    }
     if let Some(instance) = &upload.channel {
         return chat::require_upload(db, now, a, instance);
     }
@@ -32,6 +41,7 @@ fn authorize(db: &Connection, now: i64, a: &Actor, upload: &Upload) -> Result<()
         Purpose::Cosmetic => P::COSMETICS_MANAGE,
         Purpose::Icon | Purpose::Theme => P::CONFIG_PUBLISH,
         Purpose::Release | Purpose::Patch => P::RELEASE_PUBLISH,
+        Purpose::File => return Err(validation::BAD),
     })
 }
 
@@ -233,6 +243,16 @@ impl Published {
                 params![self.id, kind, key, etag],
             )?;
         }
+        if self.input.purpose == Purpose::File {
+            files::notify(
+                db,
+                now,
+                actor,
+                self.input.channel.as_deref().ok_or(validation::BAD)?,
+                self.id,
+                "file.added",
+            )?;
+        }
         events::record(
             db,
             now,
@@ -246,6 +266,57 @@ impl Published {
     }
 }
 
+/// Hash and all variant metadata must match. Private and public destinations
+/// are separate namespaces, even when the same person uploads identical bytes.
+fn reusable(
+    db: &Connection,
+    now: i64,
+    a: &Actor,
+    input: &Upload,
+    private: bool,
+) -> Result<Option<i64>> {
+    let cross_room = input.channel.is_some()
+        && matches!(
+            input.purpose,
+            Purpose::Image | Purpose::Video | Purpose::File
+        );
+    let mut statement = db.prepare_cached(
+        "SELECT id,json_extract(request,'$.channel') FROM upload_intents
+        WHERE owner=?1 AND state='confirmed'
+        AND json_extract(request,'$.primary.sha256')=?2 AND json_extract(request,'$.purpose')=?3
+        AND json_extract(request,'$.primary')=json_extract(?4,'$.primary')
+        AND json_extract(request,'$.variant') IS json_extract(?4,'$.variant')
+        AND (destination LIKE 'private/%')=?5
+        AND (?6 OR json_extract(request,'$.channel') IS ?7)
+        ORDER BY (json_extract(request,'$.channel') IS ?7) DESC,id DESC LIMIT 8",
+    )?;
+    let mut rows = statement.query(params![
+        a.id,
+        input.primary.sha256,
+        json!(input.purpose).as_str(),
+        serde_json::to_string(input)?,
+        private,
+        cross_room,
+        input.channel
+    ])?;
+    while let Some(r) = rows.next()? {
+        let id = r.get(0)?;
+        let source: Option<String> = r.get(1)?;
+        let allowed = match (input.purpose, source.as_deref()) {
+            (Purpose::File, _) => files::can_reuse(db, now, a, id)?,
+            (_, Some(key)) => {
+                input.channel.as_deref() == Some(key)
+                    || chat::subscription(db, now, a, key)? == Some(true)
+            }
+            (_, None) => input.channel.is_none(),
+        };
+        if allowed {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 impl Service {
     pub fn with_media(mut self, storage: Option<Storage>) -> Self {
         self.media = storage.map(Arc::new);
@@ -256,18 +327,62 @@ impl Service {
     }
 
     pub(crate) async fn request_media(&self, token: String, input: Upload) -> Result<Ticket> {
-        let storage = self.media.clone();
+        match self.prepare_media(token, input, None, false).await? {
+            Reservation::Upload { ticket } => Ok(ticket),
+            _ => Err(Error::INTERNAL),
+        }
+    }
+
+    pub(crate) async fn prepare_media(
+        &self,
+        token: String,
+        input: Upload,
+        name: Option<String>,
+        reuse: bool,
+    ) -> Result<Reservation> {
+        let storage = self.media.clone().ok_or(OFF)?;
         self.write(move |db, now| {
-            let a = auth::authenticate(db, now, &token)?;
-            let storage = storage.ok_or(OFF)?;
+            let actor = auth::authenticate(db, now, &token)?;
             let bytes = validation::validate(&input)?;
-            authorize(db, now, &a, &input)?;
-            let pending = Pending {
-                input,
-                staged: format!("incoming/{}", random_key()),
-                destination: format!("media/{}", random_key()),
+            authorize(db, now, &actor, &input)?;
+            if name.is_some() != (input.purpose == Purpose::File)
+                || name.as_ref().is_some_and(|s| !safe_file_name(s))
+            {
+                return Err(Error::bad("invalid_file_name"));
+            }
+            let private = input.purpose == Purpose::File
+                || match input.channel.as_deref() {
+                    Some(key) => chat::direct::is_private(db, key)?,
+                    None => false,
+                };
+            let existing = if reuse {
+                reusable(db, now, &actor, &input, private)?
+            } else {
+                None
             };
-            pending.reserve(db, now, &a, &storage, bytes)
+            let channel = input.channel.clone();
+            let (upload, plan) = if let Some(id) = existing {
+                (
+                    id,
+                    Reservation::Reused {
+                        media: media(db, id, &storage.public_base)?,
+                    },
+                )
+            } else {
+                let prefix = if private { "private" } else { "media" };
+                let pending = Pending {
+                    input,
+                    staged: format!("incoming/{}", random_key()),
+                    destination: format!("{prefix}/{}", random_key()),
+                };
+                let ticket = pending.reserve(db, now, &actor, &storage, bytes)?;
+                (ticket.id, Reservation::Upload { ticket })
+            };
+            if let Some(name) = name {
+                let key = channel.as_deref().ok_or(validation::BAD)?;
+                files::add(db, now, &actor, key, upload, &name, existing.is_some())?;
+            }
+            Ok(plan)
         })
         .await
     }
@@ -319,22 +434,32 @@ impl Service {
 
     pub(crate) async fn read_media(&self, token: String, id: i64) -> Result<Media> {
         let storage = self.media.clone().ok_or(OFF)?;
-        self.read(move |db, now| {
-            let a = auth::authenticate(db, now, &token)?;
-            let owner: i64 = db.query_row(
-                "SELECT owner FROM upload_intents WHERE id=? AND state='confirmed'",
-                [id],
-                |r| r.get(0),
-            )?;
-            if a.id != owner
-                && !a.permissions.contains(P::MEDIA_MANAGE)
-                && !chat::can_read_upload(db, now, &a, id)?
-            {
-                return Err(Error::NOT_FOUND);
-            }
-            media(db, id, &storage.public_base)
-        })
-        .await
+        self.read(move |db,now|{
+            let a=auth::authenticate(db,now,&token)?;
+            let (owner,private,kind):(i64,bool,String)=db.query_row(
+                "SELECT owner,destination LIKE 'private/%',json_extract(request,'$.purpose') FROM upload_intents WHERE id=? AND state='confirmed'",
+                [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            if kind=="file" || (a.id!=owner && (private || !a.permissions.contains(P::MEDIA_MANAGE))
+                && !chat::can_read_upload(db,now,&a,id)?){return Err(Error::NOT_FOUND)}
+            media(db,id,&storage.public_base)
+        }).await
+    }
+
+    pub(crate) async fn read_part(
+        &self,
+        token: String,
+        id: i64,
+        kind: String,
+        offset: u64,
+    ) -> Result<rble_protocol::media::Download> {
+        let storage = self.media.as_ref().ok_or(OFF)?;
+        let media = self.read_media(token, id).await?;
+        let object = media
+            .objects
+            .iter()
+            .find(|o| o.kind == kind)
+            .ok_or(Error::NOT_FOUND)?;
+        files::sign(storage, object, offset)
     }
 
     /// Storage settings are never projected into an API response.

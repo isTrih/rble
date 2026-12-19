@@ -31,7 +31,13 @@ export struct Attachment {
     url: string,
     video: bool,
 }
+export struct Connection {
+    grade: int,
+    delay: string,
+    details: string,
+}
 export struct Member {
+    connection: Connection,
     picture: string,
     labels: Labels,
     id: int,
@@ -87,6 +93,19 @@ export global State {
     in-out property <string> message;
     in-out property <bool> error;
     in-out property <int> panel: 0;
+    callback library(string,string);
+    in-out property <[ListRow]> library-rows;
+    in-out property <string> folder-name;
+    in-out property <bool> folder-upload;
+    in-out property <bool> folder-busy;
+    in-out property <bool> folder-next;
+    in-out property <bool> folder-prev;
+    in-out property <string> file-delete;
+    in-out property <string> file-status;
+    in-out property <string> file-label;
+    in-out property <int> file-progress;
+    in-out property <bool> file-cancellable;
+    in-out property <bool> direct;
     in-out property <bool> debug-enabled:true;
     in-out property <bool> about;
     in-out property <string> build-label: "0.1.0 · 预览版 3";

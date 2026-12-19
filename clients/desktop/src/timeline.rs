@@ -97,11 +97,11 @@ fn merge(current: &mut Option<Snapshot>, mut page: Snapshot, older: bool) -> Res
             .into_iter()
             .map(|m| (m.id, m))
             .collect();
-        let first = messages.first_key_value().map(|(id, _)| *id);
+        let first = messages.values().find(|m| m.floor != Some(1)).map(|m| m.id);
         for item in page.messages {
             // Updating a much older pinned post must not create a hole in the
             // scrollback. A pinned post is available separately in page.pins.
-            if !older && first.is_some_and(|id| item.id < id) {
+            if !older && item.floor != Some(1) && first.is_some_and(|id| item.id < id) {
                 continue;
             }
             messages.insert(item.id, item);
@@ -112,6 +112,7 @@ fn merge(current: &mut Option<Snapshot>, mut page: Snapshot, older: bool) -> Res
             if page.revision != old.revision {
                 old.pins = page.pins;
             }
+            old.peer_read = page.peer_read;
             old.access = page.access;
             old.channel = page.channel;
             old.topic = page.topic;
@@ -120,7 +121,11 @@ fn merge(current: &mut Option<Snapshot>, mut page: Snapshot, older: bool) -> Res
             old.revision = page.revision;
         }
         while messages.len() > WINDOW {
-            messages.pop_first();
+            if let Some(id) = messages.values().find(|m| m.floor != Some(1)).map(|m| m.id) {
+                messages.remove(&id);
+            } else {
+                break;
+            }
         }
         old.messages = messages.into_values().collect();
         if old.messages.len() == WINDOW {
@@ -214,7 +219,9 @@ impl Visit<'_> {
             && since == Some(page.revision)
             && page.messages.is_empty()
             && self.snapshot.as_ref().is_some_and(|s| {
-                s.access == page.access && s.channel.instance == page.channel.instance
+                s.access == page.access
+                    && s.peer_read == page.peer_read
+                    && s.channel.instance == page.channel.instance
             })
         {
             return Ok(());
@@ -386,6 +393,7 @@ mod tests {
     use super::*;
     fn message(id: i64) -> chat::Message {
         chat::Message {
+            floor: None,
             id,
             author: 2,
             profile_revision: 1,
@@ -415,6 +423,8 @@ mod tests {
             topics: vec![],
             topic: None,
             more_topics: None,
+            peer_read: None,
+            opener: None,
         }
     }
     #[test]

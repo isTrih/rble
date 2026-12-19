@@ -3,17 +3,16 @@
 use crate::{Error, Identity, Result, Session};
 use futures_util::StreamExt;
 pub use rble_protocol::media::{FileMeta, Media, Object, Purpose, Usage};
-use rble_protocol::media::{PutGrant, Ticket, Upload};
+use rble_protocol::media::{PutGrant, Reservation, Ticket, Upload};
 use reqwest::{Body, Client, Method, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Read, Seek},
-    path::PathBuf,
-    time::Duration,
+use std::{path::PathBuf, time::Duration};
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt},
 };
-use tokio::{fs::File, io::AsyncReadExt};
 use tokio_util::io::ReaderStream;
 
 /// Path of a client-prepared file, never a URL or a server-provided path.
@@ -24,22 +23,25 @@ pub struct Encoded {
     pub height: u32,
     pub duration_ms: u32,
 }
-struct Prepared {
-    metadata: FileMeta,
+pub(crate) struct Prepared {
+    pub metadata: FileMeta,
     file: File,
 }
 impl Encoded {
-    fn prepare(self) -> Result<Prepared> {
-        let mut file = std::fs::File::open(self.path)?;
-        let info = file.metadata()?;
-        if !info.is_file() || !(1..=1 << 30).contains(&info.len()) {
+    pub(crate) async fn prepare(self, max: u64) -> Result<Prepared> {
+        if !tokio::fs::metadata(&self.path).await?.is_file() {
+            return Err(Error::Protocol);
+        }
+        let mut file = File::open(self.path).await?;
+        let info = file.metadata().await?;
+        if !info.is_file() || !(1..=max).contains(&info.len()) {
             return Err(Error::Protocol);
         }
         let mut hasher = Sha256::new();
         let mut bytes = 0;
         let mut chunk = vec![0; 64 * 1024];
         loop {
-            let n = file.read(&mut chunk)?;
+            let n = file.read(&mut chunk).await?;
             if n == 0 {
                 break;
             }
@@ -52,7 +54,7 @@ impl Encoded {
         if bytes != info.len() {
             return Err(Error::Protocol);
         }
-        file.rewind()?;
+        file.rewind().await?;
         Ok(Prepared {
             metadata: FileMeta {
                 bytes,
@@ -62,14 +64,21 @@ impl Encoded {
                 height: self.height,
                 duration_ms: self.duration_ms,
             },
-            file: File::from_std(file),
+            file,
         })
     }
 }
 
 const SIGNED: &str = "content-length;content-type;host;if-none-match;x-amz-checksum-sha256";
-fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Result<Url> {
-    let url = Url::parse(&grant.url).map_err(|_| Error::Protocol)?;
+pub(crate) fn signed_url(
+    raw: &str,
+    kind: &str,
+    prefix: &str,
+    headers: &str,
+    ttl_limit: u32,
+    local: bool,
+) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| Error::Protocol)?;
     let debug_loopback =
         local && url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
     if (url.scheme() != "https" && !debug_loopback)
@@ -78,8 +87,6 @@ fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Re
         || url.fragment().is_some()
         || url.as_str().len() > 8192
         || url.host_str().is_none()
-        || grant.kind != kind
-        || file.put_headers().as_ref() != Some(&grant.headers)
     {
         return Err(Error::Protocol);
     }
@@ -90,7 +97,7 @@ fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Re
                 && k.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
         })
-        || parts.next() != Some("incoming")
+        || parts.next() != Some(prefix)
     {
         return Err(Error::Protocol);
     }
@@ -99,7 +106,7 @@ fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Re
     let mut ttl = false;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
-            "X-Amz-SignedHeaders" if !signed && value == SIGNED => signed = true,
+            "X-Amz-SignedHeaders" if !signed && value == headers => signed = true,
             "X-Amz-Signature"
                 if !signature
                     && value.len() == 64
@@ -108,7 +115,10 @@ fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Re
                 signature = true
             }
             "X-Amz-Expires"
-                if !ttl && value.parse::<u32>().is_ok_and(|s| (1..=180).contains(&s)) =>
+                if !ttl
+                    && value
+                        .parse::<u32>()
+                        .is_ok_and(|s| (1..=ttl_limit).contains(&s)) =>
             {
                 ttl = true
             }
@@ -124,23 +134,88 @@ fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Re
     Ok(url)
 }
 
-async fn send(
+pub(crate) fn destination(
+    grant: &PutGrant,
+    kind: &str,
+    file: &FileMeta,
+    local: bool,
+) -> Result<Url> {
+    if grant.kind != kind || file.put_headers().as_ref() != Some(&grant.headers) {
+        return Err(Error::Protocol);
+    }
+    signed_url(&grant.url, kind, "incoming", SIGNED, 180, local)
+}
+
+pub(crate) fn validate(media: Media, input: &Upload) -> Result<Media> {
+    if media.id < 1
+        || media.purpose != input.purpose
+        || media.objects.len() != input.parts().count()
+    {
+        return Err(Error::Protocol);
+    }
+    let mut root = None;
+    for (object, (kind, meta)) in media.objects.iter().zip(input.parts()) {
+        let mut path = object.key.split('/');
+        let prefix = path.next();
+        let key = path.next().ok_or(Error::Protocol)?;
+        if object.kind != kind
+            || object.metadata != *meta
+            || !matches!(prefix, Some("media" | "private"))
+            || (input.purpose == Purpose::File && prefix != Some("private"))
+            || (prefix == Some("private") && input.channel.is_none())
+            || !(24..=128).contains(&key.len())
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || path.next() != Some(kind)
+            || path.next().is_some()
+            || root
+                .replace((prefix, key))
+                .is_some_and(|v| v != (prefix, key))
+        {
+            return Err(Error::Protocol);
+        }
+    }
+    Ok(media)
+}
+
+pub(crate) fn client() -> Result<Client> {
+    Ok(Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(900))
+        .connect_timeout(Duration::from_secs(8))
+        .build()?)
+}
+
+pub(crate) async fn send(
     traffic: &crate::traffic::Traffic,
     http: &Client,
     url: Url,
     part: Prepared,
+    progress: Option<crate::files::Transfer>,
 ) -> Result<()> {
     let mut request = http.put(url);
     for (name, value) in part.metadata.put_headers().ok_or(Error::Protocol)? {
         request = request.header(name, value);
     }
     let traffic = traffic.clone();
+    let mut sent = 0;
+    let total = part.metadata.bytes;
     let reader =
         ReaderStream::with_capacity(part.file.take(part.metadata.bytes), 8192).then(move |chunk| {
             let traffic = traffic.clone();
+            let progress = progress.clone();
+            sent += chunk.as_ref().map_or(0, |b| b.len() as u64);
             async move {
                 if let Ok(bytes) = &chunk {
                     traffic.pace(bytes.len()).await;
+                    if let Some(task) = progress {
+                        if traffic.active() || task.is_cancelled() {
+                            return Err(std::io::ErrorKind::Interrupted.into());
+                        }
+                        task.progress(sent, total);
+                    }
                 }
                 chunk
             }
@@ -166,6 +241,13 @@ pub struct Asset {
 }
 
 impl Session {
+    pub(crate) fn storage_loopback(&self) -> bool {
+        let local = matches!(self.server().host(), "127.0.0.1" | "::1");
+        #[cfg(all(target_os = "android", debug_assertions))]
+        let local = local || self.server().host() == "10.0.2.2";
+        local
+    }
+
     pub async fn media_usage(&self) -> Result<Usage> {
         self.call(Method::GET, "media", None).await
     }
@@ -213,49 +295,49 @@ impl Session {
         primary: Encoded,
         variant: Option<Encoded>,
     ) -> Result<Media> {
-        // Hash on the blocking pool. Never perform file I/O in an audio callback.
-        let (first, second) = tokio::task::spawn_blocking(move || {
-            Ok::<_, Error>((
-                primary.prepare()?,
-                variant.map(Encoded::prepare).transpose()?,
-            ))
-        })
-        .await
-        .map_err(|_| Error::Cache)??;
+        if purpose == Purpose::File {
+            return Err(Error::Protocol);
+        }
+        let first = primary.prepare(1 << 30).await?;
+        let second = match variant {
+            Some(p) => Some(p.prepare(1 << 30).await?),
+            None => None,
+        };
         let input = Upload {
             purpose,
             channel,
             primary: first.metadata.clone(),
             variant: second.as_ref().map(|p| p.metadata.clone()),
         };
-        let ticket: Ticket = self
-            .call(Method::POST, "media/uploads", Some(json!(input)))
-            .await?;
+        let ticket: Ticket = match self
+            .call::<Reservation>(Method::POST, "media/prepare", Some(json!(input)))
+            .await
+        {
+            Ok(Reservation::Reused { media }) => return validate(media, &input),
+            Ok(Reservation::Upload { ticket }) => ticket,
+            Err(Error::Api(404, _)) => {
+                self.call(Method::POST, "media/uploads", Some(json!(input)))
+                    .await?
+            }
+            Err(e) => return Err(e),
+        };
         if ticket.id < 1 || ticket.uploads.len() != input.parts().count() {
             return Err(Error::Protocol);
         }
-        let local = matches!(self.server().host(), "127.0.0.1" | "::1");
-        // Only the dedicated debug AVD uses the host alias. adb reverse maps
-        // storage onto device loopback. Release builds cannot use this alias.
-        #[cfg(all(target_os = "android", debug_assertions))]
-        let local = local || self.server().host() == "10.0.2.2";
+        let local = self.storage_loopback();
         let destinations = input
             .parts()
             .zip(&ticket.uploads)
             .map(|((kind, meta), grant)| destination(grant, kind, meta, local))
             .collect::<Result<Vec<_>>>()?;
-        let http = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(900))
-            .connect_timeout(Duration::from_secs(8))
-            .build()?;
+        let http = client()?;
         let mut targets = destinations.into_iter();
         let first = send(
             &self.traffic,
             &http,
             targets.next().ok_or(Error::Protocol)?,
             first,
+            None,
         );
         if let Some(second) = second {
             tokio::try_join!(
@@ -264,7 +346,8 @@ impl Session {
                     &self.traffic,
                     &http,
                     targets.next().ok_or(Error::Protocol)?,
-                    second
+                    second,
+                    None
                 )
             )?;
         } else {
@@ -274,23 +357,7 @@ impl Session {
             Err(Error::Timeout | Error::Transport) => self.confirm_upload(ticket.id).await?,
             other => other?,
         };
-        if confirmed.purpose != purpose
-            || confirmed.objects.len() != input.parts().count()
-            || confirmed
-                .objects
-                .iter()
-                .zip(input.parts())
-                .any(|(o, (k, m))| {
-                    o.kind != k
-                        || o.metadata != *m
-                        || !o.key.starts_with("media/")
-                        || o.key.split('/').count() != 3
-                        || !o.key.ends_with(&format!("/{k}"))
-                })
-        {
-            return Err(Error::Protocol);
-        }
-        Ok(confirmed)
+        validate(confirmed, &input)
     }
 }
 

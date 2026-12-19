@@ -29,6 +29,25 @@ import kotlin.math.roundToInt
 internal fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(time))
 
 @Composable
+private fun LinkBadge(quality: VoiceLink?) {
+    if (quality == null) return
+    var detail by remember { mutableStateOf(false) }
+    Box {
+        Text("${quality.delay} ms", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            color = when (quality.grade) {
+                "good" -> colors.tertiary
+                "fair" -> androidx.compose.ui.graphics.Color(0xFF915500)
+                else -> colors.error
+            },
+            modifier = Modifier.clickable(onClickLabel = "查看语音连接") { detail = true }
+                .padding(vertical = 12.dp).semantics { contentDescription = quality.detail })
+        DropdownMenu(expanded = detail, onDismissRequest = { detail = false }) {
+            Text(quality.detail, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
 internal fun ChannelList(state: CallState, chat: () -> Unit) {
     val room = state.room
     var selected by remember(room?.channel) { mutableStateOf<Long?>(null) }
@@ -93,6 +112,7 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
                                     val detail = listOf(member.title, member.location).filter(String::isNotBlank).joinToString(" · ")
                                     if (detail.isNotEmpty()) Small(detail)
                                 }
+                                LinkBadge(lane.people.firstOrNull { it.id == member.user }?.quality)
                                 if (member.volume != 100) Small("${member.volume}%")
                                 when {
                                     speaking -> Glyph(R.drawable.ic_audio_lines, "正在说话", color = colors.tertiary)
@@ -145,7 +165,7 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
                     else -> lane.description.ifBlank { "暂无消息" }
                 }, maxLines = 1)
                 if (!active && lane.people.isNotEmpty()) {
-                    Small(lane.people.size.toString() + " 人通话 · " + lane.people.joinToString("、", limit = 4), maxLines = 1)
+                    Small(lane.people.size.toString() + " 人通话 · " + lane.people.joinToString("、", limit = 4) { it.name }, maxLines = 1)
                 }
             }
             when {
@@ -162,7 +182,12 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
             if (lane.announcement.isNotEmpty()) item { Text(lane.announcement) }
             if (lane.description.isNotEmpty()) item { Text(lane.description) }
             if (!lane.forum) item { Small(lane.people.size.toString() + " 人正在通话") }
-            items(lane.people) { Text(it) }
+            items(lane.people, key = { it.id }) { person ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    LinkBadge(person.quality)
+                }
+            }
         }
     }, dismissButton = { TextButton(onClick = { info = false }) { Text("关闭") } }, confirmButton = {
         if (join) TextButton(onClick = { Calls.join(lane.id); info = false }) { Text("加入语音") }

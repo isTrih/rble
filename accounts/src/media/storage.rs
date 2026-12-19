@@ -229,6 +229,15 @@ impl Storage {
         })
     }
 
+    pub(super) fn download(&self, key: &str, range: &str) -> Result<String> {
+        if !key.starts_with("private/") {
+            return Err(Error::NOT_FOUND);
+        }
+        let mut get = self.bucket.get_object(Some(&self.credentials), key);
+        get.headers_mut().insert("range", range);
+        Ok(get.sign(Duration::from_secs(60)).into())
+    }
+
     async fn head(&self, key: &str, file: &FileMeta) -> Result<String> {
         let mut head = self.bucket.head_object(Some(&self.credentials), key);
         head.headers_mut().insert("x-amz-checksum-mode", "ENABLED");
@@ -263,22 +272,33 @@ impl Storage {
             .ok_or(MISMATCH)
     }
 
-    // Use an immutable public key that was never writable with the client
+    // Use an immutable object key that was never writable with the client
     // grant. CopyObject is server-side within one bucket. A Lifecycle rule can
     // delete the entire staging prefix, including all abandoned variants.
     pub(super) async fn publish(&self, source: &str, key: &str, file: &FileMeta) -> Result<String> {
         let etag = self.head(source, file).await?;
         let mut copy = self.bucket.put_object(Some(&self.credentials), key);
         let from = format!("/{}/{source}", self.bucket.name());
-        let headers = [
+        let private = key.starts_with("private/");
+        let mut headers = vec![
             ("x-amz-copy-source", from.as_str()),
             ("x-amz-copy-source-if-match", etag.as_str()),
             ("x-amz-checksum-algorithm", "SHA256"),
             ("x-amz-metadata-directive", "REPLACE"),
             ("content-type", file.mime.as_str()),
-            ("cache-control", "public, max-age=86400, immutable"),
+            (
+                "cache-control",
+                if private {
+                    "private, no-store"
+                } else {
+                    "public, max-age=86400, immutable"
+                },
+            ),
         ];
-        for (k, v) in headers {
+        if private && file.mime == "application/octet-stream" {
+            headers.push(("content-disposition", "attachment"));
+        }
+        for &(k, v) in &headers {
             copy.headers_mut().insert(k, v);
         }
         let mut request = self

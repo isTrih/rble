@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{sync::watch, time::sleep};
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, PartialEq, Eq)]
 pub struct Place {
     pub id: Option<u32>,
     pub instance: String,
@@ -63,6 +63,24 @@ fn ordered(community: &Community) -> Vec<Place> {
             .iter()
             .filter_map(|c| rest.remove(&c.instance)),
     );
+    if !community.direct.is_empty() {
+        items.push(Place {
+            id: None,
+            name: "私聊".into(),
+            avatar: String::new(),
+            instance: String::new(),
+            mode: Mode::Mixed,
+            preview: Preview::default(),
+        });
+        items.extend(community.direct.iter().map(|d| Place {
+            id: Some(d.room.id),
+            instance: d.room.instance.clone(),
+            name: d.room.name.clone(),
+            avatar: d.room.avatar.clone(),
+            mode: Mode::Direct,
+            preview: d.preview.clone(),
+        }));
+    }
     items
 }
 
@@ -89,6 +107,7 @@ async fn load(session: &Session, active: Option<u32>) -> Result<Option<Community
                 .collect();
             Ok(Some(Community {
                 directory,
+                direct: vec![],
                 previews,
             }))
         }
@@ -105,6 +124,8 @@ pub(super) async fn run(
     mut changes: watch::Receiver<Invalidation>,
 ) -> Result<()> {
     let mut failures = 0;
+    let mut last: Option<Vec<Place>> = None;
+    let mut sent_full = 0;
     loop {
         let flags = *changes.borrow_and_update();
         let live = *active.borrow_and_update();
@@ -133,9 +154,16 @@ pub(super) async fn run(
                     v.directory = Some(Arc::new(view.directory));
                     true
                 });
-                emit(Update::Community { items })
+                if flags.full != sent_full || last.as_ref() != Some(&items) {
+                    sent_full = flags.full;
+                    last = Some(items.clone());
+                    emit(Update::Community { items })
+                }
             }
-            Ok(None) => emit(Update::Community { items: vec![] }),
+            Ok(None) => {
+                last = None;
+                emit(Update::Community { items: vec![] })
+            }
             Err(Error::Revoked) => return Err(Error::Revoked),
             Err(e) => {
                 failures += 1;
@@ -144,15 +172,22 @@ pub(super) async fn run(
                 }
             }
         }
+        // One directory snapshot for all visible occupants. No per-member
+        // polling or high-frequency quality events on the voice connection.
+        let has_voice = last
+            .as_ref()
+            .is_some_and(|places| places.iter().any(|p| !p.preview.members.is_empty()));
         let delay = if failures > 0 {
             Duration::from_millis(250 << failures.min(5))
+        } else if flags.online {
+            Duration::from_secs(12)
         } else {
             Duration::from_secs(5)
         };
         tokio::select! {
             result=changes.changed()=>if result.is_err(){return Ok(())},
             result=active.changed()=>if result.is_err(){return Ok(())},
-            _=sleep(delay),if failures>0 || !flags.online=>{}
+            _=sleep(delay),if failures>0 || !flags.online || has_voice=>{}
         }
         // A single move, bulk permission edit, or message burst produces one request.
         sleep(Duration::from_millis(90)).await;

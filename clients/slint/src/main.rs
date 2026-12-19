@@ -131,6 +131,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_picture(media::picture);
     ui.on_fetch(media::fetch);
     ui.on_choose(media::choose);
+    ui.on_library(controller::library::action);
     ui.on_file(|op, value| with_app(|app| app.file(&op, &value)));
     ui.on_submit(|| with_app(Controller::send));
     ui.on_post(|op, id| with_app(|c| c.post(&op, &id)));

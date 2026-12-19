@@ -138,7 +138,7 @@ pub fn configure(
         return Err(Error::bad("invalid_channel"));
     }
     let current = channel(db, &key)?;
-    if (current.profile.mode == Mode::Forum) != (i.mode == Mode::Forum) {
+    if i.mode == Mode::Direct || (current.profile.mode == Mode::Forum) != (i.mode == Mode::Forum) {
         return Err(Error::bad("invalid_channel_type"));
     }
     if db.execute("UPDATE channels SET nickname=?,avatar=?,announcement=?,description=?,voice_only=?,
@@ -239,10 +239,10 @@ fn preview(
     p.announcement = announcement;
     p.description = description;
     if c.mode != Mode::Forum {
-        p.members=db.prepare_cached("SELECT v.account,a.nickname FROM voice_sessions v JOIN accounts a ON a.id=v.account
+        p.members=db.prepare_cached("SELECT v.account,a.nickname,v.link_quality FROM voice_sessions v JOIN accounts a ON a.id=v.account
            WHERE v.server=1 AND v.instance=? AND v.joined_at IS NOT NULL AND v.last_seen>? AND NOT a.disabled
            ORDER BY a.nickname COLLATE NOCASE,v.account")?
-           .query_map(params![c.instance,now-5], |r| Ok(Occupant{id:r.get(0)?,nickname:r.get(1)?}))?
+           .query_map(params![c.instance,now-5], |r| Ok(Occupant{id:r.get(0)?,nickname:r.get(1)?,quality:r.get::<_,Option<String>>(2)?.and_then(|s|serde_json::from_str(&s).ok())}))?
            .collect::<rusqlite::Result<_>>()?;
     }
     if c.mode != Mode::VoiceOnly {
@@ -254,6 +254,7 @@ fn preview(
             .query_row([&c.instance], |r| r.get(0))
             .optional()?
             .unwrap_or_default();
+        (p.mentions, p.mention_topic) = crate::chat::mentions::unread(db, &c.instance, account)?;
         // Cap the badge without walking old scrollback on every invalidation.
         p.unread=db.prepare_cached("SELECT count(*) FROM (SELECT 1 FROM messages m
             WHERE m.instance=?1 AND m.author<>?2 AND m.content IS NOT NULL AND m.topic IS NULL
@@ -314,6 +315,7 @@ fn load(
         section.channels.retain(|key| visible.contains(key));
     }
     Ok(Community {
+        direct: Vec::new(),
         directory: Directory { layout, channels },
         previews,
     })
@@ -323,8 +325,17 @@ pub fn list(db: &Connection, now: i64, actor: &Actor, admin: bool) -> Result<Val
     Ok(json!(load(db, now, actor, admin, false)?.directory))
 }
 
-pub fn community(db: &Connection, now: i64, actor: &Actor) -> Result<Value> {
-    Ok(json!(load(db, now, actor, false, true)?))
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Browse {
+    inbox: bool,
+}
+pub fn community(db: &Connection, now: i64, actor: &Actor, query: Browse) -> Result<Value> {
+    let mut view = load(db, now, actor, false, true)?;
+    if query.inbox {
+        view.direct = crate::chat::direct::list(db, actor)?;
+    }
+    Ok(json!(view))
 }
 
 pub fn layout(db: &Connection, now: i64, actor: &Actor, mut i: Layout) -> Result<Value> {

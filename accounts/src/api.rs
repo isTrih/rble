@@ -297,6 +297,23 @@ pub fn router_with_admin(
         .route("/media",get(|State(s):App,k:Bearer|async move{
             let service=s.clone();
             s.view(k,move|d,t,a|service.media_status(d,t,a)).await}))
+        .route("/files",get(|State(s):App,k:Bearer,Query(q):Query<crate::media::files::Browse>|async move{
+            let storage=s.media.clone();
+            s.view(k,move|d,t,a|crate::media::files::list(d,t,a,q,storage.as_deref())).await}))
+        .route("/files/uploads",post(|State(s):App,Bearer(hash):Bearer,Input(i):Input<rble_protocol::media::FileRequest>|async move{
+            let input=rble_protocol::media::Upload{purpose:rble_protocol::media::Purpose::File,channel:Some(i.instance),primary:i.primary,variant:None};
+            s.prepare_media(hash,input,Some(i.name),true).await.map(Json)}))
+        .route("/files/uploads/{id}",delete(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.edit(k,move|d,t,a|crate::media::files::cancel(d,t,a,id)).await}))
+        .route("/files/{id}",delete(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.edit(k,move|d,t,a|crate::media::files::remove(d,t,a,id)).await}))
+        .route("/files/{id}/download",get(|State(s):App,k:Bearer,Path(id):Path<i64>,Query(q):Query<crate::media::files::Part>|async move{
+            let storage=s.media.clone();
+            s.view(k,move|d,t,a|crate::media::files::download(d,t,a,id,q,storage.as_deref())).await}))
+        .route("/media/prepare",post(|State(s):App,Bearer(hash):Bearer,Input(i):Input<rble_protocol::media::Upload>|async move{
+            s.prepare_media(hash,i,None,true).await.map(Json)}))
+        .route("/media/{id}/parts/{kind}",get(|State(s):App,Bearer(hash):Bearer,Path((id,kind)):Path<(i64,String)>,Query(q):Query<crate::media::files::Part>|async move{
+            s.read_part(hash,id,kind,q.offset).await.map(Json)}))
         .route("/media/uploads",post(|State(s):App,Bearer(hash):Bearer,Input(i):Input<rble_protocol::media::Upload>|async move{
             s.request_media(hash,i).await.map(|v|(StatusCode::CREATED,Json(v)))}))
         .route("/media/uploads/{id}/confirm",post(|State(s):App,Bearer(hash):Bearer,Path(id):Path<i64>|async move{
@@ -338,8 +355,12 @@ pub fn router_with_admin(
             s.view(k,move|d,_,_|crate::media::asset(d,id)).await}))
         .route("/cosmetics",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{s.view(k,move|d,_,a|gear::catalog(d,a,&p,false)).await}))
         .route("/voice/tickets",post(|State(s):App,k:Bearer,Input(i):Input<voice::TicketInput>|async move{s.edit(k,move|d,t,a|voice::ticket(d,t,a,i)).await}))
-        .route("/community",get(|State(s):App,k:Bearer|async move{
-            s.view(k,directory::community).await}))
+        .route("/community",get(|State(s):App,k:Bearer, Query(q):Query<directory::Browse>|async move{
+            s.view(k,move|d,t,a|directory::community(d,t,a,q)).await}))
+        .route("/community/targets",get(|State(s):App,k:Bearer,Query(q):Query<chat::mentions::Search>|async move{
+            s.view(k,move|d,t,a|chat::mentions::search(d,t,a,q)).await}))
+        .route("/direct/{member}",put(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.edit(k,move|d,t,a|chat::direct::open(d,t,a,id)).await}))
         .route("/channels",get(|State(s):App,k:Bearer|async move{
             s.view(k,|d,t,a|directory::list(d,t,a,false)).await}))
         .route("/channels/{channel}",get(|State(s):App,k:Bearer,Path(id):Path<u32>,Query(q):Query<chat::Query>|async move{

@@ -3,7 +3,7 @@
 use super::{Target, current, insert, next, notify};
 use crate::{Error, Result, policy::Actor, security::valid_text};
 use rble_protocol::chat::{Mode, NewTopic, Topic, TopicSettings};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 const SELECT: &str = "SELECT t.id,t.title,t.tags,m.summary,m.author,a.nickname,m.created_at,
@@ -172,29 +172,46 @@ pub fn read_through(
     let (channel, id) = path;
     let r = current(db, now, actor, channel, target.instance.as_deref())?;
     let key = &r.channel.instance;
+    let topic = target.topic;
     if r.channel.profile.mode == Mode::VoiceOnly
-        || target.topic.is_some()
-        || db
-            .query_row(
-                "SELECT 1 FROM messages WHERE id=? AND instance=? AND topic IS NULL",
-                params![id, key],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_none()
+        || !db
+            .prepare_cached(
+                "SELECT 1 FROM messages WHERE id=?1 AND instance=?2 AND
+            (topic IS ?3 OR id=?3)",
+            )?
+            .exists(params![id, key, topic])?
     {
         return Err(Error::NOT_FOUND);
     }
-    if db.execute(
-        "INSERT INTO channel_reads(account,instance,message) VALUES(?,?,?)
-        ON CONFLICT(account,instance) DO UPDATE SET message=excluded.message
-        WHERE excluded.message>channel_reads.message",
-        params![actor.id, key, id],
-    )? > 0
-    {
+    let moved = if let Some(topic) = topic {
+        get(db, key, topic)?;
+        db.execute(
+            "INSERT INTO topic_reads(account,instance,topic,message) VALUES(?,?,?,?)
+           ON CONFLICT(account,topic) DO UPDATE SET message=excluded.message
+           WHERE excluded.message>topic_reads.message",
+            params![actor.id, key, topic, id],
+        )?
+    } else {
+        db.execute(
+            "INSERT INTO channel_reads(account,instance,message) VALUES(?,?,?)
+           ON CONFLICT(account,instance) DO UPDATE SET message=excluded.message
+           WHERE excluded.message>channel_reads.message",
+            params![actor.id, key, id],
+        )?
+    };
+    if moved > 0 {
+        db.execute(
+            "DELETE FROM message_mentions WHERE account=?1 AND instance=?2 AND message<=?3
+            AND message IN (SELECT id FROM messages WHERE instance=?2 AND (topic IS ?4 OR id=?4))",
+            params![actor.id, key, id, topic],
+        )?;
         db.execute("INSERT INTO outbox(event_id,type,occurred_at,aggregate_type,aggregate_id,aggregate_revision,request_id,payload,recipient)
             VALUES(?,'channel.read',?,'channel',?,?,?,'{}',?)",
             params![crate::security::random_key(),now,channel,id,crate::security::random_key(),actor.id])?;
+        if r.channel.profile.mode == Mode::Direct {
+            db.execute("INSERT INTO outbox(event_id,type,occurred_at,aggregate_type,aggregate_id,aggregate_revision,request_id,payload,channel_instance)
+                VALUES(?,'direct.read',?,'channel',?,?,?,?,?)",params![crate::security::random_key(),now,channel,id,crate::security::random_key(),json!({"channel":channel}).to_string(),key])?;
+        }
     }
     Ok(json!({"ok":true}))
 }

@@ -174,7 +174,7 @@ struct PlaceInfo: View {
                         Section("语音中 · \(place.members.count) 人") {
                             if place.members.isEmpty { Text("暂无成员").foregroundStyle(.secondary) }
                             ForEach(place.members) { member in
-                                HStack { Avatar(name: member.nickname, size: 34); Glyphs.label(member.nickname) }
+                                OccupantRow(peer: member)
                             }
                         }
                     }

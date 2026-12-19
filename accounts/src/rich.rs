@@ -85,12 +85,19 @@ fn parse(source: &str) -> Result<Vec<Run>> {
     Ok(runs)
 }
 
-pub fn normalize(input: Draft) -> Result<(String, String)> {
+pub fn normalize_with(
+    input: Draft,
+    transform: impl FnOnce(&mut Vec<Run>) -> Result<()>,
+) -> Result<(String, String)> {
     let text = input.text.replace("\r\n", "\n").replace('\t', "    ");
     if text.len() > 8192 || !multiline(&text, 4000) || text.lines().count() > 100 {
         return Err(INVALID);
     }
-    let runs = parse(&text)?;
+    let mut runs = parse(&text)?;
+    transform(&mut runs)?;
+    if runs.len() > 192 {
+        return Err(INVALID);
+    }
     if input.card.is_some() {
         return Err(Error::FORBIDDEN);
     }
@@ -150,11 +157,14 @@ pub fn normalize(input: Draft) -> Result<(String, String)> {
 mod tests {
     use super::*;
     fn message(text: &str) -> Result<(String, String)> {
-        normalize(Draft {
-            text: text.into(),
-            card: None,
-            attachments: None,
-        })
+        normalize_with(
+            Draft {
+                text: text.into(),
+                card: None,
+                attachments: None,
+            },
+            |_| Ok(()),
+        )
     }
     #[test]
     fn subset_keeps_combined_styles_and_emoji() {

@@ -56,6 +56,8 @@ struct Probe {
     // Newest first. Outstanding probes also count consecutive missed replies.
     pending: [Option<(u64, Instant)>; 3],
     rtt_ms: u32,
+    samples: u32,
+    mean_ms: f32,
 }
 impl Probe {
     fn start(&mut self, token: u64) {
@@ -71,7 +73,22 @@ impl Probe {
         let (_, sent) = self.pending[index]?;
         self.pending[index..].fill(None);
         self.rtt_ms = sent.elapsed().as_millis().min(u32::MAX as u128) as u32;
+        self.samples = self.samples.saturating_add(1);
+        // A short moving average for the existing control heartbeat. The
+        // probe watchdog still uses the latest exact timing.
+        self.mean_ms += (self.rtt_ms as f32 - self.mean_ms) / self.samples.min(4) as f32;
         Some(self.rtt_ms)
+    }
+    fn report(&self, token: u64, udp: Option<&Probe>) -> tcp::Ping {
+        let udp = udp.filter(|p| p.samples > 0);
+        tcp::Ping {
+            timestamp: Some(token),
+            udp_ping_avg: udp.map(|p| p.mean_ms),
+            udp_packets: udp.map(|p| p.samples),
+            tcp_ping_avg: (self.samples > 0).then_some(self.mean_ms),
+            tcp_packets: (self.samples > 0).then_some(self.samples),
+            ..Default::default()
+        }
     }
     fn overdue(&self) -> bool {
         self.pending.last().is_some_and(Option::is_some)
@@ -884,7 +901,8 @@ impl Link {
                     let timestamp=rand::random::<u64>()|1;
                     if self.heartbeat.tick(Instant::now())? {
                         self.heartbeat.probe.start(timestamp);
-                        self.send(3,&tcp::Ping{timestamp:Some(timestamp),..Default::default()}).await?;
+                        let report=self.heartbeat.probe.report(timestamp,self.roster.udp.then_some(&self.probe));
+                        self.send(3,&report).await?;
                     }
                     // A single late reply (including one spanning an idle to
                     // active transition) must never be enough to switch paths.
@@ -1034,6 +1052,21 @@ mod tests {
         assert!(!live.recovering);
         assert!(!live.tick(start + RESUME_PROBE).unwrap());
         assert!(live.tick(start + HEARTBEAT_PERIOD).unwrap());
+    }
+    #[test]
+    fn heartbeat_omits_unmeasured_and_inactive_paths() {
+        let tcp = Probe::default();
+        let udp = Probe {
+            mean_ms: 33.,
+            samples: 6,
+            ..Default::default()
+        };
+        let msg = tcp.report(3, Some(&udp));
+        assert_eq!(msg.udp_packets, Some(6));
+        assert_eq!(msg.udp_ping_avg, Some(33.));
+        assert_eq!(msg.tcp_ping_avg, None);
+        assert_eq!(udp.report(4, None).udp_ping_avg, None);
+        assert_eq!(tcp.report(5, Some(&tcp)).udp_packets, None);
     }
     #[test]
     fn only_matching_probes_update_the_clock_once() {

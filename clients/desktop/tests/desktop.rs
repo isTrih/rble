@@ -21,6 +21,153 @@ fn next(rx: &mpsc::Receiver<Update>, mut until: impl FnMut(&Update) -> bool) -> 
     }
 }
 #[test]
+#[ignore = "requires deploy/verify-media.ts --voice with a fresh TLS registry and RustFS"]
+fn file_manager_yields_to_voice_and_cancels_on_logout() {
+    use rble_desktop::{FileAction, FileEvent, storage::Phase};
+    let root = PathBuf::from(std::env::var_os("RBLE_MEDIA_TEST_ROOT").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let app = Desktop::start(
+        Configuration {
+            directory: dir.path().into(),
+            loopback_ca: Some(std::fs::read(root.join("certificates/ca.pem")).unwrap()),
+        },
+        move |u| {
+            let _ = tx.send(u);
+        },
+    )
+    .unwrap();
+    let send = |cmd| assert!(app.dispatch(cmd));
+    let command = |request, action| {
+        send(Command::Files {
+            request,
+            action: Box::new(action),
+        })
+    };
+    let list = |request, instance: Option<String>| {
+        command(
+            request,
+            FileAction::List {
+                instance,
+                before: None,
+            },
+        );
+        let Update::Files {
+            event: FileEvent::Listed {
+                page: Some(page), ..
+            },
+        } = next(
+            &rx,
+            |u| matches!(u,Update::Files{event:FileEvent::Listed{request:r,..}} if *r==request),
+        )
+        else {
+            panic!("missing folder")
+        };
+        page
+    };
+    let finished = |request, success| {
+        next(
+            &rx,
+            |u| matches!(u,Update::Files{event:FileEvent::Finished{request:r,success:s,cancelled}}if *r==request&&*s==success&&*cancelled!=success),
+        );
+    };
+    send(Command::Login {
+        host: "127.0.0.1".into(),
+        username: "local_test_owner".into(),
+        password: std::fs::read_to_string(root.join("private/test-owner.local")).unwrap(),
+        invite: None,
+        remember: false,
+    });
+    next(&rx, |u| matches!(u, Update::Account { .. }));
+    send(Command::Audio {
+        options: Options {
+            muted: true,
+            deaf: true,
+            ..Default::default()
+        },
+    });
+    let folders = list(1, None);
+    let key = folders
+        .folders
+        .iter()
+        .find(|f| f.channel == 0)
+        .unwrap()
+        .instance
+        .clone();
+    assert!(list(2, Some(key.clone())).current.unwrap().can_upload);
+    let original = dir.path().join("original");
+    let body = vec![0x38u8; (1 << 20) + 123];
+    std::fs::write(&original, &body).unwrap();
+    let upload = || FileAction::Upload {
+        instance: key.clone(),
+        name: "任意文件.bin".into(),
+        path: original.clone(),
+    };
+    send(Command::Join { channel: Some(0) });
+    next(&rx, |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp));
+    command(3, upload());
+    next(
+        &rx,
+        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:3,state}} if state.phase==Phase::Paused),
+    );
+    command(3, FileAction::Cancel);
+    finished(3, false);
+    command(4, upload());
+    next(
+        &rx,
+        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:4,state}} if state.phase==Phase::Paused),
+    );
+    send(Command::Leave);
+    finished(4, true);
+    let page = list(5, Some(key.clone()));
+    let id = page
+        .files
+        .iter()
+        .find(|f| f.name == "任意文件.bin")
+        .unwrap()
+        .id;
+    let path = dir.path().join("save");
+    command(
+        6,
+        FileAction::Download {
+            instance: key.clone(),
+            id,
+            path: path.clone(),
+        },
+    );
+    finished(6, true);
+    assert!(std::fs::read(path).unwrap() == body);
+    command(
+        7,
+        FileAction::Remove {
+            instance: key.clone(),
+            id,
+        },
+    );
+    finished(7, true);
+    assert!(!list(8, Some(key.clone())).files.iter().any(|f| f.id == id));
+    send(Command::Join { channel: Some(0) });
+    next(&rx, |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp));
+    command(9, upload());
+    next(
+        &rx,
+        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:9,state}} if state.phase==Phase::Paused),
+    );
+    send(Command::Logout);
+    next(&rx, |u| matches!(u, Update::SignedOut));
+    assert!(!rx.try_iter().any(|u| matches!(
+        u,
+        Update::Files {
+            event: FileEvent::Finished {
+                request: 9,
+                success: true,
+                ..
+            }
+        }
+    )));
+}
+
+#[test]
 #[ignore = "requires private TLS sandbox"]
 fn native_state_transitions() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").expect("sandbox"));

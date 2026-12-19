@@ -231,6 +231,7 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
             }
             Text(page.topic?.title ?: state.selected?.name.orEmpty(), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Bold, fontSize = 21.sp)
+            if (state.media && state.selected?.mode != "direct") FilesButton(page.destination.instance)
             if (page.topic != null) TopicMenu(page, page.topic)
             else {
                 if (page.topics.isNotEmpty()) TextButton(onClick = threads) { Text("话题") }

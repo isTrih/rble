@@ -50,6 +50,7 @@ fn lane(p: &Place) -> Lane {
             chat::Mode::VoiceOnly => "纯语音",
             chat::Mode::Forum => "文字论坛",
             chat::Mode::Mixed => "暂无消息",
+            chat::Mode::Direct => "私聊",
         }
         .into()
     };
@@ -70,7 +71,7 @@ fn lane(p: &Place) -> Lane {
 }
 
 impl Controller {
-    fn selected_place(&self) -> Option<&Place> {
+    pub(super) fn selected_place(&self) -> Option<&Place> {
         let d = self.inbox.current.as_ref()?;
         self.inbox.places.iter().find(|p| matches(p, d))
     }
@@ -81,7 +82,10 @@ impl Controller {
         }
         let ui = self.window.global::<State>();
         if let Some(room) = &self.room {
-            view::room(&ui, room, &self.active);
+            let occupants = self
+                .selected_place()
+                .map_or(&[][..], |p| p.preview.members.as_slice());
+            view::room(&ui, room, &self.active, occupants);
             if ui.get_browsing() == room.current as i32 {
                 return;
             }
@@ -96,6 +100,8 @@ impl Controller {
             .iter()
             .map(|m| Member {
                 name: m.nickname.as_str().into(),
+                connection: view::connection(m.quality),
+                user_id: i32::try_from(m.id).unwrap_or_default(),
                 letter: emoji::initial(&m.nickname).into(),
                 mine: m.id == self.account_id,
                 location: "语音中".into(),
@@ -116,6 +122,7 @@ impl Controller {
         ui.set_browsing(self.inbox.current.as_ref().map_or(-1, |d| d.channel as i32));
         if let Some(place) = self.selected_place() {
             ui.set_destination(place.name.as_str().into());
+            ui.set_direct(place.mode == chat::Mode::Direct);
             ui.set_may_join(place.preview.can_join);
             ui.set_may_browse(place.preview.can_browse);
             ui.set_voice_only(place.mode == chat::Mode::VoiceOnly);

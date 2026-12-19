@@ -14,6 +14,7 @@
 		AC10F384EE2495195427B131 /* CallOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0932367D9EAA3752851AD55 /* CallOverlay.swift */; };
 		1DDCFE455D88ADBD156AC655 /* Forum.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C42E6CBF01E3163C2EC552 /* Forum.swift */; };
 		0715EE815CD21C493916438C /* Community.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE99E536E9196C0EDFAD234A /* Community.swift */; };
+		D1A48A49E4BE011345C62477 /* ChannelFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D0E59A4D15AAE099489E35B /* ChannelFiles.swift */; };
 		040D804305D099ACD4CAB6CA /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A1D6AA7C769BAEB4568E9782 /* LICENSE */; };
 		34A80CC7255F45F4BAC03B8C /* Media.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CCC14073EB24C698B08D8E6 /* Media.swift */; };
 		0D279234F0841310FA1822D5 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 984DF2AFFC3EF113E0DC656B /* Model.swift */; };
@@ -73,6 +74,7 @@
 		E0932367D9EAA3752851AD55 /* CallOverlay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallOverlay.swift; sourceTree = "<group>"; };
 		66C42E6CBF01E3163C2EC552 /* Forum.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Forum.swift; sourceTree = "<group>"; };
 		FE99E536E9196C0EDFAD234A /* Community.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Community.swift; sourceTree = "<group>"; };
+		1D0E59A4D15AAE099489E35B /* ChannelFiles.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChannelFiles.swift; sourceTree = "<group>"; };
 		106260B875A46D227545BD0F /* Conversation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Conversation.swift; sourceTree = "<group>"; };
 		1F4A1998C2F31D90B7CE814B /* DeviceCheck.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DeviceCheck.swift; sourceTree = "<group>"; };
 		2D5F90C6A0BC1828619AE00F /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -172,6 +174,7 @@
 				E0932367D9EAA3752851AD55 /* CallOverlay.swift */,
 				66C42E6CBF01E3163C2EC552 /* Forum.swift */,
 				FE99E536E9196C0EDFAD234A /* Community.swift */,
+				1D0E59A4D15AAE099489E35B /* ChannelFiles.swift */,
 				106260B875A46D227545BD0F /* Conversation.swift */,
 				EED2554E3F128B7ACB29F3C8 /* Settings.swift */,
 				89221D73AE61642C42FBE27E /* ChannelAdmin.swift */,
@@ -345,6 +348,7 @@
 				AC10F384EE2495195427B131 /* CallOverlay.swift in Sources */,
 				1DDCFE455D88ADBD156AC655 /* Forum.swift in Sources */,
 				0715EE815CD21C493916438C /* Community.swift in Sources */,
+				D1A48A49E4BE011345C62477 /* ChannelFiles.swift in Sources */,
 				1A33C41D4584A8B2CD7F2760 /* Conversation.swift in Sources */,
 				8E2BAC6F90296E202CB6D7B6 /* Settings.swift in Sources */,
 				4565568991609D33FC81FC7C /* ChannelAdmin.swift in Sources */,

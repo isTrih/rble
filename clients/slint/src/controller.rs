@@ -25,11 +25,13 @@ pub fn shutdown() {
 
 mod community;
 mod delivery;
+pub mod library;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
 pub struct Controller {
     inbox: community::Inbox,
     delivery: delivery::Delivery,
+    library: library::Library,
     joined_at: Option<(u32, String)>,
     desktop: Desktop,
     checks: crate::checks::Panel,
@@ -80,6 +82,7 @@ impl Controller {
             shortcut: Default::default(),
             inbox: Default::default(),
             delivery: Default::default(),
+            library: Default::default(),
             joined_at: None,
             snapshot: None,
             reply: None,
@@ -486,6 +489,7 @@ impl Controller {
                     crate::media::export_debug(path);
                 }
             }
+            Update::Files { event } => self.library_update(event),
             Update::Media { event } => self.files.update(&ui, event),
             Update::Ready { host, resumable } => {
                 let login = self.login.global::<State>();
@@ -560,6 +564,12 @@ impl Controller {
                 ui.set_avatar("".into());
                 ui.set_initial("".into());
                 self.files = Default::default();
+                self.library = Default::default();
+                ui.set_library_rows(ModelRc::default());
+                ui.set_file_label("".into());
+                ui.set_file_status("".into());
+                ui.set_folder_name("".into());
+                ui.set_file_delete("".into());
                 ui.set_connected(false);
                 ui.set_online(false);
                 ui.set_phase("offline".into());

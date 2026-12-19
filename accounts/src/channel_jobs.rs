@@ -32,7 +32,7 @@ pub fn create(db: &Connection, now: i64, a: &Actor, input: Create) -> Result<Val
             [crate::directory::FIRST_FORUM],
             |r| r.get(0),
         )?;
-        if number > i64::from(i32::MAX) {
+        if number >= i64::from(crate::chat::direct::FIRST_DIRECT) {
             return Err(Error::conflict("channel_limit"));
         }
         db.execute(

@@ -5,6 +5,7 @@
 #include "Server.h"
 #include "ServerUser.h"
 
+#include <cmath>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -91,6 +92,22 @@ void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
         entry.insert(QStringLiteral("channel"), static_cast<qint64>(channel->iId));
         entry.insert(QStringLiteral("instance"), channel->property("rbleInstance").toString());
         entry.insert(QStringLiteral("text"), server->hasPermission(user, channel, ChanACL::TextMessage));
+        // The client reports RTT in standard Mumble Ping messages. Never
+        // include an address, device identifier or cumulative packet count.
+        if (user->accountPing.isValid() && user->accountPing.elapsed() < 12000) {
+            const bool udp = user->uiUDPPackets > 0;
+            const float rtt = udp ? user->dUDPPingAvg : user->dTCPPingAvg;
+            if ((udp || user->uiTCPPackets > 0) && std::isfinite(rtt) && rtt >= 0 && rtt <= 10000) {
+                QJsonObject quality;
+                quality.insert(QStringLiteral("transport"), udp ? QStringLiteral("udp") : QStringLiteral("tls"));
+                quality.insert(QStringLiteral("rtt_ms"), qRound(rtt));
+                if (udp && user->accountLossPermille >= 0) {
+                    quality.insert(QStringLiteral("loss_per_mille"), user->accountLossPermille);
+                    quality.insert(QStringLiteral("late_per_mille"), user->accountLatePermille);
+                }
+                entry.insert(QStringLiteral("quality"), quality);
+            }
+        }
         keys.append(entry);
     }
     QJsonObject query;
@@ -184,7 +201,8 @@ void AccountRegistry::start(Server *server) {
             if (user->sState != ServerUser::Authenticated || user->accountConnection.isEmpty())
                 continue;
             batch.insert(user->accountConnection, user->uiSession);
-            if (batch.size() == 128) {
+            // Worst-case JSON with quality stays below the 32 KiB bridge limit.
+            if (batch.size() == 96) {
                 refresh(server, batch);
                 batch.clear();
             }

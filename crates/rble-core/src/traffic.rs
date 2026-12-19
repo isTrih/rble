@@ -3,19 +3,21 @@
 //! The voice path never acquires the transfer mutex or waits for a producer.
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    sync::{Mutex, watch},
+    sync::{Mutex, Semaphore, watch},
     time::{Instant, sleep_until},
 };
 
 #[derive(Clone)]
 pub(crate) struct Traffic {
     calls: watch::Sender<u32>,
+    pub bulk: Arc<Semaphore>,
     next: Arc<Mutex<Instant>>,
 }
 impl Default for Traffic {
     fn default() -> Self {
         Self {
             calls: watch::Sender::new(0),
+            bulk: Arc::new(Semaphore::new(1)),
             next: Arc::new(Mutex::new(Instant::now())),
         }
     }

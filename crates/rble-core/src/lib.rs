@@ -9,6 +9,7 @@ pub mod audio;
 pub mod cache;
 pub mod chat;
 mod check;
+pub mod files;
 pub mod pictures;
 mod traffic;
 pub use traffic::CallPriority;

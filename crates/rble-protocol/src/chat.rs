@@ -8,6 +8,8 @@ pub enum Mode {
     Mixed,
     VoiceOnly,
     Forum,
+    /// Never joinable by voice or part of the public directory.
+    Direct,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -105,10 +107,36 @@ pub struct Send {
     pub body: Draft,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "id")]
+pub enum Mention {
+    Member(i64),
+    Role(i64),
+    Everyone,
+}
+
+impl Mention {
+    pub fn token(self) -> String {
+        match self {
+            Self::Member(id) => format!("@{{member:{id}}}"),
+            Self::Role(id) => format!("@{{role:{id}}}"),
+            Self::Everyone => "@{all}".into(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TargetChoice {
+    pub target: Mention,
+    pub name: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Run {
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mention: Option<Mention>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bold: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -144,6 +172,8 @@ pub struct Quote {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<i64>,
     pub author: i64,
     /// Older servers omit this. A delayed profile fetch must never revert
     /// the author shown on a more recent message or channel pin.
@@ -187,6 +217,12 @@ pub struct Snapshot {
     pub topic: Option<Topic>,
     #[serde(default)]
     pub more_topics: Option<i64>,
+    /// Last message read by the other member. Only present on direct conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_read: Option<i64>,
+    /// The first post is independent of the reply pagination window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener: Option<Box<Message>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -255,13 +291,72 @@ pub struct Directory {
     pub channels: Vec<Listing>,
 }
 
+/// The last measured path to the voice server. RTT is reported by the
+/// speaking/listening client. Only the server samples uplink loss and late
+/// arrivals. An idle listener has no statistically useful packet window.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTransport {
+    Udp,
+    Tls,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkGrade {
+    Good,
+    Fair,
+    Poor,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Measurements {
+    pub transport: VoiceTransport,
+    pub rtt_ms: u16,
+    pub loss_per_mille: Option<u16>,
+    pub late_per_mille: Option<u16>,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkQuality {
+    pub grade: LinkGrade,
+    #[serde(flatten)]
+    pub stats: Measurements,
+}
+impl Measurements {
+    pub fn assess(self) -> Option<LinkQuality> {
+        let loss = self.loss_per_mille.unwrap_or(0);
+        let late = self.late_per_mille.unwrap_or(0);
+        if self.rtt_ms > 10000
+            || loss > 1000
+            || late > 1000
+            || self.loss_per_mille.is_some() != self.late_per_mille.is_some()
+            || (self.transport == VoiceTransport::Tls && self.loss_per_mille.is_some())
+        {
+            return None;
+        }
+        let grade = if self.rtt_ms >= 180 || loss >= 50 || late >= 100 {
+            LinkGrade::Poor
+        } else if self.rtt_ms >= 90
+            || loss >= 10
+            || late >= 30
+            || self.transport == VoiceTransport::Tls
+        {
+            LinkGrade::Fair
+        } else {
+            LinkGrade::Good
+        };
+        Some(LinkQuality { stats: self, grade })
+    }
+}
+
 /// A permission-filtered snapshot. Never include session ids, device data or IPs.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Occupant {
     pub id: i64,
     pub nickname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<LinkQuality>,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Preview {
     pub can_join: bool,
     pub can_browse: bool,
@@ -270,9 +365,22 @@ pub struct Preview {
     pub members: Vec<Occupant>,
     pub latest: String,
     pub unread: u32,
+    #[serde(default)]
+    pub mentions: u32,
+    /// A thread with an unread mention, if present.
+    #[serde(default)]
+    pub mention_topic: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
+pub struct Direct {
+    pub room: Listing,
+    pub preview: Preview,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Community {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct: Vec<Direct>,
     #[serde(flatten)]
     pub directory: Directory,
     pub previews: std::collections::BTreeMap<String, Preview>,

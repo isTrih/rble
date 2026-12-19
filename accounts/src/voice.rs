@@ -90,6 +90,8 @@ struct Presence {
     channel: u32,
     instance: String,
     text: bool,
+    // Missing or malformed optional diagnostics must never invalidate a voice lease.
+    quality: Option<Value>,
 }
 
 fn check_connection(connection: &str) -> Result<()> {
@@ -227,8 +229,14 @@ fn renew(
                 json!({"server":server,"channel":channel}),
             )?;
         }
-        db.execute("UPDATE voice_sessions SET last_seen=?,joined_at=coalesce(joined_at,?),instance=?,sequence=?,can_text=? WHERE connection=?",
-            params![now,now,p.instance,p.sequence,p.text,key])?;
+        let quality = p
+            .quality
+            .as_ref()
+            .and_then(|v| rble_protocol::chat::Measurements::deserialize(v).ok())
+            .and_then(|m| m.assess())
+            .and_then(|q| serde_json::to_string(&q).ok());
+        db.execute("UPDATE voice_sessions SET last_seen=?,joined_at=coalesce(joined_at,?),instance=?,sequence=?,can_text=?,link_quality=? WHERE connection=?",
+            params![now,now,p.instance,p.sequence,p.text,quality,key])?;
     } else if previous.is_none() {
         db.execute("UPDATE voice_sessions SET last_seen=?,joined_at=coalesce(joined_at,?) WHERE connection=?",params![now,now,key])?;
     } else {

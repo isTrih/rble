@@ -3,34 +3,50 @@
 use super::{Room, next, subscription};
 use crate::{Error, Result, events, policy::Actor};
 use rble_protocol::chat::{Attachment, Content, Run};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::json;
 
 pub(super) fn link(
     db: &Connection,
+    now: i64,
     room: &Room,
-    author: i64,
+    actor: &Actor,
     message: i64,
     parts: &[Attachment],
+    replace: bool,
 ) -> Result<()> {
-    if parts.is_empty() {
-        return Ok(());
-    }
-    if !room.access.upload {
+    if !parts.is_empty() && !room.access.upload {
         return Err(Error::FORBIDDEN);
     }
+    // Re-check the source and destination in the same write transaction.
+    // Resolve all old references before replacing any links during an edit.
+    let mut ids = Vec::with_capacity(parts.len());
     for part in parts {
         let Some(id) = part.upload_id() else { continue };
         let kind = if part.is_video() { "video" } else { "image" };
-        let added = db.execute(
-            "INSERT INTO message_uploads(message_id,upload_id)
-             SELECT ?1,id FROM upload_intents WHERE id=?2 AND owner=?3 AND state='confirmed'
-             AND json_extract(request,'$.channel')=?4 AND json_extract(request,'$.purpose')=?5",
-            params![message, id, author, room.channel.instance, kind],
-        )?;
-        if added == 0 {
+        let (owner, source): (i64, String) = db
+            .prepare_cached(
+                "SELECT owner,json_extract(request,'$.channel') FROM upload_intents
+             WHERE id=? AND state='confirmed' AND json_extract(request,'$.purpose')=?
+             AND json_extract(request,'$.channel') IS NOT NULL",
+            )?
+            .query_row(params![id, kind], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let original = actor.id == owner
+            && (room.channel.instance == source
+                || subscription(db, now, actor, &source)? == Some(true));
+        if !original && !can_read_upload(db, now, actor, id)? {
             return Err(Error::NOT_FOUND);
         }
+        ids.push(id);
+    }
+    if replace {
+        db.execute("DELETE FROM message_uploads WHERE message_id=?", [message])?;
+    }
+    for id in ids {
+        db.execute(
+            "INSERT INTO message_uploads(message_id,upload_id) VALUES(?,?)",
+            params![message, id],
+        )?;
     }
     Ok(())
 }
@@ -48,18 +64,16 @@ pub(crate) fn can_read_upload(
     actor: &Actor,
     upload: i64,
 ) -> Result<bool> {
-    // Uploads are bound to exactly one instance at issuance, checked again at link.
-    let instance: Option<String> = db
-        .prepare_cached(
-            "SELECT m.instance FROM message_uploads u JOIN messages m ON m.id=u.message_id
-         WHERE u.upload_id=? AND m.content IS NOT NULL LIMIT 1",
-        )?
-        .query_row([upload], |r| r.get(0))
-        .optional()?;
-    let Some(key) = instance else {
-        return Ok(false);
-    };
-    Ok(subscription(db, now, actor, &key)? == Some(true))
+    let mut sources = db.prepare_cached(
+        "SELECT DISTINCT m.instance FROM message_uploads u JOIN messages m ON m.id=u.message_id
+         WHERE u.upload_id=? AND m.content IS NOT NULL",
+    )?;
+    for key in sources.query_map([upload], |r| r.get::<_, String>(0))? {
+        if subscription(db, now, actor, &key?)? == Some(true) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Strip only the removed object, retaining text, pins and other files. This

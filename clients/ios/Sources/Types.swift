@@ -59,10 +59,27 @@ struct Sound: Decodable {
     var outputError = false
 }
 
+struct VoiceLink: Decodable {
+    let transport, grade: String
+    let rttMs: Int
+    let lossPerMille, latePerMille: Int?
+    var label: String { grade == "good" ? "良好" : grade == "fair" ? "一般" : "较差" }
+    var path: String { transport == "udp" ? "UDP" : "TCP / TLS" }
+    var detail: String {
+        var summary = "\(label) · \(path) 往返 \(rttMs) ms"
+        if let lossPerMille, let latePerMille {
+            summary += String(format: " · 上行丢包 %.1f%% · 迟到 %.1f%%",
+                              Double(lossPerMille) / 10, Double(latePerMille) / 10)
+        }
+        return summary
+    }
+}
+
 struct Place: Decodable {
     struct Occupant: Decodable, Identifiable {
         let id: Int64
         let nickname: String
+        let quality: VoiceLink?
     }
     let id: UInt32?
     let instance, name, avatar, mode, announcement, description, latest: String
@@ -303,6 +320,7 @@ enum NativeEvent: Decodable {
     case debug(String, Bool, String?)
     case voice(String, Room?), speaking(Set<UInt32>), sound(Sound), preferences(AudioOptions)
     case devices([LoginDevice]), history(Int64, Int64, Bool, [ConnectionRecord]), inventory([Grant], [Int64])
+    case files(FileUpdate)
     case media(MediaUpdate)
     case messages(Timeline?), submission(String, Bool), topicGone(Destination)
     case management(UInt32)
@@ -335,6 +353,7 @@ enum NativeEvent: Decodable {
         case "devices": try .devices(value(.items))
         case "history": try .history(value(.userId), value(.cursor), value(.more), value(.items))
         case "inventory": try .inventory(value(.items), value(.equipped))
+        case "files": try .files(value(.event))
         case "media": try .media(value(.event))
         case "messages": try .messages(value(.snapshot))
         case "topic_gone": try .topicGone(value(.destination))

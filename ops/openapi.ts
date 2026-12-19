@@ -55,9 +55,20 @@ const httpLink={...text(1024),pattern:"^https?://",format:"uri"};
 const mediaPurpose=enumeration("avatar","cosmetic","image","video","icon","theme","release","patch");
 const part=enumeration("primary","thumbnail","poster","animated");
 const emoji={...text(64),description:"Empty or one supported emoji sequence."};
-const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. No embedded HTML, images or scripts."},attachments:list(ref("Attachment"),4)};
+const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. Mention syntax is @{member:ID}, @{role:ID} or @{all}. No embedded HTML, images or scripts."},attachments:list(ref("Attachment"),4)};
 const directory={layout:ref("Layout"),channels:list(object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode}))};
+const listing=object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode:enumeration(...mode.enum,"direct")});
+const digest={...text(64,64),pattern:"^[0-9a-f]{64}$"};
 const schemas:Record<string,Schema>={
+  Folder:object({instance,channel:channelNumber,name:text(128),count:integer(),can_upload:flag}),
+  ChannelFile:object({id,name:text(180,1),uploader:text(48),created_at:stamp,bytes:integer(1,268435456),sha256:digest,can_delete:flag}),
+  FilePage:object({folders:list(ref("Folder")),current:optional(ref("Folder")),files:list(ref("ChannelFile"),64),before:optional(id)}),
+  FileRequest:{...object({instance,name:text(180,1),primary:object({mime:enumeration("application/octet-stream"),bytes:integer(1,268435456),sha256:digest,
+    width:integer(0,0),height:integer(0,0),duration_ms:integer(0,0)},fields("mime bytes sha256"))}),
+    description:"Any format, no path components or reserved device names. Send metadata only. Confirm the upload before listing."},
+  Reservation:{oneOf:[object({state:{const:"upload"},ticket:ref("UploadTicket")}),object({state:{const:"reused"},media:ref("Media")})]},
+  Download:{...object({url:{type:"string",format:"uri"},range:text(),bytes:id,sha256:digest}),
+    description:"Sensitive GET valid for 60 seconds. Send the exact signed Range, no redirects or account credentials. Require status 206 and verify total size and SHA-256. Never log the URL."},
   MediaUsage:object({enabled:flag,quota_bytes:integer(),used_bytes:integer(),reserved_bytes:integer(),pending:integer(),public_base_url:optional(httpLink)}),
   FileMeta:object({mime:text(80,1),bytes:integer(1,1073741824),sha256:{...text(64,64),pattern:"^[0-9a-f]{64}$"},
     width:integer(0,8192),height:integer(0,8192),duration_ms:integer(0,3600000)},["mime","bytes","sha256"]),
@@ -67,23 +78,27 @@ const schemas:Record<string,Schema>={
     headers:object({"content-length":text(),"content-type":text(),"if-none-match":enumeration("*"),"x-amz-checksum-sha256":text(44,44)})}),
   UploadTicket:object({id,expires_at:stamp,confirm_until:stamp,uploads:list(ref("PutGrant"),2,1)}),
   MediaObject:object({kind:part,key,metadata:ref("FileMeta")}),
-  Media:object({id,purpose:mediaPurpose,objects:list(ref("MediaObject"),2,1),public_base_url:httpLink,confirmed_at:stamp}),
+  Media:object({id,purpose:enumeration(...mediaPurpose.enum,"file"),objects:list(ref("MediaObject"),2,1),public_base_url:httpLink,confirmed_at:stamp}),
   Avatar:object({upload_id:id}),
   Asset:object({id,revision:id,asset:ref("AssetDescriptor"),static_file:optional(ref("FileMeta"))}),
   MediaList:object({totals:object({used_bytes:integer(),reserved_bytes:integer(),awaiting_cleanup:integer(),user_quota_bytes:optional(integer()),total_quota_bytes:optional(integer())}),
     items:list(object({id,owner:id,state:enumeration("pending","publishing","confirmed","expired","removed"),
-    bytes:id,purpose:mediaPurpose,created_at:stamp,confirmed_at:optional(stamp),cleanup_pending:flag}),100)}),
+    bytes:id,purpose:enumeration(...mediaPurpose.enum,"file"),created_at:stamp,confirmed_at:optional(stamp),cleanup_pending:flag}),100)}),
   CreateChannel:object({name:text(48,1),forum:flag},["name"]),
   ChannelJob:object({id,action:enumeration("create","archive"),instance,state:enumeration("pending","applied","rejected","expired")}),
-  ChannelProfile:object({revision:id,nickname:text(48),avatar:emoji,announcement:text(512),description:text(1024),mode}),
+  ChannelProfile:object({revision:id,nickname:text(48),avatar:emoji,announcement:text(512),description:text(1024),mode:enumeration(...mode.enum,"direct")}),
   Channel:object({id:channelNumber,instance,profile:ref("ChannelProfile")}),
   Section:object({title:text(48,1),channels:{...list(instance),uniqueItems:true}}),
   Layout:{...object({revision:id,default_channel:optional(instance),sections:list(ref("Section"),64)}),
     description:"Ordered headings cannot be entered. Only real channels can be selected as the voice default. Unlisted channels retain native order."},
   Directory:object(directory),
+  LinkQuality:{...object({grade:enumeration("good","fair","poor"),transport:enumeration("udp","tls"),rtt_ms:integer(0,10000),loss_per_mille:optional(integer(0,1000)),late_per_mille:optional(integer(0,1000))}),description:"Recent client-reported RTT and server-observed uplink rates per thousand packets. No sample is shown while unknown. Rates are null on TLS and sparse UDP traffic."},
   Preview:object({can_join:flag,can_browse:flag,announcement:text(512),description:text(1024),
-    members:list(object({id,nickname:text(48)})),latest:text(),unread:integer(0,100)}),
-  Community:object({...directory,previews:{type:"object",propertyNames:instance,additionalProperties:ref("Preview")}}),
+    members:list(object({id,nickname:text(48),quality:ref("LinkQuality")},fields("id nickname"))),latest:text(),unread:integer(0,100),mentions:integer(),mention_topic:optional(id)}),
+  Direct:object({room:listing,preview:ref("Preview")}),
+  Community:object({...directory,previews:{type:"object",propertyNames:instance,additionalProperties:ref("Preview")},direct:list(ref("Direct"))},fields("layout channels previews")),
+  Mention:{oneOf:[object({kind:enumeration("member","role"),id}),object({kind:{const:"everyone"}})]},
+  Targets:list(object({name:text(48),target:ref("Mention")}),45),
   Topic:object({id,title:text(96,1),tags:list(text(24,1),6),summary:text(),author:id,nickname:text(48),created_at:stamp,
     last_active:stamp,last_message:id,replies:integer(),pinned:flag,locked:flag,archived:flag}),
   NewTopic:{...object({title:text(96,1),tags:list(text(24,1),6),post:optional(ref("SendMessage")),source:optional(id)},["title"]),
@@ -96,15 +111,15 @@ const schemas:Record<string,Schema>={
     object({op:enumeration("pause","resume")})],description:"Reserved for a future voice-channel application. No HTTP endpoint is active."},
   NowPlayingV1:object({instance,revision:id,queue_id:text(),title:text(),requested_by:id,position_ms:integer(),paused:flag}),
   Attachment:{oneOf:[object({kind:enumeration("image","video"),upload_id:id}),object({kind:enumeration("external_image","external_video"),url:httpLink})],
-    description:"Channel uploads must belong to this member and channel. External URLs are never proxied. Omit attachments on edit to retain the current list."},
+    description:"Forwarding requires current access to a source message and upload access in the target room. External URLs are never proxied. Omit attachments on edit to retain the current list."},
   Draft:object(draft,["text"]),
   SendMessage:object({nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),body:ref("Draft")},["nonce","body"]),
-  Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink},["text"]),
+  Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink,mention:ref("Mention")},["text"]),
   Content:object({...draft,card:optional(ref("Card")),runs:list(ref("Run"),192)}),
   Message:object({id,author:id,profile_revision:id,nickname:text(48),equipment:equip(false),avatar_asset_id:optional(id),created_at:stamp,edited_at:optional(stamp),
-    content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag}),
+    content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag,floor:id},fields("id author profile_revision nickname equipment avatar_asset_id created_at edited_at content quote pinned")),
   ChannelState:object({channel:ref("Channel"),access:object({send:flag,create_topic:flag,upload:flag,pin:flag,moderate:flag,configure:flag}),
-    revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag,topics:list(ref("Topic"),32),topic:optional(ref("Topic")),more_topics:optional(id)}),
+    revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag,topics:list(ref("Topic"),32),topic:optional(ref("Topic")),more_topics:optional(id),peer_read:id,opener:ref("Message")},fields("channel access revision messages pins before delta topics topic more_topics")),
   Ok:object({ok:{const:true}}),Error:object({error:text()}),Id:object({id}),
   Device:object(device,[]),
   Register:object({...newLogin,invite_code:code},fields("username password invite_code")),
@@ -188,7 +203,7 @@ function operation(method:string,route:string,summary:string,response:string,bod
   const parameters:Schema[]=[];
   for(const [,name] of route.matchAll(/\{(\w+)\}/g)){
     const schema=name==="action"?enumeration("disable","enable","signout","reset","promote","demote"):
-      name==="channel"?channelNumber:name==="instance"?instance:route==="me/sessions/{id}"?token:id;
+      name==="kind"?part:name==="channel"?channelNumber:name==="instance"?instance:route==="me/sessions/{id}"?token:id;
     parameters.push({name,in:"path",required:true,schema});
   }
   if(method==="get"&&["Users","Audits","Inventory","Catalog","Invites","Connections","Overrides","MediaList"].includes(response)){
@@ -198,9 +213,13 @@ function operation(method:string,route:string,summary:string,response:string,bod
     if(response==="Users") parameters.push({name:"q",in:"query",schema:text(64)});
     if(response==="MediaList") parameters.push({name:"q",in:"query",description:"Exact owner account ID",schema:text(20)});
   }
+  if(route==="community") parameters.push({name:"inbox",in:"query",schema:flag,description:"Include the authenticated member’s direct conversations."});
+  if(response==="Targets") parameters.push({name:"instance",in:"query",schema:instance,description:"Omit for direct member search."},{name:"q",in:"query",schema:text(64)});
+  if(response==="FilePage") parameters.push({name:"instance",in:"query",schema:instance,description:"Omit for the list of visible channel folders."},{name:"before",in:"query",schema:id});
+  if(response==="Download") parameters.push({name:"offset",in:"query",required:true,schema:{...integer(),multipleOf:1048576}});
   if(route.startsWith("channels/{channel}"))parameters.push(
     {name:"instance",in:"query",description:"Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",schema:instance});
-  if(response==="ChannelState"||route.includes("/messages"))parameters.push(
+  if(response==="ChannelState"||route.includes("/messages")||route.includes("/read/"))parameters.push(
     {name:"topic",in:"query",description:"Read or reply inside a thread. Omit to read the list of forum posts.",schema:id});
   if(response==="ChannelState") parameters.push(
     {name:"topics_before",in:"query",description:"Continue the activity-ordered topic listing.",schema:id},
@@ -211,7 +230,7 @@ function operation(method:string,route:string,summary:string,response:string,bod
   const success=websocket?{description:"Rble WebSocket. Receive ready, then account events and authorized channel invalidations. Refetch content over HTTPS. Reply to ping. Close 4001 revokes credentials, 1013 is transient."}:
     {description:"Success",content:json(response==="OpenAPI"?{type:"object"}:ref(response))};
   const section=route.startsWith("admin")?"Administration":route.startsWith("ws")?"Events":
-    route.startsWith("media")?"Media":(route.startsWith("channels")||route==="community")?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
+    (route.startsWith("media")||route.startsWith("files"))?"Media":(route.startsWith("channels")||route.startsWith("community")||route.startsWith("direct/"))?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
   const operationId=method+route.split(/[/.{}-]/).filter(Boolean).map(word=>word[0].toUpperCase()+word.slice(1)).join("");
   (paths[path]??={})[method]={
     operationId,summary,tags:[section],parameters,security:publicRoute?[]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
@@ -242,6 +261,15 @@ operation("post","members/cards","Member cards with coarse location and public a
 operation("get","me/cosmetics","List valid cosmetic grants and selected items","Inventory");
 operation("put","me/equipment","Atomically replace the ordered loadout. Up to 16 badges and one item per other slot.","Equipped","Loadout");
 operation("get","cosmetics","Read the active appearance catalog","Catalog");
+operation("get","files","List visible channel folders or a page of confirmed files","FilePage",undefined,"CHANNEL_VIEW + channel admission");
+operation("post","files/uploads","Reserve a private binary upload or reuse a verified object","Reservation","FileRequest","FILES_UPLOAD in destination channel");
+operation("delete","files/uploads/{id}","Cancel a pending file reservation","Id",undefined,"Reservation owner");
+operation("delete","files/{id}","Remove one channel file link. Reclaim the object once unreferenced.","Id",undefined,"Uploader with FILES_UPLOAD or MEDIA_MANAGE");
+operation("get","files/{id}/download","Recheck membership and issue one signed range for direct download","Download",undefined,"CHANNEL_VIEW + channel admission");
+operation("post","media/prepare","Reuse matching personal media or sign a direct upload","Reservation","Upload","MEDIA_UPLOAD or purpose-specific publishing permission");
+operation("get","media/{id}/parts/{kind}","Sign a range of an authorized private message attachment","Download");
+operation("get","community/targets","Search active members or permitted mentions for the browsed room","Targets");
+operation("put","direct/{member}","Open a private conversation with another active member","Direct");
 operation("get","media","Read media availability, quota and current CDN base","MediaUsage");
 operation("post","media/uploads","Reserve a media group and sign 180-second direct S3 PUTs","UploadTicket","Upload","MEDIA_UPLOAD or purpose-specific publishing permission");
 operation("post","media/uploads/{id}/confirm","Check all parts with HEAD and promote them inside the bucket. Safe to repeat.","Media");
@@ -294,7 +322,7 @@ operation("post","admin/users/{id}/grants","Grant a cosmetic, optionally until a
 operation("delete","admin/grants/{id}","Revoke the grant and unequip the associated item","Ok",undefined,"COSMETICS_GRANT");
 
 const doc={
-  openapi:"3.1.0",info:{title:"Rble Identity, Channels and Media API",version:"0.3.0",
+  openapi:"3.1.0",info:{title:"Rble Identity, Channels and Media API",version:"0.4.0",
     description:"HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."},
   servers:[{url:"/"}],paths,
   components:{securitySchemes:{

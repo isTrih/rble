@@ -226,7 +226,7 @@ private fun Rble(picture: CallPicture) {
                             else tab = Tab.Channels
                         }
                         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                            if (tab != Tab.Chat && !keyboard) {
+                            if (tab != Tab.Chat && !keyboard && !ChannelFiles.shown) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Brand(36)
@@ -236,6 +236,7 @@ private fun Rble(picture: CallPicture) {
                                         Box(Modifier.size(7.dp).background(if (state.live) colors.tertiary else colors.outline, CircleShape))
                                         Small(state.host, Modifier.weight(1f, fill = false), 1)
                                     }
+                                    if (state.media && tab == Tab.Channels) FilesButton()
                                     if (account.manages && tab == Tab.Channels) {
                                         IconButton(onClick = { manage = true }) {
                                             Glyph(R.drawable.ic_shield_check, "管理中心", color = colors.primary)
@@ -244,17 +245,17 @@ private fun Rble(picture: CallPicture) {
                                 }
                             }
                             Box(Modifier.fillMaxWidth().weight(1f)) {
-                                when (tab) {
+                                if (ChannelFiles.shown) FileBrowser() else when (tab) {
                                     Tab.Channels -> ChannelList(state) { tab = Tab.Chat }
                                     Tab.Chat -> Conversation(state) { tab = Tab.Channels }
                                     Tab.Profile -> Profile(state, account, picture)
                                 }
                             }
                             if (!keyboard) {
-                                if (state.inCall) VoiceBar(state, toggleMic) { tab = Tab.Channels }
+                                if (state.inCall) VoiceBar(state, toggleMic) { ChannelFiles.shown = false; tab = Tab.Channels }
                                 NavigationBar(containerColor = colors.surface, windowInsets = WindowInsets(0)) {
                                     Tab.entries.forEach { item ->
-                                        NavigationBarItem(selected = tab == item, onClick = { tab = item },
+                                        NavigationBarItem(selected = tab == item && !ChannelFiles.shown, onClick = { ChannelFiles.shown = false; tab = item },
                                             icon = { Glyph(item.icon) }, label = { Text(item.label) })
                                     }
                                 }
