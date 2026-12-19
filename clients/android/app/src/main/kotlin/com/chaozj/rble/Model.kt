@@ -40,9 +40,12 @@ internal data class Place(
     val id: Long?, val instance: String, val name: String, val avatar: String, val mode: String,
     val join: Boolean, val browse: Boolean, val announcement: String, val description: String,
     val people: List<Occupant>, val latest: String, val unread: Int,
+    val mentions: Int = 0, val mentionTopic: Long? = null,
 ) {
     val destination get() = id?.takeIf { browse }?.let { Destination(it, instance) }
     val forum get() = mode == "forum"
+    val direct get() = mode == "direct"
+    val canForward get() = destination != null && !forum && mode != "voice_only"
 }
 internal data class Topic(
     val id: Long, val title: String, val tags: List<String>, val summary: String, val author: String,
@@ -67,20 +70,20 @@ internal data class Room(
 }
 internal data class Run(
     val text: String, val bold: Boolean, val italic: Boolean, val strike: Boolean,
-    val code: Boolean, val quote: Boolean, val url: String,
+    val code: Boolean, val quote: Boolean, val url: String, val mention: String? = null,
 )
 internal data class Card(val title: String, val icon: String, val fields: List<Pair<String, String>>, val url: String)
 internal data class Message(
     val id: Long, val author: Long, val nickname: String, val at: Long, val edited: Boolean,
     val pinned: Boolean, val text: String?, val runs: List<Run>, val quote: String?, val card: Card?,
-    val avatar: Long? = null, val files: List<Attachment> = emptyList(),
+    val avatar: Long? = null, val files: List<Attachment> = emptyList(), val floor: Int? = null,
 )
 internal data class Chat(
     val channel: Long, val instance: String, val announcement: String, val description: String,
     val send: Boolean, val pin: Boolean, val moderate: Boolean, val older: Boolean,
     val pins: List<Message>, val messages: List<Message>, val upload: Boolean = false,
     val mode: String = "mixed", val createTopic: Boolean = false, val topic: Topic? = null,
-    val topics: List<Topic> = emptyList(), val moreTopics: Boolean = false,
+    val topics: List<Topic> = emptyList(), val moreTopics: Boolean = false, val peerRead: Long? = null,
 ) {
     val destination get() = Destination(channel, instance, topic?.id)
     val forum get() = mode == "forum" && topic == null
@@ -154,10 +157,17 @@ private fun message(item: JSONObject): Message {
         Card(c.text("title"), c.text("icon"), c.rows("fields") { it.text("label") to it.text("value") }, c.text("url"))
     }
     val runs = content?.rows("runs") { r -> Run(r.text("text"), r.optBoolean("bold"),
-        r.optBoolean("italic"), r.optBoolean("strike"), r.optBoolean("code"), r.optBoolean("quote"), r.text("url")) }.orEmpty()
+        r.optBoolean("italic"), r.optBoolean("strike"), r.optBoolean("code"), r.optBoolean("quote"), r.text("url"),
+        r.optJSONObject("mention")?.let { mention ->
+            when (val kind = mention.text("kind")) {
+                "everyone" -> "@{all}"
+                "member", "role" -> mention.number("id")?.let { "@{$kind:$it}" }
+                else -> null
+            }
+        }) }.orEmpty()
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
         !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
-        item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty())
+        item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt())
 }
 
 private fun chat(s: JSONObject): Chat {
@@ -168,7 +178,7 @@ private fun chat(s: JSONObject): Chat {
         access.getBoolean("send"), access.getBoolean("pin"), access.getBoolean("moderate"), !s.isNull("before"),
         s.rows("pins", ::message), s.rows("messages", ::message), access.optBoolean("upload"),
         profile.text("mode"), access.optBoolean("create_topic"), s.optJSONObject("topic")?.let(::topic),
-        s.rows("topics", ::topic), !s.isNull("more_topics"))
+        s.rows("topics", ::topic), !s.isNull("more_topics"), s.number("peer_read"))
 }
 
 internal typealias Change = (CallState) -> CallState
@@ -207,12 +217,25 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         val places = event.rows("items") { p -> Place(p.number("id"), p.text("instance"), p.text("name"),
             p.text("avatar"), p.text("mode"), p.optBoolean("can_join"), p.optBoolean("can_browse"),
             p.text("announcement"), p.text("description"), p.rows("members", ::occupant),
-            p.text("latest"), p.optInt("unread")) }
+            p.text("latest"), p.optInt("unread"), p.optInt("mentions"), p.number("mention_topic")) }
         change { state ->
             val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
             state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid })
         }
     }
+    "targets" -> {
+        val request = event.getInt("request")
+        val choices = event.rows("items") { value ->
+            Recipient(value.number("member"), value.text("kind"), value.text("name"), value.text("token"))
+        }
+        change { Recipients.receive(request, choices); it }
+    }
+    "direct" -> {
+        val request = event.getInt("request")
+        val next = event.optJSONObject("destination")?.let { Destination(it.getLong("channel"), it.text("instance")) }
+        change { Recipients.opened(request, next); it }
+    }
+    "forward" -> change { MediaFiles.forwarded(event.getInt("request"), event.getBoolean("success")); it }
     "management" -> {
         val key = event.getInt("request")
         val data = event.optJSONObject("data")

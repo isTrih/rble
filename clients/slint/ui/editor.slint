@@ -1,0 +1,136 @@
+import { ListView, LineEdit, ScrollView } from "std-widgets.slint";
+import { State, ListRow, EditRange } from "state.slint";
+import { Colors, Rich, Tool, Caption } from "controls.slint";
+
+export component RecipientRow inherits Rectangle {
+    in property <ListRow> entry;
+    callback choose();
+    height:42px;
+    border-radius:9px;
+    background:target.has-hover?Colors.lilac:transparent;
+    accessible-role:button;
+    accessible-label:entry.title+" "+entry.subtitle;
+    accessible-action-default=>{root.choose();}
+    HorizontalLayout {
+        padding-left:12px;padding-right:12px;spacing:12px;
+        Rich {value:root.entry.title;weight:610;horizontal-stretch:1;}
+        Caption {text:root.entry.subtitle;color:Colors.subtle;font-size:12px;}
+    }
+    target:=TouchArea {mouse-cursor:pointer;clicked=>{root.choose();}}
+}
+
+export component NewChat inherits Rectangle {
+    background:#0b123550;
+    TouchArea {clicked=>{State.contact("close");}}
+    Rectangle {
+        background:white;border-radius:18px;width:410px;height:min(470px,parent.height - 80px);
+        TouchArea {}
+        VerticalLayout {
+            padding:20px;spacing:10px;
+            HorizontalLayout {
+                height:36px;
+                Text {text:"发起私聊";font-size:19px;font-weight:680;color:Colors.ink;vertical-alignment:center;horizontal-stretch:1;}
+                Tool {icon:@image-url("../../assets/lucide/x.svg");label:"关闭";clicked=>{State.contact("close");}}
+            }
+            search:=LineEdit {
+                placeholder-text:"成员昵称或编号";text<=>State.recipient-query;enabled:!State.contacting;
+                edited(value)=>{State.search(value);}
+                accepted(value)=>{if State.recipients.length==1 {State.contact(State.recipients[0].key);}}
+            }
+            if State.querying || State.contacting || State.recipients.length==0: Caption {
+                horizontal-alignment:center;vertical-stretch:1;
+                text:State.contacting?"正在打开私聊…":State.querying?"正在查找…":"没有匹配的成员";
+            }
+            if !State.contacting && State.recipients.length>0: ListView {
+                for row in State.recipients: RecipientRow {entry:row; choose=>{State.contact(row.key);}}
+            }
+        }
+        init=>{search.focus();}
+    }
+}
+
+// Slint 1.18 TextInput exposes selection offsets in UTF-8 bytes. Let the
+// platform IME own preedit text and only wrap committed selections.
+export component Editor inherits VerticalLayout {
+    in property <bool> formatting;
+    out property <bool> focused: input.has-focus;
+    private property <int> caret: input.cursor-position-byte-offset;
+    private property <int> anchor: input.anchor-position-byte-offset;
+    changed caret=>{if input.has-focus {State.typing(root.anchor,root.caret);}}
+    changed anchor=>{if input.has-focus {State.typing(root.anchor,root.caret);}}
+    function restore(selection:EditRange) {
+        input.focus();
+        input.set-selection-offsets(selection.anchor,selection.cursor);
+        State.typing(selection.anchor,selection.cursor);
+    }
+    public function mark(op:string, value:string) {
+        if !State.pending && input.preedit-text=="" {
+            root.restore(State.mark(op,value,root.anchor,root.caret));
+        }
+    }
+    if State.suggesting: Rectangle {
+        height:126px;background:white;border-radius:10px;
+        if State.recipients.length==0: Caption {text:State.querying?"正在查找…":"没有可提及的成员";horizontal-alignment:center;}
+        if State.recipients.length>0: ListView {
+            for row in State.recipients: RecipientRow {entry:row;choose=>{root.mark("choose",row.key);}}
+        }
+    }
+    if root.formatting: HorizontalLayout {
+        height:35px;spacing:3px;
+        Tool {label:"加粗";icon:@image-url("../../assets/lucide/bold.svg");clicked=>{root.mark("bold","");}}
+        Tool {label:"斜体";icon:@image-url("../../assets/lucide/italic.svg");clicked=>{root.mark("italic","");}}
+        Tool {label:"删除线";icon:@image-url("../../assets/lucide/strikethrough.svg");clicked=>{root.mark("strike","");}}
+        Tool {label:"行内代码";icon:@image-url("../../assets/lucide/code.svg");clicked=>{root.mark("code","");}}
+        Tool {label:"引用段落";icon:@image-url("../../assets/lucide/quote.svg");clicked=>{root.mark("quote","");}}
+        Tool {label:"代码块";icon:@image-url("../../assets/lucide/scroll-text.svg");clicked=>{root.mark("block","");}}
+        Rectangle {horizontal-stretch:1;}
+    }
+    Rectangle {
+        background:white;border-radius:8px;vertical-stretch:1;min-height:42px;
+        ContextMenuArea {
+            Menu {
+                MenuItem { title:"剪切";enabled:!State.pending;activated=>{input.cut();} }
+                MenuItem { title:"复制";activated=>{input.copy();} }
+                MenuItem { title:"粘贴";enabled:!State.pending;activated=>{if !State.paste-image() {input.paste();}} }
+                MenuItem { title:"全选";activated=>{input.select-all();} }
+            }
+            scroller:=ScrollView {
+                x:9px;y:8px;width:parent.width - 18px;height:parent.height - 16px;
+                content-width:self.visible-width;content-height:max(self.visible-height,input.preferred-height);
+                input:=TextInput {
+                    text<=>State.draft; font-size:15px; color:Colors.ink;
+                    enabled:!State.pending;single-line:false;wrap:word-wrap;
+                    vertical-alignment:top;
+                    selection-background-color:Colors.iris;selection-foreground-color:white;
+                    page-height:scroller.visible-height;
+                    accessible-label:"消息编辑器";
+                    edited=>{State.typing(self.anchor-position-byte-offset,self.cursor-position-byte-offset);}
+                    cursor-position-changed(point)=>{
+                        if point.y + scroller.content-y < 0px {scroller.content-y=-point.y;}
+                        else if point.y + scroller.content-y + 22px > scroller.visible-height {
+                            scroller.content-y=min(0px,max(scroller.visible-height - self.height,scroller.visible-height - point.y - 22px));
+                        }
+                    }
+                    key-pressed(e)=>{
+                        if self.preedit-text!="" {return reject;}
+                        if e.text==Key.Return && !e.modifiers.shift {
+                            State.submit();return accept;
+                        }
+                        if e.text==Key.Escape && State.suggesting {State.contact("close");return accept;}
+                        if e.modifiers.control && !e.modifiers.alt {
+                            if e.text=="v" && State.paste-image() {return accept;}
+                            if e.text=="b" {root.mark("bold","");return accept;}
+                            if e.text=="i" {root.mark("italic","");return accept;}
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+        if State.draft=="" && input.preedit-text=="": Caption {
+            x:10px;y:8px;height:21px;width:parent.width - 20px;
+            text:State.topic.key!=""?"回复帖子":State.forum?"帖子正文":"发消息给 " + State.destination;
+            color:#78829a;font-size:14px;
+        }
+    }
+}

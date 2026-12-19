@@ -420,14 +420,16 @@ async fn voice_attachments() {
             .await
             .unwrap();
         assert_eq!(image::image_dimensions(poster).unwrap(), (640, 360));
-        assert!(
-            cache
-                .open_url(&reader, video.id)
-                .await
-                .unwrap()
-                .path()
-                .ends_with("/primary")
-        );
+        let progress = Transfer::default();
+        let opened = cache.open(&reader, video.id, &progress).await.unwrap();
+        assert!(opened.video && opened.path.extension().unwrap() == "mp4");
+        let movie = opened.path.clone();
+        assert!(movie.is_file());
+        drop(opened);
+        assert!(!movie.exists());
+        let picture = cache.open(&reader, photo.id, &progress).await.unwrap();
+        assert!(!picture.video);
+        assert_eq!(image::image_dimensions(&picture.path).unwrap(), (800, 450));
         (id, photo.id, video.id)
     };
     let (_, (id, photo, video)) = tokio::join!(relay(&sending, &mut listening, 200), transfer);
@@ -443,7 +445,12 @@ async fn voice_attachments() {
     assert!(cache.preview(&reader, Preview::Image(photo)).await.is_ok());
     owner.withdraw_message(0, id).await.unwrap();
     assert!(cache.preview(&reader, Preview::Image(photo)).await.is_err());
-    assert!(cache.open_url(&reader, video).await.is_err());
+    assert!(
+        cache
+            .open(&reader, video, &Transfer::default())
+            .await
+            .is_err()
+    );
     drop(sending);
     drop(listening);
     download.await.unwrap().unwrap();
@@ -519,6 +526,55 @@ async fn voice_attachments() {
             }
         }
     }
+    // Private media stays off the public CDN. Re-opening a cached thumbnail
+    // requires a live readable reference even after a successful download.
+    let peer = owner.direct(reader.user.id).await.unwrap();
+    let private = chat::Destination {
+        channel: peer.room.id,
+        instance: peer.room.instance,
+        topic: None,
+    };
+    let photo = owner
+        .upload_picture(root.join("photo.png"), Some(private.instance.clone()))
+        .await
+        .unwrap();
+    assert!(photo.objects.iter().all(|p| p.key.starts_with("private/")));
+    assert!(reader.media(photo.id).await.is_err());
+    let draft = Send {
+        nonce: chat::nonce(),
+        reply_to: None,
+        body: Draft {
+            attachments: Some(vec![Attachment::Image {
+                upload_id: photo.id,
+            }]),
+            ..Default::default()
+        },
+    };
+    let msg = owner.send_message(private.clone(), &draft).await.unwrap();
+    assert!(spectator.media(photo.id).await.is_err());
+    let thumb = cache
+        .preview(&reader, Preview::Image(photo.id))
+        .await
+        .unwrap();
+    assert_eq!(image::image_dimensions(thumb).unwrap(), (480, 270));
+    let view = cache
+        .open(&reader, photo.id, &Transfer::default())
+        .await
+        .unwrap();
+    assert_eq!(image::image_dimensions(&view.path).unwrap(), (800, 450));
+    owner.withdraw_message(private, msg).await.unwrap();
+    assert!(
+        cache
+            .preview(&reader, Preview::Image(photo.id))
+            .await
+            .is_err()
+    );
+    assert!(
+        cache
+            .open(&reader, photo.id, &Transfer::default())
+            .await
+            .is_err()
+    );
     owner.delete_file(file.id).await.unwrap();
     assert!(
         reader

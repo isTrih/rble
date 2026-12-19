@@ -94,7 +94,7 @@ private fun RichText(message: Message) {
                     fontStyle = if (run.italic) FontStyle.Italic else null,
                     fontFamily = if (run.code) FontFamily.Monospace else null,
                     textDecoration = if (run.strike) TextDecoration.LineThrough else null,
-                    color = if (run.quote) palette.onSurfaceVariant else palette.onSurface,
+                    color = if (run.mention != null) palette.primary else if (run.quote) palette.onSurfaceVariant else palette.onSurface,
                     background = if (run.code) palette.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent,
                 )
                 withStyle(style) {
@@ -138,14 +138,29 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
                     overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                if (item.floor != null) {
+                    if (page.messages.firstOrNull()?.let { it.floor == 1 && it.author == item.author } == true) {
+                        Text("楼主", color = colors.primary, style = MaterialTheme.typography.labelSmall)
+                    }
+                    Small("${item.floor} 楼", maxLines = 1)
+                }
                 if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 15, colors.primary)
-                Small(clock(item.at * 1000) + if (item.edited) " · 已编辑" else "", maxLines = 1)
+                if (item.floor == null) Small(clock(item.at * 1000) + if (item.edited) " · 已编辑" else "", maxLines = 1)
             }
             if (active) {
                 item.quote?.let { Small("┃ " + it) }
                 RichText(item)
                 item.files.forEach { AttachmentTile(it) }
-            } else Small("消息已撤回")
+            } else Small(if (item.floor != null) "本楼内容已撤回" else "消息已撤回")
+            if (item.floor != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Small(android.text.format.DateFormat.format("MM月dd日 HH:mm", item.at * 1000).toString() +
+                        if (item.edited) " · 已编辑" else "", Modifier.weight(1f), 1)
+                    if (active && page.send) TextButton(onClick = { reply(item) }) { Text("回复") }
+                }
+            } else if (mine && active && page.mode == "direct") {
+                Small(if ((page.peerRead ?: 0) >= item.id) "已读" else "未读")
+            }
         }
         if (active && (page.send || page.pin || page.moderate || mine)) {
             Box {
@@ -193,7 +208,7 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
     }
     key(page.destination) {
         val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-        val seen = if (page.forum) page.topics.maxOfOrNull { it.id } else page.messages.lastOrNull()?.id
+        val seen = if (page.forum) page.topics.maxOfOrNull { it.id } else null
         LaunchedEffect(seen, lifecycle) {
             if (seen != null && lifecycle == Lifecycle.State.RESUMED && page.topic == null) {
                 Calls.chat(page, obj("kind" to "seen", "id" to seen))
@@ -216,11 +231,24 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
     var input by editor.text
     var pending by editor.pending
     var submitted by remember { mutableStateOf<String?>(null) }
+    val topic = page.topic != null
+    val last = page.messages.lastOrNull()?.id
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val atEnd by remember(last, pins) {
+        derivedStateOf { !pins && last != null && scroll.layoutInfo.visibleItemsInfo.any { it.key == last } }
+    }
+    LaunchedEffect(atEnd, last, lifecycle) {
+        if (last != null && atEnd && lifecycle == Lifecycle.State.RESUMED) {
+            kotlinx.coroutines.delay(250)
+            Calls.chat(page, obj("kind" to "seen", "id" to last))
+        }
+    }
     LaunchedEffect(state.receipt) {
         val receipt = state.receipt
         if (receipt != null && receipt.first == submitted && receipt.second) {
             pins = false
-            scroll.scrollToItem(0)
+            if (topic) scroll.scrollToItem((scroll.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+            else scroll.scrollToItem(0)
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -233,7 +261,7 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                 fontWeight = FontWeight.Bold, fontSize = 21.sp)
             if (state.media && state.selected?.mode != "direct") FilesButton(page.destination.instance)
             if (page.topic != null) TopicMenu(page, page.topic)
-            else {
+            else if (page.mode != "direct") {
                 if (page.topics.isNotEmpty()) TextButton(onClick = threads) { Text("话题") }
                 TextButton(onClick = { pins = !pins }) {
                 Glyph(R.drawable.ic_pin, size = 16)
@@ -243,22 +271,50 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
         }
         if (page.topic == null && page.announcement.isNotEmpty()) Small(page.announcement, Modifier.padding(16.dp, 4.dp, 16.dp, 10.dp))
         val rows = if (pins) page.pins else page.messages
-        Surface(Modifier.fillMaxWidth().weight(1f), color = colors.surface) {
+        if (topic) Small("${page.topic.replies} 条回复  " + page.topic.tags.joinToString("  ") { "#$it" },
+            Modifier.padding(start = 18.dp, bottom = 8.dp))
+        Surface(Modifier.fillMaxWidth().weight(1f), color = if (topic) colors.background else colors.surface) {
             if (rows.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Small(if (pins) "暂无置顶消息" else "还没有消息")
-            } else LazyColumn(state = scroll, reverseLayout = true, contentPadding = PaddingValues(vertical = 8.dp)) {
-                items(rows.asReversed(), key = { it.id }) { post ->
-                    Post(post, state.account?.id ?: -1, page, { if (pending == null) {
-                        if (edit != null) { editor.reset(); input = "" }
-                        reply = it; edit = null; pins = false
-                    } }, {
-                        if (pending == null) { editor.reset(it.files); edit = it; reply = null; input = it.text.orEmpty(); pins = false }
-                    })
-                }
-                if (page.older && !pins) item {
-                    TextButton(onClick = { Calls.chat(page, obj("kind" to "older")) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("加载更早消息")
+            } else LazyColumn(state = scroll, reverseLayout = !topic, contentPadding = PaddingValues(vertical = 8.dp)) {
+                fun androidx.compose.foundation.lazy.LazyListScope.older() {
+                    if (page.older && !pins) item("older") {
+                        TextButton(onClick = { Calls.chat(page, obj("kind" to "older")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (topic) "加载更早的楼层" else "加载更早消息")
+                        }
                     }
+                }
+                fun androidx.compose.foundation.lazy.LazyListScope.row(post: Message) {
+                    item(post.id) {
+                        val replyTo: (Message) -> Unit = {
+                            if (pending == null) {
+                                if (edit != null) { editor.reset(); input = "" }
+                                reply = it; edit = null; pins = false
+                            }
+                        }
+                        val editPost: (Message) -> Unit = {
+                            if (pending == null) { editor.beginEdit(it); pins = false }
+                        }
+                        if (topic) {
+                            Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
+                                shape = RoundedCornerShape(16.dp), color = colors.surface) {
+                                Post(post, state.account?.id ?: -1, page, replyTo, editPost)
+                            }
+                        } else Post(post, state.account?.id ?: -1, page, replyTo, editPost)
+                    }
+                }
+                if (topic) {
+                    val first = rows.firstOrNull()?.takeIf { it.floor == 1 }
+                    if (first != null) row(first)
+                    item("replies") {
+                        Text("全部回复", Modifier.padding(start = 18.dp, top = 12.dp, bottom = 5.dp),
+                            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    }
+                    older()
+                    rows.drop(if (first == null) 0 else 1).forEach { row(it) }
+                } else {
+                    rows.asReversed().forEach { row(it) }
+                    older()
                 }
             }
         }
@@ -277,14 +333,10 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                 }, enabled = pending == null) { Glyph(R.drawable.ic_x, "取消") }
             }
             PendingFiles(editor, enabled = pending == null)
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (page.upload) AddContent(pending == null)
-                if (state.media && page.upload) MediaPicker(avatar = false, enabled = pending == null && editor.parts.size < 4)
-                OutlinedTextField(input, { if (it.length <= 4000) input = it }, Modifier.weight(1f),
-                    placeholder = { Text(if (page.topic == null) "发送消息" else "回复讨论") }, shape = RoundedCornerShape(18.dp), maxLines = 4, enabled = pending == null)
+            MessageEditor(page, editor, media = state.media) {
                 FilledIconButton(onClick = {
                     val nonce = UUID.randomUUID().toString()
-                    val body = obj("text" to input)
+                    val body = obj("text" to editor.wire())
                     editor.attach(body)
                     val action: JSONObject = edit?.let { obj("kind" to "edit", "nonce" to nonce, "id" to it.id, "body" to body) }
                         ?: obj("kind" to "send", "message" to obj("nonce" to nonce, "reply_to" to reply?.id, "body" to body))

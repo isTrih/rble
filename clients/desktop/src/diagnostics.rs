@@ -176,6 +176,9 @@ impl Trace {
             }
             Command::Manage { .. } => "manage",
             Command::Browse { .. } => "browse",
+            Command::Direct { .. } => "open_direct",
+            Command::Forward { .. } => "forward",
+            Command::Targets { .. } => "member_search",
             Command::Chat { request } => match &request.action {
                 ChatAction::Send { .. } => "send",
                 ChatAction::StartTopic { .. } => "post",
@@ -371,7 +374,8 @@ mod tests {
         trace.update(&Update::Media {
             event: MediaEvent::Open {
                 upload_id: 999,
-                url: "sensitive".into(),
+                path: Some("sensitive".into()),
+                video: false,
             },
         });
         trace.update(&Update::Failure {

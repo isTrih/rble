@@ -50,6 +50,8 @@ private fun LinkBadge(quality: VoiceLink?) {
 @Composable
 internal fun ChannelList(state: CallState, chat: () -> Unit) {
     val room = state.room
+    var composing by remember { mutableStateOf(false) }
+    if (composing) NewConversation({ composing = false }, chat)
     var selected by remember(room?.channel) { mutableStateOf<Long?>(null) }
     val target = room?.people?.find { it.user == selected && it.user != null }
     if (target != null) {
@@ -73,6 +75,7 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Heading("频道")
+                IconButton(onClick = { composing = true }) { Glyph(R.drawable.ic_message_circle_plus, "发起私聊") }
                 Spacer(Modifier.weight(1f))
                 if (state.inCall) Small(if (room == null) state.phaseText else "语音 · " + room.title, maxLines = 1)
                 else FilledTonalButton(onClick = { Calls.join() }, enabled = state.account?.has(0) == true) {
@@ -95,7 +98,7 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
                 } else {
                     val active = id == room?.channel
                     item(lane.instance) {
-                        PlaceRow(lane, active) { if (Calls.browse(lane.destination)) chat() }
+                        PlaceRow(lane, active) { topic -> if (Calls.browse(lane.destination?.copy(topic = topic))) chat() }
                     }
                     if (active) {
                         items(room.people, key = { "peer${it.session}" }) { member ->
@@ -129,13 +132,13 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
 }
 
 @Composable
-private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
-    val join = lane.join && !lane.forum && !active
+private fun PlaceRow(lane: Place, active: Boolean, browse: (Long?) -> Unit) {
+    val join = lane.join && !lane.forum && !lane.direct && !active
     var info by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
         color = if (active) colors.primaryContainer else colors.surface) {
         Row(Modifier.fillMaxWidth().combinedClickable(
-            onClick = { if (lane.destination != null) browse() else info = true },
+            onClick = { if (lane.destination != null) browse(null) else info = true },
             onDoubleClick = if (join) ({ Calls.join(lane.id) }) else null,
             onLongClick = { info = true }, onLongClickLabel = "频道详情")
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
@@ -144,6 +147,7 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
                 contentAlignment = Alignment.Center) {
                 if (lane.avatar.isNotBlank()) ChannelGlyph(lane.avatar)
                 else Glyph(when {
+                    lane.direct -> R.drawable.ic_user_round
                     lane.forum -> R.drawable.ic_message_square_text
                     lane.mode == "voice_only" -> R.drawable.ic_headset
                     !lane.browse -> R.drawable.ic_lock_keyhole
@@ -154,6 +158,9 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(lane.name, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (lane.mentions > 0) Badge(Modifier.clickable(onClickLabel = "查看提及") { browse(lane.mentionTopic) }) {
+                        Text("@ " + lane.mentions)
+                    }
                     if (lane.unread > 0) Badge { Text(if (lane.unread > 99) "99+" else lane.unread.toString()) }
                 }
                 if (lane.announcement.isNotBlank()) Small("公告 · " + lane.announcement, maxLines = 1)
@@ -173,6 +180,7 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
                 join -> IconButton(onClick = { Calls.join(lane.id) }) {
                     Glyph(R.drawable.ic_headphones, "加入语音 " + lane.name, color = colors.primary)
                 }
+                lane.direct -> Glyph(R.drawable.ic_chevron_right, size = 18, color = colors.onSurfaceVariant)
                 else -> IconButton(onClick = { info = true }) { Glyph(R.drawable.ic_info, "频道详情", color = colors.onSurfaceVariant) }
             }
         }
@@ -181,7 +189,7 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (lane.announcement.isNotEmpty()) item { Text(lane.announcement) }
             if (lane.description.isNotEmpty()) item { Text(lane.description) }
-            if (!lane.forum) item { Small(lane.people.size.toString() + " 人正在通话") }
+            if (!lane.forum && !lane.direct) item { Small(lane.people.size.toString() + " 人正在通话") }
             items(lane.people, key = { it.id }) { person ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)

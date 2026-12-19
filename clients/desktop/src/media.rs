@@ -4,7 +4,8 @@ use super::{Emit, Update};
 use rble_core::{
     Error, Identity, Result, Session,
     chat::Attachment,
-    pictures::{Preview, PreviewStore, VideoInfo},
+    files::{Progress, Transfer},
+    pictures::{Opened, Preview, PreviewStore, VideoInfo},
     upload::Purpose,
 };
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,9 @@ pub enum MediaAction {
         target: Preview,
     },
     Open {
+        upload_id: i64,
+    },
+    Close {
         upload_id: i64,
     },
     Avatar {
@@ -53,9 +57,14 @@ pub enum MediaEvent {
         target: Preview,
         path: Option<PathBuf>,
     },
+    Loading {
+        upload_id: i64,
+        state: Progress,
+    },
     Open {
         upload_id: i64,
-        url: String,
+        path: Option<PathBuf>,
+        video: bool,
     },
     Done {
         request: String,
@@ -79,7 +88,15 @@ fn done(emit: &Emit, request: String, success: bool, attachment: Option<Attachme
 pub(super) fn refused(action: MediaAction, emit: &Emit) {
     match action {
         MediaAction::Preview { target } => send(emit, MediaEvent::Preview { target, path: None }),
-        MediaAction::Cancel { .. } => (),
+        MediaAction::Cancel { .. } | MediaAction::Close { .. } => (),
+        MediaAction::Open { upload_id } => send(
+            emit,
+            MediaEvent::Open {
+                upload_id,
+                path: None,
+                video: false,
+            },
+        ),
         other => {
             if let MediaAction::Attach { request, .. } | MediaAction::Avatar { request, .. } = other
             {
@@ -166,7 +183,9 @@ pub(super) async fn run(
     let mut work: JoinSet<Result<Output>> = JoinSet::new();
     let mut pending: Pending = None;
     let mut previews = JoinSet::new();
-    let mut opening = JoinSet::new();
+    let mut opening: JoinSet<Result<Opened>> = JoinSet::new();
+    let mut opened = None;
+    let mut viewing = None;
     let mut requested = HashSet::new();
     let mut waiting = VecDeque::new();
     let mut channel = selected.borrow_and_update().clone();
@@ -192,6 +211,10 @@ pub(super) async fn run(
                     if let Some((request,_))=pending.take(){done(emit,request,false,None)}
                 }
                 opening=JoinSet::new();
+                drop(opened.take());
+                if let Some(upload_id)=viewing.take() {
+                    send(emit,MediaEvent::Open{upload_id,path:None,video:false});
+                }
                 previews=JoinSet::new();
                 for target in requested.drain(){send(emit,MediaEvent::Preview{target,path:None});}
             }
@@ -214,8 +237,19 @@ pub(super) async fn run(
                 }
             }
             Some(result)=opening.join_next(), if !opening.is_empty()=>{
-                if let Ok(Ok(event))=result {send(emit,event)}
-                else{emit(Update::Failure{message:"附件已撤下或当前无法访问。"})}
+                let Some(upload_id)=viewing else {continue};
+                match result.unwrap_or(Err(Error::Cache)) {
+                    Ok(file)=>{
+                        send(emit,MediaEvent::Open{upload_id,path:Some(file.path.clone()),video:file.video});
+                        opened=Some(file);
+                    }
+                    Err(Error::Revoked)=>return Err(Error::Revoked),
+                    Err(_)=>{
+                        viewing=None;
+                        send(emit,MediaEvent::Open{upload_id,path:None,video:false});
+                        emit(Update::Failure{message:"附件已撤下、格式无效或当前无法访问。"})
+                    }
+                }
             }
             action=rx.recv()=>{
                 let Some(action)=action else{return Ok(())};
@@ -230,12 +264,21 @@ pub(super) async fn run(
                         }
                     }
                     MediaAction::Open{upload_id}=>{
-                        if !opening.is_empty(){continue}
-                        let (store,session)=(store.clone(),session.clone());
+                        opening=JoinSet::new();
+                        drop(opened.take());
+                        viewing=Some(upload_id);
+                        let (store,session,emit)=(store.clone(),session.clone(),emit.clone());
                         opening.spawn(async move {
-                            let url=store.open_url(&session,upload_id).await?;
-                            Ok::<_,Error>(MediaEvent::Open{upload_id,url:url.into()})
+                            let progress=Transfer::new(move|state|send(&emit,MediaEvent::Loading{upload_id,state}));
+                            store.open(&session,upload_id,&progress).await
                         });
+                    }
+                    MediaAction::Close{upload_id}=>{
+                        if viewing==Some(upload_id) {
+                            viewing=None;
+                            opening=JoinSet::new();
+                            drop(opened.take());
+                        }
                     }
                     MediaAction::Cancel{request}=>{
                         if pending.as_ref().is_some_and(|(nonce,_)| *nonce==request) {

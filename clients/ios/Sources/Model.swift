@@ -46,6 +46,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var inventory = [Grant]()
     var equipped = [Int64]()
     var places: [Place]?
+    @ObservationIgnored lazy var recipients = RecipientPicker(self)
     var path: [Destination] = [] {
         didSet { if oldValue.last != path.last { selectPage(from: oldValue.last) } }
     }
@@ -438,6 +439,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             drafts[old] = draft
         }
         timeline = nil
+        recipients.clear()
         files.discardPreviews()
         draft = path.last.flatMap { drafts.removeValue(forKey: $0) } ?? Draft()
         if let dest = path.last, let data = try? object(dest) {
@@ -456,7 +458,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     func submit() {
         let creating = selected?.forum == true && timeline?.topic == nil
         guard (creating ? timeline?.access.createTopic : timeline?.access.send) == true, draft.valid, !files.uploading else { return }
-        var body: [String: Any] = ["text": draft.text.trimmingCharacters(in: .whitespacesAndNewlines)]
+        var body: [String: Any] = ["text": draft.wire.trimmingCharacters(in: .whitespacesAndNewlines)]
         if draft.changedFiles {
             do { body["attachments"] = try object(draft.attachments) }
             catch { self.error("无法发送附件。"); return }
@@ -501,10 +503,14 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if !user.manages { showAdmin = false }
             if !user.canReadConnections && historyTarget != user.id { clearHistory() }
             if !user.canManageChannels { directory = nil; channel = nil }
+        case .targets(let id, let items): recipients.receive(id, items: items)
+        case .direct(let id, let target): recipients.opened(id, destination: target)
+        case .forward(let id, let ok): files.forwarded(id, success: ok)
         case .files(let event): library.receive(event)
         case .media(let event): files.receive(event)
         case .signedOut:
             library.reset()
+            recipients.clear()
             files.signOut()
             joining &+= 1
             cancelInput()

@@ -3,6 +3,7 @@ import SwiftUI
 struct Lounge: View {
     @Environment(Model.self) private var model
     @State private var settings = false
+    @State private var direct = false
 
     var body: some View {
         @Bindable var state = model
@@ -11,6 +12,9 @@ struct Lounge: View {
             CommunityList()
                 .navigationTitle("频道")
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("发起私聊", systemImage: "square.and.pencil") { direct = true }
+                    }
                     if model.files.enabled {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("服务器文件", systemImage: library.busy ? "arrow.up.arrow.down.circle" : "folder") { library.show() }
@@ -34,6 +38,7 @@ struct Lounge: View {
                 }
         }
         .overlay { CallOverlay() }
+        .sheet(isPresented: $direct) { NewConversation().withNotices() }
         .sheet(isPresented: $library.presented) { FileBrowser() }
         .sheet(isPresented: $settings) { SettingsPage() }
         .sheet(isPresented: $state.showAdmin) { SettingsPage(managing: true) }
@@ -102,7 +107,7 @@ private struct ChannelScreen: View {
                 Spacer()
             }
         }
-        .navigationTitle(destination.topic == nil ? (place?.name ?? "频道") : "讨论")
+        .navigationTitle(destination.topic == nil ? (place?.name ?? "频道") : "帖子详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if place?.canJoin == true {

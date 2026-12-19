@@ -1,3 +1,4 @@
+export struct EditRange { anchor: int, cursor: int }
 export struct Piece {
     text: string,
     picture: image,
@@ -11,6 +12,9 @@ export struct Lane {
     forum: bool,
     hint: string,
     unread: int,
+    direct: bool,
+    mentions: int,
+    mention-topic: string,
     count: int,
     enter: bool,
     heading: bool,
@@ -68,6 +72,9 @@ export struct Post {
     author: string,
     initial: string,
     at: string,
+    floor: int,
+    owner: bool,
+    read: string,
     body: styled-text,
     emoji-line: string,
     plain: string,
@@ -182,9 +189,26 @@ export global State {
     in-out property <bool> avatar-busy;
     in-out property <[Attachment]> files;
     in-out property <int> preview-revision;
-    in-out property <bool> add-url;
-    in-out property <string> file-url;
-    in-out property <bool> video-url;
+    in-out property <bool> viewer;
+    in-out property <bool> video;
+    in-out property <bool> viewing;
+    in-out property <image> full-image;
+    in-out property <int> progress;
+    in-out property <bool> forwarding;
+    in-out property <bool> choosing;
+    in-out property <[ListRow]> destinations;
+    in-out property <bool> new-chat;
+    in-out property <string> recipient-query;
+    in-out property <bool> querying;
+    in-out property <bool> contacting;
+    in-out property <bool> suggesting;
+    in-out property <[ListRow]> recipients;
+    in-out property <bool> at-bottom: true;
+    callback search(string);
+    callback contact(string);
+    callback typing(int,int);
+    callback mark(string,string,int,int) -> EditRange;
+    callback paste-image() -> bool;
     out property <bool> allow-file: (can-send || (forum && can-start && composing)) && can-upload && !uploading && !avatar-busy && !pending && files.length<4;
     in-out property <bool> can-pin;
     in-out property <bool> can-moderate;

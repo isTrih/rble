@@ -13,6 +13,16 @@ fn main() {
             .manifest_required()
             .expect("Windows application icon and manifest");
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/movie/apple.m");
+        cc::Build::new()
+            .file("src/movie/apple.m")
+            .flag("-fobjc-arc")
+            .compile("rble_player");
+        for kit in ["AppKit", "AVKit", "AVFoundation", "CoreMedia"] {
+            println!("cargo:rustc-link-lib=framework={kit}");
+        }
+    }
     let config = slint_build::CompilerConfiguration::new()
         .with_style("fluent".into())
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);

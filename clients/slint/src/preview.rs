@@ -309,6 +309,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let owner = std::env::var("RBLE_SMOKE_OWNER").as_deref() == Ok("1");
     let media = std::env::var("RBLE_SMOKE_MEDIA").as_deref() == Ok("1");
     let mut tested_files = false;
+    let mut folder = slint::SharedString::new();
+    let upload = dir.join("任意格式.rble-test");
+    let download = dir.join("已下载.rble-test");
     let mut original = slint::SharedString::new();
     let mut reply_id = slint::SharedString::new();
     let weak = app.as_weak();
@@ -323,10 +326,26 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
         let Some(login)=form.upgrade() else{return};
         let auth=login.global::<State>();
         let last=|| ui.get_posts().row_count().checked_sub(1).and_then(|i|ui.get_posts().row_data(i));
-        if start.elapsed() > Duration::from_secs(45) || ui.get_error() || auth.get_error(){
-            eprintln!("Slint test did not complete step {step}");
+        if start.elapsed() > Duration::from_secs(75) || ui.get_error() || auth.get_error(){
+            let cause=match ui.get_message().as_str() {
+                "操作太频繁，请稍后再试。" => "rate",
+                "请先进入对应语音频道。" => "stale-channel",
+                "没有执行这项操作的权限。" => "denied",
+                "服务暂时不可用，请稍后再试。" => "server",
+                "服务器返回的数据不符合 Rble 协议。" => "protocol",
+                "当前内容有冲突，请刷新后重试。" => "conflict",
+                _ if ui.get_error() => "client",
+                _ => "timeout",
+            };
+            eprintln!("Slint test did not complete step {step}, cause={cause} pending={} posts={} topic={} seconds={}",
+                ui.get_pending(),ui.get_posts().row_count(),!ui.get_topic().key.is_empty(),start.elapsed().as_secs());
             std::process::exit(1);
         }
+        let capture=|name:&str|{
+            if owner && media {
+                snapshot(&app,&dir.join(format!("windows-{name}.png"))).expect("capture");
+            }
+        };
         let tester=login.global::<crate::Tester>();
         match step {
             -2 if auth.get_host() == "127.0.0.1" => {
@@ -359,13 +378,16 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             1 if ui.get_signed_in() && ui.get_online() => {
                 if !owner {ui.invoke_edit("云雀 👩‍💻".into(), "私有联调".into());}
             }
-            2 if owner || ui.get_nickname() == "云雀 👩‍💻" => {
+            2 if (owner || ui.get_nickname() == "云雀 👩‍💻") && ui.get_lanes().iter().any(|p|p.id==0 && p.enter) => {
                 ui.set_deaf(true);
                 ui.invoke_audio();
-                ui.invoke_join(-1);
+                // A preceding ACL fixture can leave the owner in 101. Browsing
+                // intentionally does not follow voice, so select both explicitly.
+                ui.invoke_browse(0, "".into());
+                ui.invoke_join(0);
             }
             3 if ui.get_connected()
-                && ui.get_udp()
+                && ui.get_udp() && ui.get_current()==0 && ui.get_browsing()==0
                 && ui
                     .get_members()
                     .row_data(0)
@@ -419,10 +441,10 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 });
             }
             32 if !ui.get_uploading() && ui.get_files().row_count()==2 && ui.get_files().iter().all(|part|ui.invoke_picture(part.key,ui.get_preview_revision()).size().width>0)=>{
-                ui.invoke_file("link".into(),"https://outside.invalid/example".into());
-                assert_eq!(ui.get_files().row_count(),3);
-                ui.invoke_file("remove".into(),"2".into());
-                assert_eq!(ui.get_files().row_count(),2);
+                let range=ui.invoke_mark("bold".into(),"".into(),0,0);
+                assert_eq!((range.anchor,range.cursor),(2,2));
+                assert_eq!(ui.get_draft(),"****");
+                ui.set_draft("".into());
                 ui.invoke_submit();
                 assert!(ui.get_pending());
             }
@@ -430,9 +452,23 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 let post=last().unwrap();
                 ui.invoke_file("open".into(),post.files.row_data(1).unwrap().key);
             }
-            34 if !ui.get_pending_link().is_empty()=>{
-                assert!(ui.get_pending_link().ends_with("/primary"));
-                ui.set_pending_link("".into());
+            34 if ui.get_viewer() && ui.get_viewing() && ui.get_video()=>{
+                assert!(ui.get_pending_link().is_empty());
+                ui.invoke_file("play".into(),"".into());
+                ui.invoke_file("close".into(),"".into());
+                ui.invoke_file("open".into(),last().unwrap().files.row_data(0).unwrap().key);
+                step=49;
+            }
+            50 if ui.get_viewer() && ui.get_viewing() && ui.get_full_image().size().width>0=>{
+                capture("image");
+                assert!(!ui.get_video() && ui.get_pending_link().is_empty());
+                ui.invoke_file("choose".into(),"".into());
+                let place=ui.get_destinations().iter().find(|p|p.subtitle=="频道").unwrap();
+                ui.invoke_file("forward".into(),place.key);
+                assert!(ui.get_forwarding());
+            }
+            51 if !ui.get_viewer() && !ui.get_forwarding()=>{
+                step=34;
                 ui.invoke_post("edit".into(),last().unwrap().key);
                 assert_eq!(ui.get_files().row_count(),2);
                 ui.set_draft("保留附件".into());
@@ -442,6 +478,35 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 ui.invoke_post("withdraw".into(),last().unwrap().key);
             }
             36 if last().is_some_and(|p|p.removed)=>{
+                let at=ui.invoke_mark("at".into(),"".into(),0,0);
+                assert_eq!(ui.get_draft(),"@");
+                ui.invoke_typing(at.anchor, at.cursor);
+                step=51;
+            }
+            52 if ui.get_suggesting() && ui.get_recipients().iter().any(|r|r.subtitle.starts_with('#'))=>{
+                capture("mentions");
+                let target=ui.get_recipients().iter().find(|r| r.subtitle.starts_with('#')).unwrap();
+                ui.invoke_mark("choose".into(),target.key,1,1);
+                assert!(ui.get_draft().contains(&*target.title));
+                ui.invoke_submit();
+            }
+            53 if !ui.get_pending() && last().is_some_and(|p|p.plain.starts_with('@'))=>{
+                ui.set_draft("留在频道".into());
+                ui.invoke_contact("new".into());
+            }
+            54 if ui.get_new_chat() && !ui.get_querying() && ui.get_recipients().row_count()>0=>{
+                ui.invoke_contact(ui.get_recipients().row_data(0).unwrap().key);
+            }
+            55 if ui.get_loaded() && ui.get_direct() && ui.get_can_send() =>{
+                assert!(ui.get_connected() && ui.get_current() != ui.get_browsing() && ui.get_draft().is_empty());
+                ui.set_draft("内部私聊".into());
+                ui.invoke_submit();
+            }
+            56 if !ui.get_pending() && last().is_some_and(|p|p.plain=="内部私聊" && p.read=="未读")=>{
+                capture("dm");
+                ui.invoke_browse(ui.get_current(),"".into());
+                assert_eq!(ui.get_draft(),"留在频道");
+                ui.set_draft("".into());
                 tested_files=true;
                 step=5;
             }
@@ -530,6 +595,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 ui.invoke_submit();
             }
             44 if !ui.get_pending() && last().is_some_and(|p| p.plain == "八点见") => {
+                assert_eq!(ui.get_posts().row_data(0).unwrap().floor,1);
+                assert_eq!(last().unwrap().floor,2);
+                capture("thread");
                 ui.invoke_post("topic-pin".into(), ui.get_topic().key);
             }
             45 if ui.get_topic().pinned => {
@@ -551,7 +619,51 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             16 if ui.get_quality().contains("UDP 往返") && ui.get_playback().contains("接收端补帧") && ui.get_driver().contains("设备缓冲异常") && ui.get_local_drops().contains("本机队列丢包") && ui.get_audio_devices_loaded() => {
                 ui.invoke_action("reopen-audio".into());
                 assert!(ui.get_muted() && ui.get_deaf());
+                if owner && media {
+                    ui.invoke_library("here".into(),"".into());
+                    step=59;
+                } else {
+                    ui.invoke_open(3);
+                }
+            }
+            60 if ui.get_folder_upload() && !ui.get_folder_busy() => {
+                assert!(!ui.get_folder_name().is_empty() && ui.get_connected());
+                folder=ui.get_folder_name();
+                ui.invoke_library("root".into(),"".into());
+            }
+            61 if !ui.get_folder_busy() && ui.get_folder_name().is_empty() => {
+                let rows = ui.get_library_rows();
+                assert!(rows.row_count()>=2 && rows.iter().all(|r|r.active));
+                capture("folders");
+                ui.invoke_library("folder".into(),rows.iter().find(|r|r.title==folder).unwrap().key);
+            }
+            62 if ui.get_folder_upload() && !ui.get_folder_busy() => {
+                assert_eq!(ui.get_folder_name(),folder);
+                std::fs::write(&upload,vec![0x37; (1<<20)+17]).unwrap();
+                with_app(|c|c.library_action("upload","",Some(upload.clone())));
+            }
+            63 if ui.get_file_status()=="语音中，已暂停" => {
+                assert!(ui.get_connected() && ui.get_udp() && !download.exists());
+                capture("paused");
+                ui.invoke_action("leave".into());
+            }
+            64 if !ui.get_connected() && ui.get_file_status().is_empty() && !ui.get_folder_busy() &&
+                ui.get_library_rows().iter().any(|r|r.title=="任意格式.rble-test") => {
+                let row = ui.get_library_rows().iter().find(|r| r.title=="任意格式.rble-test").unwrap();
+                assert!(row.badge && !row.active);
+                capture("files");
+                with_app(|c|c.library_action("save",&row.key,Some(download.clone())));
+            }
+            65 if !ui.get_folder_busy() && ui.get_file_status().is_empty() && download.is_file() => {
+                assert!(std::fs::read(&download).unwrap()==std::fs::read(&upload).unwrap());
+                let row = ui.get_library_rows().iter().find(|r| r.title=="任意格式.rble-test").unwrap();
+                ui.set_file_delete(row.key.clone());
+                ui.invoke_library("remove".into(),row.key);
+            }
+            66 if !ui.get_folder_busy() && ui.get_file_status().is_empty() && ui.get_folder_upload()
+                && !ui.get_library_rows().iter().any(|r|r.title=="任意格式.rble-test") => {
                 ui.invoke_open(3);
+                step=16;
             }
             17 if ui.get_devices().row_count() > 0 => ui.invoke_action("logout".into()),
             18 if !ui.get_signed_in()

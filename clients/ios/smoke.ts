@@ -49,7 +49,7 @@ try {
   const saved = new Set<string>();
   const started = Date.now();
   while (!existsSync(result) && Date.now() - started < (switchApps ? 110000 : 60000)) {
-    if (screenshots) for(const stage of ["home","forum","manager"]){
+    if (screenshots) for(const stage of ["home","forum","manager","thread"]){
       if(!saved.has(stage)&&existsSync(join(dir,stage))){
         await Bun.sleep(600);
         simulator(["io",device,"screenshot",join(sandbox,"ios-"+stage+".png")]);

@@ -24,7 +24,10 @@ struct PictureKey: Codable, Hashable {
 struct MediaUpdate: Decodable {
     let kind: String
     let enabled, success: Bool?
-    let request, path, url: String?
+    let request, path: String?
+    let video: Bool?
+    struct Progress: Decodable { let done, total: UInt64 }
+    let state: Progress?
     let target: PictureKey?
     let attachment: Attachment?
     let uploadId: Int64?
@@ -137,8 +140,10 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     @ObservationIgnored private var preparation: Task<Void, Never>?
     @ObservationIgnored private var request: String?
     @ObservationIgnored private var waiting = [PictureKey: [CheckedContinuation<String?, Never>]]()
-    @ObservationIgnored private var opening: Int64?
-    private(set) var opened: (id: Int64, url: URL)?
+    private(set) var opening: Int64?
+    private(set) var progress: Double?
+    private(set) var opened: (id: Int64, url: URL, video: Bool)?
+    private(set) var forwarding: UInt32?
     init(_ model: Model) { self.model = model }
 
     private func action(_ details: [String: Any]) -> Bool { model.send("media", ["action": details]) }
@@ -160,18 +165,46 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         case "preview":
             guard let key = event.target else { return }
             waiting.removeValue(forKey: key)?.forEach { $0.resume(returning: event.path) }
-        case "open":
-            if let id = opening, id == event.uploadId, let raw = event.url, let url = webLink(raw) {
-                opened = (id, url)
-                opening = nil
+        case "loading":
+            if opening == event.uploadId, let state = event.state, state.total > 0 {
+                progress = min(1, Double(state.done) / Double(state.total))
             }
+        case "open":
+            guard let id = opening, id == event.uploadId else { return }
+            if let path = event.path, path.hasPrefix("/"), let video = event.video {
+                opened = (id, URL(fileURLWithPath: path), video)
+            } else { close() }
         default: break
         }
     }
 
     func open(_ id: Int64) {
-        opened = nil
+        close()
         if action(["kind": "open", "upload_id": id]) { opening = id }
+    }
+
+    func close() {
+        if let opening, model.account != nil { _ = action(["kind": "close", "upload_id": opening]) }
+        opening = nil
+        opened = nil
+        progress = nil
+        forwarding = nil
+    }
+
+    func forward(to place: Place) {
+        guard let opened, forwarding == nil, let channel = place.id, place.canBrowse,
+              !place.voiceOnly, !place.forum else { return }
+        let request = UInt32.random(in: 1...UInt32.max)
+        if model.send("forward", ["request": request, "upload_id": opened.id,
+                                   "video": opened.video, "destination": ["instance": place.instance, "channel": channel]]) {
+            forwarding = request
+        }
+    }
+
+    func forwarded(_ request: UInt32, success: Bool) {
+        guard request == forwarding else { return }
+        forwarding = nil
+        if success { close() }
     }
 
     func preview(_ key: PictureKey) async -> String? {
@@ -185,8 +218,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         }
     }
     func discardPreviews() {
-        opening = nil
-        opened = nil
+        close()
         for callbacks in waiting.values { callbacks.forEach { $0.resume(returning: nil) } }
         waiting.removeAll()
     }
@@ -216,11 +248,6 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             request = id
             changingAvatar = true
         }
-    }
-    func addLink(_ raw: String, video: Bool) {
-        guard allowFile, let url = webLink(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.absoluteString.utf8.count <= 1024 else { model.error("请检查图片或视频链接。"); return }
-        append(Attachment(kind: video ? "external_video" : "external_image", url: url.absoluteString))
     }
     private func append(_ file: Attachment) {
         guard model.draft.attachments.count < 4, !model.draft.attachments.contains(file) else {
@@ -328,8 +355,8 @@ struct MessageAttachment: View {
     var body: some View {
         Button {
             if let target = file.target {
-                requested = true
                 model.files.open(target.id)
+                requested = model.files.opening == target.id
             } else if let raw = file.url, let url = webLink(raw) { open(url) }
         } label: {
             if let target = file.target {
@@ -348,11 +375,10 @@ struct MessageAttachment: View {
             }
         }.buttonStyle(.plain)
         .accessibilityLabel(file.video ? "打开视频" : "打开图片")
-        .onChange(of: model.files.opened?.id) { _, _ in
-            if requested, let result = model.files.opened, result.id == file.uploadId {
-                requested = false
-                open(result.url)
-            }
+        .fullScreenCover(isPresented: $requested, onDismiss: {
+            if model.files.opening == file.uploadId { model.files.close() }
+        }) {
+            MediaViewer(file: file).withNotices()
         }
     }
 }

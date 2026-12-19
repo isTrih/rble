@@ -30,15 +30,17 @@ On a Mac with the macOS 26 SDK, build the local architecture. The package script
 bun clients/slint/package.ts macos
 ```
 
-On Windows use x64 MSVC. Cross-compiling on Mac needs MinGW-w64 and `rustup target add x86_64-pc-windows-gnu --toolchain stable`. Test the Windows binary on Windows before distribution. The ZIP includes notices and has a SHA-256 sidecar.
+On Windows use x64 MSVC and Unicode NSIS 3. Cross-compiling on Mac needs NSIS, MinGW-w64 and `rustup target add x86_64-pc-windows-gnu --toolchain stable`. The Chinese setup installs per user. Check a locked upgrade and uninstall on Windows with [setup-smoke.ps1](slint/setup-smoke.ps1).
 
 ```sh
 bun clients/slint/package.ts windows
 ```
 
-Packaging rejects unexpected files and links in the app directory. Inspect the staging directory if the manifest check fails. Each build creates a fresh ZIP, checks its file list and writes a SHA-256 sidecar. On macOS use `shasum -a 256 -c Rble-*.zip.sha256` in the platform output directory. Verify the extracted app with `codesign --verify --deep --strict Rble.app`. On Windows compare `Get-FileHash -Algorithm SHA256 Rble-*.zip` with the sidecar.
+Packaging rejects unexpected files and links. On Windows compare `Get-FileHash -Algorithm SHA256 Rble-*-setup.exe` with the sidecar. The installer does not carry an Authenticode signature. Media Foundation is loaded on demand from System32. Windows N may need its Media Feature Pack to play video.
 
-登录后选择频道即进入语音。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
+On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/macos-arm64/Rble.app build/slint` for a disposable test. For distribution supply the notarized app and a new output folder without `--check`. The tool requires a matching Developer ID Installer identity and validates the expanded payload. Notarize and staple the PKG, verify it with `spctl --assess --type install`, then calculate the final SHA-256. The built-in updater checks an Ed25519-signed, expiring manifest and verifies the downloaded installer again before opening it. It stops downloads on voice join and protects pending drafts and transfers.
+
+登录后单击频道浏览文字和成员，双击进入语音。语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
 
 ## iOS
 
@@ -72,18 +74,22 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 
 ## 聊天附件和头像
 
-在开启直传的服务上，拥有上传权限的成员可在个人资料中更换或恢复默认头像。混合频道中可以选择图片或视频，上传完成后点发送，单条消息最多 4 个附件。点草稿附件旁的叉号移除。文字、卡片和引用可以与附件组合。离开频道时丢弃草稿并取消传输。发送前已完成确认的对象占用配额，管理员可在媒体管理页撤下。外链默认只显示入口，确认打开后浏览器才会访问外部网站。
+在开启直传的服务上，拥有上传权限的成员可在个人资料中更换或恢复默认头像。混合频道中可以选择图片或视频，上传完成后点发送，单条消息最多 4 个附件。点草稿附件旁的叉号移除。文字和引用可以与附件组合。普通成员没有卡片发送入口。当前账号再次发送有权复用的相同素材时，服务器核对所有变体、摘要与元数据后引用原对象。已确认的对象占用配额。应用内全屏预览支持图片缩放、视频播放和转发，通话中视频静音。旧消息里的外链需要单独确认。桌面支持粘贴图片和选择文件。
+
+编辑器提供加粗、斜体、删除线、引用和代码等控件。输入 @ 后从有权提及的候选中选择，成员编号可区分同名用户。私聊只对所在服务器的两个有效成员开放。读到末尾才发送已读。论坛中楼主和每条回帖使用独立楼层，撤回不重排其他楼层。
 
 - 桌面选择 JPEG、PNG、WebP 图片或兼容的 MP4、MOV、WebM 视频。视频需要在本机安装 FFmpeg 和 ffprobe。客户端最多使用两个解码线程，保留兼容音视频流、移除容器元数据并提取静态封面。没有随包分发 FFmpeg。
 - iOS 与 Android 使用系统照片选择器，仅访问选中项目。系统在应用私有目录内按方向缩放照片并生成 MP4 和封面。iOS 优先保留兼容流，Android 对兼容轨道重新封装。选取的源文件不会发送给账号服务。
 - Rust 对头像居中裁切并生成最长边 512 像素的 WebP。图片和视频分开上传原图与缩略图、视频与封面。视频上限 256 MiB 和 1 小时。MP4 索引位于媒体数据之前。消息只带已确认的上传 ID 或外链。桌面和手机仅按需请求可见预览，限制为 3 个并行任务，每个服务器账号有独立的 128 MiB 磁盘预算。网络预览校验摘要、类型和尺寸。缓存读取也要鉴权。CDN 请求独立于登录客户端。
 - 全部上传和编解码均在音频回调之外执行。使用 `cargo test --locked -p rble-core --lib real_faststart_and_poster -- --ignored` 验证本机 FFmpeg 和 MP4/WebM 预处理。
 
-## Voice tests
+## 频道文件
 
 从服务器打开「文件」查看可见频道的目录。从频道打开则定位到当前浏览的频道，与语音所在频道相互独立。文件不限扩展名，单个文件 1 字节至 256 MiB。上传需第 23 位权限，下载继承频道浏览权限。文件仅保存到用户选择的位置，客户端不会自动打开或执行。请先确认来源再打开。
 
 每次登录最多执行一个文件任务。加入语音和重连会暂停普通文件传输。下载从完整的 1 MiB 分段续传，上传将重新申请凭证。聊天缩略图等仍需使用的网络流量共享独立预算，通话中上限 48 KiB/s。语音成员旁的毫秒数来自已有的往返探测，可查看传输方式与近期上行质量。采样不足时省略丢包和迟到率。
+
+## Voice tests
 
 语音优先于界面和后台任务。48 kHz 单声道，默认每包 10 ms，允许时目标码率 64 kbps。语音数据优先使用经过认证的 UDP。网络恶化时回退至 TLS 隧道并继续探测。音频设备回调只做必要的转换、无锁队列和唤醒，Opus、AEC、降噪及混音由独立线程处理。
 

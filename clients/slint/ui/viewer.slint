@@ -1,0 +1,94 @@
+import { ListView } from "std-widgets.slint";
+import { State } from "state.slint";
+import { Colors, Caption, Action, Tool } from "controls.slint";
+import { RecipientRow } from "editor.slint";
+
+export component MediaViewer inherits Rectangle {
+    background:white;
+    private property <float> zoom: 1;
+    private property <length> pan-x;
+    private property <length> pan-y;
+    private property <length> base-x;
+    private property <length> base-y;
+    private property <length> area-width:self.width;
+    private property <length> area-height:self.height;
+    changed area-width=>{if State.video {State.file("resize","");}}
+    changed area-height=>{if State.video {State.file("resize","");}}
+    function scale(amount:float) {
+        root.zoom=max(1,min(6,amount));
+        root.pan-x=0px;root.pan-y=0px;
+    }
+    init=>{keys.focus();}
+    TouchArea {}
+    keys:=FocusScope {
+        key-pressed(e)=>{
+            if e.text==Key.Escape {State.file(State.choosing?"back":"close","");return accept;}
+            if !State.choosing && State.video && e.text==" " {State.file("play","");return accept;}
+            if e.text=="+" {root.scale(root.zoom*1.25);return accept;}
+            if e.text=="-" {root.scale(root.zoom/1.25);return accept;}
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        y:0px;height:58px;padding-left:14px;padding-right:16px;padding-top:11px;padding-bottom:11px;spacing:12px;
+        Tool {label:"关闭预览";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.file("close","");}}
+        Caption {text:!State.viewing?"正在打开附件":State.video?"视频":"图片";font-size:15px;font-weight:650;color:Colors.ink;}
+        if State.video && State.phase!="offline": Caption {text:"通话期间视频静音";}
+        if State.error: Caption {text:State.message;color:Colors.warning;min-width:0px;}
+        Rectangle {horizontal-stretch:1;}
+        Tool {label:"转发";icon:@image-url("../../assets/lucide/forward.svg");enabled:State.viewing && !State.forwarding;
+            clicked=>{State.file("choose","");}}
+    }
+    Rectangle {
+        y:58px;width:100%;height:parent.height - 116px;background:#121524;clip:true;
+        if State.viewing && !State.video: Image {
+            source:State.full-image;
+            width:parent.width * root.zoom;height:parent.height * root.zoom;
+            x:(parent.width - self.width)/2 + root.pan-x;
+            y:(parent.height - self.height)/2 + root.pan-y;
+            image-fit:contain;
+        }
+        if !State.viewing: VerticalLayout {
+            alignment:center;spacing:12px;
+            Caption {text:State.progress>0?"正在载入  "+State.progress+"%":"正在载入…";color:white;horizontal-alignment:center;}
+        }
+        if State.viewing && !State.video: TouchArea {
+            mouse-cursor:root.zoom>1?MouseCursor.grab:MouseCursor.pointer;
+            double-clicked=>{root.scale(root.zoom>1?1:2.5);}
+            scroll-event(event)=>{root.scale(root.zoom*(event.delta-y>0px?1.16:0.86));return accept;}
+            pointer-event(e)=>{if e.kind==PointerEventKind.down {root.base-x=root.pan-x;root.base-y=root.pan-y;}}
+            moved=>{if self.pressed && root.zoom>1 {
+                root.pan-x=clamp(root.base-x+self.mouse-x - self.pressed-x,-self.width*(root.zoom - 1)/2,self.width*(root.zoom - 1)/2);
+                root.pan-y=clamp(root.base-y+self.mouse-y - self.pressed-y,-self.height*(root.zoom - 1)/2,self.height*(root.zoom - 1)/2);
+            }}
+        }
+    }
+    HorizontalLayout {
+        y:parent.height - 58px;height:58px;alignment:center;padding-top:11px;padding-bottom:11px;spacing:16px;
+        if !State.viewing: Action {label:"取消";clicked=>{State.file("close","");}}
+        if State.viewing && State.video: Action {label:"播放 / 暂停";clicked=>{State.file("play","");}}
+        if State.viewing && !State.video: Action {label:"−";enabled:root.zoom>1;clicked=>{root.scale(root.zoom/1.25);}}
+        if State.viewing && !State.video: Action {label:round(root.zoom*100)+"%";light:true;clicked=>{root.scale(1);}}
+        if State.viewing && !State.video: Action {label:"+";enabled:root.zoom<6;clicked=>{root.scale(root.zoom*1.25);}}
+    }
+    if State.choosing: Rectangle {
+        background:#0b123573;
+        TouchArea {clicked=>{State.file("back","");}}
+        Rectangle {
+            background:white;border-radius:17px;width:400px;height:min(parent.height - 70px,430px);
+            TouchArea {}
+            VerticalLayout {
+                padding:18px;spacing:6px;
+                HorizontalLayout {
+                    height:36px;
+                    Caption {text:"转发到";font-size:18px;font-weight:650;horizontal-stretch:1;color:Colors.ink;}
+                    Tool {label:"取消";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.file("back","");}}
+                }
+                if State.destinations.length==0: Caption {text:"暂无其他可选会话";horizontal-alignment:center;vertical-stretch:1;}
+                if State.destinations.length>0: ListView {
+                    for row in State.destinations: RecipientRow {entry:row;choose=>{State.file("forward",row.key);}}
+                }
+            }
+        }
+    }
+}

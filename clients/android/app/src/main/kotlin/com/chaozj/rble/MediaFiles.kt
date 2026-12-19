@@ -36,11 +36,40 @@ internal class ChatEditor {
     var parts by mutableStateOf<List<Attachment>>(emptyList())
         private set
     private var changed = false
+    private val mentions = mutableMapOf<String, String>()
+
+    fun bind(name: String, token: String): String {
+        mentions.entries.firstOrNull { it.value == token }?.let { return it.key }
+        val label = "@" + name.replace("\u2063", "")
+        var alias = label + "\u2063"
+        var index = 2
+        while (alias in mentions) alias = label + "·" + index++ + "\u2063"
+        mentions[alias] = token
+        return alias
+    }
+    // Only explicitly selected recipients become stable references.
+    fun wire(): String {
+        var result = text.value
+        for (label in mentions.keys.sortedByDescending { it.length }) result = result.replace(label, mentions.getValue(label))
+        return result.replace("\u2063", "")
+    }
+    fun beginEdit(message: Message) {
+        reset(message.files)
+        edit.value = message
+        reply.value = null
+        var body = message.text.orEmpty()
+        for (run in message.runs) {
+            val token = run.mention ?: continue
+            body = body.replace(token, bind(run.text.removePrefix("@"), token))
+        }
+        text.value = body
+    }
 
     fun submitted(success: Boolean) {
         pending.value = null
         if (success) {
             text.value = ""
+            mentions.clear()
             title.value = ""
             tags.value = ""
             writing.value = false
@@ -61,6 +90,7 @@ internal class ChatEditor {
     fun attach(body: JSONObject) { if (changed) body.put("attachments", JSONArray(parts.map { it.json() })) }
     fun reset(items: List<Attachment> = emptyList()) {
         if (MediaFiles.busy && !MediaFiles.avatar) MediaFiles.cancel()
+        mentions.clear()
         parts = items
         changed = false
     }
@@ -70,7 +100,16 @@ internal object MediaFiles {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var home: File
     private val previews = mutableMapOf<PictureKey, CompletableDeferred<String?>>()
-    private var opening: Long? = null
+    var opening by mutableStateOf<Long?>(null)
+        private set
+    var localPath by mutableStateOf<String?>(null)
+        private set
+    var video by mutableStateOf(false)
+        private set
+    var progress by mutableStateOf<Float?>(null)
+        private set
+    var forwarding by mutableStateOf<Int?>(null)
+        private set
     private var task: Job? = null
     private var directory: File? = null
     private var request: String? = null
@@ -129,7 +168,7 @@ internal object MediaFiles {
         previews.values.toList().forEach { it.complete(null) }
         previews.clear()
         link = null
-        opening = null
+        close(notify = !account)
     }
     fun clearAvatar() {
         if (busy || !Calls.current.canAvatar) return
@@ -188,7 +227,36 @@ internal object MediaFiles {
     fun open(part: Attachment) {
         if (part.url != null) {
             if (safeLink(part.url)) link = part.url
-        } else if (part.id != null && action(obj("kind" to "open", "upload_id" to part.id))) opening = part.id
+        } else if (part.id != null) {
+            close()
+            if (action(obj("kind" to "open", "upload_id" to part.id))) {
+                opening = part.id
+                video = part.video
+            }
+        }
+    }
+
+    fun close(notify: Boolean = true) {
+        if (notify) opening?.let { action(obj("kind" to "close", "upload_id" to it)) }
+        opening = null
+        localPath = null
+        progress = null
+        forwarding = null
+    }
+
+    fun forward(place: Place) {
+        val id = opening ?: return
+        val destination = place.destination ?: return
+        if (localPath == null || forwarding != null || !place.canForward) return
+        val ticket = kotlin.random.Random.nextInt(1, Int.MAX_VALUE)
+        if (Native.command("forward", "request" to ticket, "destination" to destination.json(),
+                "upload_id" to id, "video" to video)) forwarding = ticket
+    }
+
+    fun forwarded(ticket: Int, success: Boolean) {
+        if (ticket != forwarding) return
+        forwarding = null
+        if (success) close()
     }
     fun receive(update: JSONObject) {
         when (update.optString("kind")) {
@@ -198,9 +266,15 @@ internal object MediaFiles {
                 }
                 finish()
             }
+            "loading" -> if (update.optLong("upload_id") == opening) {
+                val state = update.optJSONObject("state") ?: return
+                val total = state.optLong("total")
+                if (total > 0) progress = (state.optLong("done").toFloat() / total).coerceIn(0f, 1f)
+            }
             "open" -> if (update.optLong("upload_id") == opening) {
-                link = update.optString("url").takeIf(::safeLink)
-                opening = null
+                val path = update.text("path")
+                if (path.startsWith('/') && update.optBoolean("video") == video) localPath = path
+                else close()
             }
             "preview" -> {
                 val key = update.optJSONObject("target") ?: return

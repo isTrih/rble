@@ -6,7 +6,7 @@ mod checks;
 mod community;
 mod diagnostics;
 pub use checks::CheckLine;
-pub use community::Place;
+pub use community::{Choice, Place};
 pub use diagnostics::{DebugAction, Memory, memory};
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
@@ -118,6 +118,21 @@ pub enum Command {
         destination: Option<chat::Destination>,
     },
     RefreshCommunity,
+    Targets {
+        request: u32,
+        instance: Option<String>,
+        query: String,
+    },
+    Direct {
+        request: u32,
+        member: i64,
+    },
+    Forward {
+        request: u32,
+        destination: chat::Destination,
+        upload_id: i64,
+        video: bool,
+    },
     Chat {
         request: Box<ChatRequest>,
     },
@@ -206,6 +221,18 @@ pub enum Update {
     },
     Community {
         items: Vec<Place>,
+    },
+    Targets {
+        request: u32,
+        items: Vec<Choice>,
+    },
+    Direct {
+        request: u32,
+        destination: Option<chat::Destination>,
+    },
+    Forward {
+        request: u32,
+        success: bool,
     },
     Messages {
         snapshot: Option<Box<chat::Snapshot>>,

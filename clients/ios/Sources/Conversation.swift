@@ -6,13 +6,23 @@ struct Conversation: View {
     @State private var following = true
     @State private var navigating = false
     @State private var unread = false
+    @State private var bottomVisible = false
+    private var topic: Bool { page.topic != nil }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: topic ? 12 : 20) {
+                    if let first = page.messages.first, topic && first.floor == 1 {
+                        MessageRow(post: first, access: page.access).id(first.id)
+                        HStack {
+                            Text("全部回复").font(.headline)
+                            Text("\(page.topic?.replies ?? 0)").font(.subheadline).foregroundStyle(.secondary)
+                            Spacer()
+                        }.padding(.top, 8)
+                    }
                     if page.before != nil {
-                        Button("更早的消息") {
+                        Button(topic ? "加载更早的楼层" : "更早的消息") {
                             if model.messageAction(["kind": "older"]) { following = false }
                         }
                             .font(.subheadline).frame(maxWidth: .infinity)
@@ -21,15 +31,17 @@ struct Conversation: View {
                         ContentUnavailableView("还没有消息", systemImage: "bubble.left.and.bubble.right")
                             .padding(.vertical, 45)
                     }
-                    ForEach(page.messages) { post in
+                    ForEach(page.messages.dropFirst(topic && page.messages.first?.floor == 1 ? 1 : 0)) { post in
                         MessageRow(post: post, access: page.access).id(post.id)
                     }
                     Color.clear.frame(height: 1).id("end")
+                        .onScrollVisibilityChange { bottomVisible = $0 }
                 }
                 .padding(.horizontal).padding(.top)
             }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+            .background(topic ? Color(uiColor: .systemGroupedBackground) : .clear)
+            .defaultScrollAnchor(topic ? .top : .bottom, for: .initialOffset)
+            .defaultScrollAnchor(!topic && following ? .bottom : nil, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             // Lazy rows can change their estimated height after a message arrives.
             // Only a scroll gesture should take the reader out of follow mode.
@@ -47,18 +59,18 @@ struct Conversation: View {
                     if atBottom { unread = false }
                 }
             }
-            .task(id: following && !model.protected && page.topic == nil ? page.messages.last?.id : nil) {
-                guard following, !model.protected, page.topic == nil, let id = page.messages.last?.id else { return }
+            .task(id: bottomVisible && !model.protected ? page.messages.last?.id : nil) {
+                guard bottomVisible, !model.protected, let id = page.messages.last?.id else { return }
                 try? await Task.sleep(for: .milliseconds(350))
                 if !Task.isCancelled { _ = model.messageAction(["kind": "seen", "id": id]) }
             }
             .onChange(of: page.messages.last?.id) { previous, _ in
-                if following || page.messages.last?.author == model.account?.id {
+                if !topic && following || page.messages.last?.author == model.account?.id {
                     jumpToEnd(proxy)
                 } else if previous != nil { unread = true }
             }
-            if !following {
-                Button(unread ? "新消息" : "回到底部", systemImage: "arrow.down") {
+            if topic ? unread : !following {
+                Button(unread ? (topic ? "新回复" : "新消息") : "回到底部", systemImage: "arrow.down") {
                     jumpToEnd(proxy)
                 }
                 .buttonStyle(.glass).font(.subheadline)
@@ -105,6 +117,7 @@ struct MessageRow: View {
                 label.link = link
                 text = Text(label).underline()
             }
+            if run.mention != nil { text = text.foregroundStyle(Color.iris).bold() }
             if run.code == true { text = text.monospaced().foregroundStyle(Color.iris) }
             if run.quote == true { text = text.foregroundStyle(.secondary) }
             if run.bold == true { text = text.bold() }
@@ -117,13 +130,26 @@ struct MessageRow: View {
 
     var body: some View {
         let own = post.author == model.account?.id
+        let thread = post.floor != nil
         HStack(alignment: .top, spacing: 10) {
-            if !own { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId) }
-            VStack(alignment: own ? .trailing : .leading, spacing: 5) {
+            if !own && !thread { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId) }
+            VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 5) {
                 HStack(spacing: 5) {
-                    if post.pinned { Image(systemName: "pin.fill").foregroundStyle(Color.iris) }
-                    if !own { Glyphs.label(post.nickname).fontWeight(.medium).lineLimit(1) }
-                    Text(Date(timeIntervalSince1970: Double(post.createdAt)), style: .time)
+                    if let floor = post.floor {
+                        Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId)
+                        Glyphs.label(post.nickname).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        if post.author == model.timeline?.topic?.author {
+                            Text("楼主").foregroundStyle(Color.iris).fontWeight(.semibold)
+                        }
+                        Spacer(minLength: 4)
+                        Text("\(floor) 楼").monospacedDigit().fontWeight(.medium)
+                    }
+                    if post.pinned && !thread { Image(systemName: "pin.fill").foregroundStyle(Color.iris) }
+                    if !own && !thread { Glyphs.label(post.nickname).fontWeight(.medium).lineLimit(1) }
+                    if !thread { Text(Date(timeIntervalSince1970: Double(post.createdAt)), style: .time) }
+                    if own && model.selected?.direct == true {
+                        Text((model.timeline?.peerRead ?? 0) >= post.id ? "已读" : "未读")
+                    }
                     if post.editedAt != nil { Text("已编辑") }
                 }.font(.caption).foregroundStyle(.secondary)
                 Nameplate(equipment: post.equipment)
@@ -149,17 +175,33 @@ struct MessageRow: View {
                             CardView(card: card) { raw in external = webLink(raw) }
                         }
                     }
-                    .padding(.vertical, 10).padding(.horizontal, 13)
-                    .background(own ? Color.softIris : Color(uiColor: .secondarySystemBackground),
+                    .padding(.vertical, thread ? 2 : 10).padding(.horizontal, thread ? 0 : 13)
+                    .frame(maxWidth: thread ? .infinity : nil, alignment: .leading)
+                    .background(thread ? Color.clear : own ? Color.softIris : Color(uiColor: .secondarySystemBackground),
                                 in: .rect(cornerRadius: 17))
                     .contextMenu { actions(content, own: own) }
                     .accessibilityActions { actions(content, own: own) }
+                    if thread {
+                        HStack {
+                            Text(Date(timeIntervalSince1970: Double(post.createdAt)), format: .dateTime.month().day().hour().minute())
+                            Spacer()
+                            if access.send {
+                                Button("回复", systemImage: "arrowshape.turn.up.left") {
+                                    reply()
+                                }.disabled(model.draft.pending != nil)
+                            }
+                            Menu("更多", systemImage: "ellipsis") { actions(content, own: own) }
+                                .labelStyle(.iconOnly).frame(width: 36, height: 36)
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("消息已撤回").font(.footnote).foregroundStyle(.tertiary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
-            .padding(own ? .leading : .trailing, 18)
+            .frame(maxWidth: .infinity, alignment: own && !thread ? .trailing : .leading)
+            .padding(own ? .leading : .trailing, thread ? 0 : 18)
+            .padding(thread ? 15 : 0)
+            .background(thread ? Color(uiColor: .systemBackground) : .clear, in: .rect(cornerRadius: 15))
         }
         .alert("开启子话题", isPresented: $newThread) {
             TextField("话题标题", text: $threadTitle)
@@ -183,18 +225,23 @@ struct MessageRow: View {
         }
     }
 
+    private func reply() {
+        if model.draft.editing != nil { model.draft = Draft() }
+        model.draft.replyingTo = post.id
+        model.draft.reference = post.summary
+        dismiss?()
+    }
+
     @ViewBuilder private func actions(_ content: Post.Content, own: Bool) -> some View {
         if access.send && model.draft.pending == nil {
             Button("引用", systemImage: "arrowshape.turn.up.left") {
-                if model.draft.editing != nil { model.draft = Draft() }
-                model.draft.replyingTo = post.id
-                model.draft.reference = post.summary
-                dismiss?()
+                reply()
             }
             if own && content.card == nil {
                 Button("编辑", systemImage: "pencil") {
                     model.draft = Draft(text: content.text, editing: post.id, reference: "编辑消息",
                                         attachments: content.attachments ?? [])
+                    model.draft.restore(content)
                     dismiss?()
                 }
             }
@@ -213,7 +260,7 @@ struct MessageRow: View {
         }
         if !content.text.isEmpty {
             Button("复制文本", systemImage: "doc.on.doc") {
-                UIPasteboard.general.setItems([["public.utf8-plain-text": content.text]],
+                UIPasteboard.general.setItems([["public.utf8-plain-text": content.runs.map(\.text).joined()]],
                                               options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(300)])
             }
         }
@@ -243,13 +290,7 @@ private struct CardView: View {
 
 private struct Composer: View {
     @Environment(Model.self) private var model
-    @State private var addingLink = false
-    @State private var videoLink = false
-    @State private var link = ""
-    @FocusState private var focused: Bool
-
     var body: some View {
-        @Bindable var state = model
         VStack(spacing: 6) {
             if !model.draft.reference.isEmpty {
                 HStack {
@@ -263,32 +304,9 @@ private struct Composer: View {
                 }.foregroundStyle(.secondary)
             }
             if !model.draft.attachments.isEmpty || model.files.uploading { DraftMedia() }
-            HStack(alignment: .bottom, spacing: 8) {
-                if model.timeline?.access.upload == true {
-                    Menu("添加内容", systemImage: "plus.circle") {
-                        Button("图片链接", systemImage: "link") { videoLink = false; addingLink = true }
-                        Button("视频链接", systemImage: "video") { videoLink = true; addingLink = true }
-                    }.font(.title2).frame(width: 36, height: 44).disabled(!model.files.allowFile)
-                }
-                if model.files.enabled && model.timeline?.access.upload == true {
-                    MediaPicker(avatar: false).font(.title3).frame(width: 34, height: 44)
-                }
-                TextField(model.timeline?.topic == nil ? "发送消息" : "回复讨论", text: $state.draft.text, axis: .vertical)
-                    .focused($focused).lineLimit(1...5)
-                    .padding(.vertical, 10).padding(.horizontal, 15)
-                    .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 22))
-                Button("发送", systemImage: "arrow.up.circle.fill") { model.submit() }
-                    .font(.system(size: 32)).frame(width: 38, height: 42)
-                    .disabled(!model.draft.valid || model.files.uploading)
-            }.labelStyle(.iconOnly)
+            MessageEditor()
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
+        .padding(.horizontal, 10).padding(.vertical, 6)
         .disabled(model.draft.pending != nil)
-        .onChange(of: model.draft.reference) { _, value in if !value.isEmpty { focused = true } }
-        .alert(videoLink ? "添加视频链接" : "添加图片链接", isPresented: $addingLink) {
-            TextField("https://…", text: $link).textInputAutocapitalization(.never).keyboardType(.URL)
-            Button("取消", role: .cancel) { link = "" }
-            Button("添加") { model.files.addLink(link, video: videoLink); link = "" }
-        }
     }
 }

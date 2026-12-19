@@ -117,30 +117,3 @@ internal fun PendingFiles(editor: ChatEditor, enabled: Boolean) {
         }
     }
 }
-
-@Composable
-internal fun AddContent(enabled: Boolean) {
-    var menu by remember { mutableStateOf(false) }
-    var video by remember { mutableStateOf<Boolean?>(null) }
-    Box {
-        IconButton(onClick = { menu = true }, enabled = enabled) {
-            Glyph(R.drawable.ic_plus, "添加内容")
-        }
-        DropdownMenu(menu, onDismissRequest = { menu = false }) {
-            for (movie in listOf(false, true)) DropdownMenuItem(
-                text = { Text(if (movie) "视频链接" else "图片链接") },
-                enabled = !MediaFiles.busy && MediaFiles.editor.parts.size < 4,
-                onClick = { menu = false; video = movie })
-        }
-    }
-    video?.let { movie ->
-        var link by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { video = null }, title = { Text(if (movie) "视频链接" else "图片链接") },
-            text = { OutlinedTextField(link, { if (it.length <= 1024) link = it }, placeholder = { Text("https://…") }, singleLine = true) },
-            dismissButton = { TextButton(onClick = { video = null }) { Text("取消") } },
-            confirmButton = { TextButton(enabled = enabled && safeLink(link.trim()), onClick = {
-                MediaFiles.editor.add(Attachment(if (movie) "external_video" else "external_image", null, link.trim()))
-                video = null
-            }) { Text("添加") } })
-    }
-}

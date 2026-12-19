@@ -38,6 +38,7 @@ internal object Calls {
         if (next === before) return
         if (next.inCall && !requested) return
         if (before.account?.id != next.account?.id) {
+            Recipients.clear()
             MediaFiles.clear(true)
             ChannelFiles.reset()
         } else if (before.selection != next.selection) {

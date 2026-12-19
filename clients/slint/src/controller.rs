@@ -25,11 +25,13 @@ pub fn shutdown() {
 
 mod community;
 mod delivery;
+mod editor;
 pub mod library;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
 pub struct Controller {
     inbox: community::Inbox,
+    editor: editor::Editor,
     delivery: delivery::Delivery,
     library: library::Library,
     joined_at: Option<(u32, String)>,
@@ -81,6 +83,7 @@ impl Controller {
             local_down: false,
             shortcut: Default::default(),
             inbox: Default::default(),
+            editor: Default::default(),
             delivery: Default::default(),
             library: Default::default(),
             joined_at: None,
@@ -151,7 +154,8 @@ impl Controller {
         ui.set_about(false);
         ui.set_confirm_logout(false);
         ui.set_removing("".into());
-        self.files.suspend(&ui);
+        self.editor.dismiss(&ui);
+        self.files.suspend(&self.desktop, &ui);
         view::release_images();
         let _ = self.window.hide();
     }
@@ -429,6 +433,7 @@ impl Controller {
             "cancel-draft" => {
                 self.files.reset(&self.desktop, &ui);
                 self.reply = None;
+                self.editor.reset(&ui);
                 messages::reset(&ui);
             }
             "cancel-quote" => {
@@ -490,7 +495,10 @@ impl Controller {
                 }
             }
             Update::Files { event } => self.library_update(event),
-            Update::Media { event } => self.files.update(&ui, event),
+            Update::Media { event } => {
+                self.files
+                    .update(&self.desktop, self.window.window(), &ui, event)
+            }
             Update::Ready { host, resumable } => {
                 let login = self.login.global::<State>();
                 login.set_host(host.into());
@@ -727,6 +735,7 @@ impl Controller {
                 view::wardrobe(&ui, &self.inventory, &self.equipped);
             }
             Update::Voice { phase, room } => {
+                self.files.mute(phase != "offline");
                 if phase != "offline" {
                     self.interrupt_delivery();
                 }
@@ -812,6 +821,14 @@ impl Controller {
                 self.audio = options;
             }
             Update::Community { items } => self.community(items),
+            Update::Targets { request, items } => self.editor.choices(&ui, request, items),
+            Update::Direct {
+                request,
+                destination,
+            } => self.direct(request, destination),
+            Update::Forward { request, success } => {
+                self.files.forwarded(&self.desktop, &ui, request, success)
+            }
             Update::TopicGone { destination } => self.topic_gone(destination),
             Update::Management { .. } => {}
             Update::Messages { snapshot } => self.messages(snapshot),
@@ -827,6 +844,7 @@ impl Controller {
                     } else if success {
                         self.reply = None;
                         self.files.reset(&self.desktop, &ui);
+                        self.editor.reset(&ui);
                         messages::reset(&ui);
                     }
                 } else {
@@ -884,9 +902,59 @@ impl Controller {
         }
     }
     pub fn file(&mut self, op: &str, value: &str) {
-        if self.visible {
-            self.files
-                .action(&self.desktop, &self.window.global::<State>(), op, value)
+        if !self.visible {
+            return;
+        }
+        let ui = self.window.global::<State>();
+        let can_forward = |p: &&rble_desktop::Place| {
+            matches!(p.mode, chat::Mode::Mixed | chat::Mode::Direct)
+                && p.id.is_some_and(|id| id as i32 != ui.get_browsing())
+                && p.preview.can_browse
+        };
+        match op {
+            "choose" if ui.get_viewing() => {
+                let rows = self
+                    .inbox
+                    .places
+                    .iter()
+                    .filter(can_forward)
+                    .map(|p| ListRow {
+                        title: p.name.as_str().into(),
+                        key: p.instance.as_str().into(),
+                        subtitle: if p.mode == chat::Mode::Direct {
+                            "私聊"
+                        } else {
+                            "频道"
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>();
+                ui.set_destinations(ModelRc::new(VecModel::from(rows)));
+                self.files.choosing(&ui, true);
+            }
+            "forward" if ui.get_choosing() => {
+                if let Some(place) = self
+                    .inbox
+                    .places
+                    .iter()
+                    .filter(can_forward)
+                    .find(|p| p.instance == value)
+                    && let Some(channel) = place.id
+                {
+                    self.files.forward(
+                        &self.desktop,
+                        &ui,
+                        chat::Destination {
+                            channel,
+                            instance: place.instance.clone(),
+                            topic: None,
+                        },
+                    );
+                }
+            }
+            "resize" => self.files.resize(self.window.window()),
+            _ => self.files.action(&self.desktop, &ui, op, value),
         }
     }
     #[cfg(any(target_os = "macos", windows))]
@@ -914,11 +982,27 @@ impl Controller {
             );
         }
     }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn pasted(&mut self, stamp: (i64, u64), image: Option<tempfile::NamedTempFile>) {
+        if self.selection("image") != Some(stamp) {
+            return;
+        }
+        if let Some(file) = image {
+            self.selected("image", stamp, file.path().to_owned());
+            if self.window.global::<State>().get_uploading() {
+                self.files.pasted = Some(file);
+            }
+        } else {
+            self.update_error("无法粘贴图片，请选择尺寸更小的图片。");
+        }
+    }
     fn clear_chat(&mut self) {
         let ui = self.window.global::<State>();
         self.files.reset(&self.desktop, &ui);
-        self.files.suspend(&ui);
+        self.editor.dismiss(&ui);
+        self.files.suspend(&self.desktop, &ui);
         self.snapshot = None;
+        self.editor.aliases = Default::default();
         self.reply = None;
         self.pending = None;
         messages::clear(&self.window.global::<State>());
@@ -952,16 +1036,13 @@ impl Controller {
             && ui.get_topic().key.is_empty()
             && ui.get_composing()
             && ui.get_can_start();
-        if self.pending.is_some()
-            || (!ui.get_can_send() && !posting)
-            || ui.get_uploading()
-            || ui.get_add_url()
-        {
+        if self.pending.is_some() || (!ui.get_can_send() && !posting) || ui.get_uploading() {
             return;
         }
         let Some(mut body) = messages::draft(&ui) else {
             return;
         };
+        body.text = self.editor.aliases.wire(body.text);
         body.attachments = self.files.parts();
         let nonce = chat::nonce();
         if posting {
@@ -1002,6 +1083,10 @@ impl Controller {
             "more" | "thread" | "start" | "topic-pin" | "topic-lock" | "topic-archive" => {
                 return self.discuss(op, key);
             }
+            "seen" => {
+                self.seen();
+                return;
+            }
             "older" => {
                 self.chat(ChatAction::Older);
                 return;
@@ -1029,10 +1114,12 @@ impl Controller {
                 self.files.reset(&self.desktop, &ui);
                 self.files.edit(&ui, &content.attachments);
                 messages::edit(&ui, item);
+                self.editor.restore(&ui, content);
             }
             "reply" if view.access.send && self.pending.is_none() => {
                 if !ui.get_editing().is_empty() {
                     self.files.reset(&self.desktop, &ui);
+                    self.editor.reset(&ui);
                     messages::reset(&ui)
                 }
                 self.reply = Some(id);

@@ -67,6 +67,21 @@ impl Controller {
     fn in_call(&self) -> bool {
         self.window.global::<State>().get_phase() != "offline"
     }
+    // Recheck after hashing too. The user may start a file transfer, switch
+    // channels or type another draft while verification is running.
+    fn has_unsaved_work(&self) -> bool {
+        let ui = self.window.global::<State>();
+        ui.get_uploading()
+            || ui.get_avatar_busy()
+            || ui.get_pending()
+            || ui.get_forwarding()
+            || !ui.get_file_status().is_empty()
+            || !ui.get_draft().is_empty()
+            || !ui.get_topic_title().is_empty()
+            || !ui.get_topic_tags().is_empty()
+            || ui.get_files().row_count() > 0
+            || self.inbox.has_drafts()
+    }
     pub fn delivery(&mut self) {
         if self.delivery.busy {
             return;
@@ -77,17 +92,9 @@ impl Controller {
             self.deliver_status("请先结束通话，避免影响语音。");
             return;
         }
-        if path.is_some() {
-            let ui = self.window.global::<State>();
-            if ui.get_uploading()
-                || ui.get_avatar_busy()
-                || ui.get_pending()
-                || !ui.get_draft().is_empty()
-                || ui.get_files().row_count() > 0
-            {
-                self.deliver_status("请先处理未发送的消息和附件。");
-                return;
-            }
+        if path.is_some() && self.has_unsaved_work() {
+            self.deliver_status("请先处理各频道草稿和文件任务。");
+            return;
         }
         let folder = crate::configuration().map(|cfg| cfg.directory.join("Updates"));
         self.delivery.busy = true;
@@ -148,6 +155,7 @@ impl Controller {
             {
                 "请先结束通话，再安装更新。"
             }
+            Ok(Reply::Verified(_)) if self.has_unsaved_work() => "请先处理各频道草稿和文件任务。",
             Ok(Reply::Verified(path)) => {
                 if launch(&path) {
                     let _ = slint::quit_event_loop();

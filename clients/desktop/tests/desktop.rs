@@ -6,6 +6,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+#[track_caller]
 fn next(rx: &mpsc::Receiver<Update>, mut until: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
@@ -13,7 +14,19 @@ fn next(rx: &mpsc::Receiver<Update>, mut until: impl FnMut(&Update) -> bool) -> 
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("UI event timeout");
         if let Update::Failure { message } = event {
-            panic!("client rejected request: {message}");
+            let cause = match message {
+                "操作太频繁，请稍后再试。" => "rate",
+                "请先进入对应语音频道。" => "stale-channel",
+                "没有执行这项操作的权限。" => "denied",
+                "服务暂时不可用，请稍后再试。" => "server",
+                "服务器返回的数据不符合 Rble 协议。" => "protocol",
+                "当前内容有冲突，请刷新后重试。" => "conflict",
+                "邀请码无效、已过期或已用完。" => "invite",
+                "无法建立安全连接，请检查网络、地址和证书。" => "network",
+                "连接超时，请检查网络后重试。" => "timeout",
+                _ => "client",
+            };
+            panic!("Test stopped {cause}");
         }
         if until(&event) {
             return event;
@@ -325,6 +338,7 @@ use rble_desktop::{
     chat::{self, Draft, Snapshot},
 };
 
+#[track_caller]
 fn timeline(rx: &mpsc::Receiver<Update>, check: impl Fn(&Snapshot) -> bool) -> Box<Snapshot> {
     let Update::Messages {
         snapshot: Some(data),
@@ -399,7 +413,7 @@ fn participant(
 #[ignore = "requires private TLS sandbox"]
 fn two_clients_voice_bound_chat_and_preferences() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
-    let (a, alice, _, key_a, _dir_a) = participant(&root);
+    let (a, alice, first, key_a, _dir_a) = participant(&root);
     let (b, bob, other, key_b, _dir_b) = participant(&root);
     assert_eq!(key_a, key_b);
     let send = |app: &Desktop, action| {
@@ -420,6 +434,25 @@ fn two_clients_voice_bound_chat_and_preferences() {
         &alice,
         |u| matches!(u,Update::Voice{room:Some(r),..} if r.members.iter().any(|m|m.member.user_id==Some(other)&&m.volume==135)),
     );
+    // Rapid typing must not publish a stale result over the last query.
+    for (request, query) in [(901, "nobody".to_owned()), (902, other.to_string())] {
+        assert!(a.dispatch(Command::Targets {
+            request,
+            instance: Some(key_a.clone()),
+            query,
+        }));
+    }
+    let Update::Targets { items, .. } = next(&alice, |u| {
+        matches!(u, Update::Targets { request: 902, .. })
+    }) else {
+        unreachable!()
+    };
+    let token = items
+        .into_iter()
+        .find(|c| c.member == Some(i64::from(other)))
+        .unwrap()
+        .token;
+    assert_eq!(token, format!("@{{member:{other}}}"));
     let unique = chat::nonce();
     send(
         &a,
@@ -429,7 +462,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
                 reply_to: None,
                 body: Draft {
                     attachments: None,
-                    text: format!("**{unique}** 组队"),
+                    text: format!("**{unique}** 组队 {token}"),
                     card: None,
                 },
             },
@@ -447,6 +480,12 @@ fn two_clients_voice_bound_chat_and_preferences() {
         .unwrap();
     let content = message.content.as_ref().unwrap();
     assert!(content.runs[0].bold);
+    assert!(
+        content
+            .runs
+            .iter()
+            .any(|run| run.mention == Some(chat::Mention::Member(i64::from(other))))
+    );
     assert!(content.card.is_none());
     let id = message.id;
     send(
@@ -577,6 +616,99 @@ fn two_clients_voice_bound_chat_and_preferences() {
             instance: browse.instance.clone(),
             action: ChatAction::Reload
         })
+    }));
+    timeline(&alice, |s| s.channel.id == 101);
+    // Browsing DMs, sending and acknowledging a read must leave both the
+    // current voice channel and its device mute state intact.
+    let direct = |app: &Desktop, rx: &mpsc::Receiver<Update>, member: u32| {
+        assert!(app.dispatch(Command::Direct {
+            request: 903,
+            member: member.into()
+        }));
+        let Update::Community { items } = next(
+            rx,
+            |u| matches!(u,Update::Community{items} if items.iter().any(|p|p.mode==chat::Mode::Direct)),
+        ) else {
+            unreachable!()
+        };
+        let Update::Direct {
+            destination: Some(d),
+            ..
+        } = next(rx, |u| matches!(u, Update::Direct { request: 903, .. }))
+        else {
+            panic!("missing DM")
+        };
+        assert!(items.iter().any(|p| p.id == Some(d.channel)
+            && p.instance == d.instance
+            && p.preview.can_browse
+            && !p.preview.can_join));
+        assert!(app.dispatch(Command::Browse {
+            destination: Some(d.clone())
+        }));
+        timeline(rx, |s| {
+            s.channel.instance == d.instance
+                && s.channel.profile.mode == chat::Mode::Direct
+                && s.access.send
+        });
+        d
+    };
+    let dm = direct(&a, &alice, other);
+    let dm_post = |app: &Desktop, action| {
+        assert!(app.dispatch(Command::Chat {
+            request: Box::new(ChatRequest {
+                channel: dm.channel,
+                instance: dm.instance.clone(),
+                topic: None,
+                action
+            })
+        }))
+    };
+    dm_post(
+        &a,
+        ChatAction::Send {
+            message: chat::Send {
+                nonce: chat::nonce(),
+                reply_to: None,
+                body: Draft {
+                    text: "仅两人可见".into(),
+                    ..Default::default()
+                },
+            },
+        },
+    );
+    let sent = timeline(&alice, |s| {
+        s.channel.instance == dm.instance && !s.messages.is_empty()
+    });
+    let mid = sent.messages.last().unwrap().id;
+    assert!(sent.peer_read.is_none_or(|id| id < mid));
+    let peer = direct(&b, &bob, first);
+    assert!(peer == dm);
+    dm_post(&b, ChatAction::Reload);
+    let received = timeline(&bob, |s| {
+        s.channel.instance == dm.instance && s.messages.last().is_some_and(|p| p.id == mid)
+    });
+    assert_eq!(
+        received
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .as_ref()
+            .unwrap()
+            .text,
+        "仅两人可见"
+    );
+    dm_post(&b, ChatAction::Seen { id: mid });
+    timeline(&alice, |s| {
+        s.channel.instance == dm.instance && s.peer_read == Some(mid)
+    });
+    assert!(a.dispatch(Command::RefreshCommunity));
+    next(
+        &alice,
+        |u| matches!(u,Update::Community{items} if items.iter().any(|p|p.id==Some(101) && p.preview.members.iter().any(|m|m.id==i64::from(first)))),
+    );
+    assert!(a.dispatch(Command::Browse {
+        destination: Some(browse.clone())
     }));
     timeline(&alice, |s| s.channel.id == 101);
     let old_nonce = chat::nonce();

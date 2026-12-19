@@ -1,6 +1,7 @@
 //! Per-account disk cache. Ask the service for authorized metadata before a
 //! read, including on a cache hit. No user-supplied URL is fetched implicitly.
 use super::{MIB, decode, fit, invalid};
+use crate::files::{Private, Transfer};
 use crate::{
     Error, Result, Session,
     upload::{FileMeta, Purpose},
@@ -15,7 +16,8 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 const PREVIEW_BUDGET: u64 = 128 * MIB;
 
@@ -142,6 +144,91 @@ fn publish(path: &Path, meta: &FileMeta, raw: Vec<u8>, edge: u32) -> Result<()> 
     prune(directory, path, PREVIEW_BUDGET)
 }
 
+/// The UI only receives a path to a verified, bounded local file. The session
+/// retains ownership until the viewer closes, the user navigates or signs out.
+pub struct Opened {
+    _directory: TempDir,
+    pub path: PathBuf,
+    pub video: bool,
+}
+enum Origin {
+    Public(Url),
+    Private { id: i64, kind: &'static str },
+}
+fn origin(base: &Url, key: &str, kind: &'static str, id: Option<i64>) -> Result<Origin> {
+    if let Some(rest) = key.strip_prefix("private/") {
+        // Apply the same exact object-name rules. Never fetch a private key
+        // at the public origin or construct a URL from the download label.
+        object_url(base, &format!("media/{rest}"), kind)?;
+        Ok(Origin::Private {
+            id: id.ok_or(Error::Protocol)?,
+            kind,
+        })
+    } else {
+        object_url(base, key, kind).map(Origin::Public)
+    }
+}
+
+fn primary_extension(meta: &FileMeta, video: bool) -> Result<&'static str> {
+    if !(1..=8192).contains(&meta.width)
+        || !(1..=8192).contains(&meta.height)
+        || u64::from(meta.width) * u64::from(meta.height) > 40_000_000
+        || !(1..=(if video { 256 } else { 24 }) * MIB).contains(&meta.bytes)
+        || meta.sha256.len() != 64
+        || !meta
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || meta.duration_ms > 3_600_000
+        || (meta.duration_ms > 0) != video
+    {
+        return Err(invalid());
+    }
+    match (video, meta.mime.as_str()) {
+        (true, "video/mp4") => Ok("mp4"),
+        (true, "video/webm") => Ok("webm"),
+        (false, "image/jpeg" | "image/png" | "image/webp") => Ok("image"),
+        _ => Err(invalid()),
+    }
+}
+
+fn verify_primary(directory: TempDir, path: PathBuf, meta: FileMeta, ext: &str) -> Result<Opened> {
+    use std::io::{BufReader, Read};
+    let path = match ext {
+        "mp4" => super::video::frontload(&path, directory.path())?,
+        "webm" => {
+            let mut header = [0; 4];
+            fs::File::open(&path)?.read_exact(&mut header)?;
+            if header != [0x1a, 0x45, 0xdf, 0xa3] {
+                return Err(invalid());
+            }
+            path
+        }
+        "image" => {
+            let image = decode(BufReader::new(fs::File::open(&path)?), Some(&meta))?;
+            // Give all platform renderers the same oriented, metadata-free
+            // surface. A single viewer texture will not exceed 16 MiB.
+            let image = if image.width().max(image.height()) > 2048 {
+                fit(&image, 2048)
+            } else {
+                image
+            };
+            let verified = directory.path().join("view.png");
+            image
+                .save_with_format(&verified, ImageFormat::Png)
+                .map_err(|_| Error::Cache)?;
+            fs::remove_file(path)?;
+            verified
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(Opened {
+        _directory: directory,
+        path,
+        video: ext != "image",
+    })
+}
+
 impl PreviewStore {
     pub fn new(root: &Path, session: &Session, base: &str) -> Result<Self> {
         let namespace = format!(
@@ -161,7 +248,7 @@ impl PreviewStore {
         })
     }
 
-    async fn source(&self, session: &Session, preview: Preview) -> Result<(Url, FileMeta)> {
+    async fn source(&self, session: &Session, preview: Preview) -> Result<(Origin, FileMeta)> {
         let (key, kind, metadata) = match preview {
             Preview::Avatar(id) => {
                 let asset = session.asset(id).await?;
@@ -190,11 +277,15 @@ impl PreviewStore {
             }
         };
         validate_meta(&metadata, matches!(preview, Preview::Avatar(_)))?;
-        Ok((object_url(&self.base, &key, kind)?, metadata))
+        let id = match preview {
+            Preview::Avatar(_) => None,
+            Preview::Image(id) | Preview::Video(id) => Some(id),
+        };
+        Ok((origin(&self.base, &key, kind, id)?, metadata))
     }
 
     pub async fn preview(&self, session: &Session, preview: Preview) -> Result<PathBuf> {
-        let (url, meta) = self.source(session, preview).await?;
+        let (source, meta) = self.source(session, preview).await?;
         let edge = if matches!(preview, Preview::Avatar(_)) {
             160
         } else {
@@ -215,20 +306,8 @@ impl PreviewStore {
         {
             return Ok(file);
         }
-        let mut response = self.client.get(url).send().await?;
-        if response.status() != reqwest::StatusCode::OK
-            || response.content_length().is_some_and(|n| n != meta.bytes)
-        {
-            return Err(Error::Protocol);
-        }
         let mut raw = Vec::with_capacity(meta.bytes as usize);
-        while let Some(chunk) = response.chunk().await? {
-            if raw.len() + chunk.len() > meta.bytes as usize {
-                return Err(invalid());
-            }
-            session.traffic.pace(chunk.len()).await;
-            raw.extend_from_slice(&chunk);
-        }
+        self.fetch(session, source, &meta, &mut raw, None).await?;
         let target = file.clone();
         tokio::task::spawn_blocking(move || publish(&target, &meta, raw, edge))
             .await
@@ -236,9 +315,69 @@ impl PreviewStore {
         Ok(file)
     }
 
-    /// Explicit user action only. The browser/system player receives a public
-    /// object URL without credentials, never a pre-signed upload capability.
-    pub async fn open_url(&self, session: &Session, id: i64) -> Result<Url> {
+    async fn fetch(
+        &self,
+        session: &Session,
+        source: Origin,
+        meta: &FileMeta,
+        out: &mut (impl AsyncWrite + Unpin),
+        progress: Option<&Transfer>,
+    ) -> Result<()> {
+        let mut hash = Sha256::new();
+        let mut received = 0_u64;
+        match source {
+            Origin::Private { id, kind } => {
+                let object = Private {
+                    route: &format!("media/{id}/parts/{kind}"),
+                    kind,
+                    bytes: meta.bytes,
+                    sha256: &meta.sha256,
+                };
+                while received < meta.bytes {
+                    let chunk = object
+                        .read(session, &self.client, received, progress)
+                        .await?;
+                    out.write_all(&chunk).await?;
+                    hash.update(&chunk);
+                    received += chunk.len() as u64;
+                }
+            }
+            Origin::Public(url) => {
+                let mut response = self.client.get(url).send().await?;
+                if response.status() != reqwest::StatusCode::OK
+                    || response.content_length().is_some_and(|n| n != meta.bytes)
+                    || response
+                        .headers()
+                        .contains_key(reqwest::header::CONTENT_ENCODING)
+                {
+                    return Err(Error::Protocol);
+                }
+                while let Some(chunk) = response.chunk().await? {
+                    if received + chunk.len() as u64 > meta.bytes {
+                        return Err(invalid());
+                    }
+                    for part in chunk.chunks(8192) {
+                        session.traffic.pace(part.len()).await;
+                        out.write_all(part).await?;
+                        hash.update(part);
+                        received += part.len() as u64;
+                    }
+                    if let Some(t) = progress {
+                        t.progress(received, meta.bytes);
+                    }
+                }
+            }
+        }
+        if received != meta.bytes || format!("{:x}", hash.finalize()) != meta.sha256 {
+            return Err(invalid());
+        }
+        out.flush().await?;
+        Ok(())
+    }
+
+    /// Only a deliberate action fetches the primary. The owner of this future
+    /// can drop it at any await point to cancel and erase the partial file.
+    pub async fn open(&self, session: &Session, id: i64, progress: &Transfer) -> Result<Opened> {
         let media = session.media(id).await?;
         if !matches!(media.purpose, Purpose::Image | Purpose::Video)
             || public_url(&media.public_base_url)? != self.base
@@ -247,10 +386,42 @@ impl PreviewStore {
         }
         let object = media
             .objects
-            .iter()
+            .into_iter()
             .find(|o| o.kind == "primary")
             .ok_or(Error::Protocol)?;
-        object_url(&self.base, &object.key, "primary")
+        let source = origin(&self.base, &object.key, "primary", Some(id))?;
+        let ext = primary_extension(&object.metadata, media.purpose == Purpose::Video)?;
+        let parent = self.directory.join("views");
+        let temp = tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(&parent)?;
+            tempfile::Builder::new().prefix("view-").tempdir_in(parent)
+        })
+        .await
+        .map_err(|_| Error::Cache)??;
+        let path = temp.path().join(format!("primary.{ext}"));
+        let mut output =
+            tokio::io::BufWriter::with_capacity(64 * 1024, tokio::fs::File::create(&path).await?);
+        self.fetch(
+            session,
+            source,
+            &object.metadata,
+            &mut output,
+            Some(progress),
+        )
+        .await?;
+        drop(output);
+        // A transfer may outlive a membership or the referencing message.
+        let current = session.media(id).await?;
+        if current.purpose != media.purpose
+            || !current.objects.iter().any(|v| {
+                v.kind == "primary" && v.key == object.key && v.metadata == object.metadata
+            })
+        {
+            return Err(Error::Protocol);
+        }
+        tokio::task::spawn_blocking(move || verify_primary(temp, path, object.metadata, ext))
+            .await
+            .map_err(|_| Error::Cache)?
     }
 }
 

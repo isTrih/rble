@@ -83,7 +83,7 @@ private struct ChannelRow: View {
         place.canJoin && model.room?.navigation.first(where: { $0.id == place.id })?.canEnter != false
     }
     private func open() {
-        if place.canBrowse { model.browse(place) } else { info() }
+        if place.canBrowse { model.browse(place, topic: place.mentionTopic) } else { info() }
     }
     private func call() {
         if live { model.callSheet = true }
@@ -107,6 +107,9 @@ private struct ChannelRow: View {
                         if place.forum { Text("论坛").font(.caption).foregroundStyle(Color.iris) }
                         if !place.canBrowse { Image(systemName: "lock.fill").foregroundStyle(.secondary).font(.caption) }
                         Spacer(minLength: 0)
+                        if let count = place.mentions, count > 0 {
+                            Text("@\(count)").font(.caption.bold()).foregroundStyle(Color.iris)
+                        }
                         if place.unread > 0 {
                             Text(place.unread >= 100 ? "99+" : "\(place.unread)")
                                 .monospacedDigit().font(.caption2.bold()).foregroundStyle(.white)
@@ -143,19 +146,19 @@ private struct ChannelRow: View {
             .accessibilityAction { open() }
             .accessibilityAction(named: "频道信息") { info() }
             .contextMenu {
-                Button("频道信息", systemImage: "info.circle", action: info)
+                if !place.direct { Button("频道信息", systemImage: "info.circle", action: info) }
                 if canCall { Button(live ? "当前通话" : "加入语音", systemImage: "headphones", action: call) }
             }
 
             Button {
-                if canCall { call() } else { info() }
+                if place.direct { open() } else if canCall { call() } else { info() }
             } label: {
-                Image(systemName: canCall ? (live ? "waveform.circle.fill" : "headphones") : "info.circle")
+                Image(systemName: place.direct ? "chevron.right" : canCall ? (live ? "waveform.circle.fill" : "headphones") : "info.circle")
                     .foregroundStyle(live ? Color.leaf : .secondary)
                     .frame(width: 44, height: 44).contentShape(.circle)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(canCall ? (live ? "查看当前通话" : "加入\(place.name)语音") : "频道信息")
+            .accessibilityLabel(place.direct ? "打开私聊" : canCall ? (live ? "查看当前通话" : "加入\(place.name)语音") : "频道信息")
         }
     }
 }
@@ -170,7 +173,7 @@ struct PlaceInfo: View {
                 List {
                     if !place.announcement.isEmpty { Section("公告") { Glyphs.label(place.announcement) } }
                     if !place.description.isEmpty { Section("介绍") { Glyphs.label(place.description) } }
-                    if !place.forum && place.canBrowse {
+                    if !place.direct && !place.forum && place.canBrowse {
                         Section("语音中 · \(place.members.count) 人") {
                             if place.members.isEmpty { Text("暂无成员").foregroundStyle(.secondary) }
                             ForEach(place.members) { member in

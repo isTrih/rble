@@ -181,15 +181,18 @@ enum DebugChecks {
             guard let target = file.target, let path = await files.preview(target),
                   FileManager.default.fileExists(atPath: path) else { throw Failure(step: "preview") }
         }
-        files.addLink("https://outside.invalid/a", video: false)
-        guard model.draft.attachments.count == 3, let link = model.draft.attachments.last,
-              link.target == nil else { throw Failure(step: "link") }
-        files.remove(link)
         model.submit()
         try await wait("media message") { model.draft.pending == nil && model.timeline?.messages.last?.content?.attachments == parts }
         guard let post = model.timeline?.messages.last, let id = parts.last?.uploadId else { throw Failure(step: "post") }
         files.open(id)
-        try await wait("primary link") { files.opened?.url.path.hasSuffix("/primary") == true }
+        try await wait("video in app") { files.opened?.video == true && files.opened?.url.isFileURL == true }
+        files.close()
+        guard let imageID = parts.first?.uploadId else { throw Failure(step: "image id") }
+        files.open(imageID)
+        try await wait("image in app") { files.opened?.video == false && files.opened?.url.isFileURL == true }
+        guard let other = model.places?.first(where: { $0.id == 101 }) else { throw Failure(step: "forward target") }
+        files.forward(to: other)
+        try await wait("forward completed") { files.opening == nil && files.forwarding == nil }
         model.draft = Draft(text: "更新说明", editing: post.id)
         model.submit()
         try await wait("retain media") {
@@ -199,6 +202,11 @@ enum DebugChecks {
         _ = model.messageAction(["kind": "withdraw", "id": post.id])
         try await wait("withdraw attachment") { model.timeline?.messages.last?.content == nil }
         guard voice == model.room?.session, model.room?.udp == true else { throw Failure(step: "voice during upload") }
+        guard let home = model.selected else { throw Failure(step: "source channel") }
+        model.browse(other)
+        try await wait("reference forwarding") { model.timeline?.messages.last?.content?.attachments?.first == parts.first }
+        model.browse(home)
+        try await wait("return to channel") { model.timeline?.channel.instance == home.instance }
         files.clearAvatar()
         try await wait("clear avatar") { !files.busy && model.account?.avatarAssetId == nil }
     }
@@ -272,6 +280,33 @@ enum DebugChecks {
             try await Task.sleep(for: .seconds(2))
             model.showAdmin = false
         }
+        guard let source = model.selected else { throw Failure(step: "current channel") }
+        let recipients = model.recipients
+        recipients.search(String(target.id), inChannel: true)
+        try await wait("mention target") { recipients.items.contains { $0.member == target.id } }
+        guard let contact = recipients.items.first(where: { $0.member == target.id }) else { throw Failure(step: "target") }
+        let saved = model.draft
+        var message = Draft()
+        let chosen = message.bind(contact.name, to: contact.token)
+        message.text = chosen + " **集合** *时间* ~~原定~~ `20:00`"
+        guard message.wire.hasPrefix(contact.token + " "), !message.wire.contains(Draft.end) else { throw Failure(step: "mention wire") }
+        model.draft = message
+        model.submit()
+        try await wait("mention and rich marks") {
+            guard let runs = model.timeline?.messages.last?.content?.runs, model.draft.pending == nil else { return false }
+            return runs.first?.mention?.id == target.id && runs.contains { $0.bold == true }
+                && runs.contains { $0.italic == true } && runs.contains { $0.strike == true } && runs.contains { $0.code == true }
+        }
+        model.draft = saved
+        recipients.search(String(target.id), inChannel: false)
+        try await wait("direct target") { recipients.items.first?.member == target.id }
+        recipients.start(target.id)
+        try await wait("direct conversation") { model.selected?.direct == true && model.timeline?.access.send == true }
+        model.draft = Draft(text: "私聊测试")
+        model.submit()
+        try await wait("direct message") { model.timeline?.messages.last?.content?.text == "私聊测试" && model.draft.pending == nil }
+        model.browse(source)
+        try await wait("restored channel draft") { model.timeline?.channel.instance == source.instance && model.draft.id == saved.id }
         model.send("create_forum", ["name": "战术讨论"])
         try await wait("new forum") { model.places?.contains { $0.forum } == true }
         guard let forum = model.places?.first(where: \.forum), !forum.canJoin else { throw Failure(step: "forum gate") }
@@ -287,6 +322,11 @@ enum DebugChecks {
         model.draft = Draft(text: "晚上八点！")
         model.submit()
         try await wait("reply") { model.timeline?.topic?.replies == 1 && model.draft.pending == nil }
+        guard model.timeline?.messages.map(\.floor) == [1, 2] else { throw Failure(step: "floor order") }
+        if screenshot {
+            try "ready".write(to: base.appending(path: "thread"), atomically: true, encoding: .utf8)
+            try await Task.sleep(for: .seconds(2))
+        }
         _ = model.messageAction(["kind": "topic_settings", "id": topic.id, "settings": ["pinned": true, "locked": true]])
         try await wait("lock topic") { model.timeline?.topic?.locked == true && model.timeline?.access.send == false }
         model.browse(forum)
@@ -467,9 +507,34 @@ enum DebugChecks {
                 if admin && env["RBLE_MEDIA"] == "1" {
                     try await administration(model, base: base, screenshot: env["RBLE_SCREENSHOT"] == "1")
                 }
+                let transfer = admin && env["RBLE_MEDIA"] == "1"
+                let document = base.appending(path: "任意格式.rblefixture")
+                let documentData = Data("语音优先".utf8)
+                if transfer {
+                    try documentData.write(to: document)
+                    let library = model.library
+                    library.browse(nil)
+                    try await wait("server folders") { library.page?.folders.contains { $0.instance == firstPlace.instance } == true }
+                    library.browse(firstPlace.instance)
+                    try await wait("channel folder") { library.page?.current?.canUpload == true }
+                    library.upload(document, in: firstPlace.instance)
+                    try await wait("pause for voice") { library.busy && library.status.contains("暂停") }
+                }
                 model.leave()
                 try await wait("leave") { !model.connected && model.phase == "offline" && model.visit == nil }
                 if verifyActivity { try await wait("activity close") { Activity<VoiceAttributes>.activities.isEmpty } }
+                if transfer {
+                    let library = model.library
+                    try await wait("resume after call") { !library.busy }
+                    library.refresh()
+                    try await wait("uploaded file") { library.page?.files.contains { $0.name == document.lastPathComponent } == true }
+                    guard let file = library.page?.files.first(where: { $0.name == document.lastPathComponent }) else { throw Failure(step: "file") }
+                    library.download(file)
+                    try await wait("download ready") { library.export != nil && !library.busy }
+                    guard let path = library.export?.url, try Data(contentsOf: path) == documentData else { throw Failure(step: "download integrity") }
+                    library.remove(file)
+                    try await wait("file removed") { !library.busy }
+                }
                 model.send("logout")
                 try await wait("logout") { model.account == nil && model.sessions.isEmpty }
                 status = "PASS"

@@ -1,6 +1,8 @@
 package com.chaozj.rble
 
+import android.content.ContentValues
 import android.content.Intent
+import android.provider.MediaStore
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.graphics.Bitmap
@@ -37,7 +39,7 @@ class VoiceTest {
                 error("Failed at " + code)
             }
             if (SystemClock.elapsedRealtime() > until) error("Timed out at $step")
-            if (step == "selected" || step == "forum") compose.mainClock.advanceTimeBy(75)
+            if (step in listOf("selected", "forum", "mention list", "member candidates", "private chat")) compose.mainClock.advanceTimeBy(75)
             SystemClock.sleep(50)
         }
     }
@@ -99,8 +101,21 @@ class VoiceTest {
         waitFor("media preview") { cache.walkTopDown().count { it.isFile && it.extension == "png" } >= 3 }
         screenshot("attachments")
         onMain { MediaFiles.open(post.files.last()) }
-        waitFor("open attachment") { MediaFiles.link?.endsWith("/primary") == true }
-        click("取消")
+        waitFor("open attachment") { MediaFiles.video && MediaFiles.localPath?.let { File(it).isFile } == true }
+        check(MediaFiles.link == null)
+        compose.waitUntilExactlyOneExists(hasContentDescription("关闭预览"), 3000)
+        icon("关闭预览")
+        waitFor("video closed") { MediaFiles.opening == null }
+        onMain { MediaFiles.open(post.files.first()) }
+        waitFor("open picture") { !MediaFiles.video && MediaFiles.localPath?.let { File(it).isFile } == true }
+        compose.waitUntilExactlyOneExists(hasContentDescription("图片预览"), 5000)
+        compose.onNodeWithContentDescription("图片预览").performTouchInput { doubleClick() }
+        val place = Calls.current.places.orEmpty().first { it.canForward && it.id != Calls.current.chat?.channel }
+        icon("转发")
+        compose.waitUntilExactlyOneExists(hasTestTag("forward-${place.id}"), 4000)
+        compose.onNodeWithTag("forward-${place.id}").performClick()
+        waitFor("forward attachment") { MediaFiles.opening == null && it.chat?.channel == 0L }
+        check(Calls.current.inCall)
         onMain { Calls.chat(checkNotNull(Calls.current.chat), obj("kind" to "withdraw", "id" to post.id)) }
         waitFor("withdraw") { it.chat?.messages?.lastOrNull()?.text == null }
         onMain { MediaFiles.clearAvatar() }
@@ -110,6 +125,56 @@ class VoiceTest {
 
     private fun manage(request: JSONObject): JSONObject = runBlocking {
         checkNotNull(withContext(Dispatchers.Main) { AdminRequests.send(request) })
+    }
+
+    // Storage Access Framework returns content: URIs. Use private, pending
+    // provider entries in the disposable AVD and never publish them to Downloads.
+    private fun fileManager() {
+        check(Calls.current.host == "10.0.2.2" && Calls.current.media)
+        val key = checkNotNull(Calls.current.chat).destination.instance
+        compose.onNodeWithTag("channel-files").performClick()
+        waitFor("file directory") { ChannelFiles.page?.current?.key == key }
+        check(ChannelFiles.page?.current?.upload == true)
+        icon("所有频道")
+        waitFor("server folders") { ChannelFiles.page?.folders?.any { folder -> folder.key == key } == true }
+        screenshot("folders")
+        click("训练室")
+        waitFor("back to folder") { ChannelFiles.page?.current?.key == key }
+        val resolver = app.contentResolver
+        val content = ByteArray((1 shl 20) + 71) { it.toByte() }
+        fun pending(label: String) = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "$label.rble-data")
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }))
+        val source = pending("联赛数据")
+        try {
+            checkNotNull(resolver.openOutputStream(source)).use { it.write(content) }
+            onMain { ChannelFiles.upload(source, key) }
+            waitFor("upload file") { !ChannelFiles.busy && ChannelFiles.page?.files?.size == 1 }
+            val item = checkNotNull(ChannelFiles.page).files.single()
+            check(item.bytes == content.size.toLong() && item.remove)
+            screenshot("files")
+            icon("关闭文件")
+            compose.waitUntilDoesNotExist(hasTestTag("file-browser"), 3000)
+            onMain { ChannelFiles.select(item) }
+            waitFor("download file") { ChannelFiles.saveRequest != null }
+            val destination = pending("校验副本")
+            try {
+                onMain { ChannelFiles.save(destination, checkNotNull(ChannelFiles.saveRequest)) }
+                waitFor("save file") { !ChannelFiles.busy }
+                check(checkNotNull(resolver.openInputStream(destination)).use { it.readBytes() }.contentEquals(content))
+            } finally { resolver.delete(destination, null, null) }
+            compose.onNodeWithTag("channel-files").performClick()
+            waitFor("open saved folder") { ChannelFiles.page?.files?.singleOrNull()?.id == item.id }
+            compose.waitUntilExactlyOneExists(hasContentDescription("移除文件"), 4000)
+            icon("移除文件")
+            compose.waitUntilExactlyOneExists(hasText("移除"), 5000)
+            click("移除")
+            waitFor("remove file") { !ChannelFiles.busy && ChannelFiles.page?.files?.isEmpty() == true }
+            icon("关闭文件")
+        } finally { resolver.delete(source, null, null) }
     }
 
     private fun management(user: Long) {
@@ -184,6 +249,7 @@ class VoiceTest {
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
         waitFor("forum") { it.chat?.createTopic == true && !it.chat.send }
+        if (Calls.current.media) fileManager()
         click("发布帖子")
         val fields = compose.onAllNodes(hasSetTextAction())
         fields[0].performTextInput("周六训练")
@@ -203,6 +269,8 @@ class VoiceTest {
         check(Calls.current.receipt?.second == true)
         waitFor("forum reply") { it.chat?.topic?.replies == 1 }
         check(Calls.current.chat?.moderate == true)
+        check(Calls.current.chat?.messages?.map { it.floor } == listOf(1, 2))
+        screenshot("thread")
         settleKeyboard()
         compose.waitUntil(6000) { Calls.current.notice.isEmpty() }
         compose.mainClock.advanceTimeBy(500)
@@ -217,6 +285,17 @@ class VoiceTest {
         val id = checkNotNull(Calls.current.chat?.topic?.id)
         onMain { Calls.chat(checkNotNull(Calls.current.chat), obj("kind" to "withdraw", "id" to id)) }
         waitFor("removed topic") { it.chat?.forum == true && it.chat.topics.isEmpty() && it.selection?.topic == null }
+        check(!Calls.current.inCall)
+        icon("返回")
+        icon("发起私聊")
+        waitFor("member candidates") { Recipients.items.any { it.member == user } }
+        val person = Recipients.items.first { it.member == user }
+        compose.waitUntilExactlyOneExists(hasText(person.caption), 5000)
+        click(person.caption)
+        waitFor("private chat") { it.selected?.direct == true && it.chat?.send == true }
+        compose.onNodeWithTag("composer").performTextInput("你好")
+        icon("发送")
+        waitFor("private message") { it.chat?.messages?.lastOrNull()?.text == "你好" }
         check(!Calls.current.inCall)
     }
 
@@ -300,7 +379,18 @@ class VoiceTest {
         click("消息")
         compose.onNode(hasSetTextAction()).assertTextContains("草稿").performTextClearance()
         val body = "Hello **Rble**"
-        compose.onNode(hasSetTextAction()).performTextInput(body)
+        val composer = compose.onNodeWithTag("composer")
+        composer.performTextInput("Hello Rble")
+        settleKeyboard()
+        composer.assertTextContains("Hello Rble")
+        composer.performTextInputSelection(androidx.compose.ui.text.TextRange(6, 10))
+        click("Aa")
+        icon("加粗")
+        compose.waitForIdle()
+        screenshot("format")
+        waitFor("selected formatting", 3000) { MediaFiles.editor.text.value == body }
+        composer.assertTextContains(body)
+        click("Aa")
         icon("发送")
         waitFor("send") { it.chat?.messages?.any { message -> message.text == body && message.author == it.account?.id } == true }
         check(Calls.current.room?.channel == other.id && Calls.current.chat?.channel == main.id)
@@ -316,6 +406,18 @@ class VoiceTest {
         check(Calls.current.receipt?.second == true) { "Reply was rejected" }
         waitFor("quote") { it.chat?.messages?.any { message -> message.text == "收到" && message.author == it.account?.id && message.quote != null } == true }
         screenshot("chat")
+        if (InstrumentationRegistry.getArguments().getString("media") == "true") {
+            icon("提及")
+            compose.waitForIdle()
+            compose.onNodeWithTag("composer").assertTextContains("@")
+            waitFor("mention list") { Recipients.items.any { it.member != null } }
+            val candidate = Recipients.items.first { it.member != null }
+            compose.waitUntilExactlyOneExists(hasText(candidate.caption), 5000)
+            click(candidate.caption)
+            check(MediaFiles.editor.wire().trim() == candidate.token)
+            icon("发送")
+            waitFor("mention") { it.chat?.messages?.lastOrNull()?.runs?.firstOrNull()?.mention == candidate.token }
+        }
         if (InstrumentationRegistry.getArguments().getString("media") == "true") media()
         val microphoneTest = InstrumentationRegistry.getArguments().getString("microphone") == "true"
         onMain {

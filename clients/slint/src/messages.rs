@@ -88,6 +88,10 @@ fn project(item: &Message, me: i64) -> Post {
         mine: item.author == me,
         removed: item.content.is_none(),
         pinned: item.pinned,
+        floor: item
+            .floor
+            .and_then(|v| v.try_into().ok())
+            .unwrap_or_default(),
         ..Default::default()
     };
     let Some(content) = &item.content else {
@@ -190,7 +194,19 @@ pub fn display(ui: &State, view: &Snapshot, me: i64) {
     let posts = view
         .messages
         .iter()
-        .map(|v| project(v, me))
+        .map(|v| {
+            let mut post = project(v, me);
+            post.owner = view.topic.as_ref().is_some_and(|t| t.author == v.author);
+            if profile.mode == Mode::Direct && post.mine && !post.removed {
+                post.read = if view.peer_read.is_some_and(|id| id >= v.id) {
+                    "已读"
+                } else {
+                    "未读"
+                }
+                .into();
+            }
+            post
+        })
         .collect::<Vec<_>>();
     let newer = last != posts.last().map(|v| v.key.clone());
     ui.set_posts(ModelRc::new(VecModel::from(posts)));
@@ -200,7 +216,10 @@ pub fn display(ui: &State, view: &Snapshot, me: i64) {
     if view.pins.is_empty() {
         ui.set_pins_visible(false)
     }
-    if newer {
+    if newer
+        && (view.topic.is_none() && (last.is_none() || ui.get_at_bottom())
+            || last.is_some() && view.messages.last().is_some_and(|m| m.author == me))
+    {
         ui.set_scroll_end(ui.get_scroll_end().wrapping_add(1));
     }
 }
@@ -225,6 +244,7 @@ pub fn clear(ui: &State) {
     ui.set_discard("".into());
     ui.set_pending_link("".into());
     ui.set_older(false);
+    ui.set_at_bottom(false);
     ui.set_voice_only(false);
     reset(ui);
 }

@@ -3,11 +3,72 @@
 use super::{Emit, Update, room::Intent, timeline::Invalidation};
 use rble_core::{
     Error, Result, Session,
-    chat::{Community, Destination, Mode, Preview},
+    chat::{Community, Destination, Mention, Mode, Preview, TargetChoice},
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::{mpsc, watch},
+    time::sleep,
+};
+
+#[derive(Clone, Serialize)]
+pub struct Choice {
+    pub member: Option<i64>,
+    pub kind: &'static str,
+    pub name: String,
+    pub token: String,
+}
+impl From<TargetChoice> for Choice {
+    fn from(item: TargetChoice) -> Self {
+        let (member, kind) = match item.target {
+            Mention::Member(id) => (Some(id), "member"),
+            Mention::Role(_) => (None, "role"),
+            Mention::Everyone => (None, "everyone"),
+        };
+        Self {
+            member,
+            kind,
+            name: item.name,
+            token: item.target.token(),
+        }
+    }
+}
+
+/// One debounced search per session. New keystrokes discard the old request
+/// without joining the management queue or the current voice task.
+pub(super) async fn search(
+    session: &Session,
+    emit: &Emit,
+    mut input: watch::Receiver<Option<(u32, Option<String>, String)>>,
+) -> Result<()> {
+    while input.changed().await.is_ok() {
+        let Some((request, instance, query)) = input.borrow_and_update().clone() else {
+            continue;
+        };
+        let result = tokio::select! {
+            changed=input.changed()=>{
+                if changed.is_err(){return Ok(())}
+                input.mark_changed();
+                continue;
+            }
+            result=async{
+                if !query.is_empty(){sleep(Duration::from_millis(160)).await}
+                session.targets(instance.as_deref(),&query).await
+            }=>result
+        };
+        let items = match result {
+            Ok(items) => items.into_iter().map(Choice::from).collect(),
+            Err(Error::Revoked) => return Err(Error::Revoked),
+            Err(e) => {
+                emit(Update::failure(&e));
+                Vec::new()
+            }
+        };
+        emit(Update::Targets { request, items });
+    }
+    Ok(())
+}
 
 #[derive(Clone, Serialize, PartialEq, Eq)]
 pub struct Place {
@@ -122,7 +183,9 @@ pub(super) async fn run(
     mut active: watch::Receiver<Option<u32>>,
     selected: &watch::Sender<Option<Destination>>,
     mut changes: watch::Receiver<Invalidation>,
+    mut direct: mpsc::Receiver<(u32, i64)>,
 ) -> Result<()> {
+    let mut navigation: Option<(u32, Destination)> = None;
     let mut failures = 0;
     let mut last: Option<Vec<Place>> = None;
     let mut sent_full = 0;
@@ -154,10 +217,25 @@ pub(super) async fn run(
                     v.directory = Some(Arc::new(view.directory));
                     true
                 });
-                if flags.full != sent_full || last.as_ref() != Some(&items) {
+                if navigation.is_some() || flags.full != sent_full || last.as_ref() != Some(&items)
+                {
                     sent_full = flags.full;
                     last = Some(items.clone());
                     emit(Update::Community { items })
+                }
+                if let Some((request, target)) = navigation.take() {
+                    let destination = last
+                        .as_ref()
+                        .is_some_and(|v| {
+                            v.iter().any(|p| {
+                                p.instance == target.instance && p.id == Some(target.channel)
+                            })
+                        })
+                        .then_some(target);
+                    emit(Update::Direct {
+                        request,
+                        destination,
+                    });
                 }
             }
             Ok(None) => {
@@ -172,6 +250,12 @@ pub(super) async fn run(
                 }
             }
         }
+        if let Some((request, _)) = navigation.take() {
+            emit(Update::Direct {
+                request,
+                destination: None,
+            })
+        }
         // One directory snapshot for all visible occupants. No per-member
         // polling or high-frequency quality events on the voice connection.
         let has_voice = last
@@ -185,6 +269,16 @@ pub(super) async fn run(
             Duration::from_secs(5)
         };
         tokio::select! {
+            Some((request,member))=direct.recv()=>{
+                match session.direct(member).await{
+                    Ok(d)=>navigation=Some((request,Destination{channel:d.room.id,instance:d.room.instance,topic:None})),
+                    Err(Error::Revoked)=>return Err(Error::Revoked),
+                    Err(e)=>{
+                        emit(Update::Direct{request,destination:None});
+                        emit(Update::failure(&e))
+                    }
+                }
+            }
             result=changes.changed()=>if result.is_err(){return Ok(())},
             result=active.changed()=>if result.is_err(){return Ok(())},
             _=sleep(delay),if failures>0 || !flags.online || has_voice=>{}

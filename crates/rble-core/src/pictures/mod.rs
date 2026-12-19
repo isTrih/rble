@@ -2,7 +2,7 @@
 //! account API are never in the media byte path. All decoding runs off audio.
 mod cache;
 mod video;
-pub use cache::{Preview, PreviewStore};
+pub use cache::{Opened, Preview, PreviewStore};
 pub use video::VideoInfo;
 
 use crate::{

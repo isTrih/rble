@@ -10,6 +10,7 @@ mod checks;
 mod controller;
 mod media;
 mod messages;
+mod movie;
 mod platform;
 mod presentation;
 #[cfg(feature = "preview")]
@@ -134,7 +135,24 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_library(controller::library::action);
     ui.on_file(|op, value| with_app(|app| app.file(&op, &value)));
     ui.on_submit(|| with_app(Controller::send));
-    ui.on_post(|op, id| with_app(|c| c.post(&op, &id)));
+    ui.on_search(|term| with_app(|app| app.search(&term)));
+    ui.on_contact(|key| with_app(|app| app.contact(&key)));
+    ui.on_typing(|anchor, cursor| {
+        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.typing(anchor, cursor)));
+    });
+    ui.on_mark(|op, value, anchor, cursor| {
+        let mut range = EditRange { anchor, cursor };
+        with_app(|app| app.mark(&op, &value, &mut range));
+        range
+    });
+    ui.on_paste_image(media::paste_image);
+    ui.on_post(|op, id| {
+        if op == "seen" {
+            let _ = slint::invoke_from_event_loop(move || with_app(|c| c.post(&op, &id)));
+        } else {
+            with_app(|c| c.post(&op, &id));
+        }
+    });
     ui.on_manage(|op, id| with_app(|c| c.manage(&op, &id)));
     ui.on_update_app(|| with_app(Controller::delivery));
     ui.on_launch(|link| {

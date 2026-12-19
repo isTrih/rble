@@ -75,23 +75,21 @@ internal fun Forum(state: CallState, page: Chat, back: () -> Unit) {
         if (writing && page.forum && page.createTopic) {
             var title by editor.title
             var labels by editor.tags
-            var body by editor.text
+            val body by editor.text
             Column(Modifier.padding(15.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("帖子标题") },
                     enabled = pending == null, singleLine = true)
                 OutlinedTextField(labels, { labels = it }, Modifier.fillMaxWidth(), label = { Text("标签，用空格分隔") },
                     enabled = pending == null, singleLine = true)
-                OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth(), label = { Text("正文") },
-                    enabled = pending == null, minLines = 5, maxLines = 12)
+                MessageEditor(page, editor, post = true)
                 PendingFiles(editor, pending == null)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (page.upload) AddContent(pending == null)
                     if (state.media && page.upload) MediaPicker(false, pending == null && editor.parts.size < 4)
                     Spacer(Modifier.weight(1f))
                     Button(enabled = pending == null && title.isNotBlank() && (body.isNotBlank() || editor.parts.isNotEmpty())
                         && !MediaFiles.busy, onClick = {
                         val nonce = UUID.randomUUID().toString()
-                        val post = obj("nonce" to nonce, "body" to obj("text" to body).also(editor::attach))
+                        val post = obj("nonce" to nonce, "body" to obj("text" to editor.wire()).also(editor::attach))
                         val draft = obj("post" to post, "title" to title, "tags" to tags(labels))
                         if (Calls.chat(page, obj("kind" to "start_topic", "nonce" to nonce, "draft" to draft))) {
                             editor.pending.value = nonce

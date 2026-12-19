@@ -85,10 +85,13 @@ struct Place: Decodable {
     let instance, name, avatar, mode, announcement, description, latest: String
     let canJoin, canBrowse: Bool
     let unread: Int
+    let mentions: Int?
+    let mentionTopic: Int64?
     let members: [Occupant]
     var forum: Bool { mode == "forum" }
     var voiceOnly: Bool { mode == "voice_only" }
-    var icon: String { forum ? "text.bubble" : voiceOnly ? "waveform" : "number" }
+    var direct: Bool { mode == "direct" }
+    var icon: String { direct ? "person.fill" : forum ? "text.bubble" : voiceOnly ? "waveform" : "number" }
 }
 
 struct Destination: Hashable, Codable {
@@ -255,7 +258,16 @@ struct Post: Decodable, Identifiable {
         let nickname: String
         let summary: String?
     }
+    struct Mention: Decodable {
+        let kind: String
+        let id: Int64?
+        var token: String {
+            if kind == "everyone" { return "@{all}" }
+            return "@{\(kind):\(id ?? 0)}"
+        }
+    }
     struct Run: Decodable {
+        let mention: Mention?
         let text: String
         let bold, italic, strike, quote, code: Bool?
         let url: String?
@@ -268,6 +280,7 @@ struct Post: Decodable, Identifiable {
     }
     let avatarAssetId: Int64?
     let id, author, createdAt: Int64
+    let floor: Int?
     let equipment: Equipment?
     let nickname: String
     let editedAt: Int64?
@@ -290,7 +303,7 @@ struct Timeline: Decodable {
     let access: Access
     let revision: Int64
     let messages, pins: [Post]
-    let before, moreTopics: Int64?
+    let before, moreTopics, peerRead: Int64?
     let topics: [Topic]
     let topic: Topic?
 }
@@ -298,6 +311,7 @@ struct Timeline: Decodable {
 struct Draft {
     let id = UUID()
     var text = ""
+    var mentions = [String: String]()
     var replyingTo: Int64?
     var editing: Int64?
     var reference = ""
@@ -325,6 +339,7 @@ enum NativeEvent: Decodable {
     case messages(Timeline?), submission(String, Bool), topicGone(Destination)
     case management(UInt32)
     case community([Place]), directory(Directory), channel(Channel)
+    case targets(UInt32, [MemberChoice]), direct(UInt32, Destination?), forward(UInt32, Bool)
     case connectivity(Bool), notice(String, Bool), unknown
 
     enum Key: String, CodingKey {
@@ -360,6 +375,9 @@ enum NativeEvent: Decodable {
         case "submission": try .submission(value(.nonce), value(.success))
         case "management": try .management(value(.request))
         case "community": try .community(value(.items))
+        case "targets": try .targets(value(.request), value(.items))
+        case "direct": try .direct(value(.request), c.decodeIfPresent(Destination.self, forKey: .destination))
+        case "forward": try .forward(value(.request), value(.success))
         case "admin_directory": try .directory(value(.directory))
         case "channel_profile": try .channel(value(.channel))
         case "events": try .connectivity(value(.online))

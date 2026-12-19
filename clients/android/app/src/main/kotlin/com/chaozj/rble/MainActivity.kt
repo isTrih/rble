@@ -215,6 +215,7 @@ private fun Rble(picture: CallPicture) {
                     if (account == null) Login(state)
                     else key(account.id) {
                         MediaDialog()
+                        MediaViewer(state)
                         var manage by remember(account.manages) { mutableStateOf(false) }
                         if (account.manages && manage) Management(state, account) {
                             manage = false
@@ -251,6 +252,8 @@ private fun Rble(picture: CallPicture) {
                                     Tab.Profile -> Profile(state, account, picture)
                                 }
                             }
+                            // Keep file actions reachable while reporting completion.
+                            if (ChannelFiles.shown) SnackbarHost(snackbar, Modifier.fillMaxWidth())
                             if (!keyboard) {
                                 if (state.inCall) VoiceBar(state, toggleMic) { ChannelFiles.shown = false; tab = Tab.Channels }
                                 NavigationBar(containerColor = colors.surface, windowInsets = WindowInsets(0)) {
@@ -262,7 +265,7 @@ private fun Rble(picture: CallPicture) {
                             }
                         }
                     }
-                    SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).padding(top = if (tab == Tab.Chat) 52.dp else 0.dp)
+                    if (account == null || !ChannelFiles.shown) SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).padding(top = if (tab == Tab.Chat) 52.dp else 0.dp)
                         .widthIn(max = 600.dp))
                 }
             }

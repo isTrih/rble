@@ -34,7 +34,7 @@ impl VideoInfo {
     }
 }
 
-fn frontload(path: &Path, work: &Path) -> Result<PathBuf> {
+pub(super) fn frontload(path: &Path, work: &Path) -> Result<PathBuf> {
     let mut input = File::open(path)?;
     let config = mp4san::Config::builder()
         .max_metadata_size(16 * MIB)

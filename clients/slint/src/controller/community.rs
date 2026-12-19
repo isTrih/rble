@@ -6,15 +6,22 @@ use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct Inbox {
-    places: Vec<Place>,
+    pub(super) places: Vec<Place>,
     current: Option<chat::Destination>,
     drafts: VecDeque<Saved>,
     last_seen: Option<i64>,
 }
 
+impl Inbox {
+    pub(super) fn has_drafts(&self) -> bool {
+        !self.drafts.is_empty()
+    }
+}
+
 struct Saved {
     target: chat::Destination,
     text: SharedString,
+    aliases: super::editor::Aliases,
     reply: Option<i64>,
     quote: SharedString,
     editing: SharedString,
@@ -65,6 +72,12 @@ fn lane(p: &Place) -> Lane {
         voice_only: p.mode == chat::Mode::VoiceOnly,
         depth: 0,
         unread: view.unread.min(100) as i32,
+        direct: p.mode == chat::Mode::Direct,
+        mentions: view.mentions.min(100) as i32,
+        mention_topic: view
+            .mention_topic
+            .map(|id| id.to_string().into())
+            .unwrap_or_default(),
         count: view.members.len() as i32,
         hint: hint.into(),
     }
@@ -205,6 +218,7 @@ impl Controller {
             self.inbox.drafts.push_back(Saved {
                 target,
                 text: ui.get_draft(),
+                aliases: std::mem::take(&mut self.editor.aliases),
                 reply: self.reply,
                 quote: ui.get_reply(),
                 editing: ui.get_editing(),
@@ -221,6 +235,7 @@ impl Controller {
             && let Some(d) = self.inbox.drafts.remove(pos)
         {
             ui.set_draft(d.text);
+            self.editor.aliases = d.aliases;
             self.reply = d.reply;
             ui.set_reply(d.quote);
             ui.set_editing(d.editing);
@@ -295,10 +310,18 @@ impl Controller {
         let Some(page) = self.snapshot.as_ref() else {
             return;
         };
-        if !self.visible || self.window.global::<State>().get_panel() != 0 || page.topic.is_some() {
+        let ui = self.window.global::<State>();
+        if !self.visible
+            || ui.get_panel() != 0
+            || ui.get_pins_visible()
+            || ui.get_viewer()
+            || ui.get_new_chat()
+            || (!ui.get_at_bottom()
+                && !(page.channel.profile.mode == chat::Mode::Forum && page.topic.is_none()))
+        {
             return;
         }
-        let newest = if page.channel.profile.mode == chat::Mode::Forum {
+        let newest = if page.channel.profile.mode == chat::Mode::Forum && page.topic.is_none() {
             page.topics.iter().map(|t| t.id).max()
         } else {
             page.messages.last().map(|m| m.id)

@@ -144,7 +144,7 @@ impl Controller {
         }
     }
 
-    fn library_action(&mut self, op: &str, key: &str, path: Option<PathBuf>) {
+    pub(crate) fn library_action(&mut self, op: &str, key: &str, path: Option<PathBuf>) {
         if op == "cancel" {
             if let Some(job) = &self.library.working {
                 self.dispatch(Command::Files {

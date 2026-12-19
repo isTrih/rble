@@ -321,6 +321,8 @@ async fn signed_in(
     let (chat, commands) = mpsc::channel(16);
     let (files, media_actions) = mpsc::channel(64);
     let (library, file_actions) = mpsc::channel(8);
+    let (open_direct, direct) = mpsc::channel(1);
+    let (query, search) = watch::channel(None);
     // Native voice observes the latest controls directly. SQLite writes can
     // coalesce while locked, and key-down transitions are never persisted.
     let mut driver = tokio::task::JoinSet::new();
@@ -396,6 +398,24 @@ async fn signed_in(
                         });
                     }
                 }
+                Command::Direct { request, member } => {
+                    if open_direct.try_send((request, member)).is_err() {
+                        emit(Update::Direct {
+                            request,
+                            destination: None,
+                        });
+                        emit(Update::Failure {
+                            message: "请等待当前私聊打开。",
+                        });
+                    }
+                }
+                Command::Targets {
+                    request,
+                    instance,
+                    query: text,
+                } => {
+                    query.send_replace(Some((request, instance, text)));
+                }
                 Command::RefreshCommunity => {
                     notify.send_modify(|v| v.full = v.full.wrapping_add(1))
                 }
@@ -409,11 +429,16 @@ async fn signed_in(
                 }
                 other => {
                     if let Err(err) = tx.try_send(other) {
-                        if let Command::Manage { request, .. } = err.into_inner() {
-                            emit(Update::Management {
+                        match err.into_inner() {
+                            Command::Manage { request, .. } => emit(Update::Management {
                                 request,
                                 data: None,
-                            });
+                            }),
+                            Command::Forward { request, .. } => emit(Update::Forward {
+                                request,
+                                success: false,
+                            }),
+                            _ => (),
                         }
                         emit(Update::Failure {
                             message: "仍在处理上一个请求，请稍后再试。",
@@ -427,7 +452,8 @@ async fn signed_in(
         result=actions=>result,
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
         result=stream(session,emit,&tx,&notify,voice,&selected)=>result,
-        result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone())=>result,
+        result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone(),direct)=>result,
+        result=super::community::search(session,emit,search)=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
         result=super::files::run(session,file_actions,emit)=>result,
         result=media::run(session,directory,media_actions,current.clone(),emit)=>result,
@@ -596,6 +622,44 @@ async fn requests_loop(
     while let Some(command) = rx.recv().await {
         let result = async {
             match command {
+                Command::Forward {
+                    request,
+                    destination,
+                    upload_id,
+                    video,
+                } => {
+                    use rble_core::chat::{Attachment, Draft, Send, nonce};
+                    let file = if video {
+                        Attachment::Video { upload_id }
+                    } else {
+                        Attachment::Image { upload_id }
+                    };
+                    let posted = if destination.valid() && upload_id > 0 {
+                        session
+                            .send_message(
+                                destination,
+                                &Send {
+                                    nonce: nonce(),
+                                    reply_to: None,
+                                    body: Draft {
+                                        attachments: Some(vec![file]),
+                                        ..Default::default()
+                                    },
+                                },
+                            )
+                            .await
+                    } else {
+                        Err(Error::Protocol)
+                    };
+                    emit(Update::Forward {
+                        request,
+                        success: posted.is_ok(),
+                    });
+                    posted?;
+                    emit(Update::Notice {
+                        message: "已转发。",
+                    });
+                }
                 Command::Manage { request, action } => match session.administer(*action).await {
                     Ok(data) => emit(Update::Management {
                         request,

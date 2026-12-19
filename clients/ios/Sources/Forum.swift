@@ -71,7 +71,7 @@ private struct NewPost: View {
                 Section {
                     TextField("帖子标题", text: $state.draft.title).font(.headline)
                     TextField("标签，用空格分隔", text: $state.draft.tags)
-                    TextField("正文", text: $state.draft.text, axis: .vertical).lineLimit(6...18)
+                    MessageEditor(post: true)
                 }
                 if model.timeline?.access.upload == true && model.files.enabled {
                     Section {

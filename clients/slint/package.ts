@@ -92,15 +92,15 @@ if(mac){
   run("plutil",["-lint",plist]);
   run("xcrun",["--sdk","macosx","swift",join(reference,"AppIcon.swift"),join(asset,"rble.svg"),iconset]);
   run("iconutil",["--convert","icns",iconset,"--output",join(resources,"AppIcon.icns")]);
-  const build=run("xcrun",["vtool","-show-build",exe],true);
-  if(!/minos\s+26\.0\b/.test(build)) throw new Error("Incorrect macOS deployment target");
+  const targetInfo=run("xcrun",["vtool","-show-build",exe],true);
+  if(!/minos\s+26\.0\b/.test(targetInfo)) throw new Error("Incorrect macOS deployment target");
   if(run("otool",["-L",exe],true).split("\n").slice(1).some(line=>!/^\s+\/(System\/Library|usr\/lib)\//.test(line)))
     throw new Error("Unexpected external library in macOS bundle.");
   run("codesign",["--force","--sign","-","--timestamp=none",product]);
   run("codesign",["--verify","--strict",product]);
 } else if(!nativeWindows){
   const pe=run("x86_64-w64-mingw32-objdump",["-p",exe],true);
-  if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME)/i.test(pe))
+  if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME|mfplay\.)/i.test(pe))
     throw new Error("Unexpected x64 runtime dependency.");
 }
 checkBundle(product,files);

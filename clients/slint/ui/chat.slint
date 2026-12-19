@@ -1,4 +1,5 @@
-import { TextEdit, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { Editor } from "editor.slint";
+import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { State, Post, Attachment, Discussion } from "state.slint";
 import { Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate, Preview } from "controls.slint";
 
@@ -43,7 +44,7 @@ component AttachmentTile inherits Rectangle {
         Image {source:root.part.video?@image-url("../../assets/lucide/film.svg"):@image-url("../../assets/lucide/image.svg");height:18px;width:18px;colorize:Colors.iris;}
         Caption {text:root.accessible-label; color:Colors.iris;}
         if root.remote: Caption {text:root.part.url;horizontal-stretch:1;min-width:0px;}
-        Image {source:@image-url("../../assets/lucide/external-link.svg");width:15px;height:15px;colorize:Colors.iris;}
+        if root.remote: Image {source:@image-url("../../assets/lucide/external-link.svg");width:15px;height:15px;colorize:Colors.iris;}
     }
     if preview.source.width>0 && root.part.video: Rectangle {
         border-radius:20px;width:40px;height:40px;background:#10152eb0;
@@ -55,7 +56,8 @@ component AttachmentTile inherits Rectangle {
 component Message inherits Rectangle {
     in property <Post> item;
     height:max(62px,rowBody.preferred-height + 20px);
-    background: hover.has-hover ? #f9faff : transparent;
+    background: root.item.floor>0?white:hover.has-hover ? #f9faff : transparent;
+    border-radius:root.item.floor>0?13px:0px;
     hover:=TouchArea {
         HorizontalLayout {
             padding-left:20px; padding-right:18px; padding-top:10px; padding-bottom:10px;spacing:12px;
@@ -75,6 +77,9 @@ component Message inherits Rectangle {
                     }
                     if root.item.labels.title=="" && root.item.labels.badges.length==0: Rectangle {horizontal-stretch:1;}
                     if root.item.pinned: Image {width:14px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.iris;}
+                    if root.item.owner: Caption {text:"楼主";font-size:12px;color:Colors.iris;}
+                    if root.item.floor>0: Caption {text:root.item.floor+" 楼";font-weight:660;color:Colors.ink;}
+                    if root.item.read!="": Caption {text:root.item.read;font-size:12px;}
                     Caption {text:root.item.at;font-size:12px;color:#77819b;}
                 }
                 if root.item.quote!="": Rectangle {
@@ -93,6 +98,10 @@ component Message inherits Rectangle {
                 }
                 if root.item.card-title!="": Card { item:root.item; }
                 for part in root.item.files: AttachmentTile { part:part; }
+                if root.item.floor>0 && !root.item.removed && State.can-send: HorizontalLayout {
+                    height:30px;alignment:end;
+                    Action {label:"回复";light:true;size:13px;height:30px;clicked=>{State.post("reply",root.item.key);}}
+                }
             }
         }
     if !root.item.removed && hover.has-hover: Rectangle {
@@ -162,21 +171,14 @@ component PendingFiles inherits HorizontalLayout {
     if State.uploading: Tool {label:"取消上传";width:24px;icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.file("cancel","");}}
     Rectangle {horizontal-stretch:1;}
 }
-component LinkField inherits HorizontalLayout {
-    height:34px;spacing:4px;
-    Action {label:State.video-url?"视频":"图片";size:12px;height:32px;clicked=>{State.video-url=!State.video-url;}}
-    LineEdit {text<=>State.file-url;min-width:0px;horizontal-stretch:1;placeholder-text:"https://…";accepted=>{State.file("link",State.file-url);}}
-    Tool {label:"添加外部链接";icon:@image-url("../../assets/lucide/check.svg");enabled:State.allow-file && State.file-url!="";clicked=>{State.file("link",State.file-url);}}
-    Tool {label:"取消";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.add-url=false;State.file-url="";}}
-}
-
 component Composer inherits Rectangle {
-    height: 124px + (State.files.length>0 || State.uploading?38px:0px) + (State.add-url?39px:0px) + (State.reply!="" || State.editing!=""?36px:0px);
+    private property <bool> formatting: false;
+    height: 124px + (State.files.length>0 || State.uploading?38px:0px) + (formatting?35px:0px) + (State.suggesting?126px:0px) + (State.reply!="" || State.editing!=""?36px:0px);
     VerticalLayout {
         padding-left:18px;padding-right:18px;padding-bottom:16px;
         Rectangle {
             background:#f7f8fc; border-radius:14px;
-            border-width:1px;border-color:input.has-focus?#919ceb:#e0e4f0;
+            border-width:1px;border-color:input.focused?#919ceb:#e0e4f0;
             VerticalLayout {
                 padding:9px;spacing:5px;
                 if State.reply!="" || State.editing!="": HorizontalLayout {
@@ -186,26 +188,17 @@ component Composer inherits Rectangle {
                     Tool {enabled:!State.pending;label:"取消";icon:@image-url("../../assets/lucide/x.svg");width:26px;height:26px;clicked=>{State.action(State.editing!=""?"cancel-draft":"cancel-quote");}}
                 }
                 if State.files.length>0 || State.uploading: PendingFiles {}
-                if State.add-url: LinkField {}
-                input:=TextEdit {
-                    text<=>State.draft;font-size:15px;wrap:word-wrap;
-                    enabled:!State.pending;placeholder-text:State.forum?"帖子正文":State.topic.key!=""?"回复讨论":"发消息到 " + State.destination;
-                    key-pressed(e)=>{
-                        if e.text==Key.Return && !e.modifiers.shift {
-                            State.submit();return accept;
-                        }
-                        return reject;
-                    }
-                }
+                input:=Editor {formatting:root.formatting;}
                 HorizontalLayout {
                     height:34px;spacing:3px;
                     Tool {enabled:!State.pending;label:"表情";icon:@image-url("../../assets/lucide/smile.svg");selected:State.picker;clicked=>{State.picker=!State.picker;}}
                     if State.can-upload && State.media-ready: Tool {label:"发送图片";icon:@image-url("../../assets/lucide/image.svg");enabled:State.allow-file;clicked=>{State.choose("image");}}
                     if State.can-upload && State.media-ready: Tool {label:"发送视频";icon:@image-url("../../assets/lucide/film.svg");enabled:State.allow-file;clicked=>{State.choose("video");}}
-                    if State.can-upload: Tool {label:"添加图片或视频链接";icon:@image-url("../../assets/lucide/link-2.svg");selected:State.add-url;enabled:State.allow-file;clicked=>{State.add-url=!State.add-url;}}
-                    Hint {help:"支持 Markdown 粗体、斜体、删除线、引用、代码和链接。Shift + Enter 换行。";}
+                    if !State.direct: Tool {label:"提及";icon:@image-url("../../assets/lucide/at-sign.svg");enabled:!State.pending;clicked=>{input.mark("at","");}}
+                    Action {label:"Aa";size:15px;height:32px;light:!root.formatting;enabled:!State.pending;clicked=>{root.formatting=!root.formatting;}}
+                    Hint {help:"Aa 设置文字格式。可粘贴截图，Shift + Enter 换行。";}
                     Rectangle {horizontal-stretch:1;}
-                    Tool {label:State.editing==""?"发送":"保存";solid:true;width:44px;enabled:!State.pending && !State.uploading && !State.add-url && (State.draft!="" || State.files.length>0);
+                    Tool {label:State.editing==""?"发送":"保存";solid:true;width:44px;enabled:!State.pending && !State.uploading && (State.draft!="" || State.files.length>0);
                         icon:State.editing==""?@image-url("../../assets/lucide/send-horizontal.svg"):@image-url("../../assets/lucide/check.svg");
                         clicked=>{State.submit();}
                     }
@@ -222,18 +215,32 @@ component Messages inherits Rectangle {
             Text {text:"频道置顶  ·  "+State.pins.length;vertical-alignment:center;font-weight:650;color:Colors.iris;horizontal-stretch:1;}
             Action {label:"返回消息";light:true;clicked=>{State.pins-visible=false;}}
         }
-        if State.older && !State.pins-visible: Action {label:"加载更早的消息";light:true;size:12px;height:29px;clicked=>{State.post("older","");}}
+        if State.older && !State.pins-visible && State.topic.key=="": Action {label:"加载更早的消息";light:true;size:12px;height:29px;clicked=>{State.post("older","");}}
         if State.posts.length==0 && !State.pins-visible: VerticalLayout {
             vertical-stretch:1;alignment:center;spacing:10px;
             Image {height:92px;image-fit:contain;source:@image-url("../../assets/rble.svg");}
             Caption {text:State.loaded?"这里还没有消息":"同步中…";horizontal-alignment:center;}
         }
         if State.posts.length>0 || State.pins-visible: ListView {
+            private property <bool> bottom:self.content-height + self.content-y <= self.visible-height + 10px;
+            init=>{State.at-bottom=self.bottom; if self.bottom {State.post("seen","");}}
+            changed bottom=>{State.at-bottom=self.bottom; if self.bottom {State.post("seen","");}}
             private property <int> revision: State.scroll-end;
             private property <bool> pinned:State.pins-visible;
             changed revision=>{ if !self.pinned {self.content-y=min(0px,self.visible-height - self.content-height);} }
             changed pinned=>{self.content-y=self.pinned?0px:min(0px,self.visible-height - self.content-height);}
-            for item in (State.pins-visible?State.pins:State.posts): Message {item:item;}
+            for item[i] in (State.pins-visible?State.pins:State.posts): Rectangle {
+                private property <bool> topic:item.floor>0;
+                private property <bool> start:topic && i==0 && item.floor==1;
+                height:body.height + (topic?12px:0px) + (start?42px:0px);
+                background:topic?Colors.base:transparent;
+                body:=Message {item:item;x:parent.topic?14px:0px;y:parent.topic?6px:0px;width:parent.width - self.x * 2;}
+                if start: HorizontalLayout {
+                    y:parent.height - 41px;height:36px;padding-left:18px;padding-right:16px;
+                    Caption {text:"全部回复";font-weight:670;color:Colors.ink;horizontal-stretch:1;}
+                    if State.older: Action {label:"加载更早的楼层";light:true;size:12px;height:30px;clicked=>{State.post("older","");}}
+                }
+            }
         }
         if State.can-send && !State.pins-visible: Composer {}
         if !State.can-send && State.loaded: Caption {text:"只读频道";height:46px;horizontal-alignment:center;}

@@ -1,3 +1,5 @@
+import { NewChat } from "editor.slint";
+import { MediaViewer } from "viewer.slint";
 import { Lounge } from "lounge.slint";
 import { Palette } from "std-widgets.slint";
 import { About, Confirm } from "overlays.slint";
@@ -5,7 +7,7 @@ import { State } from "state.slint";
 export { Reading, Tester } from "check.slint";
 export { LoginWindow } from "signin.slint";
 export { VoiceWindow } from "overlays.slint";
-export { Piece, Lane, Discussion, Connection, Member, ListRow, Labels, Post, Attachment, State } from "state.slint";
+export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, Labels, Post, Attachment, State } from "state.slint";
 
 export component MainWindow inherits Window {
     title:"Rble";
@@ -15,6 +17,8 @@ export component MainWindow inherits Window {
     default-font-size:14px;
     init=>{Palette.color-scheme=ColorScheme.light;}
     if State.signed-in: Lounge {}
+    if State.new-chat: NewChat {}
+    if State.viewer: MediaViewer {}
     if State.about: About {}
     if State.confirm-logout || State.removing!="" || State.discard!="" || State.archive!="" || State.pending-link!="": Confirm {}
 }
