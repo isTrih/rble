@@ -10,7 +10,31 @@ internal data class AudioOptions(
         "noise_suppression" to denoise, "echo_cancellation" to echo)
 }
 
-internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int, val avatar: Long? = null)
+internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int,
+    val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(),
+) {
+    fun has(bit: Int) = permissions and (1L shl bit) != 0L
+    val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 18, 19, 21, 22).any(::has)
+}
+internal data class Destination(val channel: Long, val instance: String, val topic: Long? = null) {
+    fun json() = obj("channel" to channel, "instance" to instance, "topic" to topic)
+}
+internal data class Place(
+    val id: Long?, val instance: String, val name: String, val avatar: String, val mode: String,
+    val join: Boolean, val browse: Boolean, val announcement: String, val description: String,
+    val people: List<String>, val latest: String, val unread: Int,
+) {
+    val destination get() = id?.takeIf { browse }?.let { Destination(it, instance) }
+    val forum get() = mode == "forum"
+}
+internal data class Topic(
+    val id: Long, val title: String, val tags: List<String>, val summary: String, val author: String,
+    val replies: Int, val last: Long, val pinned: Boolean, val locked: Boolean, val archived: Boolean,
+)
+private fun topic(t: JSONObject) = Topic(t.getLong("id"), t.text("title"), t.strings("tags"),
+    t.text("summary"), t.text("nickname"), t.getInt("replies"), t.getLong("last_message"),
+    t.optBoolean("pinned"), t.optBoolean("locked"), t.optBoolean("archived"))
+
 internal data class Lane(val id: Long?, val name: String, val avatar: String, val depth: Int, val canEnter: Boolean, val voiceOnly: Boolean)
 internal data class Member(
     val session: Long, val user: Long?, val channel: Long, val display: String,
@@ -38,10 +62,15 @@ internal data class Chat(
     val channel: Long, val instance: String, val announcement: String, val description: String,
     val send: Boolean, val pin: Boolean, val moderate: Boolean, val older: Boolean,
     val pins: List<Message>, val messages: List<Message>, val upload: Boolean = false,
-)
+    val mode: String = "mixed", val createTopic: Boolean = false, val topic: Topic? = null,
+    val topics: List<Topic> = emptyList(), val moreTopics: Boolean = false,
+) {
+    val destination get() = Destination(channel, instance, topic?.id)
+    val forum get() = mode == "forum" && topic == null
+}
 internal data class Device(val id: String, val name: String, val current: Boolean, val expires: Long)
 internal data class Grant(val id: Long, val kind: String, val name: String)
-internal data class Connection(val time: Long, val source: String, val ip: String, val region: String)
+internal data class Connection(val id: Long, val time: Long, val source: String, val ip: String, val region: String)
 
 internal data class CallState(
     val host: String = "chat.trih.top", val ready: Boolean = false, val busy: Boolean = false,
@@ -49,13 +78,17 @@ internal data class CallState(
     val phase: String = "offline", val room: Room? = null, val joinedAt: Long = 0,
     val speaking: Set<Long> = emptySet(), val audio: AudioOptions = AudioOptions(),
     val inputFailed: Boolean = false, val outputFailed: Boolean = false, val live: Boolean = false,
+    val places: List<Place>? = null, val selection: Destination? = null,
+    val historyTarget: Long? = null, val moreHistory: Boolean = false, val directory: JSONObject? = null, val profile: JSONObject? = null,
     val chat: Chat? = null, val receipt: Pair<String, Boolean>? = null,
     val devices: List<Device> = emptyList(), val history: List<Connection> = emptyList(),
     val grants: List<Grant> = emptyList(), val worn: List<Long> = emptyList(),
     val diagnostics: String = "", val notice: String = "",
     val inputCallbacks: Long = 0, val outputCallbacks: Long = 0,
-    val media: Boolean = false, val canAvatar: Boolean = false,
+    val media: Boolean = false,
 ) {
+    val canAvatar get() = media && account?.has(11) == true
+    val selected get() = places?.firstOrNull { it.instance == selection?.instance }
     val inCall get() = phase != "offline"
     val phaseText get() = when (phase) {
         "connecting" -> "正在连接"
@@ -66,21 +99,21 @@ internal data class CallState(
 }
 
 internal fun CallState.voice(phase: String, room: Room?, at: Long): CallState {
-    if (phase == "offline") return copy(phase = phase, room = null, joinedAt = 0, chat = null,
+    if (phase == "offline") return copy(phase = phase, room = null, joinedAt = 0,
         inputFailed = false, outputFailed = false, speaking = emptySet(), diagnostics = "")
-    if (room == null) return copy(phase = phase, chat = null, speaking = emptySet())
+    if (room == null) return copy(phase = phase, speaking = emptySet())
     val same = room.channel == this.room?.channel && joinedAt > 0
     return copy(phase = phase, room = room, joinedAt = if (same) joinedAt else at,
-        chat = chat?.takeIf { it.channel == room.channel },
         speaking = if (same && room.session == this.room.session) speaking else emptySet())
 }
 
 internal fun obj(vararg fields: Pair<String, Any?>) =
     JSONObject().apply { fields.forEach { (key, value) -> put(key, value) } }
-private fun JSONObject.text(key: String) = if (isNull(key)) "" else getString(key)
-private fun JSONObject.number(key: String) = if (isNull(key)) null else getLong(key)
-private fun JSONObject.ids(key: String) = optJSONArray(key)?.let { a -> List(a.length()) { a.getLong(it) } }.orEmpty()
-private fun <T> JSONObject.rows(key: String, map: (JSONObject) -> T): List<T> =
+internal fun JSONObject.text(key: String) = if (isNull(key)) "" else getString(key)
+internal fun JSONObject.number(key: String) = if (isNull(key)) null else getLong(key)
+internal fun JSONObject.ids(key: String) = optJSONArray(key)?.let { a -> List(a.length()) { a.getLong(it) } }.orEmpty()
+internal fun JSONObject.strings(key: String) = optJSONArray(key)?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
+internal fun <T> JSONObject.rows(key: String, map: (JSONObject) -> T): List<T> =
     optJSONArray(key)?.let { a -> List(a.length()) { map(a.getJSONObject(it)) } }.orEmpty()
 
 private fun room(r: JSONObject) = Room(
@@ -114,7 +147,9 @@ private fun chat(s: JSONObject): Chat {
     val access = s.getJSONObject("access")
     return Chat(channel.getLong("id"), channel.getString("instance"), profile.text("announcement"), profile.text("description"),
         access.getBoolean("send"), access.getBoolean("pin"), access.getBoolean("moderate"), !s.isNull("before"),
-        s.rows("pins", ::message), s.rows("messages", ::message), access.optBoolean("upload"))
+        s.rows("pins", ::message), s.rows("messages", ::message), access.optBoolean("upload"),
+        profile.text("mode"), access.optBoolean("create_topic"), s.optJSONObject("topic")?.let(::topic),
+        s.rows("topics", ::topic), !s.isNull("more_topics"))
 }
 
 internal typealias Change = (CallState) -> CallState
@@ -127,8 +162,14 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "busy" -> change { it.copy(busy = event.getBoolean("active")) }
     "account" -> {
         val u = event.getJSONObject("user")
-        val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"), u.number("avatar_asset_id"))
-        change { it.copy(account = user) }
+        val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"), u.number("avatar_asset_id"),
+            u.optLong("permissions"), u.ids("roles"))
+        change { state ->
+            val allowed = state.historyTarget == user.id || user.has(18)
+            state.copy(account = user, historyTarget = state.historyTarget.takeIf { allowed },
+                history = if (allowed) state.history else emptyList(), moreHistory = allowed && state.moreHistory,
+                directory = state.directory.takeIf { user.has(19) }, profile = state.profile.takeIf { user.has(19) })
+        }
     }
     "signed_out" -> change { CallState(host = it.host, ready = true) }
     "preferences" -> {
@@ -143,20 +184,56 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         val at = System.currentTimeMillis()
         change { it.voice(phase, room, at) }
     }
+    "community" -> {
+        val places = event.rows("items") { p -> Place(p.number("id"), p.text("instance"), p.text("name"),
+            p.text("avatar"), p.text("mode"), p.optBoolean("can_join"), p.optBoolean("can_browse"),
+            p.text("announcement"), p.text("description"), p.rows("members") { it.text("nickname") },
+            p.text("latest"), p.optInt("unread")) }
+        change { state ->
+            val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
+            state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid })
+        }
+    }
+    "management" -> {
+        val key = event.getInt("request")
+        val data = event.optJSONObject("data")
+        change { AdminRequests.receive(key, data); it }
+    }
+    "admin_directory" -> change { state ->
+        state.copy(directory = event.optJSONObject("directory").takeIf { state.account?.has(19) == true })
+    }
+    "channel_profile" -> change { state ->
+        state.copy(profile = event.optJSONObject("channel").takeIf { state.account?.has(19) == true })
+    }
+    "topic_gone" -> {
+        val d = event.getJSONObject("destination")
+        val gone = Destination(d.getLong("channel"), d.text("instance"), d.getLong("topic"))
+        change { state ->
+            if (state.selection == gone) {
+                val next = gone.copy(topic = null)
+                val opened = Native.command("browse", "destination" to next.json())
+                state.copy(selection = next.takeIf { opened }, chat = null, notice = "讨论已移除。")
+            } else state
+        }
+    }
     "messages" -> {
         val page = event.optJSONObject("snapshot")?.let(::chat)
-        change { state -> state.copy(chat = page?.takeIf { it.channel == state.room?.channel }) }
+        change { state -> if (page == null || page.destination == state.selection) state.copy(chat = page) else state }
     }
     "media" -> {
         val response = event.getJSONObject("event")
         if (response.getString("kind") == "ready") change {
-            it.copy(media = response.optBoolean("enabled"), canAvatar = response.optBoolean("can_avatar"))
+            it.copy(media = response.optBoolean("enabled"))
         } else change {
             MediaFiles.receive(response)
             it
         }
     }
-    "submission" -> change { it.copy(receipt = event.text("nonce") to event.getBoolean("success")) }
+    "submission" -> change {
+        val receipt = event.text("nonce") to event.getBoolean("success")
+        MediaFiles.submitted(receipt.first, receipt.second)
+        it.copy(receipt = receipt)
+    }
     "speaking" -> change { it.copy(speaking = event.ids("sessions").toSet()) }
     "audio" -> {
         val s = event.getJSONObject("state")
@@ -164,8 +241,16 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     }
     "events" -> change { it.copy(live = event.getBoolean("online")) }
     "history" -> {
-        val history = event.rows("items") { Connection(it.getLong("at"), it.text("source"), it.text("ip"), it.text("region")) }
-        change { it.copy(history = history) }
+        val history = event.rows("items") { Connection(it.getLong("id"), it.getLong("at"), it.text("source"), it.text("ip"), it.text("region")) }
+        val cursor = event.getLong("cursor")
+        val more = event.getBoolean("more")
+        val target = event.getLong("user_id")
+        change { state ->
+            if (state.historyTarget == target && (state.account?.id == target || state.account?.has(18) == true)
+                && cursor == (state.history.lastOrNull()?.id ?: 0L)) {
+                state.copy(history = state.history + history, moreHistory = more)
+            } else state
+        }
     }
     "devices" -> {
         val devices = event.rows("items") { Device(it.text("id"), it.text("platform") + " · " + it.text("app_version"),

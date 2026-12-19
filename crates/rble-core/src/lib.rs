@@ -1,6 +1,7 @@
 //! Rble's platform-independent native client. No upstream client or SDK is linked.
 #![forbid(unsafe_code)]
 
+pub mod admin;
 mod api;
 #[cfg(feature = "audio")]
 pub mod audio;

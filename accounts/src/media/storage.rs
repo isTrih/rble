@@ -88,6 +88,7 @@ pub struct StorageConfig {
     pub access_key: String,
     pub secret_key: String,
     pub quota_bytes: u64,
+    pub total_quota_bytes: Option<u64>,
     pub allow_http: bool,
 }
 
@@ -97,6 +98,7 @@ pub struct Storage {
     client: Client,
     pub(super) public_base: String,
     pub(super) quota: u64,
+    pub(super) total_quota: Option<u64>,
     pub(super) slots: Semaphore,
 }
 
@@ -154,6 +156,11 @@ impl Storage {
             secret_key: secret("MEDIA_S3_SECRET_KEY")?,
             quota_bytes: env::var("MEDIA_USER_QUOTA_BYTES")
                 .map_or(Ok(2_147_483_648), |s| s.parse().map_err(|_| CONFIG))?,
+            total_quota_bytes: env::var("MEDIA_TOTAL_QUOTA_BYTES")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|value| value.parse().map_err(|_| CONFIG))
+                .transpose()?,
             allow_http: env::var("MEDIA_S3_ALLOW_HTTP").as_deref() == Ok("1"),
         };
         Self::new(config).map(Some)
@@ -176,6 +183,8 @@ impl Storage {
             || !component(&c.region)
             || !(1..=64).contains(&c.region.len())
             || !(1..=1 << 50).contains(&c.quota_bytes)
+            || c.total_quota_bytes
+                .is_some_and(|n| !(1..=1 << 50).contains(&n))
             || [&c.access_key, &c.secret_key]
                 .iter()
                 .any(|s| s.is_empty() || s.len() > 1024 || s.chars().any(char::is_whitespace))
@@ -198,7 +207,10 @@ impl Storage {
                 .build()
                 .map_err(|_| CONFIG)?,
             public_base: base.as_str().trim_end_matches('/').to_owned(),
-            quota: c.quota_bytes,
+            quota: c
+                .total_quota_bytes
+                .map_or(c.quota_bytes, |limit| limit.min(c.quota_bytes)),
+            total_quota: c.total_quota_bytes,
             slots: Semaphore::new(12),
         })
     }

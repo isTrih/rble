@@ -25,9 +25,14 @@ internal object Calls {
         val before = current
         val next = change(before)
         if (next.inCall && !requested) return
-        if (before.account?.id != next.account?.id || before.chat?.instance != next.chat?.instance) {
-            MediaFiles.clear(before.account?.id != next.account?.id)
+        if (before.account?.id != next.account?.id) {
+            MediaFiles.clear(true)
+        } else if (before.selection != next.selection) {
+            MediaFiles.switch(null, next.selection)
         }
+        if (before.account?.id != next.account?.id || before.account?.permissions != next.account?.permissions ||
+            before.account?.roles != next.account?.roles) AdminRequests.clear()
+        if (before.places !== next.places) MediaFiles.restrict(next.places.orEmpty())
         state.value = next
         if (!next.audio.muted && !hasMic()) audio(next.audio.copy(muted = true))
         if ((before.inCall && !next.inCall) || (before.account != null && next.account == null)) {
@@ -40,6 +45,7 @@ internal object Calls {
 
     fun join(channel: Long? = null) {
         if (current.account == null) return
+        if (channel != null && current.places?.none { it.id == channel && it.join && !it.forum } == true) return
         if (requested && service != null) {
             Native.command("join", "channel" to channel)
             return
@@ -79,9 +85,7 @@ internal object Calls {
     fun leave() {
         requested = false
         Native.command("leave")
-        MediaFiles.clear(false)
-        state.value = current.copy(phase = "offline", room = null, chat = null, joinedAt = 0,
-            speaking = emptySet(), inputFailed = false, outputFailed = false, diagnostics = "")
+        state.value = current.voice("offline", null, 0)
         stopService()
     }
 
@@ -108,9 +112,29 @@ internal object Calls {
 
     fun ptt(down: Boolean) { Native.command("press", "down" to down) }
 
+    fun history(user: Long?, append: Boolean = false) {
+        if (user != null && current.account?.id != user && current.account?.has(18) != true) return
+        if (append) {
+            if (user == null || user != current.historyTarget || !current.moreHistory) return
+            val cursor = current.history.lastOrNull()?.id ?: return
+            Native.command("history", "user_id" to user, "cursor" to cursor)
+        } else {
+            state.value = current.copy(historyTarget = user, history = emptyList(), moreHistory = false)
+            if (user != null) Native.command("history", "user_id" to user)
+        }
+    }
+
+    fun browse(destination: Destination?): Boolean {
+        if (destination != null && current.places?.none { it.destination == destination.copy(topic = null) } != false) return false
+        if (destination == current.selection && current.chat != null) return true
+        if (!Native.command("browse", "destination" to destination?.json())) return false
+        MediaFiles.switch(current.selection, destination)
+        state.value = current.copy(selection = destination, chat = null)
+        return true
+    }
+
     fun chat(page: Chat, action: JSONObject): Boolean {
-        if (current.chat?.instance != page.instance || current.phase != "connected") return false
-        return Native.command("chat", "request" to obj(
-            "channel" to page.channel, "instance" to page.instance, "action" to action))
+        if (current.chat?.destination != page.destination || current.selection != page.destination) return false
+        return Native.command("chat", "request" to page.destination.json().put("action", action))
     }
 }

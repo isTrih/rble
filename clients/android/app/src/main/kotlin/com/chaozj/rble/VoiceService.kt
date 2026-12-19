@@ -22,8 +22,8 @@ import android.os.PowerManager
 class VoiceService : Service() {
     companion object {
         const val START = "com.chaozj.rble.START"
-        private const val LEAVE = "com.chaozj.rble.LEAVE"
-        private const val MUTE = "com.chaozj.rble.MUTE"
+        internal const val LEAVE = "com.chaozj.rble.LEAVE"
+        internal const val MUTE = "com.chaozj.rble.MUTE"
         private const val CHANNEL = "voice"
         private const val NOTIFICATION = 41
         private const val LEASE_MS = 10 * 60_000L

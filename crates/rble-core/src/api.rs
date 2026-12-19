@@ -43,6 +43,8 @@ pub struct Identity {
     pub level: i64,
     pub xp: i64,
     pub permissions: String,
+    #[serde(default)]
+    pub roles: Vec<i64>,
     pub profile_revision: i64,
     pub equipment: Value,
     pub avatar_asset_id: Option<i64>,
@@ -427,19 +429,32 @@ impl Session {
         self.connection_history(self.user.id).await
     }
     pub async fn connection_history(&self, id: i64) -> Result<Vec<ConnectionRecord>> {
+        Ok(self.connection_page(id, 0).await?.0)
+    }
+    pub async fn connection_page(
+        &self,
+        id: i64,
+        cursor: i64,
+    ) -> Result<(Vec<ConnectionRecord>, bool)> {
+        if cursor < 0 || id <= 0 {
+            return Err(Error::Protocol);
+        }
         #[derive(Deserialize)]
         struct History {
             connections: Vec<ConnectionRecord>,
         }
         let path = if id == self.user.id {
-            "me/connections?limit=20".into()
+            format!("me/connections?limit=21&cursor={cursor}")
         } else {
-            format!("admin/users/{id}/connections?limit=20")
+            format!("admin/users/{id}/connections?limit=21&cursor={cursor}")
         };
-        Ok(self
+        let mut items = self
             .call::<History>(Method::GET, &path, None)
             .await?
-            .connections)
+            .connections;
+        let more = items.len() > 20;
+        items.truncate(20);
+        Ok((items, more))
     }
     pub async fn inventory(&self) -> Result<Inventory> {
         let mut inventory: Inventory = self

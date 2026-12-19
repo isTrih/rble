@@ -14,6 +14,30 @@ struct Bird: View {
     }
 }
 
+struct NoticeLayer: View {
+    @Environment(Model.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body: some View {
+        Group {
+            if !model.message.isEmpty && !model.protected {
+                Notice(text: model.message, failed: model.failed) { model.clearMessage() }
+                    .id(model.message)
+                    .transition(reduce ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .task(id: model.message) {
+                        let text = model.message
+                        UIAccessibility.post(notification: .announcement, argument: text)
+                        try? await Task.sleep(for: .seconds(model.failed ? 5 : 3))
+                        if !Task.isCancelled && model.message == text { model.clearMessage() }
+                    }
+                    .gesture(DragGesture(minimumDistance: 14).onEnded { gesture in
+                        if gesture.translation.height < -18 { model.clearMessage() }
+                    })
+            }
+        }
+        .animation(reduce ? nil : .snappy(duration: 0.24), value: model.message)
+    }
+}
+
 struct Notice: View {
     let text: String
     let failed: Bool
@@ -27,8 +51,10 @@ struct Notice: View {
         }
         .padding(.leading, 14)
         .foregroundStyle(failed ? Color.red : .leaf)
-        .background((failed ? Color.red : .leaf).opacity(0.09), in: .rect(cornerRadius: 16))
-        .padding(.horizontal).padding(.bottom, 8)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: .rect(cornerRadius: 19))
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
+        .padding(.horizontal).padding(.top, 8)
     }
 }
 

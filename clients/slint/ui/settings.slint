@@ -152,6 +152,7 @@ export component Settings inherits Rectangle {
         if State.panel == 3: ListView { for row in State.devices: Item { data: row; } }
         if State.panel == 4: Caption { text: State.history-title; }
         if State.panel == 4: ListView { for row in State.history: Item { data: row; } }
+        if State.panel == 4 && State.more-history: Action { label:"加载更早记录";clicked=>{State.action("more-history");} }
         if State.panel==6 && State.can-manage: ChannelAdmin {}
         if State.panel == 5: AudioSettings {}
     }

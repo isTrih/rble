@@ -23,7 +23,7 @@ struct PictureKey: Codable, Hashable {
 
 struct MediaUpdate: Decodable {
     let kind: String
-    let enabled, canAvatar, success: Bool?
+    let enabled, success: Bool?
     let request, path, url: String?
     let target: PictureKey?
     let attachment: Attachment?
@@ -129,7 +129,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
 @Observable final class MediaFiles {
     @ObservationIgnored private unowned let model: Model
     private(set) var enabled = false
-    private(set) var canAvatar = false
+    var canAvatar: Bool { enabled && model.account?.has(11) == true }
     private(set) var uploading = false
     private(set) var changingAvatar = false
     var busy: Bool { uploading || changingAvatar }
@@ -144,14 +144,13 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     private func action(_ details: [String: Any]) -> Bool { model.send("media", ["action": details]) }
     var allowFile: Bool {
         !busy && model.timeline?.access.upload == true && model.draft.pending == nil &&
-        model.timeline?.access.send == true && model.draft.attachments.count < 4
+        (model.timeline?.access.send == true || (model.selected?.forum == true && model.timeline?.access.createTopic == true)) && model.draft.attachments.count < 4
     }
 
     func receive(_ event: MediaUpdate) {
         switch event.kind {
         case "ready":
             enabled = event.enabled == true
-            canAvatar = enabled && event.canAvatar == true
         case "done":
             guard let request, request == event.request else { return }
             if uploading, event.success == true, let attachment = event.attachment {
@@ -195,7 +194,6 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     func signOut() {
         finish()
         enabled = false
-        canAvatar = false
         discardPreviews()
     }
     func cancelDraft() { if uploading { cancel() } }

@@ -215,6 +215,36 @@ async fn list_users(State(s): State<Service>, k: Bearer, Query(page): Query<Page
     })
     .await
 }
+// A read-only aggregate. Never return process arguments, absolute paths,
+// endpoint URLs, IP addresses, session IDs or provider credentials.
+async fn status(State(s): State<Service>, k: Bearer) -> DbResult {
+    let service = s.clone();
+    s.view(k,move|db, t, actor| {
+        actor.require(crate::Permissions::STATUS_VIEW)?;
+        let heartbeat = service.voice_heartbeat.load(std::sync::atomic::Ordering::Relaxed);
+        let voice = heartbeat > t - 10;
+        let online = service.online.lock().map_err(|_| Error::INTERNAL)?.len();
+        let (members, connected, channels, forums, pending) = db.query_row(
+            "SELECT (SELECT count(*) FROM accounts WHERE NOT disabled),
+                (SELECT count(DISTINCT account) FROM voice_sessions WHERE joined_at IS NOT NULL AND last_seen>?1),
+                (SELECT count(*) FROM channels WHERE server=1 AND NOT archived AND NOT forum),
+                (SELECT count(*) FROM channels WHERE server=1 AND NOT archived AND forum),
+                (SELECT count(*) FROM channel_jobs WHERE state='pending')",
+            [t-8],
+            |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?))
+        )?;
+        let schema:i64=db.pragma_query_value(None,"user_version",|row|row.get(0))?;
+        Ok(json!({
+            "observed_at":t,"uptime_seconds":service.started.elapsed().as_secs(),
+            "schema":schema,"version":env!("CARGO_PKG_VERSION"),
+            "voice_online":voice,"voice_members":voice.then_some(connected),
+            "members":members,"messaging_members":online,"voice_channels":channels,
+            "forums":forums,"pending_jobs":pending,"media_configured":service.media_enabled(),
+            "region_version":service.region_version()
+        }))
+    }).await
+}
+
 async fn admin(State(s): State<Service>, k: Bearer) -> DbResult {
     let online = s.online.clone();
     let voice = s.voice_heartbeat.clone();
@@ -274,7 +304,8 @@ pub fn router_with_admin(
         .route("/media/{id}",get(|State(s):App,Bearer(hash):Bearer,Path(id):Path<i64>|async move{
             s.read_media(hash,id).await.map(Json)}))
         .route("/admin/media",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{
-            s.view(k,move|d,t,a|crate::media::list(d,t,a,p)).await}))
+            let storage=s.media.clone();
+            s.view(k,move|d,t,a|crate::media::list(d,t,a,p,storage.as_deref())).await}))
         .route("/admin/media/{id}",delete(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
             s.edit(k,move|d,t,a|crate::media::remove(d,t,a,id)).await}))
         .route("/members/cards",post(|State(s):App,k:Bearer,Input(i):Input<crate::geo::Members>|async move{
@@ -307,20 +338,28 @@ pub fn router_with_admin(
             s.view(k,move|d,_,_|crate::media::asset(d,id)).await}))
         .route("/cosmetics",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{s.view(k,move|d,_,a|gear::catalog(d,a,&p,false)).await}))
         .route("/voice/tickets",post(|State(s):App,k:Bearer,Input(i):Input<voice::TicketInput>|async move{s.edit(k,move|d,t,a|voice::ticket(d,t,a,i)).await}))
+        .route("/community",get(|State(s):App,k:Bearer|async move{
+            s.view(k,directory::community).await}))
         .route("/channels",get(|State(s):App,k:Bearer|async move{
             s.view(k,|d,t,a|directory::list(d,t,a,false)).await}))
         .route("/channels/{channel}",get(|State(s):App,k:Bearer,Path(id):Path<u32>,Query(q):Query<chat::Query>|async move{
             s.view(k,move|d,t,a|chat::read(d,t,a,id,q)).await}))
-        .route("/channels/{channel}/messages",post(|State(s):App,k:Bearer,Path(id):Path<u32>,Input(i):Input<rble_protocol::chat::Send>|async move{
-            s.edit(k,move|d,t,a|chat::post(d,t,a,id,i)).await}))
-        .route("/channels/{channel}/messages/{id}",patch(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Input(i):Input<rble_protocol::chat::Draft>|async move{
-            s.edit(k,move|d,t,a|chat::update(d,t,a,path,chat::Action::Edit(i))).await})
-            .delete(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>|async move{
-            s.edit(k,move|d,t,a|chat::update(d,t,a,path,chat::Action::Withdraw)).await}))
-        .route("/channels/{channel}/messages/{id}/pin",put(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>|async move{
-            s.edit(k,move|d,t,a|chat::update(d,t,a,path,chat::Action::Pin(true))).await})
-            .delete(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>|async move{
-            s.edit(k,move|d,t,a|chat::update(d,t,a,path,chat::Action::Pin(false))).await}))
+        .route("/channels/{channel}/messages",post(|State(s):App,k:Bearer,Path(id):Path<u32>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::Send>|async move{
+            s.edit(k,move|d,t,a|chat::post(d,t,a,id,q,i)).await}))
+        .route("/channels/{channel}/messages/{id}",patch(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::Draft>|async move{
+            s.edit(k,move|d,t,a|chat::update(d,t,a,path,q,chat::Action::Edit(i))).await})
+            .delete(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
+            s.edit(k,move|d,t,a|chat::update(d,t,a,path,q,chat::Action::Withdraw)).await}))
+        .route("/channels/{channel}/messages/{id}/pin",put(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
+            s.edit(k,move|d,t,a|chat::update(d,t,a,path,q,chat::Action::Pin(true))).await})
+            .delete(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
+            s.edit(k,move|d,t,a|chat::update(d,t,a,path,q,chat::Action::Pin(false))).await}))
+        .route("/channels/{channel}/topics",post(|State(s):App,k:Bearer,Path(id):Path<u32>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::NewTopic>|async move{
+            s.edit(k,move|d,t,a|chat::topics::create(d,t,a,id,q,i)).await}))
+        .route("/channels/{channel}/topics/{id}",patch(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::TopicSettings>|async move{
+            s.edit(k,move|d,t,a|chat::topics::configure(d,t,a,path,q,i)).await}))
+        .route("/channels/{channel}/read/{id}",put(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
+            s.edit(k,move|d,t,a|chat::topics::read_through(d,t,a,path,q)).await}))
         .route("/admin/channels",get(|State(s):App,k:Bearer|async move{
             s.view(k,|d,t,a|directory::list(d,t,a,true)).await})
             .post(|State(s):App,k:Bearer,Input(i):Input<crate::channel_jobs::Create>|async move{
@@ -338,6 +377,7 @@ pub fn router_with_admin(
         .route("/ws",get(ws::upgrade))
         .route("/ws/tickets",post(ws::ticket))
         .route("/admin",get(admin))
+        .route("/admin/status",get(status))
         .route("/admin/users",get(list_users))
         .route("/admin/users/{id}",patch(|State(s):App,k:Bearer,Path(id):Path<i64>,Input(i):Input<users::AdminProfile>|async move{
             s.edit(k,move|d,t,a|users::update_account(d,t,a,id,i)).await}))

@@ -6,34 +6,38 @@ import { Conversation } from "chat.slint";
 
 component LaneItem inherits Rectangle {
     in property <Lane> lane;
-    private property <bool> selected: !lane.heading && lane.id==State.current && State.panel==0;
-    height:lane.heading?35px:43px;
+    private property <bool> selected: !lane.heading && lane.id==State.browsing && State.panel==0;
+    private property <bool> active: State.connected && !lane.heading && lane.id==State.current;
+    height:lane.heading?34px:62px;
     if root.lane.heading: Caption {
         x:10px;width:parent.width - 18px;
         text:root.lane.label; font-size:12px;font-weight:630;color:#77819a;
     }
     if !root.lane.heading: Rectangle {
-        height:39px;border-radius:10px;
+        height:58px;border-radius:10px;
         background:root.selected?Colors.lilac:touch.has-hover?#ebeef8:transparent;
-        opacity:root.lane.enter?1:0.56;
-        accessible-role:button;accessible-label:root.lane.label;accessible-enabled:root.lane.enter;
-        accessible-action-default=>{root.choose();}
+        accessible-role:button;accessible-label:root.lane.label;
+        accessible-action-default=>{State.browse(root.lane.id,"");}
         HorizontalLayout {
-            padding-left:10px + min(root.lane.depth,3)*9px;padding-right:10px;spacing:10px;
+            padding-left:10px;padding-right:10px;spacing:9px;
             if root.lane.avatar!="": Rich {value:root.lane.avatar;size:17px;width:21px;}
             if root.lane.avatar=="": Image {
-                width:18px;image-fit:contain;colorize:root.selected?Colors.iris:Colors.subtle;
-                source:!root.lane.enter?@image-url("../../assets/lucide/lock-keyhole.svg"):root.lane.voice-only?@image-url("../../assets/lucide/audio-lines.svg"):@image-url("../../assets/lucide/volume-2.svg");
+                width:18px;image-fit:contain;colorize:root.active?Colors.leaf:root.selected?Colors.iris:Colors.subtle;
+                source:!root.lane.browse?@image-url("../../assets/lucide/lock-keyhole.svg"):
+                    root.lane.forum?@image-url("../../assets/lucide/messages-square.svg"):
+                    root.active || root.lane.voice-only?@image-url("../../assets/lucide/audio-lines.svg"):@image-url("../../assets/lucide/hash.svg");
             }
-            Rich {value:root.lane.label;ink:root.selected?Colors.iris:Colors.ink;weight:root.selected?660:450;horizontal-stretch:1;}
-            if root.lane.count>0: Caption {text:root.lane.count;color:root.selected?Colors.iris:Colors.subtle;font-size:12px;}
+            VerticalLayout {alignment:center;spacing:3px;horizontal-stretch:1;
+                Rich {value:root.lane.label;ink:root.selected?Colors.iris:Colors.ink;weight:root.selected?660:530;height:20px;}
+                Caption {text:root.lane.hint;font-size:12px;height:17px;}
+            }
+            if root.lane.unread>0: Caption {text:root.lane.unread>99?"99+":root.lane.unread+"";color:Colors.iris;font-size:12px;font-weight:660;}
+            if root.lane.count>0 && root.lane.unread==0: Caption {text:root.lane.count;color:root.active?Colors.leaf:Colors.subtle;font-size:12px;}
         }
-        touch:=TouchArea {enabled:root.lane.enter;mouse-cursor:pointer;clicked=>{root.choose();}}
-    }
-    function choose(){
-        if root.lane.enter && !root.lane.heading {
-            State.open(0);
-            if root.lane.id!=State.current{State.join(root.lane.id);}
+        touch:=TouchArea {
+            mouse-cursor:pointer;
+            clicked=>{State.browse(root.lane.id,"");}
+            double-clicked=>{if root.lane.enter && !root.active {State.join(root.lane.id);}}
         }
     }
 }
@@ -87,10 +91,10 @@ component Rail inherits Rectangle {
             if State.can-manage: Tool {label:"管理频道";icon:@image-url("../../assets/lucide/layout-list.svg");size:16px;selected:State.panel==6;clicked=>{State.open(6);}}
         }
         Rectangle {height:1px;background:#e5e8f3;}
-        if State.connected: ListView {for c in State.lanes: LaneItem {lane:c;}}
-        if !State.connected: VerticalLayout {
-            alignment:start;vertical-stretch:1;
-            Action {label:"语音大厅";light:true;clicked=>{State.open(0);}}
+        ListView {for c in State.lanes: LaneItem {lane:c;}}
+        if !State.connected: Action {
+            primary:true;label:State.phase=="offline"?"加入默认语音":State.phase=="connecting"?"取消连接":"取消重连";
+            clicked=>{if State.phase=="offline" {State.join(-1);}else{State.action("leave");}}
         }
         if State.connected: AudioControls {}
         HorizontalLayout {
@@ -131,13 +135,13 @@ component Person inherits Rectangle {
             if root.decorated: Nameplate {labels:root.member.labels;compact:true;}
             Rich {value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;height:18px;}
         }
-        Image {width:16px;image-fit:contain;colorize:root.member.talking?Colors.leaf:#838da8;
+        if root.member.id>0: Image {width:16px;image-fit:contain;colorize:root.member.talking?Colors.leaf:#838da8;
             source:root.member.talking?@image-url("../../assets/lucide/audio-lines.svg"):
                 root.member.deaf?@image-url("../../assets/lucide/volume-x.svg"):
                 root.member.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
         }
     }
-    touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:pointer;clicked=>{root.expanded=!root.expanded;}}
+    touch:=TouchArea {y:0px;height:root.header-height;enabled:root.member.id>0;mouse-cursor:pointer;clicked=>{root.expanded=!root.expanded;}}
     if root.expanded: VerticalLayout {
         y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;
         for name in root.member.labels.badges: HorizontalLayout {
@@ -184,15 +188,25 @@ component Members inherits Rectangle {
 component Channel inherits VerticalLayout {
     HorizontalLayout {
         height:65px;padding-left:21px;padding-right:18px;padding-top:15px;padding-bottom:15px;spacing:10px;
-        Image {width:21px;image-fit:contain;colorize:Colors.iris;source:@image-url("../../assets/lucide/audio-lines.svg");}
-        Rich {value:State.channel-name;size:19px;weight:710;horizontal-stretch:1;}
+        Image {width:21px;image-fit:contain;colorize:Colors.iris;
+            source:State.forum?@image-url("../../assets/lucide/messages-square.svg"):@image-url("../../assets/lucide/audio-lines.svg");
+        }
+        Rich {value:State.destination;size:19px;weight:710;horizontal-stretch:1;}
+        if State.may-join && (!State.connected || State.browsing!=State.current): Tool {
+            icon:@image-url("../../assets/lucide/headphones.svg");label:State.connected?"切换语音到此频道":"加入此语音频道";
+            clicked=>{State.join(State.browsing);}
+        }
+        if !State.voice-only && !State.forum && State.topic.key=="" && State.topics.length>0: Tool {
+            icon:@image-url("../../assets/lucide/messages-square.svg");label:"子话题";selected:State.show-topics;
+            clicked=>{State.show-topics=!State.show-topics;State.pins-visible=false;}
+        }
         if State.description!="": Tool {icon:@image-url("../../assets/lucide/info.svg");label:"频道说明";selected:State.details;clicked=>{State.details=!State.details;}}
-        if !State.voice-only && State.pins.length>0: HorizontalLayout {
+        if !State.voice-only && !State.show-topics && State.topic.key=="" && State.pins.length>0: HorizontalLayout {
             spacing:0px;
             Tool {icon:@image-url("../../assets/lucide/pin.svg");label:"频道置顶";selected:State.pins-visible;clicked=>{State.pins-visible=!State.pins-visible;}}
             Caption {text:State.pins.length;}
         }
-        if !State.voice-only: Tool {icon:@image-url("../../assets/lucide/users.svg");label:"频道成员";selected:State.show-members;clicked=>{State.show-members=!State.show-members;}}
+        if !State.voice-only && !State.forum: Tool {icon:@image-url("../../assets/lucide/users.svg");label:"频道成员";selected:State.show-members;clicked=>{State.show-members=!State.show-members;}}
     }
     Rectangle {height:1px;background:#e9edf7;}
     if State.details: Rectangle {
@@ -209,14 +223,16 @@ component Channel inherits VerticalLayout {
         }
     }
     HorizontalLayout {
-        if !State.voice-only: Conversation {horizontal-stretch:1;}
-        if State.voice-only: VerticalLayout {
+        if !State.voice-only && State.may-browse: Conversation {horizontal-stretch:1;}
+        if State.voice-only || !State.may-browse: VerticalLayout {
             alignment:center;spacing:15px;
             Image {source:@image-url("../../assets/rble.svg");height:154px;image-fit:contain;}
-            Text {text:"纯语音频道";font-size:19px;font-weight:650;color:Colors.ink;horizontal-alignment:center;}
-            Caption {text:State.channel-name;horizontal-alignment:center;}
+            Text {text:State.voice-only?"纯语音频道":"仅限频道内成员";font-size:19px;font-weight:650;color:Colors.ink;horizontal-alignment:center;}
+            if State.may-join && (!State.connected || State.browsing!=State.current): Action {
+                label:"加入语音";primary:true;clicked=>{State.join(State.browsing);}
+            }
         }
-        if State.show-members || State.voice-only: Members {}
+        if !State.forum && State.may-browse && (State.show-members || State.voice-only): Members {}
     }
 }
 
@@ -226,15 +242,13 @@ export component Lounge inherits HorizontalLayout {
     VerticalLayout {
         if State.message!="": Banner {}
         if State.audio-error!="": Action {label:State.audio-error;danger:true;clicked=>{State.open(5);}}
-        if State.panel==0 && State.connected: Channel {}
-        if State.panel==0 && !State.connected: VerticalLayout {
+        if State.panel==0 && State.browsing>=0: Channel {}
+        if State.panel==0 && State.browsing<0: VerticalLayout {
             alignment:center;spacing:14px;
             Image {source:@image-url("../../assets/rble.svg");height:168px;image-fit:contain;}
-            H1 {horizontal-alignment:center;text:State.phase=="connecting"?"正在连接":State.phase=="reconnecting"?"正在重连":"语音大厅";}
+            H1 {horizontal-alignment:center;text:State.online?"选择一个频道":"正在同步频道";}
             Caption {text:State.host;horizontal-alignment:center;}
-            Action {width:158px;height:45px;primary:true;label:State.phase=="offline"?"加入语音":"取消";
-                clicked=>{if State.phase=="offline" {State.join(-1);}else{State.action("leave");}}
-            }
+            Action {label:"刷新频道";clicked=>{State.action("directory");}}
         }
         if State.panel!=0: VerticalLayout {
             padding:28px;

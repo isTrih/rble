@@ -4,6 +4,7 @@ struct ChannelAdmin: View {
     @Environment(Model.self) private var model
     @State private var creating = false
     @State private var newName = ""
+    @State private var forum = false
     @State private var retiring: Listing?
     @State private var arrange = false
     var body: some View {
@@ -11,7 +12,8 @@ struct ChannelAdmin: View {
             if model.account?.canManageChannels == true, let directory = model.directory {
                 Section {
                     Button("排序与默认频道", systemImage: "arrow.up.arrow.down") { arrange = true }
-                    Button("创建语音频道", systemImage: "plus") { newName = ""; creating = true }
+                    Button("创建语音频道", systemImage: "waveform.badge.plus") { forum = false; newName = ""; creating = true }
+                    Button("创建文字论坛", systemImage: "text.bubble") { forum = true; newName = ""; creating = true }
                 }
                 Section("频道") {
                     ForEach(directory.channels) { channel in
@@ -25,6 +27,7 @@ struct ChannelAdmin: View {
                                 if channel.instance == directory.layout.defaultChannel {
                                     Text("默认").font(.caption).foregroundStyle(Color.iris)
                                 }
+                                if channel.mode == "forum" { Image(systemName: "text.bubble") }
                                 if channel.mode == "voice_only" { Image(systemName: "speaker.wave.2") }
                             }
                         }.swipeActions {
@@ -44,10 +47,10 @@ struct ChannelAdmin: View {
                 LayoutEditor(channels: directory.channels, layout: directory.layout)
             }
         }
-        .alert("创建语音频道", isPresented: $creating) {
+        .alert(forum ? "创建文字论坛" : "创建语音频道", isPresented: $creating) {
             TextField("频道名称", text: $newName)
             Button("取消", role: .cancel) {}
-            Button("创建") { model.send("create_channel", ["name": newName]) }
+            Button("创建") { model.send(forum ? "create_forum" : "create_channel", ["name": newName]) }
                 .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .confirmationDialog("归档频道？", isPresented: Binding(
@@ -56,7 +59,7 @@ struct ChannelAdmin: View {
             Button("归档 \(channel.label)", role: .destructive) {
                 model.send("archive_channel", ["instance": channel.instance])
             }
-        } message: { _ in Text("归档会移除语音频道。频道需为空且未被访问规则保护。") }
+        } message: { _ in Text("归档后将从频道列表移除，语音频道需为空。") }
     }
 }
 
@@ -71,7 +74,7 @@ private struct ChannelEditor: View {
                 Section("基本信息") {
                     TextField("频道昵称", text: $draft.nickname)
                     TextField("头像 · 一个表情", text: $draft.avatar)
-                    Toggle("纯语音", isOn: $draft.voiceOnly)
+                    if listing.mode != "forum" { Toggle("纯语音", isOn: $draft.voiceOnly) }
                 }
                 Section("公告") { TextField("频道公告", text: $draft.announcement, axis: .vertical).lineLimit(2...8) }
                 Section("介绍") { TextField("频道介绍", text: $draft.description, axis: .vertical).lineLimit(3...10) }
@@ -107,7 +110,7 @@ private struct LayoutEditor: View {
         List {
             Picker("默认频道", selection: $layout.defaultChannel) {
                 Text("跟随语音服务器").tag(String?.none)
-                ForEach(channels) { channel in Text(channel.label).tag(Optional(channel.instance)) }
+                ForEach(channels.filter { $0.mode != "forum" }) { channel in Text(channel.label).tag(Optional(channel.instance)) }
             }
             Section("分类排序") {
                 ForEach(layout.sections.indices, id: \.self) { index in

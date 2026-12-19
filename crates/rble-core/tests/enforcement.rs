@@ -280,7 +280,9 @@ async fn channels_default_acl_messages_and_public_pins() {
     let original = directory.layout;
     let result = std::panic::AssertUnwindSafe(async {
         let (member, password) = lab.member().await;
-        assert!(matches!(member.directory().await, Err(Error::Api(409, _))));
+        let home = member.community().await.unwrap();
+        assert!(home.previews[&lounge].can_browse);
+        assert!(!home.previews[&key(102)].can_browse);
         let mut layout = original.clone();
         layout.sections = vec![Section {
             title: "游戏区".into(),
@@ -316,7 +318,7 @@ async fn channels_default_acl_messages_and_public_pins() {
         assert_eq!(list.layout.sections[0].title, "游戏区");
         let mut events = admin.events(None).await.unwrap();
         assert_eq!(events.next_event().await.unwrap()["type"], "ready");
-        let msg = chat::Send {
+        let mut msg = chat::Send {
             nonce: chat::nonce(),
             reply_to: None,
             body: Draft {
@@ -329,6 +331,11 @@ async fn channels_default_acl_messages_and_public_pins() {
                 }),
             },
         };
+        assert!(matches!(
+            member.send_message(101, &msg).await,
+            Err(Error::Api(403, _))
+        ));
+        msg.body.card = None;
         let id = member.send_message(101, &msg).await.unwrap();
         timeout(Duration::from_secs(3), async {
             loop {
@@ -367,20 +374,22 @@ async fn channels_default_acl_messages_and_public_pins() {
             .quote
             .as_ref()
             .unwrap();
-        assert_eq!(quote.summary.as_deref(), Some("开始组队"));
+        assert_eq!(quote.summary.as_deref(), Some("一起玩"));
         v.sender().mute(true, false).await.unwrap();
         v.sender().join(0).await.unwrap();
         await_channel(&mut v, 0).await;
         assert!(v.roster().current().unwrap().self_muted);
         channel_ready(&member, 0).await;
-        assert!(matches!(
-            member.channel(101, None, None).await,
-            Err(Error::Api(409, _))
-        ));
-        assert!(matches!(
-            member.send_message(101, &msg).await,
-            Err(Error::Api(409, _))
-        ));
+        let target = chat::Destination {
+            channel: 101,
+            instance: lounge.clone(),
+            topic: None,
+        };
+        assert!(member.channel(&target, None, None).await.is_ok());
+        msg.nonce = chat::nonce();
+        let cross = member.send_message(&target, &msg).await.unwrap();
+        assert_eq!(v.roster().current().unwrap().channel, 0);
+        admin.withdraw_message(101, cross).await.unwrap();
         admin.withdraw_message(101, id).await.unwrap();
         admin.withdraw_message(101, reply_id).await.unwrap();
         next.mode = Mode::VoiceOnly;
@@ -405,10 +414,7 @@ async fn channels_default_acl_messages_and_public_pins() {
         })
         .await
         .expect("previous voice connection still present");
-        assert!(matches!(
-            member.channel(0, None, None).await,
-            Err(Error::Api(409, _))
-        ));
+        assert!(member.channel(0, None, None).await.is_ok());
         assert!(member.profile().await.is_ok());
         member.logout().await.unwrap();
         second.logout().await.unwrap();

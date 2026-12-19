@@ -22,6 +22,7 @@ export async function media(panel) {
       badge(t("已用 ","Used ")+size(totals.used_bytes)),
       badge(t("预留 ","Reserved ")+size(totals.reserved_bytes)),
       badge(t("待清理 ","Awaiting cleanup ")+totals.awaiting_cleanup))
+    if(totals.total_quota_bytes) usage.append(badge(t("全站配额 ","Server quota ")+size(totals.total_quota_bytes)))
     return table(["ID",t("成员 ID","Member ID"),t("用途","Purpose"),t("大小","Size"),
       t("状态","Status"),t("申请时间","Requested"),t("操作","Action")],
     rows.map(r=>[

@@ -36,7 +36,7 @@ private fun ActionRow(icon: Int, label: String, action: () -> Unit) {
 }
 
 @Composable
-private fun Option(label: String, checked: Boolean, toggle: (Boolean) -> Unit) {
+internal fun Option(label: String, checked: Boolean, toggle: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { toggle(!checked) }.padding(horizontal = 18.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
@@ -44,7 +44,7 @@ private fun Option(label: String, checked: Boolean, toggle: (Boolean) -> Unit) {
     }
 }
 
-private fun date(seconds: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(seconds * 1000))
+internal fun date(seconds: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(seconds * 1000))
 
 @Composable
 private fun About(close: () -> Unit) {
@@ -77,9 +77,9 @@ private fun About(close: () -> Unit) {
 }
 
 @Composable
-internal fun Profile(state: CallState, account: Account) {
+internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
     var sheet by remember { mutableStateOf("") }
-    val close = { sheet = "" }
+    val close = { sheet = ""; Calls.history(null) }
     val audio = state.audio
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -107,6 +107,7 @@ internal fun Profile(state: CallState, account: Account) {
         }
         item {
             Pane {
+                if (picture.supported) Option("通话时自动画中画", picture.enabled, picture::enable)
                 Option("按住说话", audio.ptt) { Calls.audio(audio.copy(ptt = it)) }
                 Option("噪声抑制", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }
                 Option("回声消除", audio.echo) { Calls.audio(audio.copy(echo = it)) }
@@ -118,9 +119,10 @@ internal fun Profile(state: CallState, account: Account) {
         }
         item {
             Pane {
+                if (account.manages) ActionRow(R.drawable.ic_settings_2, "管理中心") { sheet = "管理中心" }
                 ActionRow(R.drawable.ic_palette, "我的装扮") { Native.command("inventory"); sheet = "我的装扮" }
                 ActionRow(R.drawable.ic_smartphone, "登录设备") { Native.command("devices"); sheet = "登录设备" }
-                ActionRow(R.drawable.ic_shield_check, "我的连接记录") { Native.command("history"); sheet = "我的连接记录" }
+                ActionRow(R.drawable.ic_shield_check, "我的连接记录") { sheet = "我的连接记录" }
                 ActionRow(R.drawable.ic_info, "关于 Rble") { sheet = "关于 Rble" }
             }
         }
@@ -131,6 +133,7 @@ internal fun Profile(state: CallState, account: Account) {
         }
     }
     when (sheet) {
+        "管理中心" -> if (account.manages) Management(state, account, close)
         "关于 Rble" -> About(close)
         "编辑资料" -> {
             var nickname by remember { mutableStateOf(account.nickname) }
@@ -149,9 +152,11 @@ internal fun Profile(state: CallState, account: Account) {
             text = { Text("本机保存的登录状态会一并移除。") },
             confirmButton = { TextButton(onClick = { Calls.leave(); Native.command("logout"); close() }) { Text("退出登录") } },
             dismissButton = { TextButton(onClick = close) { Text("取消") } })
-        "登录设备", "我的连接记录", "我的装扮" -> {
-            val policy = if (sheet == "我的连接记录") SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
-            AlertDialog(onDismissRequest = close, properties = DialogProperties(securePolicy = policy),
+        "我的连接记录" -> AlertDialog(onDismissRequest = close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            title = { Text(sheet) }, text = { Box(Modifier.heightIn(max = 420.dp)) { HistoryRecords(state, account.id) } },
+            confirmButton = { TextButton(onClick = close) { Text("关闭") } })
+        "登录设备", "我的装扮" -> {
+            AlertDialog(onDismissRequest = close,
                 title = { Text(sheet) }, text = {
                 LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (sheet) {
@@ -164,12 +169,6 @@ internal fun Profile(state: CallState, account: Account) {
                                 if (device.current) Small("此设备") else TextButton(onClick = {
                                     Native.command("revoke", "id" to device.id)
                                 }) { Text("下线") }
-                            }
-                        }
-                        "我的连接记录" -> items(state.history) { record ->
-                            Column {
-                                Text(record.ip)
-                                Small(listOf(date(record.time), record.region, record.source).filter(String::isNotBlank).joinToString(" · "))
                             }
                         }
                         else -> {

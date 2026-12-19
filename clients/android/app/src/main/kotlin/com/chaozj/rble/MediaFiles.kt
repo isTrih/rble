@@ -29,11 +29,27 @@ internal class ChatEditor {
     val reply = mutableStateOf<Message?>(null)
     val edit = mutableStateOf<Message?>(null)
     val text = mutableStateOf("")
-    val card = mutableStateOf<Card?>(null)
+    val title = mutableStateOf("")
+    val tags = mutableStateOf("")
+    val writing = mutableStateOf(false)
     val pending = mutableStateOf<String?>(null)
     var parts by mutableStateOf<List<Attachment>>(emptyList())
         private set
     private var changed = false
+
+    fun submitted(success: Boolean) {
+        pending.value = null
+        if (success) {
+            text.value = ""
+            title.value = ""
+            tags.value = ""
+            writing.value = false
+            edit.value = null
+            reply.value = null
+            parts = emptyList()
+            changed = false
+        }
+    }
 
     fun add(part: Attachment) {
         if (part in parts || parts.size >= 4) { Calls.notice("附件重复或已达到 4 个。"); return }
@@ -86,7 +102,26 @@ internal object MediaFiles {
         request?.let { action(obj("kind" to "cancel", "request" to it)) }
         finish()
     }
+    // Drafts only live in memory, bounded to 16 recently visited conversations.
+    private val drafts = linkedMapOf<Destination, ChatEditor>()
+    fun switch(old: Destination?, next: Destination?) {
+        if (old != null && (editor.text.value.isNotBlank() || editor.title.value.isNotBlank() ||
+                editor.reply.value != null || editor.edit.value != null || editor.parts.isNotEmpty())) {
+            drafts[old] = editor
+            if (drafts.size > 16) drafts.remove(drafts.keys.first())
+        }
+        clear(false)
+        editor = next?.let(drafts::remove) ?: ChatEditor()
+    }
+    fun restrict(places: List<Place>) {
+        val visible = places.mapNotNull { it.destination }.toSet()
+        drafts.keys.removeAll { it.copy(topic = null) !in visible }
+    }
+    fun submitted(nonce: String, success: Boolean) {
+        (drafts.values + editor).firstOrNull { it.pending.value == nonce }?.submitted(success)
+    }
     fun clear(account: Boolean) {
+        if (account) drafts.clear()
         if (busy && (account || !avatar)) {
             if (account) finish() else cancel()
         }
@@ -109,7 +144,7 @@ internal object MediaFiles {
         val current = Calls.current
         val page = current.chat
         if (busy || !current.media || (face && (!current.canAvatar || movie))) return
-        if (!face && (page?.upload != true || !page.send || editor.pending.value != null || editor.parts.size == 4)) return
+        if (!face && (page?.upload != true || !(page.send || page.forum && page.createTopic) || editor.pending.value != null || editor.parts.size == 4)) return
         val nonce = UUID.randomUUID().toString()
         request = nonce
         busy = true
@@ -124,7 +159,7 @@ internal object MediaFiles {
                 }
                 if (nonce != request) return@launch
                 if (!face) {
-                    if (Calls.current.chat?.instance != page?.instance || Calls.current.chat?.upload != true) return@launch
+                    if (Calls.current.chat?.destination != page?.destination || Calls.current.chat?.upload != true) return@launch
                     transfer.put("instance", page?.instance).put("channel", page?.channel).put("video", movie)
                 }
                 transfer.put("kind", if (face) "avatar" else "attach").put("request", nonce)

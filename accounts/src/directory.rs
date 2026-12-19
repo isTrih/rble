@@ -1,16 +1,21 @@
 //! Member-visible channel labels and administrator-owned list layout.
-//! Actual channels and membership are always supplied by the native voice ACL.
+//! Mixed rooms inherit native restrictions. Forums are account-service only.
 use crate::{
     Error, Result, events,
     policy::{Actor, Permissions as P},
     rich::{emoji, multiline},
     security::valid_text,
 };
-use rble_protocol::chat::{Channel, Directory, Layout, Listing, Mode, Profile};
-use rusqlite::{Connection, params};
+use rble_protocol::chat::{
+    Channel, Community, Directory, Layout, Listing, Mode, Occupant, Preview, Profile,
+};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+// Reserved upper range. Fits signed 32-bit native toolkit controls.
+pub const FIRST_FORUM: u32 = 2_000_000_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +23,11 @@ pub struct NativeChannel {
     pub id: u32,
     pub instance: String,
     pub name: String,
+    #[serde(default = "guarded")]
+    pub native_guard: bool,
+}
+fn guarded() -> bool {
+    true
 }
 pub fn changed(db: &Connection, now: i64, actor: Option<i64>) -> Result<()> {
     events::record(db, now, actor, "directory.changed", 0, None, json!({}))
@@ -35,7 +45,8 @@ pub fn sync(
     }
     let mut dirty = false;
     for c in channels {
-        if c.instance.len() != 32
+        if c.id >= FIRST_FORUM
+            || c.instance.len() != 32
             || !c.instance.bytes().all(|b| b.is_ascii_hexdigit())
             || !valid_text(&c.name, 128)
         {
@@ -65,10 +76,11 @@ pub fn sync(
             }
         }
         if !removed {
-            dirty |= db.execute("INSERT INTO channels(server,channel,instance,native_name) VALUES(?,?,?,?)
-                ON CONFLICT(instance) DO UPDATE SET native_name=excluded.native_name
-                WHERE channels.server=excluded.server AND channels.channel=excluded.channel AND channels.native_name<>excluded.native_name",
-                params![server,c.id,c.instance,c.name])? > 0;
+            dirty |= db.execute("INSERT INTO channels(server,channel,instance,native_name,native_guard) VALUES(?,?,?,?,?)
+                ON CONFLICT(instance) DO UPDATE SET native_name=excluded.native_name,native_guard=excluded.native_guard
+                WHERE channels.server=excluded.server AND channels.channel=excluded.channel AND NOT channels.forum
+                AND (channels.native_name<>excluded.native_name OR channels.native_guard<>excluded.native_guard)",
+                params![server,c.id,c.instance,c.name,c.native_guard])? > 0;
         }
     }
     if dirty && server == 1 {
@@ -77,13 +89,19 @@ pub fn sync(
     Ok(json!({"ok":true}))
 }
 
-fn mode(only: bool) -> Mode {
-    if only { Mode::VoiceOnly } else { Mode::Mixed }
+fn mode(only: bool, forum: bool) -> Mode {
+    if forum {
+        Mode::Forum
+    } else if only {
+        Mode::VoiceOnly
+    } else {
+        Mode::Mixed
+    }
 }
 
 pub fn channel(db: &Connection, instance: &str) -> Result<Channel> {
     Ok(db.query_row(
-        "SELECT channel,profile_revision,nickname,avatar,announcement,description,voice_only
+        "SELECT channel,profile_revision,nickname,avatar,announcement,description,voice_only,forum
         FROM channels WHERE instance=? AND server=1 AND NOT archived",
         [instance],
         |r| {
@@ -96,7 +114,7 @@ pub fn channel(db: &Connection, instance: &str) -> Result<Channel> {
                     avatar: r.get(3)?,
                     announcement: r.get(4)?,
                     description: r.get(5)?,
-                    mode: mode(r.get(6)?),
+                    mode: mode(r.get(6)?, r.get(7)?),
                 },
             })
         },
@@ -120,6 +138,9 @@ pub fn configure(
         return Err(Error::bad("invalid_channel"));
     }
     let current = channel(db, &key)?;
+    if (current.profile.mode == Mode::Forum) != (i.mode == Mode::Forum) {
+        return Err(Error::bad("invalid_channel_type"));
+    }
     if db.execute("UPDATE channels SET nickname=?,avatar=?,announcement=?,description=?,voice_only=?,
         profile_revision=profile_revision+1,revision=revision+1 WHERE instance=? AND profile_revision=?",
         params![i.nickname,i.avatar,i.announcement,i.description,i.mode==Mode::VoiceOnly,key,i.revision])?==0 {
@@ -151,46 +172,140 @@ fn load_layout(db: &Connection) -> Result<Layout> {
     })
 }
 
-pub fn list(db: &Connection, now: i64, actor: &Actor, admin: bool) -> Result<Value> {
+// No names or channel numbers leave the outbox. Delivery rechecks the
+// current ACL; a restricted room cannot be inferred from presence events.
+pub fn presence_changed(db: &Connection, now: i64, instance: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO outbox(event_id,type,occurred_at,aggregate_type,aggregate_id,
+        aggregate_revision,request_id,payload,channel_instance)
+        VALUES(?,'presence.changed',?,'presence',0,0,?,'{}',?)",
+        params![
+            crate::security::random_key(),
+            now,
+            crate::security::random_key(),
+            instance
+        ],
+    )?;
+    Ok(())
+}
+
+pub struct Gate {
+    pub permissions: P,
+    pub browse: bool,
+    pub text: bool,
+}
+pub fn gate(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    id: u32,
+    key: &str,
+    guarded: bool,
+) -> Result<Gate> {
+    let native:Option<bool> = db.prepare_cached("SELECT can_text FROM voice_sessions
+        WHERE parent_session=? AND server=1 AND instance=? AND account=? AND joined_at IS NOT NULL AND last_seen>?")?
+        .query_row(params![actor.session,key,actor.id,now-5],|r|r.get(0)).optional()?;
+    let permissions = crate::policy::resolve(
+        db,
+        actor.id,
+        String::new(),
+        &[("server", 1), ("channel", id.into())],
+    )?
+    .permissions;
+    Ok(Gate {
+        permissions,
+        browse: !guarded || (native.is_some() && permissions.contains(P::VOICE_CONNECT)),
+        text: native.unwrap_or(!guarded),
+    })
+}
+
+fn preview(
+    db: &Connection,
+    now: i64,
+    account: i64,
+    c: &Listing,
+    gate: Gate,
+    announcement: String,
+    description: String,
+) -> Result<Preview> {
+    let mut p = Preview {
+        can_join: c.mode != Mode::Forum && gate.permissions.contains(P::VOICE_CONNECT),
+        can_browse: gate.browse,
+        ..Default::default()
+    };
+    if !gate.browse {
+        return Ok(p);
+    }
+    p.announcement = announcement;
+    p.description = description;
+    if c.mode != Mode::Forum {
+        p.members=db.prepare_cached("SELECT v.account,a.nickname FROM voice_sessions v JOIN accounts a ON a.id=v.account
+           WHERE v.server=1 AND v.instance=? AND v.joined_at IS NOT NULL AND v.last_seen>? AND NOT a.disabled
+           ORDER BY a.nickname COLLATE NOCASE,v.account")?
+           .query_map(params![c.instance,now-5], |r| Ok(Occupant{id:r.get(0)?,nickname:r.get(1)?}))?
+           .collect::<rusqlite::Result<_>>()?;
+    }
+    if c.mode != Mode::VoiceOnly {
+        p.latest = db
+            .prepare_cached(
+                "SELECT m.summary FROM messages m WHERE m.instance=? AND m.content IS NOT NULL
+            AND m.topic IS NULL ORDER BY m.id DESC LIMIT 1",
+            )?
+            .query_row([&c.instance], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        // Cap the badge without walking old scrollback on every invalidation.
+        p.unread=db.prepare_cached("SELECT count(*) FROM (SELECT 1 FROM messages m
+            WHERE m.instance=?1 AND m.author<>?2 AND m.content IS NOT NULL AND m.topic IS NULL
+            AND m.id>coalesce((SELECT message FROM channel_reads WHERE instance=?1 AND account=?2),0)
+            LIMIT 100)")?.query_row(params![c.instance,account],|r|r.get(0))?;
+    }
+    Ok(p)
+}
+
+fn load(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    admin: bool,
+    detailed: bool,
+) -> Result<Community> {
     if admin {
         actor.require(P::CHANNELS_MANAGE)?;
-    } else if !db
-        .prepare(
-            "SELECT 1 FROM voice_sessions WHERE parent_session=? AND account=? AND server=1
-        AND instance IS NOT NULL AND last_seen>?",
-        )?
-        .exists(params![actor.session, actor.id, now - 5])?
-    {
-        return Err(Error::conflict("voice_required"));
     }
     let mut stmt = db.prepare(
-        "SELECT channel,instance,native_name,nickname,avatar,voice_only
+        "SELECT channel,instance,native_name,nickname,avatar,voice_only,forum,native_guard,announcement,description
         FROM channels WHERE server=1 AND NOT archived ORDER BY channel",
     )?;
     let mut channels = Vec::new();
+    let mut previews = BTreeMap::new();
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
-        let id: u32 = r.get(0)?;
-        if !admin
-            && !crate::policy::resolve(
-                db,
-                actor.id,
-                String::new(),
-                &[("server", 1), ("channel", id.into())],
-            )?
-            .permissions
-            .contains(P::CHANNEL_VIEW)
-        {
-            continue;
-        }
-        channels.push(Listing {
-            id,
+        let c = Listing {
+            id: r.get(0)?,
             instance: r.get(1)?,
             name: r.get(2)?,
             nickname: r.get(3)?,
             avatar: r.get(4)?,
-            mode: mode(r.get(5)?),
-        });
+            mode: mode(r.get(5)?, r.get(6)?),
+        };
+        if !admin {
+            // Older voice clients do not recognize text-only channel kinds.
+            if !detailed && c.mode == Mode::Forum {
+                continue;
+            }
+            let access = gate(db, now, actor, c.id, &c.instance, r.get(7)?)?;
+            if !access.permissions.contains(P::CHANNEL_VIEW) {
+                continue;
+            }
+            if detailed {
+                previews.insert(
+                    c.instance.clone(),
+                    preview(db, now, actor.id, &c, access, r.get(8)?, r.get(9)?)?,
+                );
+            }
+        }
+        channels.push(c);
     }
     let visible: HashSet<_> = channels.iter().map(|c| &c.instance).collect();
     let mut layout = load_layout(db)?;
@@ -198,7 +313,18 @@ pub fn list(db: &Connection, now: i64, actor: &Actor, admin: bool) -> Result<Val
     for section in &mut layout.sections {
         section.channels.retain(|key| visible.contains(key));
     }
-    Ok(json!(Directory { layout, channels }))
+    Ok(Community {
+        directory: Directory { layout, channels },
+        previews,
+    })
+}
+
+pub fn list(db: &Connection, now: i64, actor: &Actor, admin: bool) -> Result<Value> {
+    Ok(json!(load(db, now, actor, admin, false)?.directory))
+}
+
+pub fn community(db: &Connection, now: i64, actor: &Actor) -> Result<Value> {
+    Ok(json!(load(db, now, actor, false, true)?))
 }
 
 pub fn layout(db: &Connection, now: i64, actor: &Actor, mut i: Layout) -> Result<Value> {
@@ -211,7 +337,10 @@ pub fn layout(db: &Connection, now: i64, actor: &Actor, mut i: Layout) -> Result
         db.prepare("SELECT 1 FROM channels WHERE server=1 AND instance=?1 AND NOT archived
             AND NOT EXISTS(SELECT 1 FROM channel_jobs WHERE instance=?1 AND state='pending' AND action='archive')")?;
     if let Some(key) = &i.default_channel
-        && !exists.exists([key])?
+        && (!exists.exists([key])?
+            || db
+                .prepare("SELECT 1 FROM channels WHERE instance=? AND forum")?
+                .exists([key])?)
     {
         return Err(Error::bad("invalid_default"));
     }

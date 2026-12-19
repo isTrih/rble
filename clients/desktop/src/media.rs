@@ -47,7 +47,6 @@ pub enum MediaAction {
 pub enum MediaEvent {
     Ready {
         enabled: bool,
-        can_avatar: bool,
         remaining: u64,
     },
     Preview {
@@ -130,7 +129,7 @@ async fn transfer(session: &Session, action: MediaAction) -> Result<Output> {
     }
 }
 
-type Pending = Option<(String, Option<u32>)>;
+type Pending = Option<(String, Option<rble_core::chat::Destination>)>;
 async fn availability(session: &Session, directory: &Path, emit: &Emit) -> Option<PreviewStore> {
     // Older installations without the optional service remain usable.
     let usage = session.media_usage().await.ok()?;
@@ -143,12 +142,6 @@ async fn availability(session: &Session, directory: &Path, emit: &Emit) -> Optio
         emit,
         MediaEvent::Ready {
             enabled: store.is_some(),
-            can_avatar: store.is_some()
-                && session
-                    .user
-                    .permissions
-                    .parse::<u64>()
-                    .is_ok_and(|p| p & (1 << 11) != 0),
             remaining: usage
                 .quota_bytes
                 .saturating_sub(usage.used_bytes.saturating_add(usage.reserved_bytes)),
@@ -161,7 +154,7 @@ pub(super) async fn run(
     session: &Session,
     directory: &Path,
     mut rx: mpsc::Receiver<MediaAction>,
-    mut voice: watch::Receiver<Option<u32>>,
+    mut selected: watch::Receiver<Option<rble_core::chat::Destination>>,
     emit: &Emit,
 ) -> Result<()> {
     let Some(store) = availability(session, directory, emit).await else {
@@ -176,7 +169,7 @@ pub(super) async fn run(
     let mut opening = JoinSet::new();
     let mut requested = HashSet::new();
     let mut waiting = VecDeque::new();
-    let mut channel = *voice.borrow_and_update();
+    let mut channel = selected.borrow_and_update().clone();
     loop {
         // Leave control commands (in particular cancellation) responsive even
         // if all three network slots are waiting on a slow CDN.
@@ -188,11 +181,11 @@ pub(super) async fn run(
             previews.spawn(async move { (target, store.preview(&session, target).await.ok()) });
         }
         tokio::select! {
-            changed=voice.changed()=>{
+            changed=selected.changed()=>{
                 if changed.is_err() {return Ok(())}
-                let active=*voice.borrow_and_update();
+                let active=selected.borrow_and_update().clone();
                 if active==channel {continue}
-                channel=active;
+                channel=active.clone();
                 waiting.clear();
                 if pending.as_ref().is_some_and(|(_,room)|room.is_some() && *room!=active) {
                     work=JoinSet::new();
@@ -253,12 +246,18 @@ pub(super) async fn run(
                     }
                     op=>{
                         let (request,room)=match &op {
-                            MediaAction::Attach{request,channel,..}=>(request,Some(*channel)),
+                            MediaAction::Attach{request,channel,instance,..}=>{
+                                let active=selected.borrow().clone();
+                                if !active.as_ref().is_some_and(|d|d.channel==*channel && d.instance==*instance) {
+                                    refused(op,emit);continue;
+                                }
+                                (request,active)
+                            },
                             MediaAction::Avatar{request,..}=>(request,None),
                             _=>unreachable!(),
                         };
                         if pending.is_some() || request.is_empty() || request.len()>64 ||
-                            (room.is_some() && room!=*voice.borrow()) {
+                            (room.is_some() && room!=*selected.borrow()) {
                             refused(op,emit);
                             continue;
                         }

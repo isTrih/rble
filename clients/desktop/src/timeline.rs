@@ -1,13 +1,13 @@
-//! Only the current voice visit owns a timeline. Switching channels cancels
+//! One browsed conversation owns the timeline. Changing selection cancels
 //! in-flight reads and writes. WebSocket notifications coalesce into a single
 //! revision fetch, without putting message bodies on the voice task.
-use super::{Emit, Update, room::Intent};
+use super::{Emit, Update};
 use rble_core::{
     Error, MemberCard, Result, Session,
-    chat::{self, Draft, Mode, Snapshot},
+    chat::{self, Destination, Draft, Mode, Snapshot},
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
     time::sleep,
@@ -18,23 +18,47 @@ use tokio::{
 pub struct ChatRequest {
     pub channel: u32,
     pub instance: String,
+    pub topic: Option<i64>,
     pub action: ChatAction,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChatAction {
-    Send { message: chat::Send },
-    Edit { id: i64, body: Draft, nonce: String },
-    Withdraw { id: i64 },
-    Pin { id: i64, pinned: bool },
+    Send {
+        message: chat::Send,
+    },
+    Edit {
+        id: i64,
+        body: Draft,
+        nonce: String,
+    },
+    Withdraw {
+        id: i64,
+    },
+    Pin {
+        id: i64,
+        pinned: bool,
+    },
     Older,
+    MoreTopics,
+    Seen {
+        id: i64,
+    },
+    StartTopic {
+        draft: chat::NewTopic,
+        nonce: String,
+    },
+    TopicSettings {
+        id: i64,
+        settings: chat::TopicSettings,
+    },
     Reload,
 }
 impl ChatAction {
     fn submission(&self) -> Option<&str> {
         match self {
             Self::Send { message } => Some(&message.nonce),
-            Self::Edit { nonce, .. } => Some(nonce),
+            Self::Edit { nonce, .. } | Self::StartTopic { nonce, .. } => Some(nonce),
             _ => None,
         }
     }
@@ -51,6 +75,7 @@ impl ChatAction {
 #[derive(Default, Clone, Copy)]
 pub(super) struct Invalidation {
     pub full: u64,
+    pub active: u64,
     pub online: bool,
 }
 
@@ -62,6 +87,7 @@ fn merge(current: &mut Option<Snapshot>, mut page: Snapshot, older: bool) -> Res
         && (page.delta || older)
     {
         if page.channel.instance != old.channel.instance
+            || page.topic.as_ref().map(|t| t.id) != old.topic.as_ref().map(|t| t.id)
             || page.revision < old.revision
             || page.channel.profile.mode != old.channel.profile.mode
         {
@@ -88,6 +114,9 @@ fn merge(current: &mut Option<Snapshot>, mut page: Snapshot, older: bool) -> Res
             }
             old.access = page.access;
             old.channel = page.channel;
+            old.topic = page.topic;
+            old.topics = page.topics;
+            old.more_topics = page.more_topics;
             old.revision = page.revision;
         }
         while messages.len() > WINDOW {
@@ -133,11 +162,12 @@ enum Fetch {
     Full,
     Newer,
     Older(i64),
+    Topics(i64),
+    None,
 }
 struct Visit<'a> {
-    id: u32,
+    dest: Destination,
     session: &'a Session,
-    voice: &'a watch::Sender<Intent>,
     emit: &'a Emit,
     snapshot: Option<Snapshot>,
 }
@@ -161,19 +191,25 @@ impl Visit<'_> {
         cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>,
     ) -> Result<()> {
         let (since, before) = match request {
+            Fetch::None => return Ok(()),
+            Fetch::Topics(before) => {
+                let next = self.session.more_topics(&self.dest, *before).await?;
+                if let Some(snapshot) = self.snapshot.as_mut() {
+                    for t in next.topics {
+                        if !snapshot.topics.iter().any(|old| old.id == t.id) {
+                            snapshot.topics.push(t)
+                        }
+                    }
+                    snapshot.more_topics = next.more_topics;
+                    self.publish(cards, true);
+                }
+                return Ok(());
+            }
             Fetch::Full => (None, None),
             Fetch::Newer => (self.snapshot.as_ref().map(|v| v.revision), None),
             Fetch::Older(id) => (None, Some(*id)),
         };
-        let read = self.session.channel(self.id, since, before);
-        let page = if matches!(request, Fetch::Full) {
-            let (page, directory) = tokio::try_join!(read, self.session.directory())?;
-            self.voice
-                .send_modify(|v| v.directory = Some(Arc::new(directory)));
-            page
-        } else {
-            read.await?
-        };
+        let page = self.session.channel(&self.dest, since, before).await?;
         if page.delta
             && since == Some(page.revision)
             && page.messages.is_empty()
@@ -191,26 +227,46 @@ impl Visit<'_> {
     }
     async fn command(&self, request: &ChatRequest) -> Result<Fetch> {
         let Some(view) = self.snapshot.as_ref() else {
-            return Err(Error::Api(409, "voice_required".into()));
+            return Err(Error::Api(409, "channel_changed".into()));
         };
-        if request.channel != self.id || view.channel.instance != request.instance {
+        if request.channel != self.dest.channel
+            || view.channel.instance != request.instance
+            || request.topic != self.dest.topic
+        {
             return Err(Error::Api(409, "channel_changed".into()));
         }
         match &request.action {
             ChatAction::Reload => return Ok(Fetch::Full),
+            ChatAction::MoreTopics => {
+                return Ok(view.more_topics.map_or(Fetch::None, Fetch::Topics));
+            }
+            ChatAction::Seen { id } => {
+                self.session.read_through(&self.dest, *id).await?;
+                return Ok(Fetch::None);
+            }
+            ChatAction::StartTopic { draft, .. } => {
+                self.session.start_topic(&self.dest, draft).await?;
+                return Ok(Fetch::Full);
+            }
+            ChatAction::TopicSettings { id, settings } => {
+                self.session
+                    .topic_settings(&self.dest, *id, settings)
+                    .await?;
+                return Ok(Fetch::Full);
+            }
             ChatAction::Older => return Ok(view.before.map_or(Fetch::Newer, Fetch::Older)),
             ChatAction::Pin { id, pinned } => {
-                self.session.pin_message(self.id, *id, *pinned).await?
+                self.session.pin_message(&self.dest, *id, *pinned).await?
             }
-            ChatAction::Withdraw { id } => self.session.withdraw_message(self.id, *id).await?,
+            ChatAction::Withdraw { id } => self.session.withdraw_message(&self.dest, *id).await?,
             ChatAction::Edit { id, body, .. } => {
-                self.session.edit_message(self.id, *id, body).await?
+                self.session.edit_message(&self.dest, *id, body).await?
             }
             ChatAction::Send { message } => {
-                let result = self.session.send_message(self.id, message).await;
+                let result = self.session.send_message(&self.dest, message).await;
                 // The same nonce is safe after an ambiguous network outcome.
                 if matches!(result, Err(Error::Transport | Error::Timeout)) {
-                    self.session.send_message(self.id, message).await?;
+                    self.session.send_message(&self.dest, message).await?;
                 } else {
                     result?;
                 }
@@ -232,6 +288,20 @@ impl Visit<'_> {
                 match self.fetch(&request, cards).await {
                     Ok(()) => failures = 0,
                     Err(Error::Revoked) => return Err(Error::Revoked),
+                    Err(Error::Api(404, _))
+                        if self.dest.topic.is_some() && !matches!(request, Fetch::Topics(_)) =>
+                    {
+                        (self.emit)(Update::Messages { snapshot: None });
+                        (self.emit)(Update::TopicGone {
+                            destination: self.dest.clone(),
+                        });
+                        // The outer select cancels this visit on navigation. Do
+                        // not retry a deleted first post or send to its parent.
+                        while let Some(request) = commands.recv().await {
+                            request.action.acknowledge(false, self.emit);
+                        }
+                        return Ok(());
+                    }
                     Err(e) => {
                         let pending = matches!(&e,Error::Api(409,s) if s=="voice_required" || s=="channel_changed");
                         if self.snapshot.take().is_some() {
@@ -256,7 +326,7 @@ impl Visit<'_> {
                 changed=changes.changed()=>{
                     if changed.is_err(){return Ok(())}
                     let update=*changes.borrow_and_update();
-                    next=Some(if update.full!=flags.full {Fetch::Full}else{Fetch::Newer});
+                    if update.full!=flags.full {next=Some(Fetch::Full)}else if update.active!=flags.active {next=Some(Fetch::Newer)}
                     flags=update;
                 },
                 command=commands.recv()=>{
@@ -277,22 +347,20 @@ impl Visit<'_> {
 
 pub(super) async fn run(
     session: &Session,
-    mut current: watch::Receiver<Option<u32>>,
-    voice: &watch::Sender<Intent>,
+    mut current: watch::Receiver<Option<Destination>>,
     mut changes: watch::Receiver<Invalidation>,
     mut commands: mpsc::Receiver<Box<ChatRequest>>,
     mut cards: watch::Receiver<BTreeMap<i64, MemberCard>>,
     emit: &Emit,
 ) -> Result<()> {
     loop {
-        let active = *current.borrow_and_update();
+        let active = current.borrow_and_update().clone();
         emit(Update::Messages { snapshot: None });
         let work = async {
-            if let Some(id) = active {
+            if let Some(dest) = active {
                 Visit {
-                    id,
+                    dest,
                     session,
-                    voice,
                     snapshot: None,
                     emit,
                 }
@@ -344,6 +412,9 @@ mod tests {
             pins: vec![],
             before: ids.first().copied(),
             delta: false,
+            topics: vec![],
+            topic: None,
+            more_topics: None,
         }
     }
     #[test]

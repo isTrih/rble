@@ -109,10 +109,15 @@ pub(crate) fn finish_device(db: &Connection, now: i64, sid: &str) -> Result<()> 
     Ok(())
 }
 fn finish(db: &Connection, now: i64, server: u32, key: &str) -> Result<()> {
-    let row:Option<(i64,Option<i64>,i64)>=db.query_row("DELETE FROM voice_sessions WHERE connection=? AND server=? RETURNING account,joined_at,last_seen",
-        params![key,server],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-    if let Some((id, Some(joined), last)) = row {
+    let row:Option<(i64,Option<i64>,i64,Option<String>)>=db.query_row("DELETE FROM voice_sessions WHERE connection=? AND server=? RETURNING account,joined_at,last_seen,instance",
+        params![key,server],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+    if let Some((id, Some(joined), last, instance)) = row {
         let seconds = (now.min(last + 5) - joined).max(0);
+        if server == 1
+            && let Some(key) = instance
+        {
+            crate::directory::presence_changed(db, now, &key)?;
+        }
         events::record(
             db,
             now,
@@ -135,7 +140,7 @@ fn finish(db: &Connection, now: i64, server: u32, key: &str) -> Result<()> {
     Ok(())
 }
 /// The bridge attests the actual native channel after ACL checks. Only the
-/// ticket's parent HTTP session can subsequently use the messaging endpoints.
+/// ticket's parent session can use this admission in guarded channels.
 fn renew(
     db: &Connection,
     now: i64,
@@ -162,7 +167,10 @@ fn renew(
     drop(rows);
     let mut scopes = vec![("server", i64::from(server))];
     if let Some(p) = presence {
-        if check_connection(&p.instance).is_err() || p.sequence <= 0 {
+        if p.channel >= crate::directory::FIRST_FORUM
+            || check_connection(&p.instance).is_err()
+            || p.sequence <= 0
+        {
             return Ok(false);
         }
         if p.sequence <= sequence {
@@ -201,7 +209,7 @@ fn renew(
                 params![p.instance,server,p.channel])?;
             if !db
                 .prepare_cached(
-                    "SELECT 1 FROM channels WHERE instance=? AND server=? AND channel=?",
+                    "SELECT 1 FROM channels WHERE instance=? AND server=? AND channel=? AND NOT forum AND NOT archived",
                 )?
                 .exists(params![p.instance, server, p.channel])?
             {
@@ -236,6 +244,17 @@ fn renew(
             Some(id),
             json!({"server":server,"channel":channel}),
         )?;
+    }
+    if server == 1
+        && let Some(p) = presence
+        && (previous.as_ref() != Some(&p.instance) || can_text != p.text)
+    {
+        if let Some(old) = previous
+            && old != p.instance
+        {
+            crate::directory::presence_changed(db, now, &old)?;
+        }
+        crate::directory::presence_changed(db, now, &p.instance)?;
     }
     Ok(true)
 }
@@ -295,7 +314,7 @@ impl Service {
                     db.execute("INSERT INTO voice_sessions(connection,server,account,parent_session,revision,joined_at,last_seen) VALUES(?,?,?,?,?,NULL,?)",params![connection,server,id,parent,revision,now])?;
                     let default_channel:Option<String>=db.query_row(
                         "SELECT c.instance FROM channel_layout l JOIN channels c ON c.instance=l.default_instance
-                         WHERE c.server=? AND l.server=c.server AND NOT c.archived",[server],|r|r.get(0)).optional()?;
+                         WHERE c.server=? AND l.server=c.server AND NOT c.archived AND NOT c.forum",[server],|r|r.get(0)).optional()?;
                     Ok(json!({"ok":true,"id":id,"username":name,"revision":revision,"default_channel":default_channel,
                         "view_ip":actor.permissions.contains(P::IP_HISTORY_VIEW)}))
                 }).await

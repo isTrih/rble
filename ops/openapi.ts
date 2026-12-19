@@ -50,12 +50,13 @@ const style = {
 };
 const instance={...text(32,32),pattern:"^[a-fA-F0-9]{32}$"};
 const channelNumber=integer(0,4294967295);
-const mode=enumeration("mixed","voice_only");
+const mode=enumeration("mixed","voice_only","forum");
 const httpLink={...text(1024),pattern:"^https?://",format:"uri"};
 const mediaPurpose=enumeration("avatar","cosmetic","image","video","icon","theme","release","patch");
 const part=enumeration("primary","thumbnail","poster","animated");
 const emoji={...text(64),description:"Empty or one supported emoji sequence."};
-const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. No embedded HTML, images or scripts."},card:optional(ref("Card")),attachments:list(ref("Attachment"),4)};
+const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. No embedded HTML, images or scripts."},attachments:list(ref("Attachment"),4)};
+const directory={layout:ref("Layout"),channels:list(object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode}))};
 const schemas:Record<string,Schema>={
   MediaUsage:object({enabled:flag,quota_bytes:integer(),used_bytes:integer(),reserved_bytes:integer(),pending:integer(),public_base_url:optional(httpLink)}),
   FileMeta:object({mime:text(80,1),bytes:integer(1,1073741824),sha256:{...text(64,64),pattern:"^[0-9a-f]{64}$"},
@@ -69,17 +70,25 @@ const schemas:Record<string,Schema>={
   Media:object({id,purpose:mediaPurpose,objects:list(ref("MediaObject"),2,1),public_base_url:httpLink,confirmed_at:stamp}),
   Avatar:object({upload_id:id}),
   Asset:object({id,revision:id,asset:ref("AssetDescriptor"),static_file:optional(ref("FileMeta"))}),
-  MediaList:object({totals:object({used_bytes:integer(),reserved_bytes:integer(),awaiting_cleanup:integer()}),
+  MediaList:object({totals:object({used_bytes:integer(),reserved_bytes:integer(),awaiting_cleanup:integer(),user_quota_bytes:optional(integer()),total_quota_bytes:optional(integer())}),
     items:list(object({id,owner:id,state:enumeration("pending","publishing","confirmed","expired","removed"),
     bytes:id,purpose:mediaPurpose,created_at:stamp,confirmed_at:optional(stamp),cleanup_pending:flag}),100)}),
-  CreateChannel:object({name:text(48,1)}),
+  CreateChannel:object({name:text(48,1),forum:flag},["name"]),
   ChannelJob:object({id,action:enumeration("create","archive"),instance,state:enumeration("pending","applied","rejected","expired")}),
   ChannelProfile:object({revision:id,nickname:text(48),avatar:emoji,announcement:text(512),description:text(1024),mode}),
   Channel:object({id:channelNumber,instance,profile:ref("ChannelProfile")}),
   Section:object({title:text(48,1),channels:{...list(instance),uniqueItems:true}}),
   Layout:{...object({revision:id,default_channel:optional(instance),sections:list(ref("Section"),64)}),
     description:"Ordered headings cannot be entered. Only real channels can be selected as the voice default. Unlisted channels retain native order."},
-  Directory:object({layout:ref("Layout"),channels:list(object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode}))}),
+  Directory:object(directory),
+  Preview:object({can_join:flag,can_browse:flag,announcement:text(512),description:text(1024),
+    members:list(object({id,nickname:text(48)})),latest:text(),unread:integer(0,100)}),
+  Community:object({...directory,previews:{type:"object",propertyNames:instance,additionalProperties:ref("Preview")}}),
+  Topic:object({id,title:text(96,1),tags:list(text(24,1),6),summary:text(),author:id,nickname:text(48),created_at:stamp,
+    last_active:stamp,last_message:id,replies:integer(),pinned:flag,locked:flag,archived:flag}),
+  NewTopic:{...object({title:text(96,1),tags:list(text(24,1),6),post:optional(ref("SendMessage")),source:optional(id)},["title"]),
+    description:"A new forum post requires post. A thread on an existing channel message requires source. Supply exactly one."},
+  TopicSettings:{...object({pinned:flag,locked:flag,archived:flag},[]),minProperties:1},
   Card:object({title:text(96,1),icon:emoji,fields:list(object({label:text(32,1),value:text(256)}),8),url:optional(httpLink)},["title"]),
   InteractiveCardV1:{...object({app_id:text(),card:ref("Card"),actions:list(object({action_id:text(),label:text()}))}),
     description:"Reserved extension type. Rejected by member message endpoints."},
@@ -91,11 +100,11 @@ const schemas:Record<string,Schema>={
   Draft:object(draft,["text"]),
   SendMessage:object({nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),body:ref("Draft")},["nonce","body"]),
   Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink},["text"]),
-  Content:object({...draft,runs:list(ref("Run"),192)}),
+  Content:object({...draft,card:optional(ref("Card")),runs:list(ref("Run"),192)}),
   Message:object({id,author:id,profile_revision:id,nickname:text(48),equipment:equip(false),avatar_asset_id:optional(id),created_at:stamp,edited_at:optional(stamp),
     content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag}),
-  ChannelState:object({channel:ref("Channel"),access:object({send:flag,upload:flag,pin:flag,moderate:flag,configure:flag}),
-    revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag}),
+  ChannelState:object({channel:ref("Channel"),access:object({send:flag,create_topic:flag,upload:flag,pin:flag,moderate:flag,configure:flag}),
+    revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag,topics:list(ref("Topic"),32),topic:optional(ref("Topic")),more_topics:optional(id)}),
   Ok:object({ok:{const:true}}),Error:object({error:text()}),Id:object({id}),
   Device:object(device,[]),
   Register:object({...newLogin,invite_code:code},fields("username password invite_code")),
@@ -162,7 +171,10 @@ const schemas:Record<string,Schema>={
   Invite:object({id,label:text(50),source:enumeration("environment","admin"),maxUses:id,used:integer(),expiresAt:optional(stamp),revoked:flag,createdAt:stamp}),
   Invites:object(invites),
   Audit:object({id,at:stamp,actor:optional(id),action:text(),target:optional(integer()),request_id:text(),result:text()}),
-  Audits:object(audit)
+  Audits:object(audit),
+  ServerStatus:object({observed_at:stamp,uptime_seconds:integer(),schema:integer(),version:text(),
+    voice_online:flag,voice_members:optional(integer()),members:integer(),messaging_members:integer(),voice_channels:integer(),
+    forums:integer(),pending_jobs:integer(),media_configured:flag,region_version:optional(text())})
 };
 
 const paths: Record<string,Record<string,unknown>>={};
@@ -186,7 +198,12 @@ function operation(method:string,route:string,summary:string,response:string,bod
     if(response==="Users") parameters.push({name:"q",in:"query",schema:text(64)});
     if(response==="MediaList") parameters.push({name:"q",in:"query",description:"Exact owner account ID",schema:text(20)});
   }
+  if(route.startsWith("channels/{channel}"))parameters.push(
+    {name:"instance",in:"query",description:"Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",schema:instance});
+  if(response==="ChannelState"||route.includes("/messages"))parameters.push(
+    {name:"topic",in:"query",description:"Read or reply inside a thread. Omit to read the list of forum posts.",schema:id});
   if(response==="ChannelState") parameters.push(
+    {name:"topics_before",in:"query",description:"Continue the activity-ordered topic listing.",schema:id},
     {name:"before",in:"query",description:"Read messages older than this ID. Cannot be combined with since.",schema:id},
     {name:"since",in:"query",description:"Read changes since this channel revision. Replace state when delta is false.",schema:integer()});
   if(websocket)parameters.push({name:"cursor",in:"query",description:"Resume after this event cursor. Omit for live only.",schema:integer()});
@@ -194,7 +211,7 @@ function operation(method:string,route:string,summary:string,response:string,bod
   const success=websocket?{description:"Rble WebSocket. Receive ready, then account events and authorized channel invalidations. Refetch content over HTTPS. Reply to ping. Close 4001 revokes credentials, 1013 is transient."}:
     {description:"Success",content:json(response==="OpenAPI"?{type:"object"}:ref(response))};
   const section=route.startsWith("admin")?"Administration":route.startsWith("ws")?"Events":
-    route.startsWith("media")?"Media":route.startsWith("channels")?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
+    route.startsWith("media")?"Media":(route.startsWith("channels")||route==="community")?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
   const operationId=method+route.split(/[/.{}-]/).filter(Boolean).map(word=>word[0].toUpperCase()+word.slice(1)).join("");
   (paths[path]??={})[method]={
     operationId,summary,tags:[section],parameters,security:publicRoute?[]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
@@ -232,17 +249,21 @@ operation("get","media/{id}","Fetch confirmed metadata as the owner, a media mod
 operation("get","admin/media","List media records and cleanup status","MediaList",undefined,"MEDIA_MANAGE");
 operation("delete","admin/media/{id}","Immediately withdraw media and queue storage cleanup","Id",undefined,"MEDIA_MANAGE");
 operation("post","voice/tickets","Issue one 30-second, server-bound voice ticket","VoiceTicket","IssueVoice","VOICE_CONNECT");
-operation("get","channels","Read labels and visual sections for the current voice server","Directory",undefined,"VOICE_CONNECT");
-operation("get","channels/{channel}","Read the joined channel, latest messages and public pins. Voice-only returns empty lists.","ChannelState",undefined,"VOICE_CONNECT + CHANNEL_VIEW");
-operation("post","channels/{channel}/messages","Send Markdown, a display card or attachments, optionally in reply to a message in the same channel","Id","SendMessage","MESSAGES_SEND + native TextMessage");
-operation("patch","channels/{channel}/messages/{id}","Edit your own message","Id","Draft","MESSAGES_SEND + native TextMessage");
+operation("get","community","Read permitted channels, announcements, voice participants and unread badges without joining voice","Community",undefined,"CHANNEL_VIEW");
+operation("get","channels","Read voice-compatible labels and visual sections","Directory",undefined,"CHANNEL_VIEW");
+operation("get","channels/{channel}","Read messages, forum posts and pins. Native ACL guarded rooms require live admission.","ChannelState",undefined,"CHANNEL_VIEW");
+operation("post","channels/{channel}/messages","Send Markdown or attachments, optionally in reply to a message in the same channel","Id","SendMessage","MESSAGES_SEND + native TextMessage when guarded");
+operation("patch","channels/{channel}/messages/{id}","Edit your own message","Id","Draft","MESSAGES_SEND + native TextMessage when guarded");
 operation("delete","channels/{channel}/messages/{id}","Withdraw a message and erase its public pin and quote excerpt","Id",undefined,"Author or MESSAGES_MODERATE");
 operation("put","channels/{channel}/messages/{id}/pin","Pin publicly for this channel","Id",undefined,"MESSAGES_PIN");
 operation("delete","channels/{channel}/messages/{id}/pin","Remove the channel pin","Id",undefined,"MESSAGES_PIN");
-operation("post","admin/channels","Request a real voice channel under the root with inherited ACLs","ChannelJob","CreateChannel","CHANNELS_MANAGE");
+operation("post","channels/{channel}/topics","Start a forum post or a thread","Id","NewTopic","MESSAGES_SEND + THREADS_CREATE");
+operation("patch","channels/{channel}/topics/{id}","Pin, lock or archive a topic","Id","TopicSettings","MESSAGES_PIN for pins, MESSAGES_MODERATE for lock and archive");
+operation("put","channels/{channel}/read/{id}","Advance the account read marker monotonically","Ok",undefined,"CHANNEL_VIEW");
+operation("post","admin/channels","Request a voice channel under the root or create a text-only forum","ChannelJob","CreateChannel","CHANNELS_MANAGE");
 operation("post","admin/channels/{instance}/archive","Archive a non-default empty managed room. Retain its prior identity and history.","ChannelJob",undefined,"CHANNELS_MANAGE");
 operation("get","admin/channels/jobs/{id}","Read the native voice server's acknowledgement","ChannelJob",undefined,"CHANNELS_MANAGE");
-operation("get","admin/channels","List current voice channel instances and presentation order","Directory",undefined,"CHANNELS_MANAGE");
+operation("get","admin/channels","List voice and forum instances and presentation order","Directory",undefined,"CHANNELS_MANAGE");
 operation("get","admin/channels/{instance}","Read channel settings without reading messages","Channel",undefined,"CHANNELS_MANAGE");
 operation("put","admin/channels/{instance}","Update the channel avatar, label, announcement, description and mode","Channel","ChannelProfile","CHANNELS_MANAGE");
 operation("put","admin/channels/layout","Replace list sections and the preferred voice destination with revision checking","Layout","Layout","CHANNELS_MANAGE");
@@ -263,6 +284,7 @@ operation("put","admin/overrides","Set scoped allow and deny masks. Zero both to
 operation("get","admin/invites","List invite metadata without secrets","Invites",undefined,"INVITES_MANAGE");
 operation("post","admin/invites","Create an invitation. The secret is returned only once.","CreatedInvite","CreateInvite","INVITES_MANAGE");
 operation("post","admin/invites/{id}/revoke","Permanently revoke a non-bootstrap invitation","Ok",undefined,"INVITES_MANAGE");
+operation("get","admin/status","Read service uptime, heartbeat, online counts and storage configuration status","ServerStatus",undefined,"STATUS_VIEW");
 operation("get","admin/audit","Read the audit log from newest to oldest","Audits",undefined,"AUDIT_READ");
 operation("get","admin/cosmetics","List the appearance catalog including inactive items","Catalog",undefined,"COSMETICS_MANAGE");
 operation("post","admin/cosmetics","Create a cosmetic using object keys only","Id","Cosmetic","COSMETICS_MANAGE");
@@ -272,7 +294,7 @@ operation("post","admin/users/{id}/grants","Grant a cosmetic, optionally until a
 operation("delete","admin/grants/{id}","Revoke the grant and unequip the associated item","Ok",undefined,"COSMETICS_GRANT");
 
 const doc={
-  openapi:"3.1.0",info:{title:"Rble Identity, Channels and Media API",version:"0.2.0",
+  openapi:"3.1.0",info:{title:"Rble Identity, Channels and Media API",version:"0.3.0",
     description:"HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."},
   servers:[{url:"/"}],paths,
   components:{securitySchemes:{

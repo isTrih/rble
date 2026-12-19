@@ -3,60 +3,70 @@ import SwiftUI
 struct SettingsPage: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
+    var managing = false
     @State private var confirmLogout = false
     @State private var about = false
 
     var body: some View {
         NavigationStack {
-            List {
-                if let user = model.account {
-                    Section {
-                        NavigationLink {
-                            EditProfile(nickname: user.nickname, bio: user.bio)
-                        } label: {
-                            HStack(spacing: 14) {
-                                Avatar(name: user.nickname, size: 54, asset: user.avatarAssetId)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Glyphs.label(user.nickname).font(.headline).lineLimit(1)
-                                    Text("@\(user.username) · Lv.\(user.level) · \(user.xp) XP")
-                                        .font(.footnote).foregroundStyle(.secondary)
-                                }
-                            }.padding(.vertical, 6)
-                        }
-                        NavigationLink { Wardrobe() } label: { Label("我的装扮", systemImage: "sparkles") }
-                    }
-                    Section {
-                        NavigationLink { SoundPreferences() } label: { Label("语音设置", systemImage: "waveform") }
-                        NavigationLink { DevicesPage() } label: { Label("登录设备", systemImage: "desktopcomputer") }
-                        NavigationLink { ConnectionHistory(user: user.id) } label: { Label("连接记录", systemImage: "lock.shield") }
-                    }
-                    if user.canManageChannels {
-                        NavigationLink { ChannelAdmin() } label: { Label("频道管理", systemImage: "square.stack.3d.up") }
-                    }
-                    Section {
-                        LabeledContent("服务器", value: model.host)
-                        LabeledContent("消息连接", value: model.online ? "在线" : "正在恢复")
-                        Button("关于 Rble", systemImage: "info.circle") { about = true }
-                    }
-                    Button("退出登录", role: .destructive) { confirmLogout = true }
-                }
+            Group {
+                if managing { ManagementHome() }
+                else { settings }
             }
-            .navigationTitle("我的设置")
             .toolbar { Button("完成") { dismiss() } }
-            .sheet(isPresented: $about) { About() }
-            .confirmationDialog("退出此设备并撤销当前会话？", isPresented: $confirmLogout, titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) {
-                    model.release()
-                    model.send("logout")
-                }
-            }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if !model.message.isEmpty {
-                Notice(text: model.message, failed: model.failed) { model.clearMessage() }
-            }
+        .id(model.admin.revision)
+        .sheet(isPresented: Binding(get: { model.admin.secret != nil }, set: { if !$0 { model.admin.hideSecrets() } })) {
+            OneTimeValue().privacyShield()
         }
+        .onDisappear { model.admin.close() }
         .privacyShield()
+    }
+
+    private var settings: some View {
+        List {
+            if let user = model.account {
+                Section {
+                    NavigationLink {
+                        EditProfile(nickname: user.nickname, bio: user.bio)
+                    } label: {
+                        HStack(spacing: 14) {
+                            Avatar(name: user.nickname, size: 54, asset: user.avatarAssetId)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Glyphs.label(user.nickname).font(.headline).lineLimit(1)
+                                Text("@\(user.username) · Lv.\(user.level) · \(user.xp) XP")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical, 6)
+                    }
+                    NavigationLink { Wardrobe() } label: { Label("我的装扮", systemImage: "sparkles") }
+                }
+                Section {
+                    NavigationLink { SoundPreferences() } label: { Label("语音设置", systemImage: "waveform") }
+                    NavigationLink { DevicesPage() } label: { Label("登录设备", systemImage: "desktopcomputer") }
+                    NavigationLink { ConnectionHistory(user: user.id) } label: { Label("连接记录", systemImage: "lock.shield") }
+                }
+                if user.manages {
+                    Section {
+                        NavigationLink { ManagementHome() } label: { Label("管理中心", systemImage: "shield.lefthalf.filled") }
+                    }
+                }
+                Section {
+                    LabeledContent("服务器", value: model.host)
+                    LabeledContent("消息连接", value: model.online ? "在线" : "正在恢复")
+                    Button("关于 Rble", systemImage: "info.circle") { about = true }
+                }
+                Button("退出登录", role: .destructive) { confirmLogout = true }
+            }
+        }
+        .navigationTitle("我的设置")
+        .sheet(isPresented: $about) { About().privacyShield() }
+        .confirmationDialog("退出此设备并撤销当前会话？", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                model.release()
+                model.send("logout")
+            }
+        }
     }
 }
 
@@ -116,6 +126,11 @@ private struct SoundPreferences: View {
             Section("输出") {
                 LabeledContent("当前设备", value: model.route)
                 Toggle("通话默认外放", isOn: Binding(get: { model.speaker }, set: { model.setSpeaker($0) }))
+                if model.picture.supported {
+                    Toggle("切到后台时使用画中画", isOn: Binding(
+                        get: { model.pictureEnabled }, set: { model.pictureEnabled = $0 }
+                    ))
+                }
                 Toggle("锁屏与灵动岛显示通话", isOn: Binding(
                     get: { model.liveEnabled }, set: { model.liveEnabled = $0 }
                 ))
@@ -264,12 +279,16 @@ struct ConnectionHistory: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }.padding(.vertical, 3)
                     }
+                    if model.moreHistory {
+                        Button("加载更早记录") { model.loadHistory(user, append: true) }
+                    }
                 } else {
                     Button("重新加载") { model.loadHistory(user) }
                 }
             }
         }
         .navigationTitle("连接记录").navigationBarTitleDisplayMode(.inline)
+        .refreshable { model.loadHistory(user) }
         .task { model.loadHistory(user) }
         .onDisappear { model.clearHistory() }
         .onChange(of: model.protected) { _, protected in if protected { reveal = false } }

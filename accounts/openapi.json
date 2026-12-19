@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rble Identity, Channels and Media API",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."
   },
   "servers": [
@@ -1115,10 +1115,10 @@
         }
       }
     },
-    "/api/v1/channels": {
+    "/api/v1/community": {
       "get": {
-        "operationId": "getChannels",
-        "summary": "Read labels and visual sections for the current voice server",
+        "operationId": "getCommunity",
+        "summary": "Read permitted channels, announcements, voice participants and unread badges without joining voice",
         "tags": [
           "Channels"
         ],
@@ -1128,7 +1128,38 @@
             "bearer": []
           }
         ],
-        "x-rble-permission": "VOICE_CONNECT",
+        "x-rble-permission": "CHANNEL_VIEW",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Community"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/channels": {
+      "get": {
+        "operationId": "getChannels",
+        "summary": "Read voice-compatible labels and visual sections",
+        "tags": [
+          "Channels"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "CHANNEL_VIEW",
         "responses": {
           "200": {
             "description": "Success",
@@ -1149,7 +1180,7 @@
     "/api/v1/channels/{channel}": {
       "get": {
         "operationId": "getChannelsChannel",
-        "summary": "Read the joined channel, latest messages and public pins. Voice-only returns empty lists.",
+        "summary": "Read messages, forum posts and pins. Native ACL guarded rooms require live admission.",
         "tags": [
           "Channels"
         ],
@@ -1162,6 +1193,37 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 4294967295
+            }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "description": "Read or reply inside a thread. Omit to read the list of forum posts.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "topics_before",
+            "in": "query",
+            "description": "Continue the activity-ordered topic listing.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
             }
           },
           {
@@ -1190,7 +1252,7 @@
             "bearer": []
           }
         ],
-        "x-rble-permission": "VOICE_CONNECT + CHANNEL_VIEW",
+        "x-rble-permission": "CHANNEL_VIEW",
         "responses": {
           "200": {
             "description": "Success",
@@ -1211,7 +1273,7 @@
     "/api/v1/channels/{channel}/messages": {
       "post": {
         "operationId": "postChannelsChannelMessages",
-        "summary": "Send Markdown, a display card or attachments, optionally in reply to a message in the same channel",
+        "summary": "Send Markdown or attachments, optionally in reply to a message in the same channel",
         "tags": [
           "Channels"
         ],
@@ -1224,6 +1286,27 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 4294967295
+            }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "description": "Read or reply inside a thread. Omit to read the list of forum posts.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
             }
           }
         ],
@@ -1242,7 +1325,7 @@
             }
           }
         },
-        "x-rble-permission": "MESSAGES_SEND + native TextMessage",
+        "x-rble-permission": "MESSAGES_SEND + native TextMessage when guarded",
         "responses": {
           "200": {
             "description": "Success",
@@ -1287,6 +1370,27 @@
               "minimum": 1,
               "maximum": 9007199254740991
             }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "description": "Read or reply inside a thread. Omit to read the list of forum posts.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
           }
         ],
         "security": [
@@ -1304,7 +1408,7 @@
             }
           }
         },
-        "x-rble-permission": "MESSAGES_SEND + native TextMessage",
+        "x-rble-permission": "MESSAGES_SEND + native TextMessage when guarded",
         "responses": {
           "200": {
             "description": "Success",
@@ -1342,6 +1446,27 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "description": "Read or reply inside a thread. Omit to read the list of forum posts.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -1399,6 +1524,27 @@
               "minimum": 1,
               "maximum": 9007199254740991
             }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "description": "Read or reply inside a thread. Omit to read the list of forum posts.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
           }
         ],
         "security": [
@@ -1449,6 +1595,27 @@
               "minimum": 1,
               "maximum": 9007199254740991
             }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "description": "Read or reply inside a thread. Omit to read the list of forum posts.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
           }
         ],
         "security": [
@@ -1474,10 +1641,209 @@
         }
       }
     },
+    "/api/v1/channels/{channel}/topics": {
+      "post": {
+        "operationId": "postChannelsChannelTopics",
+        "summary": "Start a forum post or a thread",
+        "tags": [
+          "Channels"
+        ],
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTopic"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "MESSAGES_SEND + THREADS_CREATE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/channels/{channel}/topics/{id}": {
+      "patch": {
+        "operationId": "patchChannelsChannelTopicsId",
+        "summary": "Pin, lock or archive a topic",
+        "tags": [
+          "Channels"
+        ],
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TopicSettings"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "MESSAGES_PIN for pins, MESSAGES_MODERATE for lock and archive",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/channels/{channel}/read/{id}": {
+      "put": {
+        "operationId": "putChannelsChannelReadId",
+        "summary": "Advance the account read marker monotonically",
+        "tags": [
+          "Channels"
+        ],
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "CHANNEL_VIEW",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/admin/channels": {
       "post": {
         "operationId": "postAdminChannels",
-        "summary": "Request a real voice channel under the root with inherited ACLs",
+        "summary": "Request a voice channel under the root or create a text-only forum",
         "tags": [
           "Administration"
         ],
@@ -1516,7 +1882,7 @@
       },
       "get": {
         "operationId": "getAdminChannels",
-        "summary": "List current voice channel instances and presentation order",
+        "summary": "List voice and forum instances and presentation order",
         "tags": [
           "Administration"
         ],
@@ -2552,6 +2918,37 @@
         }
       }
     },
+    "/api/v1/admin/status": {
+      "get": {
+        "operationId": "getAdminStatus",
+        "summary": "Read service uptime, heartbeat, online counts and storage configuration status",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "STATUS_VIEW",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/admin/audit": {
       "get": {
         "operationId": "getAdminAudit",
@@ -3301,12 +3698,38 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "user_quota_bytes": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "total_quota_bytes": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
               "used_bytes",
               "reserved_bytes",
-              "awaiting_cleanup"
+              "awaiting_cleanup",
+              "user_quota_bytes",
+              "total_quota_bytes"
             ]
           },
           "items": {
@@ -3403,6 +3826,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 48
+          },
+          "forum": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -3478,7 +3904,8 @@
             "type": "string",
             "enum": [
               "mixed",
-              "voice_only"
+              "voice_only",
+              "forum"
             ]
           }
         },
@@ -3619,7 +4046,8 @@
                   "type": "string",
                   "enum": [
                     "mixed",
-                    "voice_only"
+                    "voice_only",
+                    "forum"
                   ]
                 }
               },
@@ -3638,6 +4066,286 @@
           "layout",
           "channels"
         ]
+      },
+      "Preview": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "can_join": {
+            "type": "boolean"
+          },
+          "can_browse": {
+            "type": "boolean"
+          },
+          "announcement": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "nickname": {
+                  "type": "string",
+                  "maxLength": 48
+                }
+              },
+              "required": [
+                "id",
+                "nickname"
+              ]
+            }
+          },
+          "latest": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "can_join",
+          "can_browse",
+          "announcement",
+          "description",
+          "members",
+          "latest",
+          "unread"
+        ]
+      },
+      "Community": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "$ref": "#/components/schemas/Layout"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "instance": {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "pattern": "^[a-fA-F0-9]{32}$"
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "nickname": {
+                  "type": "string",
+                  "maxLength": 48
+                },
+                "avatar": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "description": "Empty or one supported emoji sequence."
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "mixed",
+                    "voice_only",
+                    "forum"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "instance",
+                "name",
+                "nickname",
+                "avatar",
+                "mode"
+              ]
+            }
+          },
+          "previews": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Preview"
+            }
+          }
+        },
+        "required": [
+          "layout",
+          "channels",
+          "previews"
+        ]
+      },
+      "Topic": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 24
+            },
+            "maxItems": 6
+          },
+          "summary": {
+            "type": "string"
+          },
+          "author": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "nickname": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "created_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "last_active": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "last_message": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "replies": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "tags",
+          "summary",
+          "author",
+          "nickname",
+          "created_at",
+          "last_active",
+          "last_message",
+          "replies",
+          "pinned",
+          "locked",
+          "archived"
+        ]
+      },
+      "NewTopic": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 24
+            },
+            "maxItems": 6
+          },
+          "post": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SendMessage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "description": "A new forum post requires post. A thread on an existing channel message requires source. Supply exactly one."
+      },
+      "TopicSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pinned": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "minProperties": 1
       },
       "Card": {
         "type": "object",
@@ -3892,16 +4600,6 @@
             "maxLength": 4000,
             "description": "Up to 8 KiB of Markdown. No embedded HTML, images or scripts."
           },
-          "card": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Card"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "attachments": {
             "type": "array",
             "items": {
@@ -3987,6 +4685,13 @@
             "maxLength": 4000,
             "description": "Up to 8 KiB of Markdown. No embedded HTML, images or scripts."
           },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "maxItems": 4
+          },
           "card": {
             "anyOf": [
               {
@@ -3996,13 +4701,6 @@
                 "type": "null"
               }
             ]
-          },
-          "attachments": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Attachment"
-            },
-            "maxItems": 4
           },
           "runs": {
             "type": "array",
@@ -4014,8 +4712,8 @@
         },
         "required": [
           "text",
-          "card",
           "attachments",
+          "card",
           "runs"
         ]
       },
@@ -4383,6 +5081,9 @@
               "send": {
                 "type": "boolean"
               },
+              "create_topic": {
+                "type": "boolean"
+              },
               "upload": {
                 "type": "boolean"
               },
@@ -4398,6 +5099,7 @@
             },
             "required": [
               "send",
+              "create_topic",
               "upload",
               "pin",
               "moderate",
@@ -4437,6 +5139,35 @@
           },
           "delta": {
             "type": "boolean"
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Topic"
+            },
+            "maxItems": 32
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Topic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "more_topics": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4446,7 +5177,10 @@
           "messages",
           "pins",
           "before",
-          "delta"
+          "delta",
+          "topics",
+          "topic",
+          "more_topics"
         ]
       },
       "Ok": {
@@ -7259,6 +7993,99 @@
         },
         "required": [
           "audit"
+        ]
+      },
+      "ServerStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "observed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "version": {
+            "type": "string"
+          },
+          "voice_online": {
+            "type": "boolean"
+          },
+          "voice_members": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "messaging_members": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "voice_channels": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "forums": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "pending_jobs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "media_configured": {
+            "type": "boolean"
+          },
+          "region_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "observed_at",
+          "uptime_seconds",
+          "schema",
+          "version",
+          "voice_online",
+          "voice_members",
+          "members",
+          "messaging_members",
+          "voice_channels",
+          "forums",
+          "pending_jobs",
+          "media_configured",
+          "region_version"
         ]
       }
     },

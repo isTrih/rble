@@ -48,9 +48,25 @@ void request(Server *server, QJsonObject data, int timeout, std::function<void(Q
     socket->connectToServer(endpoint());
 }
 
+// An offline reader has no native user object against which to evaluate
+// groups or access tokens. A possible denial requires live native admission.
+bool guarded(const Channel *channel) {
+    for (const Channel *p = channel; p; p = p->cParent) {
+        for (const auto *acl : p->qlACL) {
+            if ((acl->bApplyHere || (p != channel && acl->bApplySubs)) && (acl->pDeny & ChanACL::Traverse))
+                return true;
+            if ((p == channel ? acl->bApplyHere : acl->bApplySubs)
+                && (acl->pDeny & (ChanACL::Enter | ChanACL::TextMessage)))
+                return true;
+        }
+    }
+    return false;
+}
+
 QJsonObject describe(const Channel *channel) {
     return {{QStringLiteral("id"), static_cast<qint64>(channel->iId)},
             {QStringLiteral("instance"), channel->property("rbleInstance").toString()},
+            {QStringLiteral("native_guard"), guarded(channel)},
             {QStringLiteral("name"), channel->qsName.left(128)}};
 }
 
@@ -137,9 +153,9 @@ void AccountRegistry::start(Server *server) {
     if (!probe.waitForConnected(1200))
         qFatal("Rble identity service unavailable. Refusing guest fallback.");
     probe.disconnectFromServer();
-    // Report names separately from the hot path. Nothing in this catalog
-    // grants membership. Only an authenticated roster entry can do that.
-    QTimer::singleShot(0, server, [server]() {
+    // Recompute descendants too when ACL inheritance or parentage changes.
+    // Periodic repair handles lost catalog requests without touching audio.
+    const auto report = [server]() {
         QJsonArray batch;
         for (const auto *channel : server->qhChannels) {
             batch.append(describe(channel));
@@ -150,10 +166,14 @@ void AccountRegistry::start(Server *server) {
         }
         if (!batch.isEmpty())
             catalog(server, batch);
-    });
+    };
+    QTimer::singleShot(0, server, report);
+    auto *repair = new QTimer(server);
+    QObject::connect(repair, &QTimer::timeout, server, report);
+    repair->start(30000);
     const auto update = [server](const Channel *channel) { catalog(server, {describe(channel)}); };
     QObject::connect(server, &Server::channelCreated, server, update);
-    QObject::connect(server, &Server::channelStateChanged, server, update);
+    QObject::connect(server, &Server::channelStateChanged, server, report);
     QObject::connect(server, &Server::channelRemoved, server, [server](const Channel *channel) {
         catalog(server, {describe(channel)}, true);
     });

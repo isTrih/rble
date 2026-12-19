@@ -2,6 +2,10 @@ package com.chaozj.rble
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -45,64 +49,34 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
             }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } })
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+    LazyColumn(Modifier.fillMaxSize().testTag("channel-directory"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (room == null) {
-            item {
-                Pane(Modifier.padding(top = 8.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Monogram(state.account?.nickname.orEmpty(), size = 60, asset = state.account?.avatar)
-                        Heading(state.account?.nickname.orEmpty())
-                        Button(onClick = { Calls.join() }, modifier = Modifier.fillMaxWidth().height(52.dp),
-                            shape = RoundedCornerShape(16.dp), enabled = !state.inCall) {
-                            Glyph(R.drawable.ic_headset)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (state.inCall) state.phaseText else "连接语音", fontSize = 16.sp)
-                        }
-                    }
+        item {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Heading("频道")
+                Spacer(Modifier.weight(1f))
+                if (state.inCall) Small(if (room == null) state.phaseText else "语音 · " + room.title, maxLines = 1)
+                else FilledTonalButton(onClick = { Calls.join() }, enabled = state.account?.has(0) == true) {
+                    Glyph(R.drawable.ic_headphones, size = 18)
+                    Spacer(Modifier.width(6.dp))
+                    Text("连接语音")
                 }
             }
+        }
+        val list = state.places
+        if (list == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        else if (list.isEmpty()) item {
+            Small("暂无可浏览的频道")
+            TextButton(onClick = { Native.command("refresh_community") }) { Text("刷新") }
         } else {
-            item {
-                Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Heading("语音频道")
-                    Spacer(Modifier.weight(1f))
-                    Small("${room.members.size} 人在线")
-                }
-            }
-            room.lanes.forEachIndexed { index, lane ->
+            list.forEachIndexed { index, lane ->
                 val id = lane.id
                 if (id == null) {
-                    item("heading$index") {
-                        Small(lane.name, Modifier.padding(start = 8.dp, top = 8.dp))
-                    }
+                    item("heading$index") { Small(lane.name, Modifier.padding(start = 8.dp, top = 8.dp)) }
                 } else {
-                    val active = id == room.channel
-                    val count = room.members.count { it.channel == id }
-                    item("lane$id") {
-                        Surface(Modifier.fillMaxWidth(), color = if (active) colors.primaryContainer else colors.surface,
-                            shape = RoundedCornerShape(18.dp)) {
-                            Row(Modifier.fillMaxWidth()
-                                .clickable(enabled = lane.canEnter && state.phase == "connected" && (!active || !lane.voiceOnly)) {
-                                    if (active) chat() else Calls.join(id)
-                                }
-                                .padding(start = (16 + 9 * lane.depth.coerceAtMost(5)).dp, end = 14.dp, top = 16.dp, bottom = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (lane.avatar.isNotBlank()) Text(lane.avatar, fontFamily = LocalEmojiFont.current, fontSize = 23.sp)
-                                else Glyph(if (lane.canEnter) R.drawable.ic_headphones else R.drawable.ic_lock_keyhole,
-                                    color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant)
-                                Column(Modifier.weight(1f)) {
-                                    Text(lane.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (lane.voiceOnly) Small("纯语音")
-                                    else if (active && !state.chat?.announcement.isNullOrBlank()) Small(state.chat.announcement)
-                                }
-                                if (count > 0) Text(count.toString(), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                if (active && !lane.voiceOnly) Glyph(R.drawable.ic_messages_square, "打开消息")
-                                else if (active) Glyph(R.drawable.ic_check, "当前频道")
-                                else if (lane.canEnter) Glyph(R.drawable.ic_chevron_right, "进入频道", 17)
-                            }
-                        }
+                    val active = id == room?.channel
+                    item(lane.instance) {
+                        PlaceRow(lane, active) { if (Calls.browse(lane.destination)) chat() }
                     }
                     if (active) {
                         items(room.people, key = { "peer${it.session}" }) { member ->
@@ -135,7 +109,69 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
 }
 
 @Composable
+private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
+    val join = lane.join && !lane.forum && !active
+    var info by remember { mutableStateOf(false) }
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+        color = if (active) colors.primaryContainer else colors.surface) {
+        Row(Modifier.fillMaxWidth().combinedClickable(
+            onClick = { if (lane.destination != null) browse() else info = true },
+            onDoubleClick = if (join) ({ Calls.join(lane.id) }) else null,
+            onLongClick = { info = true }, onLongClickLabel = "频道详情")
+            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+            Box(Modifier.size(40.dp).background(if (active) colors.surface else colors.surfaceContainer, RoundedCornerShape(13.dp)),
+                contentAlignment = Alignment.Center) {
+                if (lane.avatar.isNotBlank()) Text(lane.avatar, fontFamily = LocalEmojiFont.current, fontSize = 22.sp)
+                else Glyph(when {
+                    lane.forum -> R.drawable.ic_message_square_text
+                    lane.mode == "voice_only" -> R.drawable.ic_headset
+                    !lane.browse -> R.drawable.ic_lock_keyhole
+                    else -> R.drawable.ic_hash
+                }, color = colors.primary)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(lane.name, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (lane.unread > 0) Badge { Text(if (lane.unread > 99) "99+" else lane.unread.toString()) }
+                }
+                if (lane.announcement.isNotBlank()) Small("公告 · " + lane.announcement, maxLines = 1)
+                Small(when {
+                    lane.mode == "voice_only" -> "纯语音"
+                    !lane.browse -> "仅限频道内成员"
+                    lane.latest.isNotBlank() -> lane.latest
+                    lane.forum -> "文字论坛"
+                    else -> lane.description.ifBlank { "暂无消息" }
+                }, maxLines = 1)
+                if (!active && lane.people.isNotEmpty()) {
+                    Small(lane.people.size.toString() + " 人通话 · " + lane.people.joinToString("、", limit = 4), maxLines = 1)
+                }
+            }
+            when {
+                active -> IconButton(onClick = { info = true }) { Glyph(R.drawable.ic_audio_lines, "通话中", color = colors.tertiary) }
+                join -> IconButton(onClick = { Calls.join(lane.id) }) {
+                    Glyph(R.drawable.ic_headphones, "加入语音 " + lane.name, color = colors.primary)
+                }
+                else -> IconButton(onClick = { info = true }) { Glyph(R.drawable.ic_info, "频道详情", color = colors.onSurfaceVariant) }
+            }
+        }
+    }
+    if (info) AlertDialog(onDismissRequest = { info = false }, title = { Text(lane.name) }, text = {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (lane.announcement.isNotEmpty()) item { Text(lane.announcement) }
+            if (lane.description.isNotEmpty()) item { Text(lane.description) }
+            if (!lane.forum) item { Small(lane.people.size.toString() + " 人正在通话") }
+            items(lane.people) { Text(it) }
+        }
+    }, dismissButton = { TextButton(onClick = { info = false }) { Text("关闭") } }, confirmButton = {
+        if (join) TextButton(onClick = { Calls.join(lane.id); info = false }) { Text("加入语音") }
+    })
+}
+
+@Composable
 internal fun VoiceBar(state: CallState, toggleMic: () -> Unit, channels: () -> Unit) {
+    val feedback = LocalHapticFeedback.current
     val audio = state.audio
     val room = state.room
     Surface(Modifier.fillMaxWidth(), color = colors.surface) {
@@ -175,6 +211,7 @@ internal fun VoiceBar(state: CallState, toggleMic: () -> Unit, channels: () -> U
                             if (Calls.current.phase != "connected") return@detectTapGestures
                             pressed = true
                             Calls.ptt(true)
+                            feedback.performHapticFeedback(HapticFeedbackType.LongPress)
                             try { tryAwaitRelease() } finally { pressed = false; Calls.ptt(false) }
                         })
                     }, contentAlignment = Alignment.Center) {

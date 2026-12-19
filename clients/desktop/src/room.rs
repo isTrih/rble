@@ -260,7 +260,6 @@ impl Intent {
         self.channel = None;
         self.audio.pressed = false;
         self.audio.muted = true;
-        self.directory = None;
     }
 
     pub(super) fn refresh_cards(&mut self, member: Option<i64>) {

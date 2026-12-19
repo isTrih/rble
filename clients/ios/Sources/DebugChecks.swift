@@ -91,6 +91,8 @@ enum DebugChecks {
         model.send("diagnostics")
         try await wait("playback") { (model.quality?.playback.outputCallbacks ?? 0) > 0 }
         let initial = model.quality?.playback.outputCallbacks ?? 0
+        let capability = !model.picture.supported ? "unsupported" : model.picture.possible ? "ready" : "unavailable"
+        try capability.write(to: base.appending(path: "picture"), atomically: true, encoding: .utf8)
         try "ready".write(to: base.appending(path: "switch"), atomically: true, encoding: .utf8)
         try await wait("background") { model.background }
         let start = Date.now
@@ -161,6 +163,109 @@ enum DebugChecks {
         try await wait("clear avatar") { !files.busy && model.account?.avatarAssetId == nil }
     }
 
+    // Only the disposable media lab sets both flags. No persistent sandbox
+    // or real server may be used for these mutation tests.
+    private static func administration(_ model: Model, base: URL, screenshot: Bool) async throws {
+        func request(_ action: Fields) async throws -> Entry {
+            var result: Fields?
+            var finished = false
+            model.admin.request(action) { value in result = value; finished = true }
+            try await wait("management response") { finished }
+            guard let result else { throw Failure(step: "management operation") }
+            return Entry(raw: result)
+        }
+        for name in ["users","roles","invites","audit","overrides","media","cosmetics"] {
+            let page = AdminPage(name)
+            page.load(model)
+            try await wait("management list") { !page.busy }
+            guard !page.failed else { throw Failure(step: "management list") }
+        }
+        let state = try await request(["kind": "status"])
+        guard state.flag("voice_online"), state.number("voice_members") > 0,
+              state.flag("media_configured"), state.number("schema") >= 10 else { throw Failure(step: "server status") }
+        let invite = try await request(["kind": "invite", "label": "设备测试", "max_uses": 1, "hours": 1])
+        guard model.admin.secret != nil else { throw Failure(step: "invitation") }
+        model.admin.hideSecrets()
+        _ = try await request(["kind": "revoke_invite", "id": invite.id])
+        let list = try await request(["kind": "list", "resource": "invites"])
+        guard list.items("invites").contains(where: { $0.id == invite.id && $0.flag("revoked") }) else {
+            throw Failure(step: "revoke invitation")
+        }
+        let role = try await request(["kind": "role", "body": ["name": "论坛编辑", "priority": 30, "permissions": "1024"]])
+        let users = try await request(["kind": "list", "resource": "users"])
+        guard let target = users.items("users").first(where: { $0.id != model.account?.id }) else { throw Failure(step: "member") }
+        _ = try await request(["kind": "assign", "user": target.id, "role": role.id, "grant": true])
+        _ = try await request(["kind": "level", "id": target.id, "body": ["level": 5, "xp": 320]])
+        let updated = try await request(["kind": "list", "resource": "users", "q": String(target.id)])
+        guard updated.items("users").contains(where: { $0.id == target.id && $0.number("level") == 5 && $0.number("xp") == 320 }) else { throw Failure(step: "level") }
+        var policy: Fields = ["scope": "channel", "resource": 0, "subject": "role", "subject_id": role.id,
+                              "allow": "0", "deny": "512"]
+        _ = try await request(["kind": "override", "body": policy])
+        let rules = try await request(["kind": "list", "resource": "overrides"])
+        guard rules.items("overrides").contains(where: { $0.number("subject_id") == role.id && $0.number("deny") == 512 }) else {
+            throw Failure(step: "channel deny")
+        }
+        policy["deny"] = "0"
+        _ = try await request(["kind": "override", "body": policy])
+        _ = try await request(["kind": "assign", "user": target.id, "role": role.id, "grant": false])
+        for operation in ["disable", "enable", "signout", "reset"] {
+            let result = try await request(["kind": "account", "action": operation, "id": target.id])
+            if operation == "reset" {
+                guard !result.text("resetCode").isEmpty, model.admin.secret != nil else { throw Failure(step: "reset") }
+                model.admin.hideSecrets()
+            }
+            let page = try await request(["kind": "list", "resource": "users", "q": String(target.id)])
+            guard let item = page.items("users").first(where: { $0.id == target.id }),
+                  item.flag("disabled") == (operation == "disable") else { throw Failure(step: "member state") }
+        }
+        let badge = try await request(["kind": "cosmetic", "body": ["kind": "badge", "name": "集结",
+            "asset": ["static_key": "tests/rally.webp", "static_format": "webp", "width": 64, "height": 64]]])
+        let grant = try await request(["kind": "grant", "user": target.id, "cosmetic_id": badge.id])
+        let inventory = try await request(["kind": "list", "resource": "grants", "user": target.id])
+        guard inventory.items("grants").contains(where: { $0.id == grant.id }) else { throw Failure(step: "grant") }
+        _ = try await request(["kind": "revoke_grant", "id": grant.id])
+        let after = try await request(["kind": "list", "resource": "grants", "user": target.id])
+        guard !after.items("grants").contains(where: { $0.id == grant.id }) else { throw Failure(step: "revoke grant") }
+        if screenshot {
+            model.showAdmin = true
+            try "ready".write(to: base.appending(path: "manager"), atomically: true, encoding: .utf8)
+            try await Task.sleep(for: .seconds(2))
+            model.showAdmin = false
+        }
+        model.send("create_forum", ["name": "战术讨论"])
+        try await wait("new forum") { model.places?.contains { $0.forum } == true }
+        guard let forum = model.places?.first(where: \.forum), !forum.canJoin else { throw Failure(step: "forum gate") }
+        let call = model.room?.session
+        model.browse(forum)
+        try await wait("forum home") { model.timeline?.access.createTopic == true && model.timeline?.access.send == false }
+        model.draft = Draft(text: "**这周六**，大家几点能到？", title: "训练时间", tags: "集合 联赛")
+        model.submit()
+        try await wait("topic") { model.timeline?.topics.first?.title == "训练时间" && model.draft.pending == nil }
+        guard let topic = model.timeline?.topics.first else { throw Failure(step: "topic detail") }
+        model.browse(forum, topic: topic.id)
+        try await wait("topic detail") { model.timeline?.topic?.id == topic.id && model.timeline?.access.send == true }
+        model.draft = Draft(text: "晚上八点！")
+        model.submit()
+        try await wait("reply") { model.timeline?.topic?.replies == 1 && model.draft.pending == nil }
+        _ = model.messageAction(["kind": "topic_settings", "id": topic.id, "settings": ["pinned": true, "locked": true]])
+        try await wait("lock topic") { model.timeline?.topic?.locked == true && model.timeline?.access.send == false }
+        model.browse(forum)
+        try await wait("pin topic") { model.timeline?.topics.first?.pinned == true }
+        guard model.room?.session == call, model.timeline?.messages.isEmpty == true else { throw Failure(step: "forum voice") }
+        if screenshot {
+            try "ready".write(to: base.appending(path: "forum"), atomically: true, encoding: .utf8)
+            try await Task.sleep(for: .seconds(2))
+        }
+        model.browse(forum, topic: topic.id)
+        try await wait("open pinned topic") { model.timeline?.topic?.id == topic.id }
+        _ = model.messageAction(["kind": "topic_settings", "id": topic.id, "settings": ["archived": true]])
+        try await wait("archive topic") { model.timeline?.topic?.archived == true }
+        _ = model.messageAction(["kind": "withdraw", "id": topic.id])
+        try await wait("removed topic") {
+            model.timeline?.topic == nil && model.timeline?.topics.isEmpty == true && model.timeline?.channel.id == forum.id
+        }
+    }
+
     static func runIfRequested(_ model: Model) {
         let env = ProcessInfo.processInfo.environment
         guard !started, env["RBLE_SMOKE"] == "1", let path = env["RBLE_LOCAL_TEST"] else { return }
@@ -222,6 +327,14 @@ enum DebugChecks {
                     model.loadHistory(user.id + 1)
                     guard model.historyTarget == nil else { throw Failure(step: "privacy") }
                 }
+                try await wait("directory before voice") { model.places?.contains { $0.id == 0 && $0.canBrowse } == true }
+                guard let firstPlace = model.places?.first(where: { $0.id == 0 }), !model.connected else { throw Failure(step: "home") }
+                if env["RBLE_SCREENSHOT"] == "1" {
+                    try "ready".write(to: base.appending(path: "home"), atomically: true, encoding: .utf8)
+                    try await Task.sleep(for: .seconds(2))
+                }
+                model.browse(firstPlace)
+                try await wait("messages before voice") { model.timeline?.access.send == true }
                 try interruptions(model)
                 let switchApps = env["RBLE_SWITCH_APPS"] == "1"
                 model.audio.muted = true
@@ -267,12 +380,11 @@ enum DebugChecks {
                     model.send("channel_profile", ["instance": key])
                     try await wait("admin") { model.channel?.instance == key }
                 }
-                model.draft = Draft(text: "**晚上好**，一起聊聊？ 🎮",
-                                    card: Card(title: "今晚的语音", icon: "🎧", fields: [.init(label: "时间", value: "20:00")]))
+                model.draft = Draft(text: "**晚上好**，一起聊聊？ 🎮")
                 model.submit()
-                try await wait("card") {
+                try await wait("rich text") {
                     model.draft.pending == nil && model.timeline?.messages.last?.author == user.id &&
-                    model.timeline?.messages.last?.content?.card?.title == "今晚的语音"
+                    model.timeline?.messages.last?.content?.runs.first?.bold == true
                 }
                 guard let first = model.timeline?.messages.last else { throw Failure(step: "first") }
                 model.draft = Draft(text: "收到！", replyingTo: first.id)
@@ -298,7 +410,7 @@ enum DebugChecks {
                 model.draft.text = "频道草稿"
                 let target: UInt32 = model.room?.current == 101 ? 0 : 101
                 model.join(target)
-                try await wait("switch") { model.room?.current == target && model.timeline?.channel.id == target }
+                try await wait("switch") { model.room?.current == target && model.timeline?.channel.id == firstPlace.id }
                 guard model.visit?.channel == target, model.visit?.entered != visit.entered else { throw Failure(step: "visit move") }
                 if verifyActivity {
                     try await wait("activity move") {
@@ -309,8 +421,11 @@ enum DebugChecks {
                     model.liveEnabled = true
                     try await wait("activity restart") { Activity<VoiceAttributes>.activities.count == 1 }
                 }
-                guard model.audio.muted, model.audio.deaf, model.audio.pushToTalk, model.draft.text.isEmpty,
+                guard model.audio.muted, model.audio.deaf, model.audio.pushToTalk, model.draft.text == "频道草稿",
                       model.history.isEmpty else { throw Failure(step: "state") }
+                if admin && env["RBLE_MEDIA"] == "1" {
+                    try await administration(model, base: base, screenshot: env["RBLE_SCREENSHOT"] == "1")
+                }
                 model.leave()
                 try await wait("leave") { !model.connected && model.phase == "offline" && model.visit == nil }
                 if verifyActivity { try await wait("activity close") { Activity<VoiceAttributes>.activities.isEmpty } }

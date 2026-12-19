@@ -91,24 +91,10 @@ pub fn normalize(input: Draft) -> Result<(String, String)> {
         return Err(INVALID);
     }
     let runs = parse(&text)?;
-    let mut card = input.card;
-    let preview = if let Some(c) = &mut card {
-        c.title = c.title.trim().to_owned();
-        if c.title.is_empty()
-            || !valid_text(&c.title, 96)
-            || !emoji(&c.icon)
-            || c.fields.len() > 8
-            || c.fields.iter().any(|f| {
-                f.label.trim().is_empty() || !valid_text(&f.label, 32) || !valid_text(&f.value, 256)
-            })
-        {
-            return Err(Error::bad("invalid_card"));
-        }
-        c.url = c.url.as_deref().map(address).transpose()?;
-        c.title.clone()
-    } else {
-        runs.iter().map(|r| r.text.as_str()).collect::<String>()
-    };
+    if input.card.is_some() {
+        return Err(Error::FORBIDDEN);
+    }
+    let preview = runs.iter().map(|r| r.text.as_str()).collect::<String>();
     let mut attachments = input.attachments.unwrap_or_default();
     if attachments.len() > 4 {
         return Err(Error::bad("attachment_limit"));
@@ -151,7 +137,7 @@ pub fn normalize(input: Draft) -> Result<(String, String)> {
     let content = serde_json::to_string(&Content {
         text,
         runs,
-        card,
+        card: None,
         attachments,
     })?;
     if content.len() > 24 * 1024 {

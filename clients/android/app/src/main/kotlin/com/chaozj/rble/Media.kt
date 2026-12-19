@@ -119,15 +119,14 @@ internal fun PendingFiles(editor: ChatEditor, enabled: Boolean) {
 }
 
 @Composable
-internal fun AddContent(page: Chat, enabled: Boolean, card: () -> Unit) {
+internal fun AddContent(enabled: Boolean) {
     var menu by remember { mutableStateOf(false) }
     var video by remember { mutableStateOf<Boolean?>(null) }
     Box {
-        IconButton(onClick = { if (page.upload) menu = true else card() }, enabled = enabled) {
+        IconButton(onClick = { menu = true }, enabled = enabled) {
             Glyph(R.drawable.ic_plus, "添加内容")
         }
         DropdownMenu(menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("添加卡片") }, onClick = { menu = false; card() })
             for (movie in listOf(false, true)) DropdownMenuItem(
                 text = { Text(if (movie) "视频链接" else "图片链接") },
                 enabled = !MediaFiles.busy && MediaFiles.editor.parts.size < 4,

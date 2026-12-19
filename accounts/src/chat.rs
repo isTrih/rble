@@ -1,8 +1,8 @@
-//! A message belongs to the actual channel instance of one active voice
-//! session. All reads and writes revalidate membership and policy in SQLite.
+//! Access follows the browsed instance, independently of audio. Native ACL
+//! guards still require a recent admission from this device's voice bridge.
 use crate::{
     Error, Result, directory, events,
-    policy::{self, Actor, Permissions as P},
+    policy::{Actor, Permissions as P},
     rich,
 };
 use rble_protocol::chat::{Access, Channel, Draft, Message, Mode, Quote, Send, Snapshot};
@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod attachments;
+pub mod topics;
 pub(crate) use attachments::{can_read_upload, remove_upload};
 
 const PAGE: usize = 32;
@@ -21,6 +22,9 @@ const MAX_PINS: usize = 12;
 pub struct Query {
     before: Option<i64>,
     since: Option<i64>,
+    instance: Option<String>,
+    topic: Option<i64>,
+    topics_before: Option<i64>,
 }
 
 struct Room {
@@ -29,32 +33,43 @@ struct Room {
     access: Access,
 }
 
-/// A member's other logged-in devices are not present in this channel.
-fn current(db: &Connection, now: i64, actor: &Actor, expected: Option<u32>) -> Result<Room> {
-    let (key,can_text,revision):(String,bool,i64)=db.query_row(
-        "SELECT c.instance,v.can_text,c.revision FROM voice_sessions v JOIN channels c ON c.instance=v.instance
-         WHERE v.parent_session=? AND v.account=? AND v.server=1 AND c.server=v.server
-         AND v.joined_at IS NOT NULL AND v.last_seen>? AND NOT c.archived",
-        params![actor.session,actor.id,now-5],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
-        .optional()?.ok_or(Error::conflict("voice_required"))?;
-    let channel = directory::channel(db, &key)?;
-    if expected.is_some_and(|id| id != channel.id) {
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    instance: Option<String>,
+    topic: Option<i64>,
+}
+
+fn current(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    id: u32,
+    expected: Option<&str>,
+) -> Result<Room> {
+    let (key,guarded,revision):(String,bool,i64)=db.prepare_cached(
+        "SELECT instance,native_guard,revision FROM channels WHERE channel=? AND server=1 AND NOT archived
+           ORDER BY rowid DESC LIMIT 1")?.query_row([id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    if expected.is_some_and(|want| want != key) {
         return Err(Error::conflict("channel_changed"));
     }
-    let member = policy::resolve(
-        db,
-        actor.id,
-        String::new(),
-        &[("server", 1), ("channel", channel.id.into())],
-    )?;
-    member.require(P::VOICE_CONNECT | P::CHANNEL_VIEW)?;
-    let mixed = channel.profile.mode == Mode::Mixed;
-    let send = mixed && can_text && member.permissions.contains(P::MESSAGES_SEND);
+    let gate = directory::gate(db, now, actor, id, &key, guarded)?;
+    if !gate.browse {
+        return Err(Error::conflict("voice_required"));
+    }
+    let p = gate.permissions;
+    if !p.contains(P::CHANNEL_VIEW) {
+        return Err(Error::FORBIDDEN);
+    }
+    let channel = directory::channel(db, &key)?;
+    let text = channel.profile.mode != Mode::VoiceOnly;
+    let send = text && gate.text && p.contains(P::MESSAGES_SEND);
     let access = Access {
         send,
-        upload: send && member.permissions.contains(P::MEDIA_UPLOAD),
-        pin: mixed && member.permissions.contains(P::MESSAGES_PIN),
-        moderate: mixed && member.permissions.contains(P::MESSAGES_MODERATE),
+        create_topic: send && p.contains(P::THREADS_CREATE),
+        upload: send && p.contains(P::MEDIA_UPLOAD),
+        pin: text && p.contains(P::MESSAGES_PIN),
+        moderate: text && p.contains(P::MESSAGES_MODERATE),
         configure: actor.permissions.contains(P::CHANNELS_MANAGE),
     };
     Ok(Room {
@@ -64,25 +79,26 @@ fn current(db: &Connection, now: i64, actor: &Actor, expected: Option<u32>) -> R
     })
 }
 
+fn by_key(db: &Connection, now: i64, actor: &Actor, key: &str) -> Result<Room> {
+    let id = db
+        .prepare_cached(
+            "SELECT channel FROM channels WHERE server=1 AND instance=? AND NOT archived",
+        )?
+        .query_row([key], |r| r.get::<_, u32>(0))?;
+    current(db, now, actor, id, Some(key))
+}
 pub fn require_upload(db: &Connection, now: i64, actor: &Actor, instance: &str) -> Result<()> {
-    let room = current(db, now, actor, None)?;
-    if room.channel.instance != instance {
-        return Err(Error::conflict("channel_changed"));
-    }
-    if !room.access.upload {
+    if !by_key(db, now, actor, instance)?.access.upload {
         return Err(Error::FORBIDDEN);
     }
     Ok(())
 }
 
-/// WebSockets carry only invalidations. Never place chat content in outbox.
-pub fn subscription(db: &Connection, now: i64, actor: &Actor) -> Result<(Option<String>, bool)> {
-    match current(db, now, actor, None) {
-        Ok(r) => Ok((
-            Some(r.channel.instance),
-            r.channel.profile.mode == Mode::Mixed,
-        )),
-        Err(e) if e.status.is_client_error() => Ok((None, false)),
+/// True for content, false for presence-only, absent for inaccessible rooms.
+pub fn subscription(db: &Connection, now: i64, actor: &Actor, key: &str) -> Result<Option<bool>> {
+    match by_key(db, now, actor, key) {
+        Ok(r) => Ok(Some(r.channel.profile.mode != Mode::VoiceOnly)),
+        Err(e) if e.status.is_client_error() => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -94,24 +110,30 @@ fn history(
     before: Option<i64>,
     since: Option<i64>,
     pins: bool,
+    topic: Option<i64>,
 ) -> Result<Vec<Message>> {
     let filter = if pins {
         "AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC,m.id DESC"
     } else if since.is_some() {
-        "AND m.revision>?3 ORDER BY m.id DESC"
+        "AND m.revision>?4 ORDER BY m.id DESC"
     } else {
-        "AND m.id<?3 ORDER BY m.id DESC"
+        "AND m.id<?4 ORDER BY m.id DESC"
     };
     let limit = if pins { MAX_PINS } else { PAGE + 1 } as i64;
     let sql=format!("SELECT m.id,m.author,a.nickname,m.created_at,m.edited_at,m.content,m.pinned_at IS NOT NULL,
         q.id,qa.nickname,q.summary,a.profile_revision FROM messages m JOIN accounts a ON a.id=m.author
         LEFT JOIN messages q ON q.id=m.reply_to AND q.instance=m.instance LEFT JOIN accounts qa ON qa.id=q.author
-        WHERE m.instance=?1 {filter} LIMIT ?2");
+        WHERE m.instance=?1 AND (m.topic IS ?3 OR m.id=?3) {filter} LIMIT ?2");
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = if pins {
-        statement.query(params![key, limit])?
+        statement.query(params![key, limit, topic])?
     } else {
-        statement.query(params![key, limit, since.or(before).unwrap_or(i64::MAX)])?
+        statement.query(params![
+            key,
+            limit,
+            topic,
+            since.or(before).unwrap_or(i64::MAX)
+        ])?
     };
     let mut result = Vec::new();
     let mut cache = BTreeMap::new();
@@ -159,8 +181,9 @@ fn history(
 }
 
 pub fn read(db: &Connection, now: i64, actor: &Actor, id: u32, q: Query) -> Result<Value> {
-    let r = current(db, now, actor, Some(id))?;
-    if (q.before.is_some() && q.since.is_some())
+    let r = current(db, now, actor, id, q.instance.as_deref())?;
+    if (q.topics_before.is_some() && (q.before.is_some() || q.since.is_some() || q.topic.is_some()))
+        || (q.before.is_some() && q.since.is_some())
         || q.before.is_some_and(|v| v <= 0)
         || q.since.is_some_and(|v| v < 0 || v > r.revision)
     {
@@ -175,11 +198,28 @@ pub fn read(db: &Connection, now: i64, actor: &Actor, id: u32, q: Query) -> Resu
         pins: Vec::new(),
         before: None,
         delta: false,
+        topics: Vec::new(),
+        topic: None,
+        more_topics: None,
     };
-    if r.channel.profile.mode == Mode::Mixed {
-        let mut messages = history(db, now, key, q.before, q.since, false)?;
+    if r.channel.profile.mode == Mode::VoiceOnly {
+        if q.topic.is_some() {
+            return Err(Error::NOT_FOUND);
+        }
+        return Ok(json!(snapshot));
+    }
+    if let Some(id) = q.topic {
+        let t = topics::get(db, key, id)?;
+        snapshot.access.send &= !t.locked && !t.archived;
+        snapshot.access.upload &= snapshot.access.send;
+        snapshot.topic = Some(t);
+    } else {
+        (snapshot.topics, snapshot.more_topics) = topics::list(db, key, q.topics_before)?;
+    }
+    if q.topic.is_some() || r.channel.profile.mode == Mode::Mixed {
+        let mut messages = history(db, now, key, q.before, q.since, false, q.topic)?;
         if q.since.is_some() && messages.len() > PAGE {
-            messages = history(db, now, key, None, None, false)?;
+            messages = history(db, now, key, None, None, false, q.topic)?;
         } else {
             snapshot.delta = q.since.is_some();
         }
@@ -190,8 +230,10 @@ pub fn read(db: &Connection, now: i64, actor: &Actor, id: u32, q: Query) -> Resu
         messages.reverse();
         snapshot.messages = messages;
         if q.before.is_none() && (!snapshot.delta || q.since != Some(r.revision)) {
-            snapshot.pins = history(db, now, key, None, None, true)?;
+            snapshot.pins = history(db, now, key, None, None, true, q.topic)?;
         }
+    } else {
+        snapshot.access.send = false;
     }
     Ok(json!(snapshot))
 }
@@ -227,16 +269,46 @@ fn notify(
     Ok(json!({"id":message}))
 }
 
-fn mixed(db: &Connection, now: i64, actor: &Actor, channel: u32) -> Result<Room> {
-    let room = current(db, now, actor, Some(channel))?;
-    if room.channel.profile.mode == Mode::VoiceOnly {
-        return Err(Error::conflict("voice_only"));
+fn writable(db: &Connection, now: i64, actor: &Actor, id: u32, target: &Target) -> Result<Room> {
+    let r = current(db, now, actor, id, target.instance.as_deref())?;
+    match r.channel.profile.mode {
+        Mode::VoiceOnly => return Err(Error::conflict("voice_only")),
+        Mode::Forum if target.topic.is_none() => return Err(Error::conflict("topic_required")),
+        _ => {}
     }
-    Ok(room)
+    if let Some(topic) = target.topic {
+        let t = topics::get(db, &r.channel.instance, topic)?;
+        if t.locked || t.archived {
+            return Err(Error::conflict("topic_locked"));
+        }
+    }
+    Ok(r)
 }
-pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> Result<Value> {
-    let r = mixed(db, now, actor, id)?;
+
+pub fn post(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    id: u32,
+    target: Target,
+    input: Send,
+) -> Result<Value> {
+    let r = writable(db, now, actor, id, &target)?;
+    insert(db, now, actor, &r, target.topic, input)
+}
+
+fn insert(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    r: &Room,
+    topic: Option<i64>,
+    input: Send,
+) -> Result<Value> {
     if !r.access.send {
+        return Err(Error::FORBIDDEN);
+    }
+    if input.body.card.is_some() {
         return Err(Error::FORBIDDEN);
     }
     if !(16..=64).contains(&input.nonce.len())
@@ -248,14 +320,17 @@ pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> R
         return Err(Error::bad("invalid_nonce"));
     }
     let key = &r.channel.instance;
-    if let Some(id) = db
+    if let Some((id, existing)) = db
         .query_row(
-            "SELECT id FROM messages WHERE instance=? AND author=? AND nonce=?",
+            "SELECT id,topic FROM messages WHERE instance=? AND author=? AND nonce=?",
             params![key, actor.id, input.nonce],
-            |row| row.get::<_, i64>(0),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
         )
         .optional()?
     {
+        if existing != topic {
+            return Err(Error::conflict("nonce_conflict"));
+        }
         return Ok(json!({"id":id}));
     }
     if db.query_row(
@@ -268,8 +343,8 @@ pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> R
     }
     if let Some(parent) = input.reply_to
         && !db
-            .prepare("SELECT 1 FROM messages WHERE instance=? AND id=? AND content IS NOT NULL")?
-            .exists(params![key, parent])?
+            .prepare("SELECT 1 FROM messages WHERE instance=?1 AND id=?2 AND content IS NOT NULL AND (topic IS ?3 OR id=?3)")?
+            .exists(params![key, parent,topic])?
     {
         return Err(Error::NOT_FOUND);
     }
@@ -277,8 +352,8 @@ pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> R
     let (content, summary) = rich::normalize(input.body)?;
     let revision = next(db, key)?;
     db.execute(
-        "INSERT INTO messages(instance,author,nonce,created_at,content,summary,reply_to,revision)
-        VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO messages(instance,author,nonce,created_at,content,summary,reply_to,revision,topic)
+        VALUES(?,?,?,?,?,?,?,?,?)",
         params![
             key,
             actor.id,
@@ -287,7 +362,7 @@ pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> R
             content,
             summary,
             input.reply_to,
-            revision
+            revision,topic
         ],
     )?;
     let event = if input.reply_to.is_some() {
@@ -296,8 +371,14 @@ pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> R
         "message.sent"
     };
     let message = db.last_insert_rowid();
-    attachments::link(db, &r, actor.id, message, &parts)?;
-    notify(db, now, actor, &r, message, event)
+    attachments::link(db, r, actor.id, message, &parts)?;
+    if let Some(parent) = topic {
+        db.execute(
+            "UPDATE topics SET last_message=? WHERE id=?",
+            params![message, parent],
+        )?;
+    }
+    notify(db, now, actor, r, message, event)
 }
 
 pub enum Action {
@@ -310,21 +391,46 @@ pub fn update(
     now: i64,
     actor: &Actor,
     path: (u32, i64),
+    target: Target,
     action: Action,
 ) -> Result<Value> {
     let (channel, id) = path;
-    let r = mixed(db, now, actor, channel)?;
+    let r = current(db, now, actor, channel, target.instance.as_deref())?;
+    if r.channel.profile.mode == Mode::VoiceOnly {
+        return Err(Error::conflict("voice_only"));
+    }
     let key = &r.channel.instance;
-    let (author, pinned): (i64, bool) = db.query_row(
-        "SELECT author,pinned_at IS NOT NULL FROM messages
+    let (author, pinned, parent): (i64, bool, Option<i64>) = db.query_row(
+        "SELECT author,pinned_at IS NOT NULL,topic FROM messages
         WHERE instance=? AND id=? AND content IS NOT NULL",
         params![key, id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
+    if let Some(topic) = parent {
+        // A hidden thread must no longer provide a way to edit a reply,
+        // recreate its media links or consume public pin slots.
+        if target.topic.is_some_and(|value| value != topic) {
+            return Err(Error::NOT_FOUND);
+        }
+        topics::get(db, key, topic)?;
+    } else if let Some(topic) = target.topic {
+        if topic != id {
+            return Err(Error::NOT_FOUND);
+        }
+        topics::get(db, key, topic)?;
+    }
+    if matches!(action, Action::Edit(_)) {
+        let locked = db
+            .prepare("SELECT 1 FROM topics WHERE id=coalesce(?,?) AND (locked OR archived)")?
+            .exists(params![parent, id])?;
+        if locked {
+            return Err(Error::conflict("topic_locked"));
+        }
+    }
     let quotes = !matches!(action, Action::Pin(_));
     let event = match action {
         Action::Pin(enabled) => {
-            if !r.access.pin {
+            if !r.access.pin || parent.is_some() || r.channel.profile.mode == Mode::Forum {
                 return Err(Error::FORBIDDEN);
             }
             if enabled == pinned {
@@ -378,6 +484,16 @@ pub fn update(
                 return Err(Error::FORBIDDEN);
             }
             db.execute("DELETE FROM message_uploads WHERE message_id=?", [id])?;
+            if let Some(topic) = parent {
+                db.execute("UPDATE topics SET last_message=coalesce((SELECT max(id) FROM messages WHERE topic=?1 AND id<>?2 AND content IS NOT NULL),id) WHERE id=?1 AND last_message=?2",params![topic,id])?;
+            } else {
+                // Deleting a topic hides its replies and removes attachment grants.
+                db.execute("DELETE FROM message_uploads WHERE message_id IN (SELECT id FROM messages WHERE topic=?)",[id])?;
+                db.execute(
+                    "UPDATE topics SET archived=1,pinned=0,title='',tags='[]' WHERE id=?",
+                    [id],
+                )?;
+            }
             db.execute("UPDATE messages SET content=NULL,summary=NULL,reply_to=NULL,pinned_at=NULL,pinned_by=NULL,revision=? WHERE id=?",
                 params![next(db,key)?,id])?;
             "message.withdrawn"

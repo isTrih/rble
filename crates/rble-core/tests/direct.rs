@@ -96,26 +96,42 @@ async fn relay(sender: &Voice, listener: &mut Voice) {
     let origin = sender.roster().session;
     let mut ticker = tokio::time::interval(Duration::from_millis(10));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Socket-to-socket timings only, excluding audio capture/playout. Keep
+    // app scheduling delays separate from transport and receiver buffering.
+    let mut relay_us = Vec::with_capacity(100);
+    let mut max_queue = 0;
+    let mut max_schedule = 0;
     for frame in 1..=100 {
-        ticker.tick().await;
+        let scheduled = ticker.tick().await;
+        max_schedule = max_schedule.max(scheduled.elapsed().as_micros());
+        let sent = std::time::Instant::now();
         assert!(
             tx.send_opus(frame, vec![0xf0, 0xff, 0xfe], frame == 100)
                 .unwrap()
         );
         timeout(Duration::from_millis(400), async {
             loop {
-                if let Event::Audio { packet, via_udp } = listener.next().await.unwrap()
+                let (received, event) = listener.next_timed().await.unwrap();
+                if let Event::Audio { packet, via_udp } = event
                     && packet.sender_session == origin
                 {
                     assert!(via_udp);
                     assert_eq!(packet.frame_number, frame);
+                    relay_us.push(received.duration_since(sent).as_micros());
+                    max_queue = max_queue.max(received.elapsed().as_micros());
                     break;
                 }
             }
         })
         .await
-        .expect("voice stalled while preparing media");
+        .unwrap_or_else(|_| panic!("UDP timeout frame={frame} send_drops={} receive_drops={} schedule_us={max_schedule} queue_us={max_queue}",
+            sender.quality().local_send_drops,listener.quality().local_receive_drops));
     }
+    relay_us.sort_unstable();
+    println!(
+        "UDP loopback frames=100 p50_us={} p95_us={} max_us={} queue_us={max_queue} schedule_us={max_schedule}",
+        relay_us[49], relay_us[94], relay_us[99]
+    );
 }
 
 #[tokio::test]
@@ -248,7 +264,7 @@ async fn voice_attachments() {
     assert_eq!(listening.quality().local_receive_drops, 0);
     listening.sender().join(101).await.unwrap();
     joined(&reader, &mut listening, 101).await;
-    assert!(cache.preview(&reader, Preview::Image(photo)).await.is_err());
+    assert!(cache.preview(&reader, Preview::Image(photo)).await.is_ok());
     listening.sender().join(0).await.unwrap();
     joined(&reader, &mut listening, 0).await;
     assert!(cache.preview(&reader, Preview::Image(photo)).await.is_ok());

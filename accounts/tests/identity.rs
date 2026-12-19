@@ -102,6 +102,7 @@ async fn bootstrap_registration_privileges_and_safe_audit() {
     let first = f.register("普通用户", SEED, 201).await;
     assert_eq!(first["user"]["role"], "user");
     f.get("admin", token(&first), 403).await;
+    f.get("admin/status", token(&first), 403).await;
     f.post("admin/invites", token(&first), json!({}), 403).await;
     f.register("SuperUser", SEED, 400).await;
     f.register("ROOT", SEED, 400).await;
@@ -116,6 +117,18 @@ async fn bootstrap_registration_privileges_and_safe_audit() {
         409,
     )
     .await;
+    let state = f.get("admin/status", a, 200).await;
+    assert_eq!(state["members"], 2);
+    assert_eq!(state["voice_online"], false);
+    assert!(state["voice_members"].is_null());
+    assert_eq!(state["media_configured"], false);
+    let spec: Value = serde_json::from_str(include_str!("../openapi.json")).unwrap();
+    let fields = spec["components"]["schemas"]["ServerStatus"]["properties"]
+        .as_object()
+        .unwrap();
+    assert_eq!(state.as_object().unwrap().len(), fields.len());
+    assert!(fields.keys().all(|k| state.get(k).is_some()));
+    assert!(!state.to_string().contains(a));
     let dashboard = f.get("admin", a, 200).await;
     assert_eq!(dashboard["users"].as_array().unwrap().len(), 2);
     let data = dashboard.to_string();

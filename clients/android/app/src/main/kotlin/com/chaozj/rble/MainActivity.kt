@@ -3,10 +3,17 @@ package com.chaozj.rble
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.app.PictureInPictureUiState
+import android.content.res.Configuration
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.ComposeView
+import android.view.View
+import android.widget.FrameLayout
+import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -32,21 +39,62 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
+    internal val picture by lazy { CallPicture(this) }
+    internal val compact by lazy { CompactCall(this) }
+    private val main by lazy { ComposeView(this) }
+
+    private fun showPicture(active: Boolean) {
+        if (active) compact.show(Calls.current)
+        main.visibility = if (active) View.INVISIBLE else View.VISIBLE
+        compact.visibility = if (active) View.VISIBLE else View.GONE
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        showPicture(isInPictureInPictureMode)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        showPicture(isInPictureInPictureMode)
+    }
+
+    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(pipState)
+        if (Build.VERSION.SDK_INT >= 35 && pipState.isTransitioningToPip) showPicture(true)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Do not expose account history or private conversations in Recents.
         setRecentsScreenshotEnabled(false)
         enableEdgeToEdge()
-        setContent { Rble() }
+        main.setContent { Rble(picture) }
+        setContentView(FrameLayout(this).apply {
+            addView(main)
+            addView(compact)
+        })
+        showPicture(isInPictureInPictureMode)
+        lifecycleScope.launch {
+            Calls.flow.collect { state ->
+                if (compact.visibility == View.VISIBLE) {
+                    if (!state.inCall && isInPictureInPictureMode) finish()
+                    else compact.show(state)
+                }
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        showPicture(isInPictureInPictureMode)
         Calls.foreground()
     }
 
     override fun onPause() {
         Calls.ptt(false)
+        Calls.history(null)
+        AdminRequests.clear()
         super.onPause()
     }
 }
@@ -116,12 +164,16 @@ private enum class Tab(val label: String, val icon: Int) {
 }
 
 @Composable
-private fun Rble() {
+private fun Rble(picture: CallPicture) {
     val state by Calls.flow.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val emoji = remember { FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "OpenMoji.ttf")) }
     val snackbar = remember { SnackbarHostState() }
     val account = state.account
+    var tab by rememberSaveable(account?.id) { mutableStateOf(Tab.Channels) }
+    LaunchedEffect(state.phase, state.audio.muted, picture.enabled, state.room?.title) {
+        picture.refresh(state)
+    }
     val alerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var waitingForMic by rememberSaveable { mutableStateOf(false) }
     var requestedNotice by rememberSaveable { mutableStateOf(false) }
@@ -154,32 +206,45 @@ private fun Rble() {
         CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMediaReady provides state.media) {
             Scaffold(
                 containerColor = colors.background,
-                snackbarHost = { SnackbarHost(snackbar) },
                 contentWindowInsets = WindowInsets.safeDrawing,
             ) { padding ->
-                Box(Modifier.padding(padding).fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
+                Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (account == null) Login(state)
                     else key(account.id) {
                         MediaDialog()
-                        var tab by rememberSaveable { mutableStateOf(Tab.Channels) }
+                        var manage by remember(account.manages) { mutableStateOf(false) }
+                        if (account.manages && manage) Management(state, account) {
+                            manage = false
+                            Calls.history(null)
+                        }
                         val keyboard = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-                        BackHandler(tab != Tab.Channels) { tab = Tab.Channels }
+                        BackHandler(tab != Tab.Channels) {
+                            if (tab == Tab.Chat && state.selection?.topic != null) Calls.browse(state.selection?.copy(topic = null))
+                            else tab = Tab.Channels
+                        }
                         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                            if (!keyboard) {
+                            if (tab != Tab.Chat && !keyboard) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Brand(36)
                                     Text("Rble", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.75).sp)
-                                    Spacer(Modifier.weight(1f))
-                                    Box(Modifier.size(7.dp).background(if (state.live) colors.tertiary else colors.outline, CircleShape))
-                                    Small(state.host, Modifier.widthIn(max = 166.dp), 1)
+                                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(7.dp).background(if (state.live) colors.tertiary else colors.outline, CircleShape))
+                                        Small(state.host, Modifier.weight(1f, fill = false), 1)
+                                    }
+                                    if (account.manages && tab == Tab.Channels) {
+                                        IconButton(onClick = { manage = true }) {
+                                            Glyph(R.drawable.ic_shield_check, "管理中心", color = colors.primary)
+                                        }
+                                    }
                                 }
                             }
                             Box(Modifier.fillMaxWidth().weight(1f)) {
                                 when (tab) {
                                     Tab.Channels -> ChannelList(state) { tab = Tab.Chat }
                                     Tab.Chat -> Conversation(state) { tab = Tab.Channels }
-                                    Tab.Profile -> Profile(state, account)
+                                    Tab.Profile -> Profile(state, account, picture)
                                 }
                             }
                             if (!keyboard) {
@@ -193,6 +258,8 @@ private fun Rble() {
                             }
                         }
                     }
+                    SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).padding(top = if (tab == Tab.Chat) 52.dp else 0.dp)
+                        .widthIn(max = 600.dp))
                 }
             }
         }

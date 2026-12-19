@@ -3,7 +3,7 @@ import {
 } from "./ui.js"
 
 const caption = c=>c.nickname||c.name
-const mode = value=>value==="voice_only"?t("纯语音","Voice only"):t("语音和消息","Voice and chat")
+const mode = value=>value==="forum"?t("论坛","Forum"):value==="voice_only"?t("纯语音","Voice only"):t("语音和消息","Voice and chat")
 const options = channels=>channels.map(c=>[c.instance,caption(c)+" · #"+c.id])
 async function changeRoom(c,reload) {
   const path="admin/channels/"+c.instance
@@ -11,7 +11,7 @@ async function changeRoom(c,reload) {
   edit(c.name,[
     box("grid",field(t("头像","Icon"),input("avatar",p.avatar,{placeholder:"🎧",maxlength:32}),t("一个 Emoji，可留空。","One optional emoji.")),
       field(t("昵称","Display name"),input("nickname",p.nickname,{maxlength:48,placeholder:c.name}))),
-    field(t("频道模式","Channel mode"),select("mode",p.mode,["mixed","voice_only"].map(v=>[v,mode(v)]))),
+    field(t("频道模式","Channel mode"),select("mode",p.mode,(p.mode==="forum"?["forum"]:["mixed","voice_only"]).map(v=>[v,mode(v)]))),
     field(t("公告","Announcement"),memo("announcement",p.announcement,{maxlength:512})),
     field(t("说明","Description"),memo("description",p.description,{maxlength:1024})),
   ],async values=>{
@@ -68,7 +68,7 @@ function arrange(directory,reload) {
   draw()
   const sheet=edit(t("频道排版","Channel layout"),[
     field(t("默认语音频道","Default voice channel"),select("default_channel",layout.default_channel??"",[
-      ["",t("沿用语音服务器设置","Voice server default")],...options(channels),
+      ["",t("沿用语音服务器设置","Voice server default")],...options(channels.filter(c=>c.mode!=="forum")),
     ])),
     button(t("添加分类","Add section"),()=>{
       if(sections.length>=64) throw new Error("invalid_section")
@@ -89,6 +89,7 @@ async function commit(path,data,reload) {
   const job=await api(path,"POST",data)
   return async ()=>{
     const owner=user()
+    if(job.state==="applied"){await reload();return}
     toast(t("正在等待语音服务器确认…","Waiting for voice server…"))
     for (let n=0;n<30;n++) {
       await new Promise(resolve=>setTimeout(resolve,n<3?750:2100))
@@ -109,8 +110,9 @@ export async function rooms(panel,actions,refresh) {
   const reload=()=>panel.isConnected&&refresh()
   actions.append(button(t("频道排版","Channel layout"),()=>arrange(directory,reload)),
     button(t("新建频道","New channel"),()=>edit(t("新建频道","New channel"),
-      field(t("频道名称","Channel name"),input("name","",{required:true,maxlength:48})),
-      v=>commit("admin/channels",v,reload),t("创建","Create")),"primary"))
+      [field(t("频道名称","Channel name"),input("name","",{required:true,maxlength:48})),
+      field(t("类型","Type"),select("kind","mixed",["mixed","forum"].map(v=>[v,mode(v)])))],
+      v=>commit("admin/channels",{name:v.name,forum:v.kind==="forum"},reload),t("创建","Create")),"primary"))
   const all=new Map(channels.map(c=>[c.instance,c]))
   function rows(items) {
     return table([t("频道","Channel"),"ID",t("模式","Mode"),t("操作","Action")],items.map(c=>{

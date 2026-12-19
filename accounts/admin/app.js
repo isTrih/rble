@@ -1,5 +1,5 @@
 import {
-  alert, api, box, button, el, endSession, errorText, events, field, form,
+  alert, api, box, button, el, endSession, errorText, events, field, form, table,
   group, has, hint, input, startSession, submit, switchLanguage, t, toast, user,
 } from "./ui.js"
 import { audit, invites, members, sessions } from "./people.js"
@@ -76,6 +76,24 @@ async function openPage(page,nav,content) {
     panel.removeAttribute("aria-busy")
   }
 }
+async function statusPage(panel) {
+  const s=await api("admin/status")
+  const age = Math.floor(s.uptime_seconds/60)
+  panel.append(table([t("服务","Service"),t("当前状态","Status")],[
+    [t("账号服务","Identity"),s.version+" · "+age+t(" 分钟"," min")],
+    [t("语音服务","Voice"),s.voice_online ? t("在线","Online") : t("未收到近期心跳","No recent heartbeat")],
+    [t("通话成员","In voice"),s.voice_members??"—"],
+    [t("消息在线","Connected to messaging"),s.messaging_members],
+    [t("有效账号","Active accounts"),s.members],
+    [t("语音频道","Voice channels"),s.voice_channels],
+    [t("文字论坛","Forums"),s.forums],
+    [t("待处理频道任务","Pending channel jobs"),s.pending_jobs],
+    [t("媒体存储","Media storage"),s.media_configured?t("已配置","Configured"):t("未配置","Not configured")],
+    [t("归属地数据库","Location database"),s.region_version??"—"],
+    [t("数据结构版本","Schema version"),s.schema],
+    [t("采样时间","Sample time"),new Date(s.observed_at*1000).toLocaleString()]
+  ]))
+}
 function dashboard() {
   const pages=[
     ["members",t("成员","Members"),members,has(1)||has(2)||has(6)||has(4)],
@@ -85,6 +103,7 @@ function dashboard() {
     ["overrides",t("权限覆写","Overrides"),overrides,has(4)],
     ["cosmetics",t("装扮库","Cosmetics"),wardrobe,has(5)],
     ["media",t("媒体存储","Media storage"),media,has(21)],
+    ["status",t("运行状态","Service status"),statusPage,has(22)],
     ["audit",t("操作审计","Audit log"),audit,has(7)],
     ["sessions",t("我的会话","My sessions"),sessions,true],
   ].filter(item=>item[3])

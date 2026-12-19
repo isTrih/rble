@@ -30,6 +30,7 @@ bitflags! {
         const CHANNELS_MANAGE=1<<19;
         const MESSAGES_PIN=1<<20;
         const MEDIA_MANAGE=1<<21;
+        const STATUS_VIEW=1<<22;
     }
 }
 use Permissions as P;
@@ -69,6 +70,7 @@ impl Actor {
                 | P::COSMETICS_GRANT
                 | P::AUDIT_READ
                 | P::MEDIA_MANAGE
+                | P::STATUS_VIEW
                 | P::CHANNELS_MANAGE,
         )
     }
@@ -102,7 +104,7 @@ impl Actor {
 }
 
 pub fn resolve(db: &Connection, id: i64, session: String, scopes: &[(&str, i64)]) -> Result<Actor> {
-    let mut roles=db.prepare("SELECT id,priority,permissions FROM roles WHERE id=1 OR id IN (SELECT role FROM user_roles WHERE account=?)")?;
+    let mut roles=db.prepare_cached("SELECT id,priority,permissions FROM roles WHERE id=1 OR id IN (SELECT role FROM user_roles WHERE account=?)")?;
     let roles = roles
         .query_map([id], |r| {
             Ok((
@@ -125,7 +127,7 @@ pub fn resolve(db: &Connection, id: i64, session: String, scopes: &[(&str, i64)]
     if !owner {
         bits &= !P::IP_HISTORY_VIEW.bits();
     }
-    let mut lookup=db.prepare("SELECT CASE WHEN o.subject='user' THEN 1000001 ELSE r.priority END AS rank,o.allow,o.deny
+    let mut lookup=db.prepare_cached("SELECT CASE WHEN o.subject='user' THEN 1000001 ELSE r.priority END AS rank,o.allow,o.deny
         FROM permission_overrides o LEFT JOIN roles r ON o.subject='role' AND r.id=o.subject_id
         WHERE scope=? AND resource=? AND ((o.subject='user' AND o.subject_id=?) OR
         (o.subject='role' AND (r.id=1 OR r.id IN (SELECT role FROM user_roles WHERE account=?)))) ORDER BY rank")?;
@@ -176,6 +178,20 @@ pub struct RoleInput {
     #[serde(default = "empty_object")]
     pub metadata: Value,
 }
+fn access_changed(db: &Connection, now: i64, actor: &Actor) -> Result<()> {
+    // Invalidate cached capabilities without broadcasting any role,
+    // member ID, audit entry or permission mask.
+    events::record(
+        db,
+        now,
+        Some(actor.id),
+        "directory.changed",
+        0,
+        None,
+        json!({"access": true}),
+    )
+}
+
 pub fn save_role(
     db: &Connection,
     now: i64,
@@ -222,6 +238,9 @@ pub fn save_role(
         )?;
         db.last_insert_rowid()
     };
+    if id.is_some() {
+        access_changed(db, now, actor)?;
+    }
     events::record(db, now, Some(actor.id), "role.saved", role, None, json!({}))?;
     Ok(json!({"id":role}))
 }
@@ -358,7 +377,7 @@ pub fn set_override(db: &Connection, now: i64, actor: &Actor, i: OverrideInput) 
         db.execute("INSERT INTO permission_overrides VALUES(?,?,?,?,?,?) ON CONFLICT(scope,resource,subject,subject_id)
             DO UPDATE SET allow=excluded.allow,deny=excluded.deny",params![i.scope,i.resource,i.subject,i.subject_id,allow.bits(),deny.bits()])?;
     }
-    crate::directory::changed(db, now, Some(actor.id))?;
+    access_changed(db, now, actor)?;
     events::record(
         db,
         now,

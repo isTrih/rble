@@ -3,7 +3,9 @@
 #[cfg(target_os = "android")]
 mod android;
 mod checks;
+mod community;
 pub use checks::CheckLine;
+pub use community::Place;
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
 mod ffi;
@@ -77,6 +79,8 @@ pub enum Command {
     },
     History {
         user_id: Option<i64>,
+        #[serde(default)]
+        cursor: i64,
     },
     Inventory,
     Media {
@@ -102,8 +106,16 @@ pub enum Command {
         member: u32,
         percent: u16,
     },
+    Browse {
+        destination: Option<chat::Destination>,
+    },
+    RefreshCommunity,
     Chat {
         request: Box<ChatRequest>,
+    },
+    Manage {
+        request: u32,
+        action: Box<rble_core::admin::Operation>,
     },
     AdminDirectory,
     ChannelProfile {
@@ -117,6 +129,9 @@ pub enum Command {
         profile: chat::Profile,
     },
     CreateChannel {
+        name: String,
+    },
+    CreateForum {
         name: String,
     },
     ArchiveChannel {
@@ -167,12 +182,22 @@ pub enum Update {
     Preferences {
         options: Options,
     },
+    Community {
+        items: Vec<Place>,
+    },
     Messages {
         snapshot: Option<Box<chat::Snapshot>>,
+    },
+    TopicGone {
+        destination: chat::Destination,
     },
     Submission {
         nonce: String,
         success: bool,
+    },
+    Management {
+        request: u32,
+        data: Option<serde_json::Value>,
     },
     AdminDirectory {
         directory: Box<chat::Directory>,
@@ -182,6 +207,8 @@ pub enum Update {
     },
     History {
         user_id: i64,
+        cursor: i64,
+        more: bool,
         items: Vec<ConnectionRecord>,
     },
     Inventory {
@@ -215,6 +242,15 @@ impl Update {
             Error::Certificate => "证书校验失败，请检查服务器地址和证书。",
             Error::Revoked => "会话已失效，请重新登录。",
             Error::Api(401, _) => "账号、密码或验证码不正确。",
+            Error::Api(_, s) if s == "self_lockout" => "不能对当前账号执行这项操作。",
+            Error::Api(_, s) if s == "invalid_cosmetic" || s == "invalid_kind" => {
+                "请检查装扮类型、尺寸与样式。"
+            }
+            Error::Api(_, s) if s == "invalid_override" => "请检查权限范围，允许和拒绝不能重叠。",
+            Error::Api(_, s) if s == "invalid_level" => "请检查等级和经验值。",
+            Error::Api(_, s) if s == "role_exists" => "角色名称已存在。",
+            Error::Api(_, s) if s == "channel_exists" => "频道名称已存在。",
+            Error::Api(_, s) if s == "channel_in_use" => "不能归档默认、受保护或有人使用的频道。",
             Error::Api(403, _) => "没有执行这项操作的权限。",
             Error::Api(429, _) => "操作太频繁，请稍后再试。",
             Error::Api(_, s) if s == "invalid_invite" || s == "invite_unavailable" => {
@@ -225,7 +261,9 @@ impl Update {
             }
             Error::Api(_, s) if s == "invalid_password" => "请使用 12–128 个字符的密码。",
             Error::Api(_, s) if s == "invalid_profile" => "请检查昵称和简介的长度。",
-            Error::Api(_, s) if s == "invalid_card" => "请检查卡片标题、字段和链接。",
+            Error::Api(_, s) if s == "invalid_topic" => "请填写标题并检查标签。",
+            Error::Api(_, s) if s == "topic_exists" => "这条消息已有讨论。",
+            Error::Api(_, s) if s == "topic_locked" => "讨论已锁定或归档。",
             Error::Api(_, s) if s == "invalid_message" || s == "unsupported_format" => {
                 "消息格式不支持，或内容过长。"
             }
@@ -244,7 +282,8 @@ impl Update {
             }
             Error::Api(_, s) if s == "video_tools" => "发送视频需要本机安装 FFmpeg 和 ffprobe。",
             Error::Api(_, s) if s == "media_disabled" => "此服务器未开启媒体存储。",
-            Error::Api(_, s) if s == "quota_exceeded" => "剩余存储空间不足。",
+            Error::Api(_, s) if s == "quota_exceeded" => "你的媒体配额已用完。",
+            Error::Api(_, s) if s == "storage_full" => "服务器媒体空间不足，请联系管理员。",
             Error::Api(_, s) if s == "upload_failed" => "直传失败，请检查网络或存储服务。",
             Error::Api(400, _) => "提交的内容不符合要求，请检查后重试。",
             Error::Api(_, _) => "服务暂时不可用，请稍后再试。",
@@ -372,6 +411,7 @@ impl Desktop {
                     }
                 });
             }
+            Command::Join { channel: Some(id) } if id >= 2_000_000_000 => return false,
             Command::Join { channel } => self.voice.send_modify(|state| {
                 state.suspend(false);
                 state.enabled = true;

@@ -46,9 +46,19 @@ try {
   });
   const result = join(dir, "result");
   let captured = false, checked = false, switched = false;
+  const saved = new Set<string>();
   const started = Date.now();
   while (!existsSync(result) && Date.now() - started < (switchApps ? 110000 : 60000)) {
+    if (screenshots) for(const stage of ["home","forum","manager"]){
+      if(!saved.has(stage)&&existsSync(join(dir,stage))){
+        await Bun.sleep(600);
+        simulator(["io",device,"screenshot",join(sandbox,"ios-"+stage+".png")]);
+        saved.add(stage);
+      }
+    }
     if (switchApps && !switched && existsSync(join(dir, "switch"))) {
+      const capability = readFileSync(join(dir, "picture"), "utf8");
+      if(["ready","unsupported","unavailable"].includes(capability))console.log("AVKit capability: "+capability);
       simulator(["launch", device, "com.apple.Preferences"]);
       if (suspend) {
         await Bun.sleep(5000);
@@ -93,7 +103,7 @@ try {
   if (activity) console.log("PASS Live Activity creation, channel switch, privacy toggle and immediate dismissal");
   if (expire) console.log("PASS 42s suspended, real server expiry, recovered room and visit, live playback, no mic");
   else if (switched) console.log("PASS 35s app switch" + (suspend ? " (21s suspended)" : "") + ", same process / session / visit, no reconnect, live playback, no mic");
-  console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, interruption during reconnect, headset privacy, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, card, quote, edit, withdraw, move, logout");
+  console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, interruption during reconnect, headset privacy, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, pre-voice chat, quote, edit, withdraw, move, logout");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

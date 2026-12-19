@@ -60,11 +60,11 @@ private struct Symbol: View {
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 5) {
-                    DurationLabel(state: state).font(.headline)
+                    DurationLabel(state: state).font(.headline).minimumScaleFactor(0.75)
                     Text("\(state.entered, style: .time) 加入").font(.caption).foregroundStyle(.secondary)
-                }.fixedSize()
+                }.frame(maxWidth: 94, alignment: .trailing).multilineTextAlignment(.trailing)
             }
-            .padding(16)
+            .padding(.leading, 25).padding(.trailing, 20).padding(.vertical, 18)
             .foregroundStyle(.white)
             .activityBackgroundTint(Color(red: 0.09, green: 0.10, blue: 0.19))
             .activitySystemActionForegroundColor(.white)
@@ -72,7 +72,7 @@ private struct Symbol: View {
             let state = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Symbol(state: state).font(.title3).padding(.leading, 6)
+                    Symbol(state: state).font(.title3).padding(.leading, 12)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     DurationLabel(state: state).font(.headline).fixedSize()

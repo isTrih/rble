@@ -7,11 +7,19 @@ export struct Lane {
     id: int,
     label: string,
     depth: int,
+    browse: bool,
+    forum: bool,
+    hint: string,
+    unread: int,
     count: int,
     enter: bool,
     heading: bool,
     voice-only: bool,
     avatar: string,
+}
+export struct Discussion {
+    key: string, title: string, tags: string, summary: string, detail: string,
+    pinned: bool, locked: bool, archived: bool,
 }
 export struct Labels {
     title: string,
@@ -86,7 +94,22 @@ export global State {
     in-out property <bool> online;
     in-out property <string> phase: "offline";
     in-out property <bool> connected;
-    in-out property <int> current;
+    in-out property <int> current: -1;
+    in-out property <int> browsing: -1;
+    in-out property <bool> may-join;
+    in-out property <bool> may-browse;
+    in-out property <string> destination;
+    in-out property <bool> forum;
+    in-out property <bool> channel-forum;
+    in-out property <bool> can-start;
+    in-out property <bool> more-topics;
+    in-out property <[Discussion]> topics;
+    in-out property <Discussion> topic;
+    in-out property <bool> show-topics;
+    in-out property <bool> composing;
+    in-out property <string> topic-title;
+    in-out property <string> topic-tags;
+    in-out property <string> thread-source;
     in-out property <string> channel-name;
     in-out property <bool> udp;
     in-out property <string> quality;
@@ -97,6 +120,7 @@ export global State {
     in-out property <[Member]> members;
     in-out property <[ListRow]> devices;
     in-out property <[ListRow]> history;
+    in-out property <bool> more-history;
     in-out property <[ListRow]> wardrobe;
     in-out property <string> history-title;
     in-out property <bool> audio-devices-loaded;
@@ -113,7 +137,7 @@ export global State {
     in-out property <bool> echo: true;
     in-out property <int> hotkey;
     in-out property <bool> hotkey-ready;
-    in-out property <bool> overlay;
+    in-out property <bool> overlay: true;
     in-out property <bool> game;
     in-out property <bool> fullscreen;
     in-out property <string> audio-error;
@@ -125,7 +149,8 @@ export global State {
     in-out property <bool> can-send;
     in-out property <bool> media-ready;
     in-out property <bool> can-upload;
-    in-out property <bool> can-avatar;
+    in-out property <bool> upload-avatar;
+    out property <bool> can-avatar: media-ready && upload-avatar;
     in-out property <string> avatar;
     in-out property <string> initial;
     in-out property <bool> uploading;
@@ -135,7 +160,7 @@ export global State {
     in-out property <bool> add-url;
     in-out property <string> file-url;
     in-out property <bool> video-url;
-    out property <bool> allow-file: can-send && can-upload && !uploading && !avatar-busy && !pending && files.length<4;
+    out property <bool> allow-file: (can-send || (forum && can-start && composing)) && can-upload && !uploading && !avatar-busy && !pending && files.length<4;
     in-out property <bool> can-pin;
     in-out property <bool> can-moderate;
     in-out property <bool> can-manage;
@@ -147,11 +172,6 @@ export global State {
     in-out property <string> reply;
     in-out property <string> editing;
     in-out property <string> discard;
-    in-out property <bool> attach-card;
-    in-out property <string> card-title;
-    in-out property <string> card-icon;
-    in-out property <string> card-body;
-    in-out property <string> card-url;
     in-out property <bool> pending;
     in-out property <string> pending-link;
     in-out property <string> emoji-filter;
@@ -188,6 +208,7 @@ export global State {
     callback login(string, string, string, int, bool);
     callback open(int);
     callback join(int);
+    callback browse(int,string);
     callback inspect(int);
     callback action(string);
     callback edit(string, string);

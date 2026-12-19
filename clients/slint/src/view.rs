@@ -1,4 +1,4 @@
-use crate::{Labels, Lane, ListRow, Member, Piece, State};
+use crate::{Labels, ListRow, Member, Piece, State};
 use rble_desktop::{ConnectionRecord, Grant, Room, emoji};
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
@@ -82,28 +82,9 @@ pub fn room(ui: &State, room: &Room, active: &[u32]) {
             .map_or("语音频道", |l| l.name.as_str())
             .into(),
     );
-    let mut counts = std::collections::HashMap::<u32, i32>::new();
-    for m in &room.members {
-        *counts.entry(m.member.channel).or_default() += 1;
+    if ui.get_browsing() != room.current as i32 {
+        return;
     }
-    let lanes = room
-        .navigation
-        .iter()
-        .map(|l| Lane {
-            id: l.id.map_or(-1, |id| id as i32),
-            label: l.name.as_str().into(),
-            heading: l.id.is_none(),
-            voice_only: l.voice_only,
-            avatar: l.avatar.as_str().into(),
-            depth: i32::from(l.depth),
-            count: l
-                .id
-                .and_then(|id| counts.get(&id).copied())
-                .unwrap_or_default(),
-            enter: l.can_enter,
-        })
-        .collect::<Vec<_>>();
-    ui.set_lanes(ModelRc::new(VecModel::from(lanes)));
     let members = room
         .members
         .iter()

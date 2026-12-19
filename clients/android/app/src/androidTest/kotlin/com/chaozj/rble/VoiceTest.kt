@@ -8,6 +8,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.*
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -33,14 +35,34 @@ class VoiceTest {
                 error("Failed at " + code)
             }
             if (SystemClock.elapsedRealtime() > until) error("Timed out at $step")
+            if (step == "selected" || step == "forum") compose.mainClock.advanceTimeBy(75)
             SystemClock.sleep(50)
         }
     }
     private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
     private fun click(label: String) = compose.onNodeWithText(label).performClick()
     private fun icon(label: String) = compose.onNodeWithContentDescription(label).assertIsEnabled().performClick()
+    // WindowInsets animations live on the system clock outside Compose.
+    // Wait until the keyboard has stopped moving before tapping the toolbar.
+    private fun settleKeyboard() {
+        val decor = compose.activity.window.decorView
+        var stableSince = SystemClock.elapsedRealtime()
+        var last = -1
+        compose.waitUntil(5000) {
+            var inset = 0
+            onMain { inset = decor.rootWindowInsets.getInsets(android.view.WindowInsets.Type.ime()).bottom }
+            if (inset != last) {
+                last = inset
+                stableSince = SystemClock.elapsedRealtime()
+            }
+            SystemClock.elapsedRealtime() - stableSince > 350
+        }
+        compose.waitForIdle()
+    }
+
     private fun screenshot(name: String) {
         compose.waitForIdle()
+        SystemClock.sleep(180)
         val screen = instrumentation.uiAutomation.takeScreenshot() ?: return
         File(root, "qa-$name.png").outputStream().use { screen.compress(Bitmap.CompressFormat.PNG, 100, it) }
         screen.recycle()
@@ -54,6 +76,7 @@ class VoiceTest {
         }
         waitFor("sign out") { it.account == null }
         File(root, "qa-invite").delete()
+        File(root, "qa-owner").delete()
     }
 
     private fun media() {
@@ -83,6 +106,118 @@ class VoiceTest {
         File(root, "qa-media-result").writeText("PASS")
     }
 
+    private fun manage(request: JSONObject): JSONObject = runBlocking {
+        checkNotNull(withContext(Dispatchers.Main) { AdminRequests.send(request) })
+    }
+
+    private fun management(user: Long) {
+        check(Calls.current.host == "10.0.2.2" && File(root, "loopback.pem").isFile)
+        click("频道")
+        compose.onNodeWithContentDescription("管理中心").assertDoesNotExist()
+        click("我的")
+        compose.onNodeWithText("管理中心").assertDoesNotExist()
+        onMain { Native.command("logout") }
+        waitFor("logout") { it.ready && !it.busy && it.account == null }
+        val file = File(root, "qa-owner")
+        val pass = file.readText().trim()
+        check(file.delete())
+        onMain { Native.command("login", "host" to "10.0.2.2", "username" to "local_test_owner",
+            "password" to pass, "remember" to false) }
+        waitFor("owner") { it.account?.has(19) == true && it.live && it.places != null }
+        icon("管理中心")
+        compose.onNodeWithText("成员管理").assertIsDisplayed()
+        icon("返回")
+        click("我的")
+        compose.onNodeWithText("管理中心").performScrollTo().performClick()
+        compose.onNodeWithText("成员管理").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("成员管理").fetchSemanticsNodes().isNotEmpty() }
+        icon("返回")
+        compose.onNodeWithText("运行状态").performScrollTo().performClick()
+        compose.waitUntilExactlyOneExists(hasText("通话成员"), 5000)
+        icon("返回")
+        compose.onNodeWithText("邀请码").performScrollTo().performClick()
+        click("新建邀请")
+        click("生成邀请码")
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("复制").fetchSemanticsNodes().isNotEmpty() }
+        click("完成")
+        icon("返回")
+        icon("返回")
+        fun list(name: String, key: String = name, member: Long? = null) =
+            manage(obj("kind" to "list", "resource" to name, "user" to member)).entries(key)
+        val invite = list("invites").first()
+        manage(obj("kind" to "revoke_invite", "id" to invite.rowId))
+        check(list("invites").any { it.rowId == invite.rowId && it.optBoolean("revoked") })
+        val role = manage(obj("kind" to "role", "body" to obj("name" to "话题维护", "priority" to 25, "permissions" to "1024")))
+        manage(obj("kind" to "assign", "user" to user, "role" to role.rowId, "grant" to true))
+        manage(obj("kind" to "level", "id" to user, "body" to obj("level" to 4, "xp" to 500)))
+        val member = list("users").first { it.rowId == user }
+        check(member.optInt("level") == 4 && role.rowId in member.ids("roles"))
+        val policy = obj("scope" to "channel", "resource" to 0, "subject" to "role", "subject_id" to role.rowId,
+            "allow" to "0", "deny" to "512")
+        manage(obj("kind" to "override", "body" to policy))
+        check(list("overrides").any { it.optLong("subject_id") == role.rowId && it.optLong("deny") == 512L })
+        manage(obj("kind" to "override", "body" to policy.put("deny", "0")))
+        val image = obj("static_key" to "tests/rally.webp", "static_format" to "webp", "width" to 64, "height" to 64)
+        val badge = manage(obj("kind" to "cosmetic", "body" to obj("kind" to "badge", "name" to "训练", "asset" to image)))
+        val grant = manage(obj("kind" to "grant", "user" to user, "cosmetic_id" to badge.rowId))
+        check(list("grants", member = user).any { it.rowId == grant.rowId })
+        manage(obj("kind" to "revoke_grant", "id" to grant.rowId))
+        check(list("grants", member = user).none { it.rowId == grant.rowId })
+        for (action in listOf("disable", "enable", "signout", "reset")) {
+            val result = manage(obj("kind" to "account", "id" to user, "action" to action))
+            if (action == "reset") check(result.has("resetCode"))
+            check(list("users").first { it.rowId == user }.optBoolean("disabled") == (action == "disable"))
+        }
+        check(list("audit").isNotEmpty())
+        check(list("media", "items").isNotEmpty())
+        click("频道")
+        compose.onNodeWithTag("channel-directory").assertIsDisplayed()
+        onMain { Native.command("create_forum", "name" to "训练室") }
+        waitFor("new forum") { s -> s.places.orEmpty().any { it.forum && it.name == "训练室" } }
+        val forum = Calls.current.places.orEmpty().first { it.forum && it.name == "训练室" }
+        check(!forum.join && forum.browse)
+        compose.waitForIdle()
+        compose.onNodeWithTag("channel-directory").performScrollToNode(hasText(forum.name))
+        compose.onNodeWithText(forum.name).performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        waitFor("forum") { it.chat?.createTopic == true && !it.chat.send }
+        click("发布帖子")
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].performTextInput("周六训练")
+        fields[1].performTextInput("联赛 集合")
+        fields[2].performTextInput("晚上见")
+        compose.onNodeWithText("发布").performScrollTo().performClick()
+        waitFor("forum post") { it.chat?.topics?.firstOrNull()?.title == "周六训练" }
+        click("周六训练")
+        waitFor("open post") { it.chat?.topic != null && it.chat.send }
+        val beforeReply = Calls.current.receipt
+        compose.onNode(hasSetTextAction()).performTextInput("准时到")
+        settleKeyboard()
+        compose.onNode(hasSetTextAction()).assertTextContains("准时到")
+        screenshot("forum-reply")
+        icon("发送")
+        waitFor("reply acknowledged") { it.receipt != beforeReply }
+        check(Calls.current.receipt?.second == true)
+        waitFor("forum reply") { it.chat?.topic?.replies == 1 }
+        check(Calls.current.chat?.moderate == true)
+        settleKeyboard()
+        compose.waitUntil(6000) { Calls.current.notice.isEmpty() }
+        compose.mainClock.advanceTimeBy(500)
+        icon("管理讨论")
+        compose.waitUntilExactlyOneExists(hasText("锁定"), 3000)
+        click("锁定")
+        waitFor("lock") { it.chat?.topic?.locked == true && !it.chat.send }
+        icon("管理讨论")
+        compose.waitUntilExactlyOneExists(hasText("归档"), 3000)
+        click("归档")
+        waitFor("archive") { it.chat?.topic?.archived == true }
+        val id = checkNotNull(Calls.current.chat?.topic?.id)
+        onMain { Calls.chat(checkNotNull(Calls.current.chat), obj("kind" to "withdraw", "id" to id)) }
+        waitFor("removed topic") { it.chat?.forum == true && it.chat.topics.isEmpty() && it.selection?.topic == null }
+        check(!Calls.current.inCall)
+    }
+
     @Test fun voiceMessagingAndBackground() {
         check(BuildConfig.DEBUG && File(root, "loopback.pem").isFile && File(root, "qa-invite").isFile)
         waitFor("local trust") { it.ready && it.host == "10.0.2.2" && !it.busy }
@@ -103,7 +238,23 @@ class VoiceTest {
         fields[2].performTextInput(UUID.randomUUID().toString())
         compose.onNodeWithText("注册并登录").assertIsEnabled().performScrollTo().performClick()
         waitFor("account") { it.account?.name == name && it.live }
-        click("连接语音")
+        val account = checkNotNull(Calls.current.account)
+        check(!account.manages && !account.has(18))
+        waitFor("directory") { state -> state.places?.any { it.id == 0L && it.browse } == true }
+        val main = Calls.current.places.orEmpty().first { it.id == 0L }
+        compose.waitForIdle()
+        SystemClock.sleep(300)
+        screenshot("home")
+        compose.onNodeWithText(main.name).performScrollTo().performTouchInput { click() }
+        // combinedClickable defers a single tap until the double-tap window expires.
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        waitFor("selected") { it.selection == main.destination }
+        waitFor("browse") { it.chat != null }
+        check(Calls.current.chat?.send == true && !Calls.current.inCall)
+        compose.onNode(hasSetTextAction()).performTextInput("草稿")
+        icon("返回")
+        compose.onNodeWithText("连接语音").performClick()
         waitFor("secure voice") { it.phase == "connected" && it.room?.udp == true && it.chat?.send == true }
         val session = checkNotNull(Calls.current.room).session
         check(!Calls.current.audio.deaf && Calls.current.audio.muted)
@@ -118,17 +269,19 @@ class VoiceTest {
         icon("关闭麦克风")
         icon("关闭扬声器")
         waitFor("private") { it.audio.muted && it.audio.deaf }
-        val other = checkNotNull(Calls.current.room).lanes.first { it.id != null && it.id != Calls.current.room?.channel && it.canEnter }
-        compose.onNodeWithText(other.name).performScrollTo().performClick()
-        waitFor("move") { it.room?.channel == other.id && it.chat?.channel == other.id }
+        val other = Calls.current.places.orEmpty().first { it.id != null && it.id != Calls.current.room?.channel && it.join && it.browse }
+        compose.onNodeWithText(other.name).performScrollTo().performTouchInput { doubleClick() }
+        waitFor("move") { it.room?.channel == other.id && it.chat?.channel == main.id }
         check(Calls.current.audio.muted && Calls.current.audio.deaf)
         check(Calls.current.room?.session == session)
         val joined = Calls.current.joinedAt
         click("消息")
+        compose.onNode(hasSetTextAction()).assertTextContains("草稿").performTextClearance()
         val body = "Hello **Rble**"
         compose.onNode(hasSetTextAction()).performTextInput(body)
         icon("发送")
         waitFor("send") { it.chat?.messages?.any { message -> message.text == body && message.author == it.account?.id } == true }
+        check(Calls.current.room?.channel == other.id && Calls.current.chat?.channel == main.id)
         val original = checkNotNull(Calls.current.receipt).first
         compose.onAllNodesWithContentDescription("消息操作").onFirst().performClick()
         click("引用")
@@ -148,8 +301,20 @@ class VoiceTest {
                 else Calls.current.audio.copy(ptt = true))
         }
         val before = Calls.current
+        val activity = compose.activity
         instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME").close()
-        SystemClock.sleep(35000)
+        SystemClock.sleep(2200)
+        check(activity.isInPictureInPictureMode) { "PiP missing" }
+        compose.mainClock.advanceTimeBy(300)
+        onMain {
+            check(activity.compact.isShown)
+            check(activity.compact.contentDescription.contains(other.name))
+            check(activity.compact.contentDescription.contains("加入"))
+            check(!activity.compact.contentDescription.contains(body))
+        }
+        SystemClock.sleep(350)
+        screenshot("pip")
+        SystemClock.sleep(33000)
         check(Calls.current.room?.session == session && Calls.current.joinedAt == joined)
         check(Calls.current.phase == "connected" && Calls.current.room?.udp == true)
         check(Calls.current.audio == before.audio)
@@ -160,7 +325,7 @@ class VoiceTest {
             }
         }
         app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-        waitFor("return to app") { it.phase == "connected" && it.room?.channel == other.id }
+        waitFor("return to app") { it.phase == "connected" && it.room?.channel == other.id && !activity.isInPictureInPictureMode }
         if (!microphoneTest) {
             icon("打开扬声器")
             icon("打开麦克风")
@@ -169,5 +334,7 @@ class VoiceTest {
         if (!microphoneTest) compose.onNodeWithText("按住说话").performTouchInput { down(center); advanceEventTime(120); up() }
         icon("离开语音")
         waitFor("hang up") { it.room == null && !it.inCall && Calls.service == null }
+        check(Calls.current.chat?.channel == main.id && Calls.current.chat?.send == true)
+        if (File(root, "qa-owner").isFile) management(account.id)
     }
 }

@@ -5,6 +5,9 @@ struct Account: Decodable, Identifiable {
     let avatarAssetId: Int64?
     let username, nickname, bio, permissions: String
     let level, xp: Int64
+    let roles: [Int64]
+    func has(_ bit: Int) -> Bool { ((UInt64(permissions) ?? 0) & (1 << bit)) != 0 }
+    var manages: Bool { [1, 2, 3, 4, 5, 6, 7, 19, 21, 22].contains(where: has) }
     var canReadConnections: Bool { ((UInt64(permissions) ?? 0) & (1 << 18)) != 0 }
     var canManageChannels: Bool { ((UInt64(permissions) ?? 0) & (1 << 19)) != 0 }
 }
@@ -54,6 +57,35 @@ struct Sound: Decodable {
     var speaking = false
     var inputError = false
     var outputError = false
+}
+
+struct Place: Decodable {
+    struct Occupant: Decodable, Identifiable {
+        let id: Int64
+        let nickname: String
+    }
+    let id: UInt32?
+    let instance, name, avatar, mode, announcement, description, latest: String
+    let canJoin, canBrowse: Bool
+    let unread: Int
+    let members: [Occupant]
+    var forum: Bool { mode == "forum" }
+    var voiceOnly: Bool { mode == "voice_only" }
+    var icon: String { forum ? "text.bubble" : voiceOnly ? "waveform" : "number" }
+}
+
+struct Destination: Hashable, Codable {
+    let channel: UInt32
+    let instance: String
+    var topic: Int64?
+}
+
+struct Topic: Decodable, Identifiable {
+    let id, author, createdAt, lastActive, lastMessage: Int64
+    let title, nickname, summary: String
+    let replies: Int
+    let tags: [String]
+    let locked, archived, pinned: Bool
 }
 
 struct Lane: Decodable {
@@ -234,14 +266,16 @@ struct Post: Decodable, Identifiable {
 
 struct Timeline: Decodable {
     struct Access: Decodable {
-        let send, pin, moderate, configure: Bool
+        let send, pin, moderate, configure, createTopic: Bool
         let upload: Bool?
     }
     let channel: Channel
     let access: Access
     let revision: Int64
     let messages, pins: [Post]
-    let before: Int64?
+    let before, moreTopics: Int64?
+    let topics: [Topic]
+    let topic: Topic?
 }
 
 struct Draft {
@@ -250,12 +284,13 @@ struct Draft {
     var replyingTo: Int64?
     var editing: Int64?
     var reference = ""
-    var card: Card?
+    var title = ""
+    var tags = ""
     var attachments = [Attachment]()
     var changedFiles = false
     var pending: String?
     var valid: Bool {
-        pending == nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || card != nil || !attachments.isEmpty)
+        pending == nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 }
 
@@ -266,15 +301,16 @@ enum NativeEvent: Decodable {
     case connectionCheck(ConnectionReport), soundCheck(UInt32, SoundProgress)
     case quality(VoiceQuality)
     case voice(String, Room?), speaking(Set<UInt32>), sound(Sound), preferences(AudioOptions)
-    case devices([LoginDevice]), history(Int64, [ConnectionRecord]), inventory([Grant], [Int64])
+    case devices([LoginDevice]), history(Int64, Int64, Bool, [ConnectionRecord]), inventory([Grant], [Int64])
     case media(MediaUpdate)
-    case messages(Timeline?), submission(String, Bool)
-    case directory(Directory), channel(Channel)
+    case messages(Timeline?), submission(String, Bool), topicGone(Destination)
+    case management(UInt32)
+    case community([Place]), directory(Directory), channel(Channel)
     case connectivity(Bool), notice(String, Bool), unknown
 
     enum Key: String, CodingKey {
-        case type, active, host, resumable, user, items, userId, equipped, phase, room, state, options
-        case directory, channel, snapshot, sessions, success, nonce, online, message, request, event
+        case type, active, host, resumable, user, items, userId, cursor, more, equipped, phase, room, state, options
+        case directory, channel, destination, snapshot, sessions, success, nonce, online, message, request, event
     }
 
     init(from decoder: Decoder) throws {
@@ -294,11 +330,14 @@ enum NativeEvent: Decodable {
         case "audio": try .sound(value(.state))
         case "preferences": try .preferences(value(.options))
         case "devices": try .devices(value(.items))
-        case "history": try .history(value(.userId), value(.items))
+        case "history": try .history(value(.userId), value(.cursor), value(.more), value(.items))
         case "inventory": try .inventory(value(.items), value(.equipped))
         case "media": try .media(value(.event))
         case "messages": try .messages(value(.snapshot))
+        case "topic_gone": try .topicGone(value(.destination))
         case "submission": try .submission(value(.nonce), value(.success))
+        case "management": try .management(value(.request))
+        case "community": try .community(value(.items))
         case "admin_directory": try .directory(value(.directory))
         case "channel_profile": try .channel(value(.channel))
         case "events": try .connectivity(value(.online))

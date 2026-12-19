@@ -1,5 +1,5 @@
 import { TextEdit, LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { State, Post, Attachment } from "state.slint";
+import { State, Post, Attachment, Discussion } from "state.slint";
 import { Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate, Preview } from "controls.slint";
 
 component Card inherits Rectangle {
@@ -104,12 +104,16 @@ component Message inherits Rectangle {
                 label:"引用回复";icon:@image-url("../../assets/lucide/reply.svg");size:16px;
                 clicked=>{State.post("reply",root.item.key);}
             }
-            if State.can-pin: Tool {
+            if State.can-start && State.topic.key=="": Tool {
+                label:"开启或查看子话题";icon:@image-url("../../assets/lucide/messages-square.svg");size:16px;
+                clicked=>{State.post("thread",root.item.key);}
+            }
+            if State.can-pin && State.topic.key=="": Tool {
                 label:root.item.pinned?"取消频道置顶":"频道置顶";size:16px;
                 icon:root.item.pinned?@image-url("../../assets/lucide/pin-off.svg"):@image-url("../../assets/lucide/pin.svg");
                 clicked=>{State.post("pin",root.item.key);}
             }
-            if root.item.mine && State.can-send: Tool {
+            if root.item.mine && State.can-send && root.item.card-title=="": Tool {
                 label:"编辑";icon:@image-url("../../assets/lucide/square-pen.svg");size:16px;
                 clicked=>{State.post("edit",root.item.key);}
             }
@@ -167,7 +171,7 @@ component LinkField inherits HorizontalLayout {
 }
 
 component Composer inherits Rectangle {
-    height: 124px + (State.files.length>0 || State.uploading?38px:0px) + (State.add-url?39px:0px) + (State.attach-card?149px:0px) + (State.reply!="" || State.editing!=""?36px:0px);
+    height: 124px + (State.files.length>0 || State.uploading?38px:0px) + (State.add-url?39px:0px) + (State.reply!="" || State.editing!=""?36px:0px);
     VerticalLayout {
         padding-left:18px;padding-right:18px;padding-bottom:16px;
         Rectangle {
@@ -181,20 +185,11 @@ component Composer inherits Rectangle {
                     Caption {horizontal-stretch:1;text:State.editing!=""?"编辑消息":State.reply;}
                     Tool {enabled:!State.pending;label:"取消";icon:@image-url("../../assets/lucide/x.svg");width:26px;height:26px;clicked=>{State.action(State.editing!=""?"cancel-draft":"cancel-quote");}}
                 }
-                if State.attach-card: VerticalLayout {
-                    height:144px; spacing:5px;
-                    HorizontalLayout {height:34px;spacing:6px;
-                        LineEdit {enabled:!State.pending;text<=>State.card-icon;placeholder-text:"🎮";width:54px;accessible-label:"卡片图标";}
-                        LineEdit {enabled:!State.pending;text<=>State.card-title;placeholder-text:"卡片标题";horizontal-stretch:1;}
-                    }
-                    TextEdit {enabled:!State.pending;text<=>State.card-body;placeholder-text:"每行一个字段，例如  时间：今晚 8 点";height:65px;}
-                    LineEdit {enabled:!State.pending;text<=>State.card-url;placeholder-text:"可选链接";height:34px;}
-                }
                 if State.files.length>0 || State.uploading: PendingFiles {}
                 if State.add-url: LinkField {}
                 input:=TextEdit {
                     text<=>State.draft;font-size:15px;wrap:word-wrap;
-                    enabled:!State.pending;placeholder-text:"发消息到 " + State.channel-name;
+                    enabled:!State.pending;placeholder-text:State.forum?"帖子正文":State.topic.key!=""?"回复讨论":"发消息到 " + State.destination;
                     key-pressed(e)=>{
                         if e.text==Key.Return && !e.modifiers.shift {
                             State.submit();return accept;
@@ -205,13 +200,12 @@ component Composer inherits Rectangle {
                 HorizontalLayout {
                     height:34px;spacing:3px;
                     Tool {enabled:!State.pending;label:"表情";icon:@image-url("../../assets/lucide/smile.svg");selected:State.picker;clicked=>{State.picker=!State.picker;}}
-                    Tool {enabled:!State.pending;label:"卡片";icon:@image-url("../../assets/lucide/panels-top-left.svg");selected:State.attach-card;clicked=>{State.attach-card=!State.attach-card;}}
                     if State.can-upload && State.media-ready: Tool {label:"发送图片";icon:@image-url("../../assets/lucide/image.svg");enabled:State.allow-file;clicked=>{State.choose("image");}}
                     if State.can-upload && State.media-ready: Tool {label:"发送视频";icon:@image-url("../../assets/lucide/film.svg");enabled:State.allow-file;clicked=>{State.choose("video");}}
                     if State.can-upload: Tool {label:"添加图片或视频链接";icon:@image-url("../../assets/lucide/link-2.svg");selected:State.add-url;enabled:State.allow-file;clicked=>{State.add-url=!State.add-url;}}
                     Hint {help:"支持 Markdown 粗体、斜体、删除线、引用、代码和链接。Shift + Enter 换行。";}
                     Rectangle {horizontal-stretch:1;}
-                    Tool {label:State.editing==""?"发送":"保存";solid:true;width:44px;enabled:!State.pending && !State.uploading && !State.add-url && (State.draft!="" || State.files.length>0 || (State.attach-card && State.card-title!=""));
+                    Tool {label:State.editing==""?"发送":"保存";solid:true;width:44px;enabled:!State.pending && !State.uploading && !State.add-url && (State.draft!="" || State.files.length>0);
                         icon:State.editing==""?@image-url("../../assets/lucide/send-horizontal.svg"):@image-url("../../assets/lucide/check.svg");
                         clicked=>{State.submit();}
                     }
@@ -221,7 +215,7 @@ component Composer inherits Rectangle {
     }
 }
 
-export component Conversation inherits Rectangle {
+component Messages inherits Rectangle {
     VerticalLayout {
         if State.pins-visible: HorizontalLayout {
             padding-left:20px;padding-right:14px;height:42px;spacing:9px;
@@ -246,4 +240,85 @@ export component Conversation inherits Rectangle {
     }
     if State.picker: TouchArea {clicked=>{State.picker=false;}}
     if State.picker: EmojiPicker {x:19px; y:parent.height - self.height - 64px;}
+}
+
+component DiscussionTools inherits HorizontalLayout {
+    in property <Discussion> item;
+    spacing:2px;height:32px;
+    if State.can-pin: Tool {
+        label:root.item.pinned?"取消置顶":"置顶讨论";size:15px;selected:root.item.pinned;
+        icon:@image-url("../../assets/lucide/pin.svg");clicked=>{State.post("topic-pin",root.item.key);}
+    }
+    if State.can-moderate: Tool {
+        label:root.item.locked?"解锁讨论":"锁定讨论";size:15px;selected:root.item.locked;
+        icon:@image-url("../../assets/lucide/lock-keyhole.svg");clicked=>{State.post("topic-lock",root.item.key);}
+    }
+    if State.can-moderate: Tool {
+        label:root.item.archived?"恢复讨论":"归档讨论";size:15px;selected:root.item.archived;
+        icon:@image-url("../../assets/lucide/scroll-text.svg");clicked=>{State.post("topic-archive",root.item.key);}
+    }
+}
+
+component DiscussionRow inherits Rectangle {
+    in property <Discussion> item;
+    height:118px;
+    Rectangle {
+        x:15px;y:4px;width:parent.width - 30px;height:110px;border-radius:13px;
+        background:hit.has-hover?#eff2ff:#f7f8fc;
+        hit:=TouchArea {mouse-cursor:pointer;clicked=>{State.browse(State.browsing,root.item.key);}}
+        VerticalLayout {
+            padding-left:16px;padding-right:12px;padding-top:8px;padding-bottom:10px;spacing:4px;
+            HorizontalLayout {
+                spacing:6px;height:32px;
+                if root.item.pinned: Image {width:15px;source:@image-url("../../assets/lucide/pin.svg");image-fit:contain;colorize:Colors.iris;}
+                Rich {value:root.item.title;weight:700;size:16px;horizontal-stretch:1;}
+                DiscussionTools {item:root.item;}
+            }
+            Rich {value:root.item.summary;ink:Colors.subtle;size:14px;}
+            HorizontalLayout {spacing:12px;height:22px;
+                Caption {text:root.item.tags;color:Colors.iris;horizontal-stretch:1;}
+                Caption {text:root.item.detail;font-size:12px;}
+            }
+        }
+    }
+}
+
+component TopicForm inherits VerticalLayout {
+    padding-left:18px;padding-right:18px;spacing:8px;
+    HorizontalLayout {height:38px;spacing:6px;
+        LineEdit {enabled:!State.pending;text<=>State.topic-title;placeholder-text:State.thread-source!=""?"子话题标题":"帖子标题";horizontal-stretch:1;}
+        LineEdit {enabled:!State.pending;text<=>State.topic-tags;placeholder-text:"标签，用空格分隔";horizontal-stretch:1;}
+        if State.thread-source!="": Action {
+            label:"创建";enabled:State.topic-title!="" && !State.pending;primary:true;
+            clicked=>{State.post("start",State.thread-source);}
+        }
+        Tool {label:"取消";icon:@image-url("../../assets/lucide/x.svg");enabled:!State.pending;
+            clicked=>{State.composing=false;State.thread-source="";}
+        }
+    }
+}
+
+export component Conversation inherits VerticalLayout {
+    if State.topic.key!="" || State.show-topics: HorizontalLayout {
+        height:48px;spacing:10px;padding-left:14px;padding-right:14px;padding-top:7px;
+        Tool {icon:@image-url("../../assets/lucide/arrow-left.svg");label:"返回";
+            clicked=>{if State.topic.key!="" {State.browse(State.browsing,"");} else {State.show-topics=false;}}
+        }
+        Rich {value:State.topic.key!=""?State.topic.title:"子话题";weight:670;horizontal-stretch:1;}
+        if State.topic.key!="": DiscussionTools {item:State.topic;}
+    }
+    if (State.forum && State.topic.key=="") || State.show-topics: VerticalLayout {
+        spacing:8px;padding-top:8px;padding-bottom:10px;
+        if State.topics.length==0: Caption {text:State.loaded?"暂无讨论":"同步中…";vertical-stretch:1;horizontal-alignment:center;}
+        if State.topics.length>0: ListView {for t in State.topics: DiscussionRow {item:t;}}
+        if State.more-topics: Action {label:"更多讨论";light:true;clicked=>{State.post("more","");}}
+        if State.forum && State.can-start && !State.composing: HorizontalLayout {
+            alignment:end;padding-right:16px;
+            Action {primary:true;width:136px;label:"发布帖子";clicked=>{State.composing=true;}}
+        }
+        if State.forum && State.can-start && State.composing: TopicForm {}
+        if State.forum && State.can-start && State.composing: Composer {}
+    }
+    if !State.show-topics && (!State.forum || State.topic.key!=""): Messages {vertical-stretch:1;}
+    if State.thread-source!="": TopicForm {}
 }

@@ -23,7 +23,10 @@ pub fn shutdown() {
     });
 }
 
+mod community;
 pub struct Controller {
+    inbox: community::Inbox,
+    joined_at: Option<(u32, String)>,
     desktop: Desktop,
     checks: crate::checks::Panel,
     window: MainWindow,
@@ -67,6 +70,8 @@ impl Controller {
             global_down: false,
             local_down: false,
             shortcut: Default::default(),
+            inbox: Default::default(),
+            joined_at: None,
             snapshot: None,
             reply: None,
             files: Default::default(),
@@ -100,12 +105,11 @@ impl Controller {
         }
         self.visible = true;
         let ui = self.window.global::<State>();
+        self.render_community();
         if let Some(snapshot) = &self.snapshot {
             messages::display(&ui, snapshot, self.account_id);
         }
-        if let Some(room) = &self.room {
-            view::room(&ui, room, &self.active);
-        }
+        self.seen();
         self.window.window().set_minimized(false);
         if self.window.show().is_err() {
             self.visible = false;
@@ -121,6 +125,7 @@ impl Controller {
         let ui = self.window.global::<State>();
         ui.set_members(ModelRc::default());
         ui.set_lanes(ModelRc::default());
+        ui.set_topics(ModelRc::default());
         ui.set_posts(ModelRc::default());
         ui.set_pins(ModelRc::default());
         ui.set_picker(false);
@@ -226,9 +231,30 @@ impl Controller {
         let speaker = self.room.as_ref().and_then(|r| {
             r.members
                 .iter()
-                .find(|m| self.active.contains(&m.member.session))
+                .find(|m| m.member.channel == r.current && self.active.contains(&m.member.session))
         });
         let label = speaker.map(|s| s.display.as_str()).unwrap_or("语音已连接");
+        if let Some(room) = &self.room {
+            let name = room
+                .navigation
+                .iter()
+                .find(|l| l.id == Some(room.current))
+                .map_or("语音频道", |l| l.name.as_str());
+            let count = room
+                .members
+                .iter()
+                .filter(|m| m.member.channel == room.current)
+                .count();
+            self.overlay.set_channel(name.into());
+            self.overlay.set_detail(
+                format!(
+                    "{} 人  ·  {} 加入",
+                    count,
+                    self.joined_at.as_ref().map_or("—", |(_, t)| t.as_str())
+                )
+                .into(),
+            );
+        }
         self.overlay.set_active(speaker.is_some());
         self.overlay.set_speaker(label.into());
         self.overlay.set_muted(ui.get_muted());
@@ -297,12 +323,14 @@ impl Controller {
         self.history_target = None;
         self.history.clear();
         ui.set_history(ModelRc::default());
+        ui.set_more_history(false);
         ui.set_history_title("".into());
         ui.set_reveal(false);
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
         match panel {
+            0 => self.seen(),
             1 => self.dispatch(Command::Refresh),
             2 => self.dispatch(Command::Inventory),
             3 => self.dispatch(Command::Devices),
@@ -314,11 +342,14 @@ impl Controller {
                 }
                 self.history_target = Some(id);
                 ui.set_history_title(if id == self.account_id {
-                    "本账号最近 20 次连接".into()
+                    "本账号连接记录".into()
                 } else {
                     format!("成员 {id} · 管理员访问会记录到审计日志").into()
                 });
-                self.dispatch(Command::History { user_id: Some(id) });
+                self.dispatch(Command::History {
+                    user_id: Some(id),
+                    cursor: 0,
+                });
             }
             5 => {
                 ui.set_audio_devices_loaded(false);
@@ -341,7 +372,11 @@ impl Controller {
             "resume" => self.dispatch(Command::Resume {
                 host: self.login.global::<State>().get_host().into(),
             }),
-            "refresh" => self.dispatch(Command::Refresh),
+            "directory" => self.dispatch(Command::RefreshCommunity),
+            "refresh" => {
+                self.dispatch(Command::Refresh);
+                self.dispatch(Command::RefreshCommunity);
+            }
             "leave" => {
                 ui.set_muted(true);
                 self.configure();
@@ -380,6 +415,16 @@ impl Controller {
                 enabled: ui.get_tunnel(),
             }),
             "reload" => self.open(ui.get_panel(), self.history_target),
+            "more-history" if ui.get_more_history() && ui.get_panel() == 4 => {
+                if let (Some(id), Some(last)) = (self.history_target, self.history.last())
+                    && (id == self.account_id || ui.get_can_view_ip())
+                {
+                    self.dispatch(Command::History {
+                        user_id: Some(id),
+                        cursor: last.id,
+                    });
+                }
+            }
             "reveal" => {
                 ui.set_reveal(!ui.get_reveal());
                 view::history(&ui, &self.history);
@@ -432,18 +477,13 @@ impl Controller {
                 ui.set_nickname(user.nickname.into());
                 ui.set_bio(user.bio.into());
                 ui.set_level(format!("Lv.{} · {} XP", user.level, user.xp).into());
-                ui.set_can_view_ip(
-                    user.permissions
-                        .parse::<u64>()
-                        .is_ok_and(|n| n & (1 << 18) != 0),
-                );
-                ui.set_can_manage(
-                    user.permissions
-                        .parse::<u64>()
-                        .is_ok_and(|n| n & (1 << 19) != 0),
-                );
+                let mask = user.permissions.parse::<u64>().unwrap_or(0);
+                ui.set_upload_avatar(mask & (1 << 11) != 0);
+                ui.set_can_view_ip(mask & (1 << 18) != 0);
+                ui.set_can_manage(mask & (1 << 19) != 0);
                 ui.set_signed_in(true);
                 if opening {
+                    ui.set_overlay(true);
                     self.show();
                     let _ = self.login.hide();
                 }
@@ -461,6 +501,11 @@ impl Controller {
                 self.local_down = false;
                 self.shortcut.set(None);
                 self.float(false);
+                self.inbox = Default::default();
+                self.joined_at = None;
+                ui.set_browsing(-1);
+                ui.set_destination("".into());
+                ui.set_current(-1);
                 self.clear_chat();
                 self.clear_admin();
                 ui.set_hotkey_ready(false);
@@ -471,7 +516,7 @@ impl Controller {
                 ui.set_signed_in(false);
                 ui.set_media_ready(false);
                 ui.set_avatar_busy(false);
-                ui.set_can_avatar(false);
+                ui.set_upload_avatar(false);
                 ui.set_avatar("".into());
                 ui.set_initial("".into());
                 self.files = Default::default();
@@ -609,9 +654,20 @@ impl Controller {
                 ui.set_input_index(first);
                 ui.set_output_index(second);
             }
-            Update::History { user_id, items } => {
-                if self.visible && self.history_target == Some(user_id) && ui.get_panel() == 4 {
-                    self.history = items;
+            Update::History {
+                user_id,
+                cursor,
+                more,
+                items,
+            } => {
+                if self.visible
+                    && self.history_target == Some(user_id)
+                    && ui.get_panel() == 4
+                    && (user_id == self.account_id || ui.get_can_view_ip())
+                    && self.history.last().map_or(0, |v| v.id) == cursor
+                {
+                    ui.set_more_history(more);
+                    self.history.extend(items);
                     view::history(&ui, &self.history);
                 }
             }
@@ -631,10 +687,20 @@ impl Controller {
                         self.dispatch(Command::Diagnostics);
                     }
                 }
-                if self.room.as_ref().map(|r| r.current) != room.as_ref().map(|r| r.current)
-                    || !connected
-                {
-                    self.clear_chat();
+                if let Some(r) = room.as_ref() {
+                    if self
+                        .joined_at
+                        .as_ref()
+                        .is_none_or(|(id, _)| *id != r.current)
+                    {
+                        let at = view::stamp(time::OffsetDateTime::now_utc().unix_timestamp());
+                        self.joined_at = Some((
+                            r.current,
+                            at.split_whitespace().last().unwrap_or("—").to_owned(),
+                        ));
+                    }
+                } else if phase == "offline" {
+                    self.joined_at = None;
                 }
                 ui.set_phase(phase.into());
                 if phase == "offline" {
@@ -644,16 +710,12 @@ impl Controller {
                 }
                 ui.set_connected(connected);
                 self.tray.set_connected(connected);
-                if let Some(r) = &room {
-                    if self.visible {
-                        view::room(&ui, r, &self.active);
-                    }
-                } else {
+                if !connected {
                     self.press(false);
-                    ui.set_members(ModelRc::default());
-                    ui.set_lanes(ModelRc::default());
+                    ui.set_current(-1);
                 }
                 self.room = room;
+                self.render_people();
                 self.sync_shortcut();
                 self.refresh_overlay();
             }
@@ -696,31 +758,26 @@ impl Controller {
                 ui.set_output_index(o);
                 self.audio = options;
             }
-            Update::Messages { snapshot } => {
-                if let Some(view) = snapshot {
-                    if self
-                        .room
-                        .as_ref()
-                        .is_some_and(|r| r.current == view.channel.id)
-                    {
-                        if self.visible {
-                            messages::display(&ui, &view, self.account_id);
-                        }
-                        self.snapshot = Some(view);
-                    }
-                } else {
-                    self.clear_chat();
-                }
-            }
+            Update::Community { items } => self.community(items),
+            Update::TopicGone { destination } => self.topic_gone(destination),
+            Update::Management { .. } => {}
+            Update::Messages { snapshot } => self.messages(snapshot),
             Update::Submission { nonce, success } => {
                 if self.pending.as_deref() == Some(nonce.as_str()) {
                     self.pending = None;
                     ui.set_pending(false);
-                    if success {
+                    if success && !ui.get_thread_source().is_empty() {
+                        ui.set_thread_source("".into());
+                        ui.set_topic_title("".into());
+                        ui.set_topic_tags("".into());
+                        ui.set_show_topics(true);
+                    } else if success {
                         self.reply = None;
                         self.files.reset(&self.desktop, &ui);
                         messages::reset(&ui);
                     }
+                } else {
+                    self.submitted_away(&nonce, success);
                 }
             }
             Update::AdminDirectory { directory } => {
@@ -747,6 +804,7 @@ impl Controller {
                     ui.set_channel_avatar(channel.profile.avatar.as_str().into());
                     ui.set_channel_notice(channel.profile.announcement.as_str().into());
                     ui.set_channel_description(channel.profile.description.as_str().into());
+                    ui.set_channel_forum(channel.profile.mode == chat::Mode::Forum);
                     ui.set_channel_voice_only(channel.profile.mode == chat::Mode::VoiceOnly);
                     self.channel = Some(channel);
                 }
@@ -819,6 +877,7 @@ impl Controller {
         let request = ChatRequest {
             channel: view.channel.id,
             instance: view.channel.instance.clone(),
+            topic: view.topic.as_ref().map(|t| t.id),
             action,
         };
         let ok = self.desktop.dispatch(Command::Chat {
@@ -836,7 +895,15 @@ impl Controller {
     }
     pub fn send(&mut self) {
         let ui = self.window.global::<State>();
-        if self.pending.is_some() || !ui.get_can_send() || ui.get_uploading() || ui.get_add_url() {
+        let posting = ui.get_forum()
+            && ui.get_topic().key.is_empty()
+            && ui.get_composing()
+            && ui.get_can_start();
+        if self.pending.is_some()
+            || (!ui.get_can_send() && !posting)
+            || ui.get_uploading()
+            || ui.get_add_url()
+        {
             return;
         }
         let Some(mut body) = messages::draft(&ui) else {
@@ -844,6 +911,17 @@ impl Controller {
         };
         body.attachments = self.files.parts();
         let nonce = chat::nonce();
+        if posting {
+            self.start_topic(
+                None,
+                Some(chat::Send {
+                    nonce,
+                    body,
+                    reply_to: None,
+                }),
+            );
+            return;
+        }
         let action = if let Ok(id) = ui.get_editing().parse::<i64>() {
             ChatAction::Edit {
                 id,
@@ -868,6 +946,9 @@ impl Controller {
     pub fn post(&mut self, op: &str, key: &str) {
         let ui = self.window.global::<State>();
         match op {
+            "more" | "thread" | "start" | "topic-pin" | "topic-lock" | "topic-archive" => {
+                return self.discuss(op, key);
+            }
             "older" => {
                 self.chat(ChatAction::Older);
                 return;
@@ -886,7 +967,10 @@ impl Controller {
         let Some(content) = &item.content else { return };
         match op {
             "edit"
-                if self.account_id == item.author && view.access.send && self.pending.is_none() =>
+                if self.account_id == item.author
+                    && view.access.send
+                    && content.card.is_none()
+                    && self.pending.is_none() =>
             {
                 self.reply = None;
                 self.files.reset(&self.desktop, &ui);
@@ -947,7 +1031,9 @@ impl Controller {
             } else {
                 c.nickname.as_str().into()
             },
-            subtitle: if c.mode == chat::Mode::VoiceOnly {
+            subtitle: if c.mode == chat::Mode::Forum {
+                "文字论坛"
+            } else if c.mode == chat::Mode::VoiceOnly {
                 "纯语音"
             } else {
                 "语音与文字"
@@ -1014,7 +1100,9 @@ impl Controller {
                     avatar: ui.get_channel_avatar().into(),
                     announcement: ui.get_channel_notice().into(),
                     description: ui.get_channel_description().into(),
-                    mode: if ui.get_channel_voice_only() {
+                    mode: if c.profile.mode == chat::Mode::Forum {
+                        chat::Mode::Forum
+                    } else if ui.get_channel_voice_only() {
                         chat::Mode::VoiceOnly
                     } else {
                         chat::Mode::Mixed
@@ -1024,6 +1112,12 @@ impl Controller {
                     instance: c.instance.clone(),
                     profile,
                 });
+            }
+            "forum" => {
+                self.dispatch(Command::CreateForum {
+                    name: key.to_owned(),
+                });
+                ui.set_new_channel("".into());
             }
             "create" => {
                 self.dispatch(Command::CreateChannel {

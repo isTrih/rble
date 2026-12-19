@@ -69,9 +69,11 @@ export component Confirm inherits Rectangle {
 }
 
 export component VoiceWindow inherits Window {
-    width:248px; height:54px; no-frame:true; always-on-top:true;
+    width:314px; height:66px; no-frame:true; always-on-top:true;
     title:"Rble · 悬浮窗";background:#212843;
     in property <string> speaker;
+    in property <string> channel;
+    in property <string> detail;
     in property <bool> muted;
     in property <bool> deaf;
     in property <bool> active;
@@ -80,7 +82,11 @@ export component VoiceWindow inherits Window {
         HorizontalLayout {
             padding:10px;spacing:6px;
             Image {width:21px;height:21px;source:@image-url("../../assets/lucide/audio-lines.svg");colorize:root.active?#71f3c6:#b7c0f2;}
-            Rich {value:root.speaker; ink:white;weight:580;horizontal-stretch:1;}
+            VerticalLayout {
+                horizontal-stretch:1;alignment:center;spacing:3px;
+                Rich {height:20px;value:root.channel+(root.active?"  ·  "+root.speaker:"");ink:white;weight:620;}
+                Rich {height:17px;value:root.detail;ink:root.active?#89ebc8:#ccd3f0;size:12px;}
+            }
             Tool {width:29px; label:root.muted?"打开麦克风":"静音";icon:root.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");ink:root.muted?#ff9baf:#89ebc8;clicked=>{root.action("mute");}}
             Tool {width:29px;label:root.deaf?"打开扬声器":"关闭扬声器";icon:root.deaf?@image-url("../../assets/lucide/volume-x.svg"):@image-url("../../assets/lucide/volume-2.svg");ink:root.deaf?#ff9baf:#89ebc8;clicked=>{root.action("deaf");}}
             Tool {width:25px;label:"关闭悬浮窗";icon:@image-url("../../assets/lucide/x.svg");ink:#cdd6fc;clicked=>{root.action("close");}}

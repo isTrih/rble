@@ -115,14 +115,7 @@ impl Files {
     }
     pub fn update(&mut self, ui: &State, event: MediaEvent) {
         match event {
-            MediaEvent::Ready {
-                enabled,
-                can_avatar,
-                ..
-            } => {
-                ui.set_media_ready(enabled);
-                ui.set_can_avatar(can_avatar);
-            }
+            MediaEvent::Ready { enabled, .. } => ui.set_media_ready(enabled),
             MediaEvent::Preview { target, path } => {
                 if !self.waiting.remove(&target) {
                     return;
@@ -185,6 +178,14 @@ impl Files {
     pub fn edit(&mut self, ui: &State, parts: &[Attachment]) {
         self.draft = parts.to_vec();
         ui.set_files(tiles(parts));
+    }
+    pub fn take_draft(&mut self) -> (Vec<Attachment>, bool) {
+        (std::mem::take(&mut self.draft), self.changed)
+    }
+    pub fn restore_draft(&mut self, ui: &State, (items, changed): (Vec<Attachment>, bool)) {
+        self.draft = items;
+        self.changed = changed;
+        ui.set_files(tiles(&self.draft));
     }
     pub fn parts(&self) -> Option<Vec<Attachment>> {
         self.changed.then(|| self.draft.clone())

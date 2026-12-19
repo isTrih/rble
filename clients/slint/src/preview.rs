@@ -27,6 +27,8 @@ pub fn render(
     std::fs::create_dir_all(&directory)?;
     app.show()?;
     login.show()?;
+    overlay.set_channel("一起打游戏 🎮".into());
+    overlay.set_detail("2 人 · 21:03 加入".into());
     overlay.set_speaker("摩卡 👩‍💻".into());
     overlay.set_active(true);
     overlay.set_muted(true);
@@ -90,6 +92,10 @@ fn capture_when_ready(
             ui.set_level("Lv.7 · 52 XP".into());
             ui.set_phase("connected".into());
             ui.set_current(1);
+            ui.set_browsing(1);
+            ui.set_may_browse(true);
+            ui.set_may_join(true);
+            ui.set_destination("一起打游戏 🎮".into());
             ui.set_udp(true);
             ui.set_playback("接收端补帧 0.12%     已回收积压 28 ms".into());
             ui.set_driver("采集 5.3 ms     播放 10.7 ms     设备缓冲异常 0 次".into());
@@ -106,17 +112,30 @@ fn capture_when_ready(
                 },
                 Lane {
                     label: "主频道".into(),
+                    hint: "公告 · 晚间联赛报名".into(),
+                    unread: 3,
                     avatar: "🏠".into(),
                     enter: true,
+                    browse: true,
                     ..Lane::default()
                 },
                 Lane {
                     id: 1,
                     label: "一起打游戏".into(),
+                    hint: "云雀、摩卡".into(),
                     avatar: "🎮".into(),
                     depth: 0,
                     enter: true,
+                    browse: true,
                     count: 2,
+                    ..Default::default()
+                },
+                Lane {
+                    id: 2_000_000_000,
+                    forum: true,
+                    browse: true,
+                    label: "战术讨论".into(),
+                    hint: "周末联赛".into(),
                     ..Default::default()
                 },
                 Lane {
@@ -127,7 +146,9 @@ fn capture_when_ready(
                 Lane {
                     id: 3,
                     enter: true,
+                    browse: true,
                     label: "闲聊".into(),
+                    hint: "晚上好！".into(),
                     avatar: "☕".into(),
                     ..Default::default()
                 },
@@ -135,8 +156,10 @@ fn capture_when_ready(
                     id: 2,
                     voice_only: true,
                     label: "自习室".into(),
+                    hint: "纯语音".into(),
                     depth: 0,
                     enter: true,
+                    browse: true,
                     count: 0,
                     ..Default::default()
                 },
@@ -169,21 +192,52 @@ fn capture_when_ready(
                 },
             ])));
             ui.set_media_ready(true);
-            ui.set_can_avatar(true);
+            ui.set_upload_avatar(true);
             ui.set_initial("云".into());
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
             ui.set_picker(true);
             snapshot(&app, &directory.join("windows-picker.png"))?;
             ui.set_picker(false);
-            ui.set_attach_card(true);
             ui.set_reply("摩卡 · 今天打几局？".into());
-            snapshot(&app, &directory.join("windows-card.png"))?;
-            ui.set_attach_card(false);
+            snapshot(&app, &directory.join("windows-reply.png"))?;
             ui.set_reply("".into());
             ui.set_voice_only(true);
             snapshot(&app, &directory.join("windows-silent.png"))?;
             ui.set_voice_only(false);
+            ui.set_forum(true);
+            ui.set_browsing(2_000_000_000);
+            ui.set_may_join(false);
+            ui.set_destination("战术讨论".into());
+            ui.set_pins(ModelRc::default());
+            ui.set_topics(ModelRc::new(VecModel::from(vec![
+                crate::Discussion {
+                    key: "1".into(),
+                    title: "周末联赛".into(),
+                    summary: "周六晚八点训练，先在大厅集合。".into(),
+                    tags: "#联赛  #训练".into(),
+                    detail: "云雀  ·  8 条回复".into(),
+                    pinned: true,
+                    ..Default::default()
+                },
+                crate::Discussion {
+                    key: "2".into(),
+                    title: "语音设备推荐".into(),
+                    summary: "大家日常都用什么耳机？".into(),
+                    tags: "#交流".into(),
+                    detail: "摩卡  ·  3 条回复".into(),
+                    ..Default::default()
+                },
+            ])));
+            snapshot(&app, &directory.join("windows-forum.png"))?;
+            ui.set_composing(true);
+            snapshot(&app, &directory.join("windows-new-post.png"))?;
+            ui.set_composing(false);
+            ui.set_forum(false);
+            ui.set_browsing(1);
+            ui.set_may_join(true);
+            ui.set_destination("一起打游戏 🎮".into());
+            sample_chat(&ui);
             ui.set_panel(6);
             ui.set_admin_rows(ModelRc::new(VecModel::from(vec![
                 crate::ListRow {
@@ -398,15 +452,11 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 ui.invoke_float_window(true);
                 ui.set_draft("**回环语音**联调".into());
                 ui.invoke_emoji("🎮".into());
-                ui.set_attach_card(true);
-                ui.set_card_title("开黑小队".into());
-                ui.set_card_icon("🎧".into());
-                ui.set_card_body("时间：周五晚上".into());
                 ui.invoke_submit();
                 ui.invoke_submit();
                 assert!(ui.get_pending());
             }
-            7 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain.contains("回环语音")&&!p.card_title.is_empty())=>{
+            7 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain.contains("回环语音")&&p.card_title.is_empty())=>{
                 assert!(ui.get_overlay()&&ui.get_draft().is_empty());
                 original=last().unwrap().key;
                 ui.invoke_post("reply".into(),original.clone());
@@ -440,8 +490,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
             14 if ui.get_current()==destination && ui.get_loaded() => {
                 assert!(ui.get_muted()&&ui.get_deaf()&&ui.get_ptt()&&ui.get_hotkey()==3);
-                assert!(ui.get_draft().is_empty());
-                assert!(!ui.get_posts().iter().any(|p|p.key==original));
+                assert_eq!(ui.get_draft(),"临时草稿");
+                assert_ne!(ui.get_current(),ui.get_browsing());
+                assert!(ui.get_posts().iter().any(|p|p.key==original));
                 ui.set_ptt(false);ui.invoke_audio();assert!(!ui.get_hotkey_ready());
                 if owner {ui.invoke_open(6);}
             }
@@ -449,8 +500,53 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 if owner {
                     let channel=ui.get_admin_rows().iter().find(|r|!r.badge).unwrap();
                     ui.invoke_manage("edit".into(),channel.key);
+                    ui.invoke_manage("forum".into(), "联赛讨论".into());
+                    step = 39;
+                } else {
+                    ui.invoke_open(5);
                 }
+            }
+            40 if ui.get_lanes().iter().any(|p| p.forum && p.label == "联赛讨论") => {
+                let place = ui.get_lanes().iter().find(|p| p.forum && p.label == "联赛讨论").unwrap();
+                assert!(place.browse && !place.enter);
+                ui.invoke_browse(place.id, "".into());
+            }
+            41 if ui.get_forum() && ui.get_can_start() && ui.get_loaded() => {
+                assert!(!ui.get_can_send() && ui.get_draft().is_empty());
+                ui.set_composing(true);
+                ui.set_topic_title("周末联赛".into());
+                ui.set_topic_tags("训练 集合".into());
+                ui.set_draft("今晚几点开始？".into());
+                ui.invoke_submit();
+                assert!(ui.get_pending());
+            }
+            42 if !ui.get_pending() && ui.get_topics().row_count() == 1 => {
+                let t = ui.get_topics().row_data(0).unwrap();
+                assert_eq!(t.title, "周末联赛");
+                ui.invoke_browse(ui.get_browsing(), t.key);
+            }
+            43 if ui.get_can_send() && !ui.get_topic().key.is_empty() => {
+                ui.set_draft("八点见".into());
+                ui.invoke_submit();
+            }
+            44 if !ui.get_pending() && last().is_some_and(|p| p.plain == "八点见") => {
+                ui.invoke_post("topic-pin".into(), ui.get_topic().key);
+            }
+            45 if ui.get_topic().pinned => {
+                ui.invoke_post("topic-lock".into(), ui.get_topic().key);
+            }
+            46 if ui.get_topic().locked && !ui.get_can_send() => {
+                ui.invoke_post("topic-archive".into(), ui.get_topic().key);
+            }
+            47 if ui.get_topic().archived => {
+                ui.invoke_post("withdraw".into(), ui.get_topic().key);
+            }
+            48 if ui.get_loaded() && ui.get_forum() && ui.get_topic().key.is_empty() && ui.get_topics().row_count()==0 => {
+                assert_eq!(ui.get_current(), destination);
+                ui.invoke_browse(if destination == 101 { 0 } else { 101 }, "".into());
+                assert_eq!(ui.get_draft(), "临时草稿");
                 ui.invoke_open(5);
+                step = 15;
             }
             16 if ui.get_quality().contains("UDP 往返") && ui.get_playback().contains("接收端补帧") && ui.get_driver().contains("设备缓冲异常") && ui.get_local_drops().contains("本机队列丢包") && ui.get_audio_devices_loaded() => {
                 ui.invoke_action("reopen-audio".into());
@@ -463,7 +559,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 && ui.get_devices().row_count() == 0 =>
             {
                 println!(
-                    "PASS Slint, TLS, UDP, diagnostics, history, tray, PTT, overlay, card, reply, edit, withdraw, move, logout (admin and pin: {owner})"
+                    "PASS Slint, TLS, UDP, diagnostics, history, tray, PTT, overlay, cross-channel chat, reply, edit, withdraw, move, logout (admin and pin: {owner})"
                 );
                 let _ = slint::quit_event_loop();
             }
@@ -569,6 +665,7 @@ fn sample_chat(ui: &State) {
             },
         },
         access: Access {
+            create_topic: true,
             upload: true,
             send: true,
             pin: true,
@@ -580,6 +677,9 @@ fn sample_chat(ui: &State) {
         messages: vec![one, two, three, four, make(5, 2, "出发！🚀 🎉")],
         before: None,
         delta: false,
+        topics: vec![],
+        topic: None,
+        more_topics: None,
     };
     crate::messages::display(ui, &snapshot, 1);
 }

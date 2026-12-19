@@ -1,0 +1,120 @@
+package com.chaozj.rble
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import org.json.JSONObject
+import org.json.JSONArray
+
+internal val categories = linkedMapOf("badge" to "徽章", "title" to "头衔", "avatar" to "头像",
+    "avatar_frame" to "头像框", "chat_bubble" to "聊天气泡", "profile_background" to "资料卡背景", "ui_background" to "界面背景")
+
+@Composable
+internal fun MemberGrants(hub: AdminHub) {
+    val catalog = remember { AdminList("catalog") }
+    val granted = hub.page
+    var days by remember { mutableStateOf("") }
+    LaunchedEffect(catalog.revision) { catalog.load() }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        item { Small("已持有") }
+        items(granted.rows, key = { "grant" + it.rowId }) { item ->
+            Pane {
+                AdminLine(item.text("name"), if (item.isNull("expires_at")) "长期有效" else item.dateOf("expires_at")) {
+                    hub.ask("回收并立即卸下 " + item.text("name") + "？") {
+                        hub.submit(obj("kind" to "revoke_grant", "id" to item.rowId), false)
+                    }
+                }
+            }
+        }
+        item { AdminFooter(granted) }
+        item { Small("可发放") }
+        item { AdminField("有效天数，留空长期有效", days) { days = it } }
+        items(catalog.rows, key = { "catalog" + it.rowId }) { row ->
+            Pane {
+                AdminLine(row.text("name"), categories[row.text("kind")].orEmpty(),
+                    days.isBlank() || (days.toIntOrNull() ?: 0) in 1..36500) {
+                    hub.ask("向 " + hub.row.text("nickname") + " 发放 " + row.text("name") + "？") {
+                        val expires = days.toLongOrNull()?.let { System.currentTimeMillis() / 1000 + it * 86400 }
+                        hub.submit(obj("kind" to "grant", "user" to hub.row.rowId, "cosmetic_id" to row.rowId,
+                            "expires_at" to expires), false)
+                    }
+                }
+            }
+        }
+        item { AdminFooter(catalog) }
+    }
+}
+
+private fun template(kind: String) = when (kind) {
+    "title" -> """{"text":"头衔"}"""
+    "chat_bubble" -> """{"text_color":"#1E2233","link_color":"#394CC2","insets":[12,12,12,12],"padding":[8,12,8,12]}"""
+    else -> "{}"
+}
+
+@Composable
+internal fun EditAsset(hub: AdminHub) {
+    val original = hub.row
+    val asset = remember { original.optJSONObject("asset") ?: JSONObject() }
+    var kind by remember { mutableStateOf(original.text("kind").ifEmpty { "badge" }) }
+    var name by remember { mutableStateOf(original.text("name")) }
+    var description by remember { mutableStateOf(original.text("description")) }
+    var order by remember { mutableStateOf(original.optInt("sort_order").toString()) }
+    var active by remember { mutableStateOf(original.optBoolean("active", true)) }
+    var base by remember { mutableStateOf(asset.text("static_key")) }
+    var format by remember { mutableStateOf(asset.text("static_format").ifEmpty { "webp" }) }
+    var animation by remember { mutableStateOf(asset.text("animated_key")) }
+    var motion by remember { mutableStateOf(asset.text("animated_format").ifEmpty { "rive" }) }
+    var width by remember { mutableStateOf(asset.optInt("width", 128).toString()) }
+    var height by remember { mutableStateOf(asset.optInt("height", 128).toString()) }
+    var style by remember { mutableStateOf(original.formatted("style")) }
+    var render by remember { mutableStateOf(asset.formatted("render")) }
+    var preview by remember { mutableStateOf(false) }
+    fun payload(): JSONObject? {
+        val still = obj("static_key" to base.trim(), "static_format" to format,
+            "width" to (width.toIntOrNull() ?: return null), "height" to (height.toIntOrNull() ?: return null),
+            "render" to (render.asObject() ?: return null))
+        if (animation.isNotBlank()) still.put("animated_key", animation.trim()).put("animated_format", motion)
+        return obj("name" to name, "kind" to kind, "active" to active, "description" to description,
+            "asset" to still, "sort_order" to (order.toIntOrNull() ?: return null), "style" to (style.asObject() ?: return null))
+    }
+    AdminForm {
+        Choices("类型", kind, categories, !original.has("id")) { kind = it; style = template(it) }
+        AdminField("名称", name) { name = it }
+        AdminField("说明", description, 4) { description = it }
+        AdminField("排序", order) { order = it }
+        Option("上架", active) { active = it }
+        Small("静态基图")
+        AdminField("存储对象路径", base) { base = it }
+        Choices("静态格式", format, listOf("webp", "avif", "png", "jpeg").associateWith { it }) { format = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.weight(1f)) { AdminField("宽度", width) { width = it } }
+            Box(Modifier.weight(1f)) { AdminField("高度", height) { height = it } }
+        }
+        AdminField("动态对象路径（可选）", animation) { animation = it }
+        if (animation.isNotBlank()) Choices("动效格式", motion, listOf("rive", "dotlottie", "animated_webp",
+            "animated_avif", "hevc_alpha", "webm_alpha").associateWith { it }) { motion = it }
+        AdminField("样式 · JSON", style, 8) { style = it }
+        AdminField("渲染参数 · JSON", render, 8) { render = it }
+        TextButton(onClick = { preview = !preview }) { Text(if (preview) "收起" else "预览元数据") }
+        if (preview) Text(payload()?.toString(2) ?: "请检查数字和 JSON 格式。")
+        Button(onClick = {
+            val body = payload()
+            if (body == null) Calls.notice("请检查尺寸、排序和 JSON 格式。")
+            else {
+                val save = { hub.submit(obj("kind" to "cosmetic", "body" to body, "id" to original.number("id"))) }
+                if (!active && original.optBoolean("active")) hub.ask("下架并让所有成员卸下此装扮？", save)
+                else save()
+            }
+        }, enabled = !hub.busy && base.isNotBlank() && name.isNotBlank()) { Text("保存装扮") }
+    }
+}

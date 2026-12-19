@@ -68,6 +68,20 @@ impl Pending {
         if bytes > storage.quota.saturating_sub(used.saturating_add(reserved)) {
             return Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"));
         }
+        // Inside the same immediate transaction as the reservation. Do not
+        // free space promised to an outstanding upload or a pending deletion.
+        if let Some(limit) = storage.total_quota {
+            let allocated = db.query_row(
+                "SELECT coalesce(sum(bytes),0) FROM upload_intents
+                 WHERE state='confirmed' OR cleanup_after IS NOT NULL
+                    OR (state IN ('pending','publishing') AND expires_at>?1)",
+                [now],
+                |row| row.get::<_, i64>(0),
+            )?;
+            if bytes > limit.saturating_sub(allocated as u64) {
+                return Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, "storage_full"));
+            }
+        }
         if count >= 8
             || db.query_row(
                 "SELECT count(*) FROM upload_intents WHERE owner=? AND created_at>?",
@@ -375,7 +389,13 @@ fn expire(db: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn list(db: &Connection, now: i64, actor: &Actor, page: Page) -> Result<Value> {
+pub(crate) fn list(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    page: Page,
+    storage: Option<&Storage>,
+) -> Result<Value> {
     actor.require(P::MEDIA_MANAGE)?;
     let limit = page.limit()?;
     let owner = if page.q.is_empty() {
@@ -397,7 +417,9 @@ pub(crate) fn list(db: &Connection, now: i64, actor: &Actor, page: Page) -> Resu
         params![now,owner], |r| Ok(json!({
             "used_bytes": r.get::<_,i64>(0)?,
             "reserved_bytes": r.get::<_,i64>(1)?,
-            "awaiting_cleanup": r.get::<_,i64>(2)?
+            "awaiting_cleanup": r.get::<_,i64>(2)?,
+            "user_quota_bytes":storage.map(|s|s.quota),
+            "total_quota_bytes":storage.and_then(|s|s.total_quota)
         })),
     )?;
     let mut stmt=db.prepare("SELECT id,owner,state,bytes,json_extract(request,'$.purpose'),created_at,confirmed_at,cleanup_after

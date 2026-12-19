@@ -1,0 +1,278 @@
+import SwiftUI
+
+private let categories = ["avatar": "头像", "avatar_frame": "头像框", "title": "头衔", "badge": "徽章",
+                          "chat_bubble": "聊天气泡", "profile_background": "资料卡背景", "ui_background": "界面背景"]
+
+struct MemberGrants: View {
+    @Environment(Model.self) private var model
+    let user: Int64
+    @State private var granted: AdminPage
+    @State private var catalog = AdminPage("catalog")
+    @State private var selected: Entry?
+    @State private var timed = false
+    @State private var expiry = Date.now.addingTimeInterval(86400 * 30)
+    @State private var removing: Entry?
+
+    init(user: Int64) {
+        self.user = user
+        _granted = State(initialValue: AdminPage("grants", user: user))
+    }
+    var body: some View {
+        List {
+            Section("已持有") {
+                ForEach(granted.rows) { row in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.text("name"))
+                            Text(row.number("expires_at") == 0 ? "长期有效" : row.date("expires_at"))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("回收", role: .destructive) { removing = row }.buttonStyle(.borderless)
+                    }
+                }
+                AdminFooter(page: granted)
+            }
+            Section("可发放") {
+                Toggle("设置有效期", isOn: $timed)
+                if timed { DatePicker("到期时间", selection: $expiry, in: Date.now...) }
+                ForEach(catalog.rows) { row in
+                    Button { selected = row } label: {
+                        HStack {
+                            Text(row.text("name"))
+                            Spacer()
+                            Text(categories[row.text("kind")] ?? "").foregroundStyle(.secondary)
+                            Image(systemName: "gift")
+                        }
+                    }.disabled(granted.busy)
+                }
+                AdminFooter(page: catalog)
+            }
+        }.navigationTitle("发放与回收")
+        .task { granted.load(model); catalog.load(model) }
+        .confirmationDialog("向此成员发放装扮？", isPresented: Binding(
+            get: { selected != nil }, set: { if !$0 { selected = nil } }
+        ), titleVisibility: .visible, presenting: selected) { row in
+            Button("发放 " + row.text("name")) {
+                var action: Fields = ["kind": "grant", "user": user, "cosmetic_id": row.id]
+                if timed { action["expires_at"] = Int64(expiry.timeIntervalSince1970) }
+                granted.mutate(model, action)
+            }
+        }
+        .confirmationDialog("回收并立即卸下装扮？", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), titleVisibility: .visible, presenting: removing) { row in
+            Button("回收 " + row.text("name"), role: .destructive) {
+                granted.mutate(model, ["kind": "revoke_grant", "id": row.id])
+            }
+        }
+    }
+}
+
+struct CosmeticsAdmin: View {
+    @Environment(Model.self) private var model
+    @State private var page = AdminPage("cosmetics")
+    @State private var creating = false
+
+    var body: some View {
+        List {
+            ForEach(page.rows) { row in
+                NavigationLink {
+                    AssetEditor(page: page, original: row)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.text("name")).font(.headline)
+                        Text("\(categories[row.text("kind")] ?? "") · \(row.flag("active") ? "已上架" : "已下架") · #\(row.id)")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            AdminFooter(page: page)
+        }.navigationTitle("装扮库")
+        .toolbar { Button("新增装扮", systemImage: "plus") { creating = true } }
+        .navigationDestination(isPresented: $creating) { AssetEditor(page: page, original: nil) }
+        .task { page.load(model) }.refreshable { page.load(model) }
+    }
+}
+
+private struct AssetEditor: View {
+    @Environment(Model.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let page: AdminPage
+    let original: Entry?
+    @State private var kind = "badge"
+    @State private var name = ""
+    @State private var details = ""
+    @State private var active = true
+    @State private var order = "0"
+    @State private var key = ""
+    @State private var format = "webp"
+    @State private var animation = ""
+    @State private var animationFormat = "rive"
+    @State private var width = "128"
+    @State private var height = "128"
+    @State private var style = "{}"
+    @State private var render = "{}"
+    @State private var confirm = false
+    @State private var preview = ""
+
+    private func payload() -> Fields? {
+        guard let w = Int(width), let h = Int(height), let sort = Int(order), let render = Entry.parse(render),
+              let style = Entry.parse(style) else { model.error("请检查图片尺寸、排序和 JSON 格式。"); return nil }
+        var asset: Fields = ["width": w, "height": h, "render": render, "static_key": key, "static_format": format]
+        if !animation.isEmpty { asset["animated_key"] = animation; asset["animated_format"] = animationFormat }
+        return ["kind": kind, "name": name, "description": details, "active": active,
+                "sort_order": sort, "style": style, "asset": asset]
+    }
+    private func save() {
+        guard let body = payload() else { return }
+        var action: Fields = ["kind": "cosmetic", "body": body]
+        if let original { action["id"] = original.id }
+        page.mutate(model, action) { dismiss() }
+    }
+    private func load() {
+        guard let original else { return }
+        kind = original.text("kind")
+        name = original.text("name")
+        active = original.flag("active")
+        details = original.text("description")
+        order = String(original.number("sort_order"))
+        let asset = Entry(raw: original.object("asset"))
+        key = asset.text("static_key")
+        format = asset.text("static_format")
+        animation = asset.text("animated_key")
+        if !animation.isEmpty { animationFormat = asset.text("animated_format") }
+        width = String(asset.number("width"))
+        height = String(asset.number("height"))
+        style = original.json("style")
+        render = asset.json("render")
+    }
+    private func parameter(_ label: String, _ value: Binding<String>) -> some View {
+        DisclosureGroup(label) {
+            TextEditor(text: value).font(.footnote.monospaced()).textInputAutocapitalization(.never)
+                .autocorrectionDisabled().frame(minHeight: 150)
+        }
+    }
+    var body: some View {
+        Form {
+            Section {
+                Picker("类型", selection: $kind) {
+                    ForEach(categories.keys.sorted(), id: \.self) { Text(categories[$0] ?? "").tag($0) }
+                }.disabled(original != nil)
+                TextField("名称", text: $name)
+                TextField("说明", text: $details, axis: .vertical)
+                LabeledContent("排序") { TextField("排序", text: $order).multilineTextAlignment(.trailing) }
+                Toggle("上架", isOn: $active)
+            }
+            Section("静态基图") {
+                TextField("对象路径", text: $key).autocorrectionDisabled().textInputAutocapitalization(.never)
+                Picker("格式", selection: $format) {
+                    ForEach(["webp", "avif", "png", "jpeg"], id: \.self) { Text($0).tag($0) }
+                }
+                HStack {
+                    Text("像素")
+                    TextField("宽", text: $width).multilineTextAlignment(.trailing)
+                    Text("×")
+                    TextField("高", text: $height).multilineTextAlignment(.trailing)
+                }.keyboardType(.numberPad)
+            }
+            Section("动效") {
+                TextField("对象路径（可选）", text: $animation).autocorrectionDisabled().textInputAutocapitalization(.never)
+                if !animation.isEmpty {
+                    Picker("格式", selection: $animationFormat) {
+                        ForEach(["rive", "dotlottie", "animated_webp", "animated_avif", "hevc_alpha", "webm_alpha"], id: \.self) {
+                            Text($0).tag($0)
+                        }
+                    }
+                }
+            }
+            Section {
+                parameter("样式 · JSON", $style)
+                parameter("渲染参数 · JSON", $render)
+                Button("预览元数据") {
+                    if let data = payload() { preview = Entry(raw: ["data": data]).json("data") }
+                }
+                if !preview.isEmpty { Text(preview).font(.caption.monospaced()).textSelection(.enabled) }
+            }
+        }
+        .navigationTitle(original == nil ? "新建装扮" : "编辑装扮")
+        .onAppear { load() }
+        .onChange(of: kind) { _, next in
+            guard original == nil else { return }
+            if next == "title" { style = #"{"text":"头衔"}"# }
+            else if next == "chat_bubble" {
+                style = ##"{"text_color":"#1E2233","link_color":"#394CC2","insets":[12,12,12,12],"padding":[8,12,8,12]}"##
+            } else { style = "{}" }
+        }
+        .toolbar {
+            Button("保存") {
+                if original?.flag("active") == true && !active { confirm = true } else { save() }
+            }.disabled(page.busy || key.isEmpty || name.isEmpty)
+        }
+        .confirmationDialog("下架会让所有成员立即卸下此装扮。", isPresented: $confirm, titleVisibility: .visible) {
+            Button("下架", role: .destructive) { save() }
+        }
+    }
+}
+
+private let purposes = ["avatar": "头像", "image": "图片", "video": "视频", "cosmetic": "装扮",
+                        "icon": "图标", "theme": "主题", "release": "安装包", "patch": "补丁"]
+private let mediaStates = ["pending": "待上传", "publishing": "确认中", "confirmed": "已发布",
+                           "expired": "已过期", "removed": "已撤下"]
+
+struct StorageAdmin: View {
+    @Environment(Model.self) private var model
+    @State private var page = AdminPage("media")
+    @State private var selected: Entry?
+    private func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+    var body: some View {
+        List {
+            if let totals = page.totals {
+                Section("用量") {
+                    if totals.number("user_quota_bytes") > 0 {
+                        LabeledContent("每人配额", value: size(totals.number("user_quota_bytes")))
+                        if totals.number("total_quota_bytes") > 0 {
+                            LabeledContent("全站配额", value: size(totals.number("total_quota_bytes")))
+                        }
+                    } else { Label("未启用直传", systemImage: "icloud.slash") }
+                    LabeledContent("已确认", value: size(totals.number("used_bytes")))
+                    LabeledContent("预留", value: size(totals.number("reserved_bytes")))
+                    LabeledContent("等待清理", value: String(totals.number("awaiting_cleanup")))
+                }
+            }
+            Section("上传记录") {
+                ForEach(page.rows) { row in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            let title = purposes[row.text("purpose")] ?? row.text("purpose")
+                            let state = mediaStates[row.text("state")] ?? row.text("state")
+                            Text("#\(row.id) · \(title) · \(size(row.number("bytes")))")
+                            Text("成员 \(row.number("owner")) · \(state)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if row.text("state") == "confirmed" {
+                            Button("移除", role: .destructive) { selected = row }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+                AdminFooter(page: page)
+            }
+        }
+        .navigationTitle("媒体存储")
+        .searchable(text: $page.search, prompt: "按成员 ID 筛选")
+        .task(id: page.search) {
+            if !page.search.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            if !Task.isCancelled { page.load(model) }
+        }
+        .refreshable { page.load(model) }
+        .confirmationDialog("移除媒体及其消息引用？", isPresented: Binding(
+            get: { selected != nil }, set: { if !$0 { selected = nil } }
+        ), titleVisibility: .visible, presenting: selected) { row in
+            Button("确认移除 #\(row.id)", role: .destructive) {
+                page.mutate(model, ["kind": "remove_media", "id": row.id])
+            }
+        }
+    }
+}

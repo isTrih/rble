@@ -3,11 +3,12 @@ import Combine
 import SwiftUI
 
 // Sheets are separate presentation layers. Shield each one before iOS
-// captures an app-switcher snapshot, including a nested card editor.
+// captures an app-switcher snapshot, including nested administrative editors.
 private struct PrivacyShield: ViewModifier {
     @Environment(Model.self) private var model
     func body(content: Content) -> some View {
         content
+            .overlay(alignment: .top) { NoticeLayer() }
             .accessibilityHidden(model.protected)
             .overlay {
                 if model.protected {
@@ -31,13 +32,9 @@ extension View {
                 if model.account == nil { SignInView() }
                 else { Lounge() }
             }
+            .overlay(alignment: .top) { NoticeLayer() }
             .environment(model)
             .tint(.iris)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !model.message.isEmpty {
-                    Notice(text: model.message, failed: model.failed) { model.clearMessage() }
-                }
-            }
             .overlay {
                 if model.protected {
                     ZStack {

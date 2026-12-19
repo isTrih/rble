@@ -1999,6 +1999,7 @@ void Server::msgACL(ServerUser *uSource, MumbleProto::ACL &msg) {
 
 
 		updateChannel(c);
+		emit channelStateChanged(c);
 		log(uSource, QString("Updated ACL in channel %1").arg(*c));
 
 		// Send refreshed enter states of this channel to all clients

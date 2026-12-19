@@ -2,7 +2,7 @@
 //! and application callbacks are never interpreted by the client.
 use crate::{ListRow, Post, State, view};
 use rble_desktop::{
-    chat::{Card, Draft, Field, Message, Mode, Run, Snapshot},
+    chat::{Draft, Message, Mode, Run, Snapshot, Topic},
     emoji,
 };
 use slint::{Model, ModelRc, SharedString, StyledText, VecModel};
@@ -138,7 +138,39 @@ fn project(item: &Message, me: i64) -> Post {
     }
     post
 }
+fn discussion(t: &Topic) -> crate::Discussion {
+    crate::Discussion {
+        key: t.id.to_string().into(),
+        title: t.title.as_str().into(),
+        summary: t.summary.as_str().into(),
+        tags: t
+            .tags
+            .iter()
+            .map(|tag| format!("#{tag}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .into(),
+        detail: format!(
+            "{}  ·  {} 条回复{}{}",
+            t.nickname,
+            t.replies,
+            if t.locked { "  ·  锁定" } else { "" },
+            if t.archived { "  ·  归档" } else { "" }
+        )
+        .into(),
+        pinned: t.pinned,
+        locked: t.locked,
+        archived: t.archived,
+    }
+}
 pub fn display(ui: &State, view: &Snapshot, me: i64) {
+    ui.set_topics(ModelRc::new(VecModel::from(
+        view.topics.iter().map(discussion).collect::<Vec<_>>(),
+    )));
+    ui.set_topic(view.topic.as_ref().map(discussion).unwrap_or_default());
+    ui.set_more_topics(view.more_topics.is_some());
+    ui.set_can_start(view.access.create_topic);
+    ui.set_forum(view.channel.profile.mode == Mode::Forum);
     let old = ui.get_posts();
     let last = old
         .row_count()
@@ -178,6 +210,12 @@ pub fn clear(ui: &State) {
     ui.set_announcement("".into());
     ui.set_description("".into());
     ui.set_loaded(false);
+    ui.set_forum(false);
+    ui.set_can_start(false);
+    ui.set_topic(Default::default());
+    ui.set_topics(ModelRc::default());
+    ui.set_more_topics(false);
+    ui.set_show_topics(false);
     ui.set_can_upload(false);
     ui.set_can_send(false);
     ui.set_can_pin(false);
@@ -195,40 +233,17 @@ pub fn reset(ui: &State) {
     ui.set_reply("".into());
     ui.set_editing("".into());
     ui.set_draft("".into());
-    ui.set_attach_card(false);
-    ui.set_card_title("".into());
-    ui.set_card_body("".into());
-    ui.set_card_icon("".into());
-    ui.set_card_url("".into());
+    ui.set_composing(false);
+    ui.set_thread_source("".into());
+    ui.set_topic_title("".into());
+    ui.set_topic_tags("".into());
     ui.set_picker(false);
 }
 pub fn draft(ui: &State) -> Option<Draft> {
     let text = ui.get_draft().trim().to_owned();
-    let mut card = None;
-    if ui.get_attach_card() {
-        let fields = ui
-            .get_card_body()
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|s| {
-                let (label, value) = s.split_once([':', '：']).unwrap_or(("内容", s));
-                Field {
-                    label: label.trim().into(),
-                    value: value.trim().into(),
-                }
-            })
-            .collect();
-        let url = ui.get_card_url().trim().to_owned();
-        card = Some(Card {
-            icon: ui.get_card_icon().trim().into(),
-            title: ui.get_card_title().trim().into(),
-            fields,
-            url: (!url.is_empty()).then_some(url),
-        });
-    }
-    (!text.is_empty() || card.is_some() || ui.get_files().row_count() > 0).then_some(Draft {
+    (!text.is_empty() || ui.get_files().row_count() > 0).then_some(Draft {
         text,
-        card,
+        card: None,
         attachments: None,
     })
 }
@@ -237,20 +252,6 @@ pub fn edit(ui: &State, item: &Message) {
     reset(ui);
     ui.set_editing(item.id.to_string().into());
     ui.set_draft(content.text.as_str().into());
-    if let Some(card) = &content.card {
-        ui.set_attach_card(true);
-        ui.set_card_title(card.title.as_str().into());
-        ui.set_card_icon(card.icon.as_str().into());
-        ui.set_card_url(card.url.as_deref().unwrap_or_default().into());
-        ui.set_card_body(
-            card.fields
-                .iter()
-                .map(|v| format!("{}：{}", v.label, v.value))
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into(),
-        );
-    }
 }
 pub fn emoji_list() -> ModelRc<SharedString> {
     "😀 😃 😄 😆 😂 🥹 🥰 😍 🤩 😎 🥳 😜 😋 🤭 🫠 🫶 🤔 🫡 🥺 😭 🥱 😴 😇 😵‍💫 😸 🐣 🐥 🐶 🦊 🐼 🐧 🦆 👋 👍 👌 ✌️ 👏 💪 🙌 🤝 ✨ 🎉 ❤️ 🩷 🔥 🏆 🎮 🎧 🎤 🎵 🎶 🚀 🍕 🍔 🍿 ☕ 🍵 🌙 🌟 ✅".split_whitespace().map(Into::into).collect::<Vec<_>>().as_slice().into()

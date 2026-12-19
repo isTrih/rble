@@ -103,6 +103,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     let ui = app.global::<State>();
     ui.on_pieces(view::pieces);
     ui.on_open(|panel| with_app(|c| c.open(panel, None)));
+    ui.on_browse(|id, key| with_app(|c| c.browse(id, key.parse().ok())));
     ui.on_join(|id| {
         with_app(|c| {
             c.dispatch(Command::Join {

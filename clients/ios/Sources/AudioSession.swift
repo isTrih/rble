@@ -100,7 +100,7 @@ final class ReconnectWindow {
 
 /// AVAudioSession controls iOS routing. The Rust worker owns the RemoteIO
 /// streams, signal processing, encoder and network queue.
-final class AudioSession {
+private actor AudioDriver {
     private let native = AVAudioSession.sharedInstance()
     private var active = false
     private var duplex = false
@@ -108,7 +108,7 @@ final class AudioSession {
 
     // The same default device name can represent different sample rates
     // after headset insertion, Bluetooth profile changes or an interruption.
-    private struct Route: Equatable {
+    nonisolated private struct Route: Equatable {
         let ports: [String]
         let rate: Double
         let inputs, outputs: Int
@@ -174,5 +174,66 @@ final class AudioSession {
         active = false
         opened = nil
         duplex = false
+    }
+}
+
+/// AVAudioSession can block on route negotiation. Keep the requests ordered
+/// off the main actor and invalidate callbacks on leave or route loss.
+final class AudioSession {
+    private let device = AudioDriver()
+    private var queue: Task<Void, Never>?
+    private var generation = 0
+    private(set) var description = "系统默认"
+    private var refreshing = false
+
+    private func enqueue(_ action: @escaping @MainActor () async -> Void) {
+        let before = queue
+        queue = Task {
+            await before?.value
+            await action()
+        }
+    }
+
+    func activate(recording: Bool, revalidate: Bool = false, then completion: @escaping (Bool) -> Void) {
+        let request = generation
+        enqueue { [self] in
+            guard request == generation else { return }
+            do {
+                try await device.activate(recording: recording, revalidate: revalidate)
+                let route = await device.description
+                guard request == generation else { return }
+                description = route
+                completion(true)
+            } catch {
+                if request == generation { completion(false) }
+            }
+        }
+    }
+
+    func setSpeaker(_ on: Bool, then completion: @escaping (Bool) -> Void) {
+        enqueue { [self] in
+            do { try await device.setSpeaker(on); completion(true) }
+            catch { completion(false) }
+        }
+    }
+
+    func refresh(then completion: @escaping (Bool) -> Void) {
+        guard !refreshing else { return }
+        refreshing = true
+        let request = generation
+        enqueue { [self] in
+            defer { refreshing = false }
+            let route = await device.description
+            let changed = await device.changedRoute()
+            guard request == generation else { return }
+            description = route
+            completion(changed)
+        }
+    }
+
+    func stop() {
+        generation &+= 1
+        description = "系统默认"
+        enqueue { [device] in await device.stop() }
     }
 }

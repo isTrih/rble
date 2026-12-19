@@ -158,11 +158,20 @@ async fn cards_shared_pins_edits_quotes_and_withdrawal_are_channel_scoped() {
     let path = "channels/0/messages";
     let mut first = draft(1, "**hello** ~~there~~");
     first["body"]["card"] = json!({"title":"比赛通知","icon":"🎮","fields":[{"label":"队伍","value":"蓝队"}],"url":"https://example.org"});
+    f.post(path, u, first.clone(), 403).await;
+    f.post(path, a, first.clone(), 403).await;
+    let card = first["body"]["card"].take();
     let original = f.post(path, u, first.clone(), 200).await;
     assert_eq!(f.post(path, u, first.clone(), 200).await, original);
+    first["body"]["card"] = card.clone();
     first["body"]["card"]["actions"] = json!([{"action_id":"run"}]);
     f.post(path, u, first, 400).await;
     let msg = format!("{path}/{}", original["id"]);
+    f.call("PATCH", &msg, u, json!({"text":"test","card":card}), 403)
+        .await;
+    // Retain the pre-migration content reader for legacy and application cards.
+    f.db().execute("UPDATE messages SET content=json_set(content,'$.card',json(?)),summary='比赛通知' WHERE id=?",
+       rusqlite::params![card.to_string(),original["id"].as_i64().unwrap()]).unwrap();
     let pin = format!("{msg}/pin");
     f.call("PUT", &pin, u, Value::Null, 403).await;
     f.call("PUT", &pin, a, Value::Null, 200).await;
@@ -439,6 +448,12 @@ async fn appearance_refresh_is_public_only_in_the_current_room_even_on_replay() 
         .unwrap();
     let moved: Value = serde_json::from_str(moved.to_text().unwrap()).unwrap();
     assert_eq!(moved["type"], "voice.channel_changed");
+    let refresh = timeout(Duration::from_secs(2), active.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(refresh.to_text().unwrap().contains("presence.changed"));
     f.call("PATCH", "me", m, json!({"nickname":"新昵称"}), 200)
         .await;
     assert!(
@@ -657,4 +672,227 @@ async fn attachments_require_the_real_publisher_room_and_an_active_post() {
             .unwrap(),
         0
     );
+}
+
+impl Fixture {
+    async fn public_catalog(&self) {
+        let reply = self
+            .voice_request(
+                json!({"op":"catalog","server":1,"removed":false,"channels":[
+            {"id":0,"instance":ROOT,"name":"Root","native_guard":false},
+            {"id":1,"instance":LOUNGE,"name":"Lobby","native_guard":false}]}),
+            )
+            .await;
+        assert_eq!(reply["ok"], true);
+    }
+}
+
+#[tokio::test]
+async fn browse_and_send_without_voice_or_in_another_channel() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let owner = f.admin().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let bob = f.register("bobby", SEED, 201).await;
+    let (a, m, b) = (token(&owner), token(&alice), token(&bob));
+    f.admit(&bob, BOB, LOUNGE).await;
+    let profile = json!({"revision":1,"nickname":"训练","avatar":"🎮","mode":"mixed","announcement":"晚八点","description":"团队"});
+    f.call("PUT", &format!("admin/channels/{LOUNGE}"), a, profile, 200)
+        .await;
+    let locked = f.get("community", m, 200).await;
+    assert_eq!(locked["previews"][LOUNGE]["can_browse"], false);
+    assert!(!locked.to_string().contains("bobby") && !locked.to_string().contains("晚八点"));
+    f.public_catalog().await;
+    let first = f.get("community", m, 200).await;
+    let lounge = &first["previews"][LOUNGE];
+    assert_eq!(
+        lounge["members"],
+        json!([{"id":id(&bob),"nickname":"bobby"}])
+    );
+    assert_eq!(lounge["announcement"], "晚八点");
+    assert!(!first.to_string().contains("device_id"));
+    let post = format!("channels/1/messages?instance={LOUNGE}");
+    let sent = f.post(&post, m, draft(1, "先到大厅"), 200).await;
+    let peek = f.get("community", b, 200).await;
+    assert_eq!(peek["previews"][LOUNGE]["unread"], 1);
+    assert_eq!(peek["previews"][LOUNGE]["latest"], "先到大厅");
+    f.call(
+        "PUT",
+        &format!("channels/1/read/{}?instance={LOUNGE}", sent["id"]),
+        b,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][LOUNGE]["unread"],
+        0
+    );
+    f.admit(&alice, ALICE, ROOT).await;
+    f.post(&post, m, draft(2, "边通话边打字"), 200).await;
+    assert_eq!(
+        f.get("channels/1", m, 200).await["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        f.get("community", b, 200).await["previews"][ROOT]["members"][0]["id"],
+        id(&alice)
+    );
+    f.post(
+        &format!("channels/1/messages?instance={ROOT}"),
+        m,
+        draft(3, "旧实例"),
+        409,
+    )
+    .await;
+    let rule = |deny: &str| json!({"scope":"channel","resource":1,"subject":"user","subject_id":id(&alice),"allow":"0","deny":deny});
+    f.call("PUT", "admin/overrides", a, rule("1"), 200).await;
+    assert_eq!(
+        f.get("community", m, 200).await["previews"][LOUNGE]["can_join"],
+        false
+    );
+    f.post(&post, m, draft(4, "仅文字"), 200).await;
+    f.call("PUT", "admin/overrides", a, rule("512"), 200).await;
+    f.post(&post, m, draft(5, "被禁言"), 403).await;
+    f.call("PUT", "admin/overrides", a, rule("256"), 200).await;
+    assert!(
+        !f.get("community", m, 200)
+            .await
+            .to_string()
+            .contains(LOUNGE)
+    );
+    f.get("channels/1", m, 403).await;
+}
+
+#[tokio::test]
+async fn text_forums_and_message_threads_share_moderation_but_not_the_timeline() {
+    let f = Fixture::new();
+    f.bridge().await;
+    f.public_catalog().await;
+    let owner = f.admin().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let (a, m) = (token(&owner), token(&alice));
+    let create = json!({"name":"战术讨论","forum":true});
+    f.post("admin/channels", m, create.clone(), 403).await;
+    let job = f.post("admin/channels", a, create, 202).await;
+    assert_eq!(job["state"], "applied");
+    let key = job["instance"].as_str().unwrap();
+    let community = f.get("community", m, 200).await;
+    let forum = community["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["instance"] == key)
+        .unwrap();
+    assert_eq!(forum["mode"], "forum");
+    assert_eq!(community["previews"][key]["can_join"], false);
+    assert!(!f.get("channels", m, 200).await.to_string().contains(key));
+    f.call(
+        "PUT",
+        "admin/channels/layout",
+        a,
+        json!({"revision":1,"default_channel":key,"sections":[]}),
+        400,
+    )
+    .await;
+    let route = format!("channels/{}", forum["id"]);
+    let url = format!("{route}/topics?instance={key}");
+    let page = f.get(&route, m, 200).await;
+    assert_eq!(page["access"]["send"], false);
+    assert_eq!(page["access"]["create_topic"], true);
+    f.post(&format!("{route}/messages"), m, draft(1, "不允许"), 409)
+        .await;
+    let input = json!({"post":draft(2,"**第一楼**"),"title":"集合时间","tags":["训练"]});
+    let topic = f.post(&url, m, input.clone(), 200).await["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(f.post(&url, m, input.clone(), 200).await["id"], topic);
+    f.post(
+        &url,
+        m,
+        json!({"post":draft(3,"第二个帖子"),"title":"战术"}),
+        200,
+    )
+    .await;
+    let replies = format!("{route}/messages?topic={topic}&instance={key}");
+    let reply = f.post(&replies, m, draft(4, "收到"), 200).await["id"]
+        .as_i64()
+        .unwrap();
+    let board = f.get(&route, m, 200).await;
+    assert_eq!(board["messages"], json!([]));
+    assert_eq!(board["topics"][0]["id"], topic);
+    assert_eq!(board["topics"][0]["replies"], 1);
+    assert_eq!(board["topics"][0]["tags"], json!(["训练"]));
+    let detail = f.get(&format!("{route}?topic={topic}"), m, 200).await;
+    assert_eq!(detail["messages"][0]["content"]["runs"][0]["bold"], true);
+    assert_eq!(detail["messages"][1]["content"]["text"], "收到");
+    let patch = format!("{route}/topics/{topic}");
+    let moderation = json!({"locked":true,"pinned":true});
+    f.call("PATCH", &patch, m, moderation.clone(), 403).await;
+    f.call("PATCH", &patch, a, moderation, 200).await;
+    f.post(&replies, m, draft(5, "已锁定"), 409).await;
+    f.call(
+        "PATCH",
+        &format!("{route}/messages/{reply}"),
+        m,
+        json!({"text":"已锁定"}),
+        409,
+    )
+    .await;
+    f.call(
+        "PATCH",
+        &patch,
+        a,
+        json!({"locked":false,"archived":true}),
+        200,
+    )
+    .await;
+    f.post(&replies, m, draft(6, "已归档"), 409).await;
+    f.call(
+        "DELETE",
+        &format!("{route}/messages/{topic}"),
+        a,
+        Value::Null,
+        200,
+    )
+    .await;
+    f.get(&format!("{route}?topic={topic}"), m, 404).await;
+    for suffix in [String::new(), format!("?topic={topic}")] {
+        f.call(
+            "PATCH",
+            &format!("{route}/messages/{reply}{suffix}"),
+            m,
+            json!({"text":"已删除"}),
+            404,
+        )
+        .await;
+    }
+    f.post(&replies, m, draft(31, "已删除"), 404).await;
+    assert!(!f.get(&route, m, 200).await.to_string().contains("集合时间"));
+    let source = f
+        .post("channels/0/messages", m, draft(7, "普通频道"), 200)
+        .await;
+    f.post(
+        "channels/0/topics",
+        m,
+        json!({"title":"复盘","source":source["id"]}),
+        200,
+    )
+    .await;
+    f.post(
+        &format!("channels/0/messages?topic={}", source["id"]),
+        m,
+        draft(8, "楼层"),
+        200,
+    )
+    .await;
+    let timeline = f.get("channels/0", m, 200).await;
+    assert_eq!(timeline["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(timeline["topics"][0]["replies"], 1);
+    f.post(&format!("admin/channels/{key}/archive"), a, json!({}), 202)
+        .await;
+    f.get(&route, m, 404).await;
 }

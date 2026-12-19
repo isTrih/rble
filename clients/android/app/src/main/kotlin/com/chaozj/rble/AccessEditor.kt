@@ -1,0 +1,138 @@
+package com.chaozj.rble
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import org.json.JSONObject
+import org.json.JSONArray
+
+internal val scopes = linkedMapOf("channel" to "频道", "server" to "服务器", "group" to "分组（预留）", "resource" to "资源（预留）")
+private val bits = listOf("连接语音", "查看成员", "管理账号", "管理邀请", "管理角色", "管理装扮库", "发放与回收装扮",
+    "查看审计", "查看频道", "发送消息", "创建话题", "上传媒体", "提及全员", "管理消息",
+    "发布配置", "发布版本", "管理插件", "管理机器人", "查看成员 IP", "管理频道", "公共置顶", "管理媒体", "查看运行状态")
+private val scoped = listOf(0, 8, 9, 10, 11, 12, 13, 20)
+
+internal fun Account.canManageRole(id: Long, priority: Long, mask: Long, highest: Long): Boolean = when (id) {
+    1L -> false
+    2L -> 2L in roles
+    else -> has(4) && priority < highest && mask and permissions.inv() == 0L
+}
+
+private fun AdminHub.allows(role: JSONObject, roles: List<JSONObject>): Boolean {
+    val highest = roles.filter { it.rowId in actor.roles }.maxOfOrNull { it.optLong("priority") } ?: 0
+    return actor.canManageRole(role.rowId, role.optLong("priority"), role.optLong("permissions"), highest)
+}
+
+@Composable
+internal fun AssignRole(hub: AdminHub, role: JSONObject) {
+    val member = hub.row
+    val id = role.rowId
+    val canEdit = hub.allows(role, hub.page.rows) && !hub.busy
+    var assigned by remember(member.rowId, id) { mutableStateOf(id in member.ids("roles") || id == 1L) }
+    val name = role.text("name")
+    fun assign(add: Boolean) {
+        hub.ask((if (add) "授予" else "移除") + " $name 并使成员重新登录？") {
+            hub.submit(obj("kind" to "assign", "user" to member.rowId, "role" to id, "grant" to add), false) { assigned = add }
+        }
+    }
+    if (member.has("roles") || !canEdit) {
+        AdminLine(name, if (assigned) "已分配" else "未分配", canEdit) { assign(!assigned) }
+    } else {
+        AdminLine(name)
+        Row {
+            TextButton(onClick = { assign(true) }) { Text("授予") }
+            TextButton(onClick = { assign(false) }) { Text("移除") }
+        }
+    }
+}
+
+@Composable
+internal fun EditRole(hub: AdminHub) {
+    val original = hub.row
+    val readonly = original.has("id") && (original.optBoolean("protected") ||
+        !hub.allows(original, hub.parent?.page?.rows.orEmpty()))
+    var name by remember { mutableStateOf(original.text("name")) }
+    var priority by remember { mutableStateOf(original.optInt("priority", 10).toString()) }
+    var mask by remember { mutableLongStateOf(original.optLong("permissions")) }
+    var metadata by remember { mutableStateOf(original.formatted("metadata")) }
+    AdminForm {
+        AdminField("角色名称", name, enabled = !readonly) { name = it }
+        AdminField("优先级", priority, enabled = !readonly) { priority = it }
+        Pane {
+            bits.forEachIndexed { index, label ->
+                val bit = 1L shl index
+                val canEdit = !readonly && index != 18 && hub.actor.has(index)
+                Row(Modifier.fillMaxWidth().clickable(enabled = canEdit) { mask = mask xor bit }
+                    .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.weight(1f))
+                    Switch(mask and bit != 0L, { mask = mask xor bit }, enabled = canEdit)
+                }
+            }
+        }
+        AdminField("扩展资料 · JSON", metadata, 8, !readonly) { metadata = it }
+        if (!readonly) Button(onClick = {
+            val meta = metadata.asObject()
+            if (meta == null) Calls.notice("请检查 JSON 格式。")
+            else hub.submit(obj("kind" to "role", "id" to original.number("id"),
+                "body" to obj("name" to name, "priority" to priority.toInt(), "permissions" to mask.toString(), "metadata" to meta)))
+        }, enabled = !hub.busy && name.isNotBlank() && (priority.toIntOrNull() ?: 0) in 1..999999) { Text("保存角色") }
+    }
+}
+
+@Composable
+internal fun EditRule(hub: AdminHub, places: List<Place>) {
+    val rule = hub.row
+    val creating = !rule.has("id")
+    var scope by remember { mutableStateOf(rule.text("scope").ifBlank { "channel" }) }
+    var resource by remember { mutableStateOf(rule.optLong("resource").toString()) }
+    var subject by remember { mutableStateOf(rule.text("subject").ifBlank { "role" }) }
+    var target by remember { mutableStateOf(rule.optLong("subject_id", 1).toString()) }
+    var allow by remember { mutableLongStateOf(rule.optLong("allow")) }
+    var deny by remember { mutableLongStateOf(rule.optLong("deny")) }
+    val editable = (allow or deny) and hub.actor.permissions.inv() == 0L
+    fun save(remove: Boolean) {
+        val body = obj("scope" to scope, "resource" to resource.toLong(), "subject" to subject, "subject_id" to target.toLong(),
+            "allow" to if (remove) "0" else allow.toString(), "deny" to if (remove) "0" else deny.toString())
+        hub.submit(obj("kind" to "override", "body" to body))
+    }
+    AdminForm {
+        Pane {
+            Choices("范围", scope, scopes, creating) { scope = it; resource = if (it == "server") "1" else "0" }
+            if (scope == "channel") Choices("频道", resource, places.filter { it.id != null }.associate {
+                it.id.toString() to it.name
+            }, creating) { resource = it }
+            Choices("对象", subject, mapOf("role" to "角色", "user" to "成员"), creating) { subject = it }
+        }
+        if (scope != "server") AdminField("资源 ID", resource, enabled = creating) { resource = it }
+        AdminField("对象 ID", target, enabled = creating) { target = it }
+        Pane {
+            for (index in scoped) {
+                val bit = 1L shl index
+                val current = when {
+                    deny and bit != 0L -> "deny"
+                    allow and bit != 0L -> "allow"
+                    else -> "inherit"
+                }
+                Choices(bits[index], current, linkedMapOf("inherit" to "继承", "allow" to "允许", "deny" to "拒绝"),
+                    editable && hub.actor.has(index)) {
+                    allow = if (it == "allow") allow or bit else allow and bit.inv()
+                    deny = if (it == "deny") deny or bit else deny and bit.inv()
+                }
+            }
+        }
+        Button(enabled = editable && !hub.busy && (allow or deny) != 0L &&
+            (resource.toLongOrNull() ?: -1) >= 0 && (target.toLongOrNull() ?: -1) > 0, onClick = { save(false) }) { Text("保存规则") }
+        if (!creating && editable) TextButton(onClick = { hub.ask("移除规则并恢复继承？") { save(true) } }) {
+            Text("移除规则", color = colors.error)
+        }
+    }
+}

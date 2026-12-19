@@ -76,14 +76,15 @@ struct SoundProgress: Decodable {
             guard id == request, mode == .permission else { return }
             guard granted else { finish("请在系统设置中允许使用麦克风", warning: true); return }
             guard allowed else { finish("已停止，轻点可重新试音"); return }
-            do {
-                try hardware.activate(recording: true)
-                mode = .sound
-                status = "正在打开麦克风…"
+            mode = .sound
+            status = "正在打开麦克风…"
+            hardware.activate(recording: true) { [self] ready in
+                guard id == request, mode == .sound else { return }
+                guard ready && allowed else { finish("音频设备不可用，请重试", warning: true); return }
                 if !model.send("check_sound", ["request": id, "denoise": denoise]) {
                     finish("无法开始试音，请重试", warning: true)
                 }
-            } catch { finish("音频设备不可用，请重试", warning: true) }
+            }
         }
     }
 

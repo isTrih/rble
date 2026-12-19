@@ -1,9 +1,9 @@
 //! Storage objects are resolved on demand. A channel grant exists only as long
-//! as the referencing post is readable in the member's current voice session.
+//! as the referencing post is readable in the member's current policy.
 use super::{Room, next, subscription};
 use crate::{Error, Result, events, policy::Actor};
 use rble_protocol::chat::{Attachment, Content, Run};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 pub(super) fn link(
@@ -48,15 +48,18 @@ pub(crate) fn can_read_upload(
     actor: &Actor,
     upload: i64,
 ) -> Result<bool> {
-    let (Some(instance), true) = subscription(db, now, actor)? else {
+    // Uploads are bound to exactly one instance at issuance, checked again at link.
+    let instance: Option<String> = db
+        .prepare_cached(
+            "SELECT m.instance FROM message_uploads u JOIN messages m ON m.id=u.message_id
+         WHERE u.upload_id=? AND m.content IS NOT NULL LIMIT 1",
+        )?
+        .query_row([upload], |r| r.get(0))
+        .optional()?;
+    let Some(key) = instance else {
         return Ok(false);
     };
-    Ok(db
-        .prepare_cached(
-            "SELECT 1 FROM message_uploads u JOIN messages m ON m.id=u.message_id
-         WHERE u.upload_id=? AND m.instance=? AND m.content IS NOT NULL",
-        )?
-        .exists(params![upload, instance])?)
+    Ok(subscription(db, now, actor, &key)? == Some(true))
 }
 
 /// Strip only the removed object, retaining text, pins and other files. This

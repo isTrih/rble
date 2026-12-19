@@ -24,7 +24,7 @@ component ChannelRow inherits Rectangle {
                 Tool {width:29px;height:30px;size:16px;label:"上移";icon:@image-url("../../assets/lucide/arrow-up.svg");clicked=>{State.manage("up",root.entry.key);}}
                 Tool {width:29px;height:30px;size:16px;label:"下移";icon:@image-url("../../assets/lucide/arrow-down.svg");clicked=>{State.manage("down",root.entry.key);}}
                 if root.entry.badge: Tool {width:29px;height:30px;size:15px;label:"移除分类，保留其中的频道";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.manage("remove",root.entry.key);}}
-                if !root.entry.badge: Tool {width:29px;height:30px;size:15px;label:root.entry.active?"取消默认频道":"设为默认频道";selected:root.entry.active;icon:@image-url("../../assets/lucide/pin.svg");clicked=>{State.manage("default",root.entry.key);}}
+                if !root.entry.badge && root.entry.subtitle!="文字论坛": Tool {width:29px;height:30px;size:15px;label:root.entry.active?"取消默认频道":"设为默认频道";selected:root.entry.active;icon:@image-url("../../assets/lucide/pin.svg");clicked=>{State.manage("default",root.entry.key);}}
             }
         }
     }
@@ -40,8 +40,9 @@ export component ChannelAdmin inherits HorizontalLayout {
         }
         HorizontalLayout {
             height:33px;spacing:6px;
-            LineEdit {text<=>State.new-channel;placeholder-text:"新语音频道";horizontal-stretch:1;}
-            Tool {label:"创建语音频道";enabled:State.new-channel!="";icon:@image-url("../../assets/lucide/plus.svg");clicked=>{State.manage("create",State.new-channel);}}
+            LineEdit {text<=>State.new-channel;placeholder-text:"新频道名称";horizontal-stretch:1;}
+            Tool {label:"创建文字论坛";enabled:State.new-channel!="";icon:@image-url("../../assets/lucide/messages-square.svg");clicked=>{State.manage("forum",State.new-channel);}}
+            Tool {label:"创建语音频道";enabled:State.new-channel!="";icon:@image-url("../../assets/lucide/headphones.svg");clicked=>{State.manage("create",State.new-channel);}}
         }
         HorizontalLayout {
             height:26px;spacing:6px;alignment:start;
@@ -63,7 +64,7 @@ export component ChannelAdmin inherits HorizontalLayout {
             TextEdit {height:82px;wrap:word-wrap;text<=>State.channel-notice;}
             Caption {text:"说明";}
             TextEdit {height:108px;wrap:word-wrap;text<=>State.channel-description;}
-            CheckBox {text:"纯语音频道";checked<=>State.channel-voice-only;}
+            if !State.channel-forum: CheckBox {text:"纯语音频道";checked<=>State.channel-voice-only;}
             HorizontalLayout {height:40px;
                 Action {label:"归档";danger:true;light:true;clicked=>{State.archive=State.managed;}}
                 Rectangle {horizontal-stretch:1;}

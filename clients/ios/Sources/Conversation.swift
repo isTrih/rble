@@ -47,6 +47,11 @@ struct Conversation: View {
                     if atBottom { unread = false }
                 }
             }
+            .task(id: following && !model.protected && page.topic == nil ? page.messages.last?.id : nil) {
+                guard following, !model.protected, page.topic == nil, let id = page.messages.last?.id else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                if !Task.isCancelled { _ = model.messageAction(["kind": "seen", "id": id]) }
+            }
             .onChange(of: page.messages.last?.id) { previous, _ in
                 if following || page.messages.last?.author == model.account?.id {
                     jumpToEnd(proxy)
@@ -87,6 +92,8 @@ struct MessageRow: View {
     let access: Timeline.Access
     var dismiss: (() -> Void)?
     @State private var withdrawing = false
+    @State private var newThread = false
+    @State private var threadTitle = ""
     @State private var external: URL?
 
     private func rich(_ runs: [Post.Run]) -> Text {
@@ -154,6 +161,14 @@ struct MessageRow: View {
             .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
             .padding(own ? .leading : .trailing, 18)
         }
+        .alert("开启子话题", isPresented: $newThread) {
+            TextField("话题标题", text: $threadTitle)
+            Button("取消", role: .cancel) {}
+            Button("开启") {
+                _ = model.messageAction(["kind": "start_topic", "nonce": UUID().uuidString,
+                                         "draft": ["source": post.id, "title": threadTitle]])
+            }.disabled(threadTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
         .confirmationDialog("撤回这条消息？", isPresented: $withdrawing, titleVisibility: .visible) {
             Button("撤回", role: .destructive) {
                 _ = model.messageAction(["kind": "withdraw", "id": post.id])
@@ -176,15 +191,22 @@ struct MessageRow: View {
                 model.draft.reference = post.summary
                 dismiss?()
             }
-            if own {
+            if own && content.card == nil {
                 Button("编辑", systemImage: "pencil") {
-                    model.draft = Draft(text: content.text, editing: post.id, reference: "编辑消息", card: content.card,
+                    model.draft = Draft(text: content.text, editing: post.id, reference: "编辑消息",
                                         attachments: content.attachments ?? [])
                     dismiss?()
                 }
             }
         }
-        if access.pin {
+        if model.timeline?.topic == nil && model.selected?.forum == false {
+            if let topic = model.timeline?.topics.first(where: { $0.id == post.id }), let place = model.selected {
+                Button("查看讨论", systemImage: "text.bubble") { dismiss?(); model.browse(place, topic: topic.id) }
+            } else if access.createTopic {
+                Button("开启子话题", systemImage: "text.bubble") { newThread = true }
+            }
+        }
+        if access.pin && model.timeline?.topic == nil {
             Button(post.pinned ? "取消置顶" : "频道置顶", systemImage: post.pinned ? "pin.slash" : "pin") {
                 _ = model.messageAction(["kind": "pin", "id": post.id, "pinned": !post.pinned])
             }
@@ -221,7 +243,6 @@ private struct CardView: View {
 
 private struct Composer: View {
     @Environment(Model.self) private var model
-    @State private var editingCard = false
     @State private var addingLink = false
     @State private var videoLink = false
     @State private var link = ""
@@ -242,29 +263,17 @@ private struct Composer: View {
                 }.foregroundStyle(.secondary)
             }
             if !model.draft.attachments.isEmpty || model.files.uploading { DraftMedia() }
-            if let card = model.draft.card {
-                HStack {
-                    Button(card.title, systemImage: "rectangle.on.rectangle") { editingCard = true }
-                        .font(.subheadline).lineLimit(1)
-                    Spacer()
-                    Button("移除卡片", systemImage: "xmark.circle.fill") { model.draft.card = nil }
-                        .labelStyle(.iconOnly)
-                }
-            }
             HStack(alignment: .bottom, spacing: 8) {
-                Menu("添加内容", systemImage: "plus.circle") {
-                    Button("卡片", systemImage: "rectangle.on.rectangle") { editingCard = true }
-                    if model.timeline?.access.upload == true {
+                if model.timeline?.access.upload == true {
+                    Menu("添加内容", systemImage: "plus.circle") {
                         Button("图片链接", systemImage: "link") { videoLink = false; addingLink = true }
-                            .disabled(!model.files.allowFile)
                         Button("视频链接", systemImage: "video") { videoLink = true; addingLink = true }
-                            .disabled(!model.files.allowFile)
-                    }
-                }.font(.title2).frame(width: 34, height: 44)
+                    }.font(.title2).frame(width: 36, height: 44).disabled(!model.files.allowFile)
+                }
                 if model.files.enabled && model.timeline?.access.upload == true {
                     MediaPicker(avatar: false).font(.title3).frame(width: 34, height: 44)
                 }
-                TextField("发送消息", text: $state.draft.text, axis: .vertical)
+                TextField(model.timeline?.topic == nil ? "发送消息" : "回复讨论", text: $state.draft.text, axis: .vertical)
                     .focused($focused).lineLimit(1...5)
                     .padding(.vertical, 10).padding(.horizontal, 15)
                     .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 22))
@@ -280,51 +289,6 @@ private struct Composer: View {
             TextField("https://…", text: $link).textInputAutocapitalization(.never).keyboardType(.URL)
             Button("取消", role: .cancel) { link = "" }
             Button("添加") { model.files.addLink(link, video: videoLink); link = "" }
-        }
-        .sheet(isPresented: $editingCard) { CardEditor(card: model.draft.card ?? Card()).privacyShield() }
-    }
-}
-
-private struct CardEditor: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(Model.self) private var model
-    @State var card: Card
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("标题", text: $card.title)
-                    TextField("图标 · 一个表情", text: $card.icon)
-                    TextField("链接（可选）", text: Binding(get: { card.url ?? "" },
-                               set: { card.url = $0.isEmpty ? nil : $0 }))
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-                Section("内容") {
-                    ForEach(card.fields.indices, id: \.self) { i in
-                        HStack {
-                            TextField("名称", text: $card.fields[i].label).frame(maxWidth: 90)
-                            Divider()
-                            TextField("内容", text: $card.fields[i].value)
-                        }
-                    }.onDelete { card.fields.remove(atOffsets: $0) }
-                    if card.fields.count < 8 {
-                        Button("添加一行", systemImage: "plus") { card.fields.append(.init(label: "", value: "")) }
-                    }
-                }
-                if !card.title.isEmpty {
-                    Section("预览") { CardView(card: card) { _ in }.disabled(true) }
-                }
-            }
-            .navigationTitle("消息卡片").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { model.draft.card = card; dismiss() }
-                        .disabled(card.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                  card.icon.count > 1 || card.fields.contains(where: { $0.label.isEmpty }))
-                }
-            }
         }
     }
 }

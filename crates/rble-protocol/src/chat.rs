@@ -1,4 +1,4 @@
-//! Voice-bound channel messaging, v1. A pin is public to the channel.
+//! Instance-bound community messaging, v1. A pin is public to the channel.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -7,6 +7,7 @@ pub enum Mode {
     #[default]
     Mixed,
     VoiceOnly,
+    Forum,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -45,8 +46,7 @@ pub struct Card {
     pub url: Option<String>,
 }
 
-/// Reserved for a future, separately authorized application service. The v1
-/// member send endpoint accepts only a static Card, never actions or callbacks.
+/// Reserved for separately authorized applications. Member drafts cannot publish cards.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InteractiveCardV1 {
@@ -88,6 +88,8 @@ impl Attachment {
 #[serde(deny_unknown_fields)]
 pub struct Draft {
     pub text: String,
+    /// Legacy clients may send null. A value is rejected by the member API.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<Card>,
     /// Omit on edit to preserve existing attachments, including for old clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +164,8 @@ pub struct Message {
 pub struct Access {
     pub send: bool,
     #[serde(default)]
+    pub create_topic: bool,
+    #[serde(default)]
     pub upload: bool,
     pub pin: bool,
     pub moderate: bool,
@@ -177,6 +181,48 @@ pub struct Snapshot {
     pub pins: Vec<Message>,
     pub before: Option<i64>,
     pub delta: bool,
+    #[serde(default)]
+    pub topics: Vec<Topic>,
+    #[serde(default)]
+    pub topic: Option<Topic>,
+    #[serde(default)]
+    pub more_topics: Option<i64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Topic {
+    pub id: i64,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub summary: String,
+    pub author: i64,
+    pub nickname: String,
+    pub created_at: i64,
+    pub last_active: i64,
+    pub last_message: i64,
+    pub replies: i64,
+    pub pinned: bool,
+    pub locked: bool,
+    pub archived: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewTopic {
+    pub title: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Exactly one of a forum post or a source message for a thread.
+    pub post: Option<Send>,
+    pub source: Option<i64>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicSettings {
+    pub pinned: Option<bool>,
+    pub locked: Option<bool>,
+    pub archived: Option<bool>,
 }
 
 /// Visual sections are deliberately not voice nodes. A section has no
@@ -194,7 +240,7 @@ pub struct Layout {
     pub default_channel: Option<String>,
     pub sections: Vec<Section>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Listing {
     pub id: u32,
     pub instance: String,
@@ -203,10 +249,33 @@ pub struct Listing {
     pub avatar: String,
     pub mode: Mode,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Directory {
     pub layout: Layout,
     pub channels: Vec<Listing>,
+}
+
+/// A permission-filtered snapshot. Never include session ids, device data or IPs.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Occupant {
+    pub id: i64,
+    pub nickname: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Preview {
+    pub can_join: bool,
+    pub can_browse: bool,
+    pub announcement: String,
+    pub description: String,
+    pub members: Vec<Occupant>,
+    pub latest: String,
+    pub unread: u32,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Community {
+    #[serde(flatten)]
+    pub directory: Directory,
+    pub previews: std::collections::BTreeMap<String, Preview>,
 }
 
 /// Future jukebox integration. A command is scoped by the authenticated

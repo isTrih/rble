@@ -23,21 +23,40 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var quality: VoiceQuality?
     var audio = AudioOptions()
     var pressing = false
+    private(set) var openingMic = false
+    @ObservationIgnored private var audioOperation = 0
+    @ObservationIgnored private var joining = 0
+
+    private func cancelInput() {
+        microphone.cancel()
+        openingMic = false
+        audioOperation &+= 1
+    }
     var speaker = true
     var route = "系统默认"
     var tunnel = false
     var sessions = [LoginDevice]()
     var history = [ConnectionRecord]()
     var historyTarget: Int64?
+    var moreHistory = false
     var inventory = [Grant]()
     var equipped = [Int64]()
+    var places: [Place]?
+    var path: [Destination] = [] {
+        didSet { if oldValue.last != path.last { selectPage(from: oldValue.last) } }
+    }
     var timeline: Timeline?
+    @ObservationIgnored private var drafts: [Destination: Draft] = [:]
+    var selected: Place? { places?.first { $0.instance == path.last?.instance } }
+    var callSheet = false
+    var showAdmin = false
     @ObservationIgnored lazy var files = MediaFiles(self)
     var draft = Draft() {
         didSet { if oldValue.id != draft.id { files.cancelDraft() } }
     }
     var directory: Directory?
     var channel: Channel?
+    @ObservationIgnored lazy var admin = Management(self)
     var message = ""
     var failed = false
     var protected = false
@@ -49,6 +68,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     private(set) var reconnects = 0
     private(set) var visit: ChannelVisit?
     @ObservationIgnored private let live = LiveCall()
+    @ObservationIgnored let picture = CallPicture()
+    var pictureEnabled = UserDefaults.standard.object(forKey: "autoPicture") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(pictureEnabled, forKey: "autoPicture")
+            picture.automatic(pictureEnabled)
+        }
+    }
     var liveEnabled = UserDefaults.standard.object(forKey: "showLiveCall") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(liveEnabled, forKey: "showLiveCall")
@@ -67,7 +93,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var outputMuted: Bool { audio.deaf || interrupted }
     // The roster disappears during a reconnect. The Rust voice intent and
     // its input/output settings remain live until the call is actually over.
-    private var inCall: Bool { phase != "offline" || connected }
+    var inCall: Bool { phase != "offline" || connected }
     var status: String {
         switch phase {
         case "connecting": "正在连接"
@@ -124,22 +150,30 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         clearMessage()
         release()
         if let id, room?.current == id { return }
-        microphone.cancel()
+        cancelInput()
+        joining &+= 1
+        let request = joining
         if !inCall { reconnects = 0 }
-        if !connected && !audio.deaf {
-            do { try hardware.activate(recording: false) }
-            catch { self.error("系统音频暂时不可用。"); return }
+        let begin: (Bool) -> Void = { [self] ready in
+            guard joining == request else { return }
+            guard ready && send("join", id.map { ["channel": $0] } ?? [:]) else {
+                if !connected { phase = "offline"; hardware.stop() }
+                if !ready { error("系统音频暂时不可用。") }
+                return
+            }
         }
-        if send("join", id.map { ["channel": $0] } ?? [:]) {
-            if !connected { phase = "connecting" }
-        } else if !connected { hardware.stop() }
+        if !connected { phase = "connecting" }
+        if !connected && !audio.deaf { hardware.activate(recording: false, then: begin) }
+        else { begin(true) }
     }
 
     func leave() {
         release()
-        microphone.cancel()
+        joining &+= 1
+        cancelInput()
         window.end()
         live.close()
+        picture.close()
         audio.muted = true
         if send("leave"), !connected {
             // Join and cancel may coalesce before Rust publishes a roster.
@@ -154,7 +188,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     func setMuted(_ muted: Bool) {
         release()
         if muted {
-            microphone.cancel()
+            cancelInput()
             audio.muted = true
             configure()
             return
@@ -163,20 +197,29 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         microphone.request { [self] permitted in
             guard connected, !interrupted, !protected else { return }
             guard permitted else { error("请在系统设置中允许 Rble 使用麦克风。"); return }
-            do {
-                try hardware.activate(recording: true)
+            let request = audioOperation
+            openingMic = true
+            hardware.activate(recording: true) { [self] ready in
+                guard request == audioOperation else { return }
+                openingMic = false
+                guard connected, !interrupted, !protected else { return }
+                guard ready && AVAudioApplication.shared.recordPermission == .granted else {
+                    error("无法启用麦克风。")
+                    return
+                }
                 audio.muted = false
-                configure()
-            } catch { self.error("无法启用麦克风。") }
+                sendAudio()
+                refreshRoute()
+            }
         }
     }
 
     func setSpeaker(_ on: Bool) {
-        do {
-            try hardware.setSpeaker(on)
+        hardware.setSpeaker(on) { [self] ready in
+            guard ready else { error("无法更改音频输出。"); return }
             speaker = on
             refreshRoute()
-        } catch { self.error("无法更改音频输出。") }
+        }
     }
 
     func toggleOutput() {
@@ -194,10 +237,19 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     func configure() {
         release()
-        do {
-            if inCall && !interrupted && (!audio.deaf || !audio.muted) {
-                try hardware.activate(recording: !audio.muted)
+        // Close gates synchronously before negotiating any output route.
+        sendAudio()
+        if inCall && !interrupted && (!audio.deaf || !audio.muted) {
+            hardware.activate(recording: !audio.muted) { [self] ready in
+                guard inCall, !interrupted else { return }
+                if ready { refreshRoute() }
+                else { interruption(began: true); error("通话音频暂不可用。") }
             }
+        }
+    }
+
+    private func sendAudio() {
+        do {
             var settings = audio
             if interrupted { settings.muted = true; settings.deaf = true }
             let options = try object(settings)
@@ -206,7 +258,6 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
                 // mic behind a muted UI.
                 if audio.muted { send("leave") }
             }
-            refreshRoute()
         } catch {
             audio.muted = true
             audio.deaf = true
@@ -232,6 +283,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if checks.mode != .permission { checks.stop() }
             release()
             clearHistory()
+            admin.hideSecrets()
         }
     }
 
@@ -239,12 +291,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         background = true
         files.discardPreviews()
         checks.stop()
-        microphone.cancel()
+        cancelInput()
         if phase == "reconnecting" || phase == "connecting" { window.begin() }
     }
 
     func resume() {
         background = false
+        picture.foreground()
         window.end()
         guard account != nil else { return }
         if inCall && !interrupted {
@@ -257,6 +310,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         if inCall { send("wake_voice") }
         live.sync(self)
         send("refresh")
+        send("refresh_community")
     }
 
     func restoreAudio(manual: Bool = false) {
@@ -265,16 +319,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if manual { interruption(began: false, shouldResume: true) }
             return
         }
-        do {
-            try hardware.activate(recording: !audio.muted, revalidate: true)
-            route = hardware.description
-            if hardware.changedRoute() || manual || sound.inputError || sound.outputError {
-                release()
-                send("reopen_audio")
+        hardware.activate(recording: !audio.muted, revalidate: true) { [self] ready in
+            guard inCall, !interrupted else { return }
+            if ready { refreshRoute(force: manual || sound.inputError || sound.outputError) }
+            else {
+                interruption(began: true)
+                error("暂时无法恢复通话音频，请检查其他应用的通话状态。")
             }
-        } catch {
-            interruption(began: true)
-            self.error("暂时无法恢复通话音频，请检查其他应用的通话状态。")
         }
     }
 
@@ -283,7 +334,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         guard inCall else { return }
         defer { live.sync(self) }
         if began {
-            microphone.cancel()
+            cancelInput()
             audio.muted = true
             interrupted = true
             configure()
@@ -298,11 +349,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         }
     }
 
-    private func refreshRoute() {
-        route = hardware.description
-        if inCall && !interrupted && hardware.changedRoute() {
-            release()
-            send("reopen_audio")
+    private func refreshRoute(force: Bool = false) {
+        hardware.refresh { [self] changed in
+            route = hardware.description
+            if inCall && !interrupted && (changed || force) {
+                release()
+                send("reopen_audio")
+            }
         }
     }
 
@@ -311,7 +364,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         if disconnected && inCall {
             // Losing a headset may select both the loudspeaker and the phone
             // microphone. Invalidate any pending permission callback as well.
-            microphone.cancel()
+            cancelInput()
             audio.muted = true
             audio.deaf = true
             configure()
@@ -320,13 +373,18 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         refreshRoute()
     }
 
-    func loadHistory(_ id: Int64) {
+    func loadHistory(_ id: Int64, append: Bool = false) {
         guard !protected, id == account?.id || account?.canReadConnections == true else { return }
-        history = []
-        historyTarget = id
-        send("history", ["user_id": id])
+        if append {
+            guard historyTarget == id, moreHistory, let cursor = history.last?.id else { return }
+            send("history", ["user_id": id, "cursor": cursor])
+        } else {
+            clearHistory()
+            historyTarget = id
+            send("history", ["user_id": id])
+        }
     }
-    func clearHistory() { history = []; historyTarget = nil }
+    func clearHistory() { history = []; historyTarget = nil; moreHistory = false }
 
     func wear(_ item: Grant, move: Int = 0) {
         var selected = equipped
@@ -348,26 +406,53 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         send("wear", ["grant_ids": selected])
     }
 
+    func browse(_ place: Place, topic: Int64? = nil) {
+        guard let id = place.id, place.canBrowse else { return }
+        let base = Destination(channel: id, instance: place.instance)
+        if let topic {
+            path = [base, Destination(channel: id, instance: place.instance, topic: topic)]
+        } else { path = [base] }
+    }
+
+    private func selectPage(from old: Destination?) {
+        if let old, account != nil, places?.contains(where: { $0.instance == old.instance && $0.canBrowse }) == true,
+           draft.valid || !draft.title.isEmpty || draft.editing != nil || draft.replyingTo != nil || draft.pending != nil {
+            if drafts.count >= 16, let first = drafts.keys.first { drafts.removeValue(forKey: first) }
+            drafts[old] = draft
+        }
+        timeline = nil
+        files.discardPreviews()
+        draft = path.last.flatMap { drafts.removeValue(forKey: $0) } ?? Draft()
+        if let dest = path.last, let data = try? object(dest) {
+            send("browse", ["destination": data])
+        } else if account != nil { send("browse") }
+    }
+
     func messageAction(_ action: [String: Any]) -> Bool {
-        guard let page = timeline, page.channel.id == room?.current else { return false }
-        let request: [String: Any] = ["channel": page.channel.id, "instance": page.channel.instance, "action": action]
+        guard let page = timeline, let dest = path.last, page.channel.instance == dest.instance,
+              page.topic?.id == dest.topic else { return false }
+        var request: [String: Any] = ["channel": page.channel.id, "instance": page.channel.instance, "action": action]
+        if let topic = dest.topic { request["topic"] = topic }
         return send("chat", ["request": request])
     }
 
     func submit() {
-        guard timeline?.access.send == true, draft.valid, !files.uploading else { return }
+        let creating = selected?.forum == true && timeline?.topic == nil
+        guard (creating ? timeline?.access.createTopic : timeline?.access.send) == true, draft.valid, !files.uploading else { return }
         var body: [String: Any] = ["text": draft.text.trimmingCharacters(in: .whitespacesAndNewlines)]
         if draft.changedFiles {
             do { body["attachments"] = try object(draft.attachments) }
             catch { self.error("无法发送附件。"); return }
         }
-        if let card = draft.card {
-            do { body["card"] = try object(card) }
-            catch { self.error("无法发送这张卡片。"); return }
-        }
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let action: [String: Any]
-        if let id = draft.editing {
+        if creating {
+            let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { error("请填写帖子标题。"); return }
+            let tags = draft.tags.components(separatedBy: CharacterSet(charactersIn: ",， ")).filter { !$0.isEmpty }
+            action = ["kind": "start_topic", "nonce": nonce,
+                      "draft": ["title": title, "tags": tags, "post": ["body": body, "nonce": nonce]]]
+        } else if let id = draft.editing {
             action = ["kind": "edit", "id": id, "nonce": nonce, "body": body]
         } else {
             var message: [String: Any] = ["body": body, "nonce": nonce]
@@ -392,19 +477,31 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .connectionCheck(let report): checks.receive(report)
         case .soundCheck(let id, let state): checks.receive(id, state)
         case .account(let user):
+            if let old = account, old.permissions != user.permissions || old.roles != user.roles || old.id != user.id {
+                admin.reset()
+            }
             account = user
+            if !user.manages { showAdmin = false }
             if !user.canReadConnections && historyTarget != user.id { clearHistory() }
             if !user.canManageChannels { directory = nil; channel = nil }
         case .media(let event): files.receive(event)
         case .signedOut:
             files.signOut()
-            microphone.cancel()
+            joining &+= 1
+            cancelInput()
             window.end()
             visit = nil
             live.close()
+            picture.close()
             reconnects = 0
             release()
+            admin.reset()
             account = nil
+            path = []
+            places = nil
+            callSheet = false
+            showAdmin = false
+            drafts.removeAll()
             room = nil
             online = false
             phase = "offline"
@@ -429,11 +526,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .voice(let state, let next):
             if room?.udp != next?.udp || next == nil { quality = nil }
             if next?.current != room?.current || next == nil {
-                files.discardPreviews()
-                microphone.cancel()
+                cancelInput()
                 release()
-                timeline = nil
-                draft = Draft()
             }
             if state == "reconnecting" && phase != state {
                 reconnects += 1
@@ -449,6 +543,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             room = next
             live.sync(self)
             if state == "offline" {
+                callSheet = false
+                picture.close()
                 audio.muted = true
                 interrupted = false
                 hardware.stop()
@@ -458,19 +554,40 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .sound(let state): sound = state
         case .preferences(let value): audio = value
         case .devices(let devices): sessions = devices
-        case .history(let id, let values):
-            if id == historyTarget && (id == account?.id || account?.canReadConnections == true) {
-                history = values
+        case .history(let id, let cursor, let more, let values):
+            if id == historyTarget && (id == account?.id || account?.canReadConnections == true)
+                && (history.last?.id ?? 0) == cursor {
+                history.append(contentsOf: values)
+                moreHistory = more
             }
         case .inventory(let items, let worn): inventory = items; equipped = worn
+        case .management(let request):
+            let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            admin.received(request, data: envelope?["data"] as? [String: Any])
+        case .community(let items):
+            places = items
+            drafts = drafts.filter { entry in items.contains { $0.instance == entry.key.instance && $0.canBrowse } }
+            if !path.isEmpty && selected?.canBrowse != true { path = [] }
         case .messages(let view):
-            if view == nil || view?.channel.id == room?.current {
+            if let view {
+                guard view.channel.instance == path.last?.instance, view.topic?.id == path.last?.topic else { return }
                 timeline = view
-                if view == nil { draft = Draft() }
+                if view.channel.profile.voiceOnly { draft = Draft() }
+            } else { timeline = nil }
+        case .topicGone(let destination):
+            guard destination.topic != nil else { return }
+            drafts[destination] = nil
+            if path.last == destination {
+                draft = Draft()
+                path.removeLast()
+                failed = false
+                message = "讨论已移除，已返回频道。"
             }
         case .submission(let nonce, let ok):
             if draft.pending == nonce {
                 if ok { draft = Draft() } else { draft.pending = nil }
+            } else if let target = drafts.first(where: { $0.value.pending == nonce })?.key {
+                if ok { drafts[target] = nil } else { drafts[target]?.pending = nil }
             }
         case .directory(let value): if account?.canManageChannels == true { directory = value }
         case .channel(let value): if account?.canManageChannels == true { channel = value }

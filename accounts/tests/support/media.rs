@@ -19,6 +19,7 @@ pub(super) fn config(quota: u64) -> StorageConfig {
         access_key: rand::random::<u64>().to_string(),
         secret_key: rand::random::<u128>().to_string(),
         quota_bytes: quota,
+        total_quota_bytes: None,
         allow_http: false,
     }
 }
@@ -420,4 +421,64 @@ async fn verify_asset_lifecycle(f: &Fixture, admin: &Value, http: &reqwest::Clie
             .await["items"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn aggregate_media_limit_is_atomic_across_uploaders() {
+    let mut c = config(11);
+    c.total_quota_bytes = Some(12);
+    let f = setup(c);
+    let owner = f.admin().await;
+    let subscriber = f.register("reader", SEED, 201).await;
+    let a = token(&owner);
+    let role = f
+        .post(
+            "admin/roles",
+            a,
+            json!({"name":"uploader","priority":10,"permissions":"2048"}),
+            200,
+        )
+        .await;
+    f.call(
+        "PUT",
+        &format!("admin/users/{}/roles/{}", id(&subscriber), role["id"]),
+        a,
+        json!({}),
+        200,
+    )
+    .await;
+    let renewed = f.login("reader", PW, 200).await;
+    let submit = |who| {
+        f.raw(
+            "POST",
+            "media/uploads",
+            who,
+            json!({"purpose":"avatar","primary":file(b"1234567")}),
+        )
+    };
+    let (one, two) = tokio::join!(submit(a), submit(token(&renewed)));
+    let mut responses = [one, two];
+    responses.sort_by_key(|r| r.0);
+    assert_eq!(responses[0].0, 201);
+    assert_eq!(responses[1].0, 413);
+    assert_eq!(responses[1].1["error"], "storage_full");
+    let report = f.get("admin/media", a, 200).await;
+    assert_eq!(report["totals"]["user_quota_bytes"], 11);
+    assert_eq!(report["totals"]["total_quota_bytes"], 12);
+    assert_eq!(report["totals"]["reserved_bytes"], 7);
+    let id = responses[0].1["id"].as_i64().unwrap();
+    f.db()
+        .execute(
+            "UPDATE upload_intents SET state='removed',cleanup_after=1 WHERE id=?",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(submit(a).await.0, 413);
+    f.db()
+        .execute(
+            "UPDATE upload_intents SET cleanup_after=NULL WHERE id=?",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(submit(a).await.0, 201);
 }

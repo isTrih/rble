@@ -111,7 +111,10 @@ fn native_state_transitions() {
         &rx,
         |e| matches!(e,Update::Inventory{items,equipped} if items.is_empty() && equipped.is_empty()),
     );
-    assert!(app.dispatch(Command::History { user_id: None }));
+    assert!(app.dispatch(Command::History {
+        user_id: None,
+        cursor: 0
+    }));
     next(
         &rx,
         |e| matches!(e,Update::History{items,..} if items.iter().any(|r|r.source=="voice" && !r.ip.is_empty())),
@@ -172,7 +175,7 @@ fn native_state_transitions() {
 
 use rble_desktop::{
     ChatAction, ChatRequest,
-    chat::{self, Card, Draft, Field, Snapshot},
+    chat::{self, Draft, Snapshot},
 };
 
 fn timeline(rx: &mpsc::Receiver<Update>, check: impl Fn(&Snapshot) -> bool) -> Box<Snapshot> {
@@ -226,8 +229,23 @@ fn participant(
             ..Default::default()
         }
     }));
-    assert!(app.dispatch(Command::Join { channel: None }));
+    assert!(app.dispatch(Command::RefreshCommunity));
+    let Update::Community { items } = next(
+        &rx,
+        |u| matches!(u,Update::Community{items} if items.iter().any(|p|p.id==Some(0)&&p.preview.can_browse)),
+    ) else {
+        unreachable!()
+    };
+    let root = items.iter().find(|p| p.id == Some(0)).unwrap();
+    assert!(app.dispatch(Command::Browse {
+        destination: Some(chat::Destination {
+            channel: 0,
+            instance: root.instance.clone(),
+            topic: None
+        })
+    }));
     let view = timeline(&rx, |s| s.channel.id == 0 && s.access.send);
+    assert!(app.dispatch(Command::Join { channel: None }));
     (app, rx, user.id as u32, view.channel.instance, dir)
 }
 #[test]
@@ -240,6 +258,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
     let send = |app: &Desktop, action| {
         assert!(app.dispatch(Command::Chat {
             request: Box::new(ChatRequest {
+                topic: None,
                 channel: 0,
                 instance: key_a.clone(),
                 action
@@ -264,15 +283,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
                 body: Draft {
                     attachments: None,
                     text: format!("**{unique}** 组队"),
-                    card: Some(Card {
-                        title: "今晚开黑".into(),
-                        icon: "🎮".into(),
-                        fields: vec![Field {
-                            label: "时间".into(),
-                            value: "21:00".into(),
-                        }],
-                        ..Default::default()
-                    }),
+                    card: None,
                 },
             },
         },
@@ -289,7 +300,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
         .unwrap();
     let content = message.content.as_ref().unwrap();
     assert!(content.runs[0].bold);
-    assert_eq!(content.card.as_ref().unwrap().title, "今晚开黑");
+    assert!(content.card.is_none());
     let id = message.id;
     send(
         &b,
@@ -344,6 +355,43 @@ fn two_clients_voice_bound_chat_and_preferences() {
         &alice,
         |u| matches!(u,Update::Voice{room:Some(r),..} if r.current==101 && r.members.iter().any(|p|p.member.session==r.session &&p.member.self_muted&&p.member.self_deafened)),
     );
+    // Voice moved, but the selected conversation and its draft remain at root.
+    let cross = chat::nonce();
+    send(
+        &a,
+        ChatAction::Send {
+            message: chat::Send {
+                nonce: chat::nonce(),
+                reply_to: None,
+                body: Draft {
+                    text: cross.clone(),
+                    ..Default::default()
+                },
+            },
+        },
+    );
+    timeline(&bob, |s| {
+        s.channel.id == 0
+            && s.messages
+                .iter()
+                .any(|m| m.content.as_ref().is_some_and(|v| v.text == cross))
+    });
+    assert!(a.dispatch(Command::RefreshCommunity));
+    let Update::Community { items } = next(
+        &alice,
+        |u| matches!(u,Update::Community{items} if items.iter().any(|p|p.id==Some(101) && !p.preview.members.is_empty())),
+    ) else {
+        unreachable!()
+    };
+    let target = items.iter().find(|p| p.id == Some(101)).unwrap();
+    let browse = chat::Destination {
+        channel: 101,
+        instance: target.instance.clone(),
+        topic: None,
+    };
+    assert!(a.dispatch(Command::Browse {
+        destination: Some(browse.clone())
+    }));
     let moved = timeline(&alice, |s| s.channel.id == 101);
     assert!(moved.channel.instance != key_a && moved.messages.iter().all(|m| m.id != id));
     // The native ACL denies 102. Its rejection must restore the previous
@@ -360,19 +408,29 @@ fn two_clients_voice_bound_chat_and_preferences() {
             _ => {}
         }
     }
-    timeline(&alice, |s| s.channel.id == 101);
     // Rapid changes, including a request for the channel already occupied.
     for channel in [0, 101, 0, 101, 0] {
         assert!(a.dispatch(Command::Join {
             channel: Some(channel)
         }));
     }
-    timeline(&alice, |s| s.channel.id == 0);
+    next(
+        &alice,
+        |u| matches!(u,Update::Voice{room:Some(r),..} if r.current==0),
+    );
     assert!(a.dispatch(Command::Join { channel: Some(101) }));
     next(
         &alice,
         |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp&&r.current==101&&r.members.iter().any(|m|m.member.session==r.session&&m.member.self_muted&&m.member.self_deafened)),
     );
+    assert!(a.dispatch(Command::Chat {
+        request: Box::new(ChatRequest {
+            channel: 101,
+            topic: None,
+            instance: browse.instance.clone(),
+            action: ChatAction::Reload
+        })
+    }));
     timeline(&alice, |s| s.channel.id == 101);
     let old_nonce = chat::nonce();
     send(
@@ -397,6 +455,116 @@ fn two_clients_voice_bound_chat_and_preferences() {
         assert!(app.dispatch(Command::Logout));
     }
     next(&bob, |e| matches!(e, Update::SignedOut));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+#[ignore = "requires deploy/verify-media.ts --community with a disposable local owner"]
+async fn delegated_admin_refreshes_without_reopening_the_app() {
+    use rble_core::{
+        Client, Device, ServerAddress,
+        admin::{List, Operation},
+    };
+    use serde_json::json;
+    use zeroize::Zeroizing;
+
+    let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
+    let ca = std::fs::read(root.join("certificates/ca.pem")).unwrap();
+    let client = Client::new(ServerAddress::new("127.0.0.1").unwrap(), Some(&ca)).unwrap();
+    let secret =
+        Zeroizing::new(std::fs::read_to_string(root.join("private/test-owner.local")).unwrap());
+    let owner = client
+        .login("local_test_owner", &secret, &Device::native(chat::nonce()))
+        .await
+        .unwrap();
+    let invite =
+        Zeroizing::new(std::fs::read_to_string(root.join("private/member.invite")).unwrap());
+    let username = format!("qa_{}", &chat::nonce()[..10]);
+    let password = chat::nonce();
+    let member = client
+        .register(
+            &username,
+            &password,
+            &invite,
+            &Device::native(chat::nonce()),
+        )
+        .await
+        .unwrap();
+    let role = |id, bits| Operation::Role {
+        id,
+        body: json!({"name":"Native invitations","priority":25,"permissions":bits}),
+    };
+    let id = owner.administer(role(None, "8")).await.unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    owner
+        .administer(Operation::Assign {
+            user: member.user.id as u64,
+            role: id,
+            grant: true,
+        })
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let app = Desktop::start(
+        Configuration {
+            directory: dir.path().into(),
+            loopback_ca: Some(ca),
+        },
+        move |update| {
+            let _ = tx.send(update);
+        },
+    )
+    .unwrap();
+    assert!(app.dispatch(Command::Login {
+        host: "127.0.0.1".into(),
+        username,
+        password,
+        invite: None,
+        remember: false
+    }));
+    let invites = |request| Command::Manage {
+        request,
+        action: Box::new(Operation::List {
+            resource: List::Invites,
+            cursor: 0,
+            q: String::new(),
+            user: None,
+        }),
+    };
+    let mask = |user: &rble_core::Identity| user.permissions.parse::<u64>().unwrap();
+    next(
+        &rx,
+        |e| matches!(e,Update::Account{user} if user.roles.contains(&(id as i64)) && mask(user)&8!=0 && mask(user)&2==0),
+    );
+    next(&rx, |e| matches!(e, Update::Events { online: true }));
+    assert!(app.dispatch(invites(1)));
+    next(
+        &rx,
+        |e| matches!(e,Update::Management{request:1,data:Some(page)} if page["invites"].is_array()),
+    );
+    owner.administer(role(Some(id), "2")).await.unwrap();
+    next(
+        &rx,
+        |e| matches!(e,Update::Account{user} if mask(user)&8==0 && mask(user)&2!=0),
+    );
+    assert!(app.dispatch(invites(2)));
+    next(&rx, |e| {
+        matches!(
+            e,
+            Update::Management {
+                request: 2,
+                data: None
+            }
+        )
+    });
+    // The server must reject the action even if a stale UI sent it.
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(3)),
+        Ok(Update::Failure { .. })
+    ));
+    assert!(app.dispatch(Command::Logout));
+    owner.logout().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -469,6 +637,7 @@ async fn public_appearance_refreshes_voice_scrollback_and_pins_without_rejoining
     let post = |action| {
         assert!(author.dispatch(Command::Chat {
             request: Box::new(ChatRequest {
+                topic: None,
                 channel: 0,
                 instance: instance.clone(),
                 action

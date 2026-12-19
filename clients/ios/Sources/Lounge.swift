@@ -3,238 +3,136 @@ import SwiftUI
 struct Lounge: View {
     @Environment(Model.self) private var model
     @State private var settings = false
-    @State private var switching = false
-    @State private var members = false
-    @State private var pins = false
-    @State private var showingInfo = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let room = model.room {
-                    VStack(spacing: 0) {
-                        if let visit = model.visit {
-                            CallBanner(visit: visit, room: room) { showingInfo = true }
+        @Bindable var state = model
+        NavigationStack(path: $state.path) {
+            CommunityList()
+                .navigationTitle("频道")
+                .toolbar {
+                    if model.account?.manages == true {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("管理中心", systemImage: "shield.lefthalf.filled") { model.showAdmin = true }
                         }
-                        if let page = model.timeline, page.channel.id == room.current {
-                            if page.channel.profile.voiceOnly {
-                                MemberList(room: room)
-                            } else {
-                                if !page.pins.isEmpty {
-                                    Button {
-                                        pins = true
-                                    } label: {
-                                        HStack {
-                                            Image(systemName: "pin.fill")
-                                            Text(page.pins.first?.summary ?? "频道置顶").lineLimit(1)
-                                            Spacer()
-                                            Text("\(page.pins.count)").monospacedDigit()
-                                            Image(systemName: "chevron.right").font(.caption2)
-                                        }.padding(.horizontal).frame(minHeight: 44)
-                                    }.font(.subheadline).background(Color.softIris)
-                                }
-                                Conversation(page: page).id(page.channel.instance)
-                            }
-                        } else {
-                            MemberList(room: room)
-                        }
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { VoiceBar() }
-                } else {
-                    Disconnected()
-                }
-            }
-            .navigationTitle("Rble")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if model.connected {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("切换频道", systemImage: "sidebar.left") { switching = true }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("频道成员", systemImage: "person.2") { members = true }
+                        Button {
+                            settings = true
+                        } label: {
+                            Avatar(name: model.account?.nickname ?? "", size: 32, asset: model.account?.avatarAssetId)
+                        }.accessibilityLabel("我的设置")
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("我的设置", systemImage: "person.crop.circle") { settings = true }
+                .navigationDestination(for: Destination.self) { destination in
+                    ChannelScreen(destination: destination)
                 }
-            }
-            .sheet(isPresented: $settings) { SettingsPage() }
-            .sheet(isPresented: $switching) { ChannelPicker().privacyShield() }
-            .sheet(isPresented: $members) {
-                NavigationStack {
-                    if let room = model.room {
-                        MemberList(room: room).navigationTitle("频道成员 · \(room.participants.count)")
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar { Button("完成") { members = false } }
-                    }
-                }
-                .privacyShield()
-            }
-            .sheet(isPresented: $pins) {
-                NavigationStack {
-                    ScrollView {
-                        LazyVStack(spacing: 20) {
-                            if let page = model.timeline {
-                                ForEach(page.pins) { post in
-                                    MessageRow(post: post, access: page.access, dismiss: { pins = false })
-                                }
-                            }
-                        }.padding()
-                    }
-                    .navigationTitle("频道置顶").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("完成") { pins = false } }
-                }
-                .privacyShield()
-            }
-            .sheet(isPresented: $showingInfo) {
-                NavigationStack {
-                    List {
-                        if let visit = model.visit {
-                            Section("当前通话") {
-                                LabeledContent("频道人数", value: "\(visit.count) 人")
-                                LabeledContent("进入时间") { Text(visit.entered, format: .dateTime.hour().minute().second()) }
-                                LabeledContent("已在频道") { Text(visit.entered, style: .timer).monospacedDigit() }
-                            }
-                        }
-                        if let profile = model.timeline?.channel.profile {
-                            LabeledContent("频道模式", value: profile.voiceOnly ? "纯语音" : "语音与消息")
-                            if !profile.announcement.isEmpty {
-                                Section("公告") { Glyphs.label(profile.announcement) }
-                            }
-                            if !profile.description.isEmpty {
-                                Section("介绍") { Glyphs.label(profile.description) }
-                            }
-                        }
-                    }
-                    .navigationTitle(model.room?.name ?? "频道信息").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("完成") { showingInfo = false } }
-                }
-                .presentationDetents([.medium, .large])
-                .privacyShield()
-            }
-            .onChange(of: model.room?.current) { _, id in
-                pins = false
-                showingInfo = false
-                if id == nil { switching = false; members = false }
-            }
-            .onChange(of: model.timeline?.pins.isEmpty) { _, empty in
-                if empty != false { pins = false }
-            }
         }
+        .overlay { CallOverlay() }
+        .sheet(isPresented: $settings) { SettingsPage() }
+        .sheet(isPresented: $state.showAdmin) { SettingsPage(managing: true) }
+        .sheet(isPresented: $state.callSheet) { CallSheet().privacyShield() }
     }
 }
 
-private struct Disconnected: View {
+private struct ChannelScreen: View {
     @Environment(Model.self) private var model
+    let destination: Destination
+    @State private var pins = false
+    @State private var info = false
+    @State private var discussions = false
+
     var body: some View {
-        VStack(spacing: 18) {
-            Bird(size: 145)
-            if model.phase == "offline" {
-                Text("你好，\(model.account?.nickname ?? "")").font(.title2.bold())
-                    .lineLimit(2).multilineTextAlignment(.center)
-                Text(model.host).foregroundStyle(.secondary)
-                Button("加入语音", systemImage: "headphones") { model.join() }
-                    .buttonStyle(.glassProminent).controlSize(.large).padding(.top)
+        let place = model.places?.first { $0.instance == destination.instance }
+        VStack(spacing: 0) {
+            if let page = model.timeline, page.channel.instance == destination.instance, page.topic?.id == destination.topic {
+                if let topic = page.topic {
+                    TopicHeader(topic: topic, access: page.access)
+                } else if let place, !place.announcement.isEmpty {
+                    Button { info = true } label: {
+                        Label { Glyphs.label(place.announcement).lineLimit(2) } icon: { Image(systemName: "megaphone") }
+                            .font(.footnote.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }.padding(.horizontal).background(Color.softIris)
+                }
+                if page.channel.profile.voiceOnly {
+                    if let room = model.room, room.current == destination.channel {
+                        MemberList(room: room)
+                    } else {
+                        List {
+                            Button("加入语音", systemImage: "headphones") { model.join(destination.channel) }
+                                .disabled(place?.canJoin != true)
+                            Section("语音中 · \(place?.members.count ?? 0) 人") {
+                                ForEach(place?.members ?? []) { peer in
+                                    HStack { Avatar(name: peer.nickname, size: 36); Glyphs.label(peer.nickname) }
+                                }
+                            }
+                        }
+                    }
+                } else if place?.forum == true && destination.topic == nil {
+                    ForumList(page: page)
+                } else {
+                    if let first = page.pins.first {
+                        Button {
+                            pins = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "pin.fill")
+                                Text(first.summary).lineLimit(1)
+                                Spacer()
+                                Text("\(page.pins.count)").monospacedDigit()
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }.padding(.horizontal).frame(minHeight: 44)
+                        }.font(.subheadline).background(Color.softIris)
+                    }
+                    Conversation(page: page).id(destination)
+                    if let topic = page.topic, topic.archived || topic.locked {
+                        Label(topic.archived ? "已归档" : "已锁定", systemImage: "lock.fill")
+                            .font(.footnote).foregroundStyle(.secondary).padding()
+                    }
+                }
             } else {
-                ProgressView(model.status)
-                Button("取消连接") { model.leave() }
+                Spacer()
+                ProgressView()
+                Spacer()
             }
         }
-        .padding(26)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LinearGradient(colors: [.softIris, .clear], startPoint: .top, endPoint: .bottom))
-    }
-}
-
-private struct CallBanner: View {
-    @Environment(Model.self) private var model
-    @Environment(\.dynamicTypeSize) private var size
-    let visit: ChannelVisit
-    let room: Room
-    let openInfo: () -> Void
-
-    var body: some View {
-        Button(action: openInfo) {
-            HStack(spacing: 10) {
-                if !size.isAccessibilitySize {
-                    HStack(spacing: -10) {
-                        ForEach(room.participants.prefix(2)) { member in
-                            Avatar(name: member.display, talking: model.talking.contains(member.id), size: 34, asset: member.avatarAssetId)
-                                .background(.background, in: .circle)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(visit.name).font(.headline).lineLimit(1)
-                    Text("\(visit.count) 人 · \(visit.entered, style: .time) 加入")
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                    if let text = model.timeline?.channel.profile.announcement, !text.isEmpty {
-                        Glyphs.label(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .trailing, spacing: 3) {
-                    Label(room.udp ? "UDP" : "TCP", systemImage: "waveform")
-                        .font(.caption.bold()).foregroundStyle(room.udp ? Color.leaf : .orange)
-                    Text(visit.entered, style: .timer)
-                        .monospacedDigit().font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("通话时长")
-                }.fixedSize()
-                Image(systemName: "chevron.down").foregroundStyle(.secondary).font(.caption2)
-            }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(.rect)
+        .navigationTitle(destination.topic == nil ? (place?.name ?? "频道") : "讨论")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if place?.canJoin == true {
+                let live = model.room?.current == destination.channel
+                Button(live ? "当前通话" : "加入语音", systemImage: live ? "waveform" : "headphones") {
+                    if live { model.callSheet = true } else { model.join(destination.channel) }
+                }.tint(live ? Color.leaf : .iris)
+            }
+            if place?.forum == false && destination.topic == nil && model.timeline?.topics.isEmpty == false {
+                Button("子话题", systemImage: "bubble.left.and.bubble.right") { discussions = true }
+            }
+            Button("频道信息", systemImage: "info.circle") { info = true }
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .accessibilityHint("查看频道信息和公告")
-    }
-}
-
-private struct ChannelPicker: View {
-    @Environment(Model.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            List {
-                if let room = model.room {
-                    let counts = Dictionary(grouping: room.members, by: \.channel).mapValues(\.count)
-                    ForEach(Array(room.navigation.enumerated()), id: \.offset) { _, lane in
-                        if let id = lane.id {
-                            Button {
-                                if id != room.current { model.join(id) }
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Group {
-                                        if lane.avatar.isEmpty {
-                                            Image(systemName: lane.voiceOnly ? "speaker.wave.2" : "bubble.left.and.text.bubble.right")
-                                        } else { Glyphs.label(lane.avatar) }
-                                    }.frame(width: 27)
-                                    Text(lane.name).fontWeight(id == room.current ? .bold : .regular)
-                                    Spacer()
-                                    if let n = counts[id] {
-                                        Label("\(n)", systemImage: "person.fill").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    if id == room.current { Image(systemName: "checkmark") }
-                                    else if !lane.canEnter { Image(systemName: "lock") }
-                                }
-                                .padding(.leading, CGFloat(min(lane.depth, 3)) * 10)
-                                .frame(minHeight: 35)
+        .sheet(isPresented: $info) { PlaceInfo(instance: destination.instance) }
+        .sheet(isPresented: $discussions) {
+            NavigationStack {
+                if let page = model.timeline {
+                    ForumList(page: page, showNew: false) { discussions = false }.navigationTitle("子话题")
+                }
+            }.privacyShield()
+        }
+        .sheet(isPresented: $pins) {
+            NavigationStack {
+                ScrollView {
+                    LazyVStack(spacing: 20) {
+                        if let page = model.timeline {
+                            ForEach(page.pins) { post in
+                                MessageRow(post: post, access: page.access, dismiss: { pins = false })
                             }
-                            .foregroundStyle(id == room.current ? Color.iris : .primary)
-                            .disabled(!lane.canEnter)
-                        } else {
-                            Text(lane.name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                                .accessibilityAddTraits(.isHeader).listRowBackground(Color.clear)
                         }
-                    }
+                    }.padding()
                 }
-            }
-            .navigationTitle("语音频道").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
-        }.presentationDetents([.medium, .large])
+                .navigationTitle("频道置顶").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("完成") { pins = false } }
+            }.privacyShield()
+        }
+        .onChange(of: model.timeline?.pins.isEmpty) { _, empty in if empty != false { pins = false } }
     }
 }
 
@@ -327,9 +225,8 @@ private struct PeerPage: View {
     }
 }
 
-private struct VoiceBar: View {
+struct VoiceBar: View {
     @Environment(Model.self) private var model
-    @GestureState private var held = false
     var body: some View {
         VStack(spacing: 4) {
             if model.interrupted {
@@ -348,23 +245,13 @@ private struct VoiceBar: View {
                        systemImage: model.audio.muted ? "mic.slash.fill" : "mic.fill") {
                     model.setMuted(!model.audio.muted)
                 }.tint(model.audio.muted ? Color.secondary : .leaf)
-                    .disabled(model.interrupted || model.microphone.pending)
+                    .disabled(model.interrupted || model.microphone.pending || model.openingMic)
                 Button(model.outputMuted ? "打开声音" : "关闭声音",
                        systemImage: model.outputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") {
                     model.toggleOutput()
                 }.tint(model.outputMuted ? Color.secondary : .iris)
                 if model.audio.pushToTalk {
-                    Text(model.pressing ? "松开结束" : "按住说话")
-                        .foregroundStyle(model.audio.muted ? Color.secondary : .white)
-                        .font(.subheadline.bold())
-                        .frame(maxWidth: .infinity, minHeight: 45)
-                        .background(model.audio.muted ? Color.softIris : (model.pressing ? .leaf : .iris), in: .capsule)
-                        .contentShape(.capsule)
-                        .gesture(DragGesture(minimumDistance: 0).updating($held) { _, value, _ in value = true })
-                        .onChange(of: held) { _, down in if down { model.press() } else { model.release() } }
-                        .onDisappear { model.release() }
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityHint(model.audio.muted ? "先打开麦克风" : "双击并按住说话")
+                    PushToTalk()
                 } else {
                     Spacer()
                     Text(model.audio.muted ? "已闭麦" : model.sound.speaking ? "正在说话" : "自由说话")

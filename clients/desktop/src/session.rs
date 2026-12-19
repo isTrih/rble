@@ -299,7 +299,8 @@ async fn signed_in(
         options: last_saved.clone(),
     });
     let (tx, requests) = mpsc::channel(16);
-    let (active, current) = watch::channel(None);
+    let (active, in_voice) = watch::channel(None);
+    let (selected, current) = watch::channel(None);
     let (published, cards) = watch::channel(Default::default());
     let (notify, notifications) = watch::channel(timeline::Invalidation::default());
     let (chat, commands) = mpsc::channel(16);
@@ -359,6 +360,20 @@ async fn signed_in(
                         Err(e) => emit(Update::failure(&e)),
                     }
                 }
+                Command::Browse { destination } => {
+                    if destination.as_ref().is_none_or(|d| d.valid()) {
+                        selected.send_if_modified(|which| {
+                            if *which == destination {
+                                return false;
+                            }
+                            *which = destination;
+                            true
+                        });
+                    }
+                }
+                Command::RefreshCommunity => {
+                    notify.send_modify(|v| v.full = v.full.wrapping_add(1))
+                }
                 Command::Chat { request } => {
                     if let Err(e) = chat.try_send(request) {
                         e.into_inner().action.acknowledge(false, emit);
@@ -368,7 +383,13 @@ async fn signed_in(
                     }
                 }
                 other => {
-                    if tx.try_send(other).is_err() {
+                    if let Err(err) = tx.try_send(other) {
+                        if let Command::Manage { request, .. } = err.into_inner() {
+                            emit(Update::Management {
+                                request,
+                                data: None,
+                            });
+                        }
                         emit(Update::Failure {
                             message: "仍在处理上一个请求，请稍后再试。",
                         });
@@ -380,10 +401,11 @@ async fn signed_in(
     let result = tokio::select! {
         result=actions=>result,
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
-        result=stream(session,emit,&tx,&notify,voice)=>result,
+        result=stream(session,emit,&tx,&notify,voice,&selected)=>result,
+        result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone())=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
         result=media::run(session,directory,media_actions,current.clone(),emit)=>result,
-        result=timeline::run(session,current,voice,notifications,commands,cards,emit)=>result,
+        result=timeline::run(session,current,notifications,commands,cards,emit)=>result,
         result=maintain(session,&login.device,&mut login.proof,&mut login.saved,emit)=>result,
     };
     driver.shutdown().await;
@@ -401,7 +423,7 @@ async fn channel_job(session: &Session, mut job: ChannelJob, emit: &Emit) -> Res
             JobState::Applied => {
                 admin_directory(session, emit).await?;
                 emit(Update::Notice {
-                    message: "语音服务器已应用频道变更。",
+                    message: "频道变更已生效。",
                 });
                 return Ok(());
             }
@@ -425,6 +447,7 @@ async fn stream(
     tx: &mpsc::Sender<Command>,
     changes: &watch::Sender<timeline::Invalidation>,
     voice: &watch::Sender<Intent>,
+    selected: &watch::Sender<Option<rble_core::chat::Destination>>,
 ) -> Result<()> {
     let mut cursor = None;
     let mut delay = 1;
@@ -456,7 +479,25 @@ async fn stream(
                     || kind.starts_with("permission.")
                 {
                     changes.send_modify(|v| v.full = v.full.wrapping_add(1));
-                } else if kind.starts_with("message.") {
+                    if event["payload"]["access"] == true {
+                        tx.send(Command::Refresh)
+                            .await
+                            .map_err(|_| Error::Disconnected)?;
+                    }
+                } else if kind.starts_with("message.") || kind.starts_with("topic.") {
+                    let visible = selected
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|d| event["payload"]["channel"] == d.channel);
+                    changes.send_modify(|v| {
+                        if visible {
+                            v.active = v.active.wrapping_add(1)
+                        }
+                    });
+                } else if matches!(
+                    kind,
+                    "presence.changed" | "channel.read" | "appearance.changed"
+                ) {
                     changes.send_modify(|_| {});
                 }
                 if kind == "appearance.changed"
@@ -517,6 +558,19 @@ async fn requests_loop(
     while let Some(command) = rx.recv().await {
         let result = async {
             match command {
+                Command::Manage { request, action } => match session.administer(*action).await {
+                    Ok(data) => emit(Update::Management {
+                        request,
+                        data: Some(data),
+                    }),
+                    Err(err) => {
+                        emit(Update::Management {
+                            request,
+                            data: None,
+                        });
+                        return Err(err);
+                    }
+                },
                 Command::AdminDirectory => admin_directory(session, emit).await?,
                 Command::ChannelProfile { instance } => emit(Update::ChannelProfile {
                     channel: Box::new(session.channel_profile(&instance).await?),
@@ -537,6 +591,9 @@ async fn requests_loop(
                     emit(Update::Notice {
                         message: "频道排序和默认频道已保存。",
                     });
+                }
+                Command::CreateForum { name } => {
+                    channel_job(session, session.create_forum(&name).await?, emit).await?;
                 }
                 Command::CreateChannel { name } => {
                     channel_job(session, session.create_channel(&name).await?, emit).await?;
@@ -568,10 +625,15 @@ async fn requests_loop(
                         items: session.devices().await?,
                     });
                 }
-                Command::History { user_id } => {
+                Command::History { user_id, cursor } => {
                     let user_id = user_id.unwrap_or(session.user.id);
-                    let items = session.connection_history(user_id).await?;
-                    emit(Update::History { user_id, items });
+                    let (items, more) = session.connection_page(user_id, cursor).await?;
+                    emit(Update::History {
+                        user_id,
+                        cursor,
+                        more,
+                        items,
+                    });
                 }
                 Command::Inventory => inventory(session, emit).await?,
                 Command::Wear { grant_ids } => {

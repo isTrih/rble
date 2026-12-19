@@ -1,9 +1,53 @@
-//! Current-channel data. No persistent local chat or IP history is stored.
+//! Instance-bound IM. Browsing is independent of the current voice connection.
 use crate::{Error, Result, Session};
 pub use rble_protocol::chat::*;
 use reqwest::Method;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// The channel number alone is insufficient when Murmur reuses a slot.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Destination {
+    pub channel: u32,
+    pub instance: String,
+    pub topic: Option<i64>,
+}
+impl Destination {
+    pub fn valid(&self) -> bool {
+        self.instance.len() == 32
+            && self.instance.bytes().all(|v| v.is_ascii_hexdigit())
+            && self.topic.is_none_or(|t| t > 0)
+    }
+    fn route(&self, suffix: &str) -> Result<String> {
+        let mut route = format!("channels/{}{suffix}", self.channel);
+        if self.instance.is_empty() && self.topic.is_none() {
+            return Ok(route);
+        }
+        if !self.valid() {
+            return Err(Error::Protocol);
+        }
+        route.push_str(&format!("?instance={}", self.instance));
+        if let Some(id) = self.topic {
+            route.push_str(&format!("&topic={id}"))
+        }
+        Ok(route)
+    }
+}
+impl From<u32> for Destination {
+    fn from(channel: u32) -> Self {
+        Self {
+            channel,
+            instance: String::new(),
+            topic: None,
+        }
+    }
+}
+impl From<&Destination> for Destination {
+    fn from(d: &Destination) -> Self {
+        d.clone()
+    }
+}
 
 #[derive(Deserialize)]
 struct Id {
@@ -20,6 +64,18 @@ pub fn nonce() -> String {
 }
 
 impl Session {
+    pub async fn community(&self) -> Result<Community> {
+        let view: Community = self.call(Method::GET, "community", None).await?;
+        if view
+            .directory
+            .channels
+            .iter()
+            .any(|c| !view.previews.contains_key(&c.instance) || admin_path(&c.instance).is_err())
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(view)
+    }
     pub async fn directory(&self) -> Result<Directory> {
         self.call(Method::GET, "channels", None).await
     }
@@ -39,20 +95,27 @@ impl Session {
     }
     pub async fn channel(
         &self,
-        id: u32,
+        target: impl Into<Destination>,
         since: Option<i64>,
         before: Option<i64>,
     ) -> Result<Snapshot> {
+        let dest = target.into();
+        let mut route = dest.route("")?;
         let query = match (since, before) {
             (Some(_), Some(_)) => return Err(Error::Protocol),
-            (Some(r), None) => format!("?since={r}"),
-            (None, Some(b)) => format!("?before={b}"),
+            (Some(r), None) => format!("since={r}"),
+            (None, Some(b)) => format!("before={b}"),
             _ => String::new(),
         };
-        let page: Snapshot = self
-            .call(Method::GET, &format!("channels/{id}{query}"), None)
-            .await?;
-        if page.channel.id != id
+        if !query.is_empty() {
+            route.push(if route.contains('?') { '&' } else { '?' });
+            route.push_str(&query);
+        }
+        let page: Snapshot = self.call(Method::GET, &route, None).await?;
+        if page.channel.id != dest.channel
+            || (!dest.instance.is_empty() && dest.instance != page.channel.instance)
+            || page.topic.as_ref().map(|t| t.id) != dest.topic
+            || page.topics.len() > 32
             || page.messages.len() > 32
             || page.pins.len() > 12
             || page.revision < 1
@@ -63,38 +126,52 @@ impl Session {
         }
         Ok(page)
     }
-    pub async fn send_message(&self, channel: u32, message: &Send) -> Result<i64> {
+    pub async fn send_message(
+        &self,
+        channel: impl Into<Destination>,
+        message: &Send,
+    ) -> Result<i64> {
         Ok(self
             .call::<Id>(
                 Method::POST,
-                &format!("channels/{channel}/messages"),
+                &channel.into().route("/messages")?,
                 Some(json!(message)),
             )
             .await?
             .id)
     }
-    pub async fn edit_message(&self, channel: u32, id: i64, body: &Draft) -> Result<()> {
+    pub async fn edit_message(
+        &self,
+        channel: impl Into<Destination>,
+        id: i64,
+        body: &Draft,
+    ) -> Result<()> {
         self.call::<Value>(
             Method::PATCH,
-            &format!("channels/{channel}/messages/{id}"),
+            &channel.into().route(&format!("/messages/{id}"))?,
             Some(json!(body)),
         )
         .await?;
         Ok(())
     }
-    pub async fn withdraw_message(&self, channel: u32, id: i64) -> Result<()> {
+    pub async fn withdraw_message(&self, channel: impl Into<Destination>, id: i64) -> Result<()> {
         self.call::<Value>(
             Method::DELETE,
-            &format!("channels/{channel}/messages/{id}"),
+            &channel.into().route(&format!("/messages/{id}"))?,
             None,
         )
         .await?;
         Ok(())
     }
-    pub async fn pin_message(&self, channel: u32, id: i64, pin: bool) -> Result<()> {
+    pub async fn pin_message(
+        &self,
+        channel: impl Into<Destination>,
+        id: i64,
+        pin: bool,
+    ) -> Result<()> {
         self.call::<Value>(
             if pin { Method::PUT } else { Method::DELETE },
-            &format!("channels/{channel}/messages/{id}/pin"),
+            &channel.into().route(&format!("/messages/{id}/pin"))?,
             None,
         )
         .await?;
@@ -103,6 +180,55 @@ impl Session {
 }
 
 impl Session {
+    pub async fn read_through(&self, dest: &Destination, id: i64) -> Result<()> {
+        self.call::<Value>(Method::PUT, &dest.route(&format!("/read/{id}"))?, None)
+            .await?;
+        Ok(())
+    }
+    pub async fn more_topics(&self, dest: &Destination, before: i64) -> Result<Snapshot> {
+        if !dest.valid() || dest.topic.is_some() || before <= 0 {
+            return Err(Error::Protocol);
+        }
+        let route = format!("{}&topics_before={before}", dest.route("")?);
+        let page: Snapshot = self.call(Method::GET, &route, None).await?;
+        if page.channel.instance != dest.instance
+            || page.channel.id != dest.channel
+            || page.topics.len() > 32
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(page)
+    }
+    pub async fn start_topic(&self, dest: &Destination, draft: &NewTopic) -> Result<i64> {
+        Ok(self
+            .call::<Id>(Method::POST, &dest.route("/topics")?, Some(json!(draft)))
+            .await?
+            .id)
+    }
+    pub async fn topic_settings(
+        &self,
+        dest: &Destination,
+        id: i64,
+        settings: &TopicSettings,
+    ) -> Result<()> {
+        let mut base = dest.clone();
+        base.topic = None;
+        self.call::<Id>(
+            Method::PATCH,
+            &base.route(&format!("/topics/{id}"))?,
+            Some(json!(settings)),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn create_forum(&self, name: &str) -> Result<ChannelJob> {
+        self.call(
+            Method::POST,
+            "admin/channels",
+            Some(json!({"name":name,"forum":true})),
+        )
+        .await
+    }
     pub async fn create_channel(&self, name: &str) -> Result<ChannelJob> {
         self.call(Method::POST, "admin/channels", Some(json!({"name":name})))
             .await

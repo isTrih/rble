@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 #[serde(deny_unknown_fields)]
 pub struct Create {
     name: String,
+    #[serde(default)]
+    forum: bool,
 }
 pub fn create(db: &Connection, now: i64, a: &Actor, input: Create) -> Result<Value> {
     a.require(P::CHANNELS_MANAGE)?;
@@ -22,6 +24,23 @@ pub fn create(db: &Connection, now: i64, a: &Actor, input: Create) -> Result<Val
     if db.prepare("SELECT 1 FROM channels WHERE server=1 AND NOT archived AND native_name=? COLLATE NOCASE")?.exists([name])?
         || db.prepare("SELECT 1 FROM channel_jobs WHERE state='pending' AND action='create' AND name=? COLLATE NOCASE")?.exists([name])?{
         return Err(Error::conflict("channel_exists"))
+    }
+    if input.forum {
+        let key = format!("{:032x}", rand::random::<u128>());
+        let number: i64 = db.query_row(
+            "SELECT coalesce(max(channel)+1,?) FROM channels WHERE server=1 AND forum",
+            [crate::directory::FIRST_FORUM],
+            |r| r.get(0),
+        )?;
+        if number > i64::from(i32::MAX) {
+            return Err(Error::conflict("channel_limit"));
+        }
+        db.execute(
+            "INSERT INTO channels(instance,server,channel,native_name,forum,native_guard)
+          VALUES(?,1,?,?,1,0)",
+            params![key, number, name],
+        )?;
+        return applied(db, now, a, "create", &key, name);
     }
     enqueue(
         db,
@@ -42,7 +61,40 @@ pub fn archive(db: &Connection, now: i64, a: &Actor, instance: String) -> Result
       AND NOT EXISTS(SELECT 1 FROM channel_jobs WHERE instance=?1 AND state='pending')
       AND NOT EXISTS(SELECT 1 FROM voice_sessions WHERE instance=?1 AND last_seen>?2)")?
         .exists(params![instance,now-10])?{return Err(Error::conflict("channel_in_use"))}
+    if db.execute(
+        "UPDATE channels SET archived=1 WHERE instance=? AND forum",
+        [&instance],
+    )? != 0
+    {
+        db.execute("DELETE FROM permission_overrides WHERE scope='channel' AND resource=(SELECT channel FROM channels WHERE instance=?)",[&instance])?;
+        return applied(db, now, a, "archive", &instance, "");
+    }
     enqueue(db, now, a, "archive", &instance, "")
+}
+// Forum creation has no voice-side job. Record the same auditable applied
+// state so native and browser administrators can use one lifecycle.
+fn applied(
+    db: &Connection,
+    now: i64,
+    a: &Actor,
+    action: &str,
+    instance: &str,
+    name: &str,
+) -> Result<Value> {
+    db.execute("INSERT INTO channel_jobs(actor,session_id,instance,action,name,created_at,state) VALUES(?,?,?,?,?,?,'applied')",
+        params![a.id,a.session,instance,action,name,now])?;
+    let id = db.last_insert_rowid();
+    events::record(
+        db,
+        now,
+        Some(a.id),
+        "channel.completed",
+        id,
+        Some(a.id),
+        json!({"state":"applied","action":action}),
+    )?;
+    crate::directory::changed(db, now, Some(a.id))?;
+    status(db, a, id)
 }
 fn enqueue(
     db: &Connection,
@@ -164,11 +216,24 @@ pub fn ack(
                 let id = channel
                     .filter(|id| *id > 0)
                     .ok_or(Error::bad("invalid_channel"))?;
+                let native_guard = db
+                    .query_row(
+                        "SELECT native_guard FROM channels WHERE instance=?",
+                        [&instance],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(true);
                 crate::directory::sync(
                     db,
                     now,
                     server,
-                    vec![crate::directory::NativeChannel { id, instance, name }],
+                    vec![crate::directory::NativeChannel {
+                        id,
+                        instance,
+                        name,
+                        native_guard,
+                    }],
                     false,
                 )?;
             } else {
@@ -181,7 +246,12 @@ pub fn ack(
                     db,
                     now,
                     server,
-                    vec![crate::directory::NativeChannel { id, instance, name }],
+                    vec![crate::directory::NativeChannel {
+                        id,
+                        instance,
+                        name,
+                        native_guard: true,
+                    }],
                     true,
                 )?;
             }

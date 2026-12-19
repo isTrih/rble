@@ -189,15 +189,15 @@ async fn stream(s: Service, mut sock: WebSocket, id: i64, key: String, mut curso
                 .read(move |db, now| {
                     let actor = auth::authenticate(db, now, &hash)?;
                     let latest = events::latest(db)?;
-                    let batch = if latest > cursor {
+                    let (batch, after) = if latest > cursor {
                         events::visible(db, &actor, now, cursor)?
                     } else {
-                        Vec::new()
+                        (Vec::new(), cursor)
                     };
-                    Ok((batch, latest))
+                    Ok((batch, after, latest))
                 })
                 .await;
-            let (batch, latest) = match page {
+            let (batch, after, latest) = match page {
                 Ok(page) => page,
                 Err(e) => {
                     let (code, reason) = if e.status.is_server_error() {
@@ -216,15 +216,13 @@ async fn stream(s: Service, mut sock: WebSocket, id: i64, key: String, mut curso
                     return;
                 }
             };
-            let full = batch.len() == 64;
             for event in batch {
-                cursor = event["cursor"].as_i64().expect("event cursor");
                 if !send(&mut sock, Message::Text(event.to_string().into())).await {
                     return;
                 }
             }
-            if !full {
-                cursor = latest;
+            cursor = after;
+            if cursor >= latest {
                 break;
             }
         }
