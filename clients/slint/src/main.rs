@@ -1,4 +1,7 @@
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, not(feature = "tray-test")),
+    windows_subsystem = "windows"
+)]
 #[cfg(all(windows, not(target_arch = "x86_64")))]
 compile_error!("Rble requires Windows x64.");
 #[cfg(not(any(target_os = "macos", windows, feature = "preview")))]
@@ -54,6 +57,7 @@ fn bind_login(app: &LoginWindow) {
     state.on_pieces(view::pieces);
     app.global::<Tester>()
         .on_action(|action| with_app(|app| app.check(&action)));
+    state.on_update_app(|| with_app(Controller::delivery));
     state.on_launch(|link| {
         platform::open_browser(&link);
     });
@@ -131,6 +135,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_submit(|| with_app(Controller::send));
     ui.on_post(|op, id| with_app(|c| c.post(&op, &id)));
     ui.on_manage(|op, id| with_app(|c| c.manage(&op, &id)));
+    ui.on_update_app(|| with_app(Controller::delivery));
     ui.on_launch(|link| {
         platform::open_browser(&link);
     });

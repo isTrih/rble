@@ -27,6 +27,8 @@ class RbleApp : Application() {
 /** JNI is private to the application. Only projected state reaches Compose. */
 internal object Native {
     private external fun start(app: Application, directory: String): Boolean
+    private external fun glyph(text: String): ByteArray?
+    internal fun emoji(text: String): ByteArray? = if (available && text.length <= 64) glyph(text) else null
     private external fun send(bytes: ByteArray): Boolean
     private val main = Handler(Looper.getMainLooper())
     private val decoder = Executors.newSingleThreadExecutor { Thread(it, "rble-updates") }

@@ -259,6 +259,7 @@ impl Incoming {
     }
 }
 pub struct Voice {
+    pub(crate) priority: Option<crate::CallPriority>,
     sender: VoiceSender,
     roster: watch::Receiver<Roster>,
     quality: watch::Receiver<Quality>,
@@ -292,6 +293,7 @@ impl Voice {
         };
         let worker = tokio::spawn(async move { link.run(commands, updates, out).await });
         Self {
+            priority: None,
             sender,
             roster,
             quality,

@@ -164,6 +164,10 @@ pub struct Playback {
     pub input_callbacks: u64,
     pub output_callbacks: u64,
     pub driver_xruns: u64,
+    pub input_stalls: u64,
+    pub output_stalls: u64,
+    pub encode_overruns: u64,
+    pub receive_queue_peak_us: u64,
 }
 #[derive(Default)]
 struct Meter {
@@ -175,6 +179,10 @@ struct Meter {
     input_callbacks: AtomicU64,
     output_callbacks: AtomicU64,
     driver_xruns: AtomicU64,
+    input_stalls: AtomicU64,
+    output_stalls: AtomicU64,
+    encode_overruns: AtomicU64,
+    receive_queue_peak_us: AtomicU64,
 }
 impl Meter {
     fn record(&self, t: mixer::Totals) {
@@ -193,6 +201,10 @@ impl Meter {
             input_callbacks: self.input_callbacks.load(Ordering::Relaxed),
             output_callbacks: self.output_callbacks.load(Ordering::Relaxed),
             driver_xruns: self.driver_xruns.load(Ordering::Relaxed),
+            input_stalls: self.input_stalls.load(Ordering::Relaxed),
+            output_stalls: self.output_stalls.load(Ordering::Relaxed),
+            encode_overruns: self.encode_overruns.load(Ordering::Relaxed),
+            receive_queue_peak_us: self.receive_queue_peak_us.load(Ordering::Relaxed),
             received_ms: self.received.load(Ordering::Relaxed) * 10,
             concealed_ms: self.concealed.load(Ordering::Relaxed) * 10,
             recovered_ms: self.shortened.load(Ordering::Relaxed) / (mixer::RATE as u64 / 1000),
@@ -460,6 +472,7 @@ impl Worker {
             reset |= output.update(now, !opts.deaf, new_output, &opts.output);
             reset |= input.update(now, !opts.muted, new_input, &opts.input);
             if stalled(&mut last_mix, now) && !mixer.silent() {
+                self.meter.output_stalls.fetch_add(1, Ordering::Relaxed);
                 // Drop queued old words before draining new socket arrivals.
                 self.sender.receive_drops(mixer.discard_backlog());
                 if let Some(playback) = &mut output.stream {
@@ -469,6 +482,7 @@ impl Worker {
             if stalled(&mut last_input, now)
                 && let Some(capture) = &mut input.stream
             {
+                self.meter.input_stalls.fetch_add(1, Ordering::Relaxed);
                 // A 20/40 ms packet and the DSP may still hold pre-stall PCM.
                 capture.reset_filter();
                 reset = true;
@@ -504,7 +518,11 @@ impl Worker {
             }
             for (channel, at, packet) in self.rx.try_iter().take(96) {
                 if output.stream.is_some() && channel == room(revision) {
-                    if at.elapsed() <= crate::voice::MAX_QUEUE_AGE {
+                    let delay = at.elapsed();
+                    self.meter
+                        .receive_queue_peak_us
+                        .fetch_max(delay.as_micros() as u64, Ordering::Relaxed);
+                    if delay <= crate::voice::MAX_QUEUE_AGE {
                         mixer.push(packet);
                     } else {
                         self.sender.receive_drops(1);
@@ -549,6 +567,7 @@ impl Worker {
                             break;
                         };
                         last_input = Some(now);
+                        let processing = Instant::now();
                         if let Some(processor) = &mut dsp {
                             processor.process(&mut frame, || {
                                 output
@@ -569,6 +588,9 @@ impl Worker {
                             self.sender
                                 .send_captured(capture_epoch, visit, seq, payload, last)?;
                             seq += if last { 1 } else { mic.packet_ticks() };
+                        }
+                        if processing.elapsed() >= Duration::from_millis(10) {
+                            self.meter.encode_overruns.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                     Ok(())

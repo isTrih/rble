@@ -2371,6 +2371,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "audio_thread_priority",
+ "base64 0.22.1",
  "bytes",
  "cpal",
  "futures-util",
@@ -2386,12 +2387,14 @@ dependencies = [
  "rand 0.8.8",
  "rble-protocol",
  "reqwest",
+ "ring",
  "rtrb",
  "rubato",
  "rusqlite",
  "rustix",
  "rustls",
  "rustls-pemfile",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2413,6 +2416,7 @@ name = "rble-desktop"
 version = "0.1.0"
 dependencies = [
  "emojis",
+ "image",
  "jni",
  "keyring",
  "ndk-context",
@@ -2427,6 +2431,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

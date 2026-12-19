@@ -300,6 +300,7 @@ enum NativeEvent: Decodable {
     case ready(String, Bool), busy(Bool), account(Account), signedOut
     case connectionCheck(ConnectionReport), soundCheck(UInt32, SoundProgress)
     case quality(VoiceQuality)
+    case debug(String, Bool, String?)
     case voice(String, Room?), speaking(Set<UInt32>), sound(Sound), preferences(AudioOptions)
     case devices([LoginDevice]), history(Int64, Int64, Bool, [ConnectionRecord]), inventory([Grant], [Int64])
     case media(MediaUpdate)
@@ -309,6 +310,7 @@ enum NativeEvent: Decodable {
     case connectivity(Bool), notice(String, Bool), unknown
 
     enum Key: String, CodingKey {
+        case path, enabled, action
         case type, active, host, resumable, user, items, userId, cursor, more, equipped, phase, room, state, options
         case directory, channel, destination, snapshot, sessions, success, nonce, online, message, request, event
     }
@@ -324,6 +326,7 @@ enum NativeEvent: Decodable {
         case "signed_out": .signedOut
         case "connection_check": try .connectionCheck(ConnectionReport(from: decoder))
         case "sound_check": try .soundCheck(value(.request), value(.state))
+        case "debug": try .debug(value(.action), value(.enabled), c.decodeIfPresent(String.self, forKey: .path))
         case "quality": try .quality(value(.state))
         case "voice": try .voice(value(.phase), value(.room))
         case "speaking": try .speaking(value(.sessions))

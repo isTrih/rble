@@ -180,6 +180,9 @@ struct About: View {
                     }
                 }
                 Section("致谢") {
+                    if let url = URL(string: "https://github.com/microsoft/fluentui-emoji") {
+                        Link("Fluent Emoji · MIT", destination: url)
+                    }
                     if let url = URL(string: "https://openmoji.org/") {
                         Link("OpenMoji · CC BY-SA 4.0", destination: url)
                     }

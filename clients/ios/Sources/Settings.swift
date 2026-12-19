@@ -1,5 +1,36 @@
 import SwiftUI
 
+private struct LocalDiagnostics: View {
+    @Environment(Model.self) private var model
+    private func perform(_ action: String) {
+        model.send("debug", ["action": action])
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("记录运行状态", isOn: Binding(
+                    get: { model.debugEnabled }, set: { perform($0 ? "enable" : "disable") }
+                ))
+            } footer: {
+                Text("只在本机保留最近 1 MiB 的连接、音频和操作状态。不保存聊天内容、语音、地址或凭据。")
+            }
+            Section {
+                Button("准备诊断文件", systemImage: "doc.badge.gearshape") {
+                    model.debugExport = nil
+                    perform("export")
+                }
+                if let file = model.debugExport {
+                    ShareLink(item: file) { Label("保存或分享记录", systemImage: "square.and.arrow.up") }
+                }
+                Button("清空本机记录", role: .destructive) { perform("clear") }
+            }
+        }
+        .navigationTitle("本机诊断")
+        .onAppear { model.debugExport = nil; perform("status") }
+    }
+}
+
 struct SettingsPage: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -44,6 +75,7 @@ struct SettingsPage: View {
                 }
                 Section {
                     NavigationLink { SoundPreferences() } label: { Label("语音设置", systemImage: "waveform") }
+                    NavigationLink { LocalDiagnostics() } label: { Label("本机诊断", systemImage: "stethoscope") }
                     Toggle("隐藏多任务预览", isOn: $hideInSwitcher)
                     NavigationLink { DevicesPage() } label: { Label("登录设备", systemImage: "desktopcomputer") }
                     NavigationLink { ConnectionHistory(user: user.id) } label: { Label("连接记录", systemImage: "lock.shield") }

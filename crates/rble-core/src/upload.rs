@@ -1,6 +1,7 @@
 //! Direct uploads. Only the small JSON reservation and confirmation travel
 //! over the authenticated transport. Files are streamed on a separate client.
 use crate::{Error, Identity, Result, Session};
+use futures_util::StreamExt;
 pub use rble_protocol::media::{FileMeta, Media, Object, Purpose, Usage};
 use rble_protocol::media::{PutGrant, Ticket, Upload};
 use reqwest::{Body, Client, Method, Url, redirect::Policy};
@@ -123,12 +124,27 @@ fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Re
     Ok(url)
 }
 
-async fn send(http: &Client, url: Url, part: Prepared) -> Result<()> {
+async fn send(
+    traffic: &crate::traffic::Traffic,
+    http: &Client,
+    url: Url,
+    part: Prepared,
+) -> Result<()> {
     let mut request = http.put(url);
     for (name, value) in part.metadata.put_headers().ok_or(Error::Protocol)? {
         request = request.header(name, value);
     }
-    let reader = ReaderStream::with_capacity(part.file.take(part.metadata.bytes), 64 * 1024);
+    let traffic = traffic.clone();
+    let reader =
+        ReaderStream::with_capacity(part.file.take(part.metadata.bytes), 8192).then(move |chunk| {
+            let traffic = traffic.clone();
+            async move {
+                if let Ok(bytes) = &chunk {
+                    traffic.pace(bytes.len()).await;
+                }
+                chunk
+            }
+        });
     let response = request.body(Body::wrap_stream(reader)).send().await?;
     if response.status().is_success() {
         Ok(())
@@ -235,11 +251,21 @@ impl Session {
             .connect_timeout(Duration::from_secs(8))
             .build()?;
         let mut targets = destinations.into_iter();
-        let first = send(&http, targets.next().ok_or(Error::Protocol)?, first);
+        let first = send(
+            &self.traffic,
+            &http,
+            targets.next().ok_or(Error::Protocol)?,
+            first,
+        );
         if let Some(second) = second {
             tokio::try_join!(
                 first,
-                send(&http, targets.next().ok_or(Error::Protocol)?, second)
+                send(
+                    &self.traffic,
+                    &http,
+                    targets.next().ok_or(Error::Protocol)?,
+                    second
+                )
             )?;
         } else {
             first.await?;

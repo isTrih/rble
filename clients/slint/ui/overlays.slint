@@ -6,7 +6,7 @@ export component About inherits Rectangle {
     background:#15193859;
     TouchArea { clicked=>{State.about=false;} }
     Rectangle {
-        width:min(400px,parent.width - 30px);height:455px;background:white;border-radius:20px;
+        width:min(400px,parent.width - 30px);height:500px;background:white;border-radius:20px;
         TouchArea {}
         VerticalLayout {
             padding:22px;spacing:9px;
@@ -15,7 +15,7 @@ export component About inherits Rectangle {
                 Image {source:@image-url("../../assets/rble.svg");height:58px;width:58px;}
                 VerticalLayout {alignment:center;horizontal-stretch:1;
                     Text {text:"Rble";font-size:24px;font-weight:800;color:Colors.ink;}
-                    Caption {text:"0.1.0";}
+                    Caption {text:State.build-label;}
                 }
                 Tool {icon:@image-url("../../assets/lucide/x.svg");label:"关闭";clicked=>{State.about=false;}}
             }
@@ -23,10 +23,14 @@ export component About inherits Rectangle {
             Action {label:"github.com/isTrih/rble"; clicked=>{State.launch("repository");}}
             Rectangle {height:1px;background:#e1e5f1;}
             Rich {value:"🐣  🥰  🎧  🇨🇳  👋🏽  👩‍💻  ❤️";size:23px;height:32px;}
-            Caption {text:"OpenMoji · CC BY-SA 4.0    /    Lucide · ISC";font-size:12px;}
+            Caption {text:"Fluent · MIT    /    OpenMoji · CC BY-SA 4.0    /    Lucide · ISC";font-size:12px;}
             Caption {text:"IP 地址位置数据由纯真 CZ88 提供支持";font-size:12px;}
             AboutSlint {height:108px;}
-            Action {label:"完成";primary:true; clicked=>{State.about=false;}}
+            Caption {text:State.update-note; horizontal-alignment:center; height:20px;}
+            HorizontalLayout {height:36px; spacing:12px;
+                Action {label:State.update-label; enabled:!State.updating; clicked=>{State.update-app();}}
+                Action {label:"完成";primary:true; clicked=>{State.about=false;}}
+            }
         }
     }
 }

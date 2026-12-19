@@ -24,10 +24,12 @@ pub fn shutdown() {
 }
 
 mod community;
+mod delivery;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
 pub struct Controller {
     inbox: community::Inbox,
+    delivery: delivery::Delivery,
     joined_at: Option<(u32, String)>,
     desktop: Desktop,
     checks: crate::checks::Panel,
@@ -77,6 +79,7 @@ impl Controller {
             local_down: false,
             shortcut: Default::default(),
             inbox: Default::default(),
+            delivery: Default::default(),
             joined_at: None,
             snapshot: None,
             reply: None,
@@ -95,6 +98,10 @@ impl Controller {
             room: None,
             visible: false,
         };
+        app.init_delivery();
+        app.dispatch(Command::Debug {
+            action: rble_desktop::DebugAction::Status,
+        });
         APP.with_borrow_mut(|slot| *slot = Some(app));
     }
     pub fn dispatch(&self, command: Command) {
@@ -105,6 +112,7 @@ impl Controller {
         }
     }
     pub fn show(&mut self) {
+        self.desktop.lifecycle(rble_desktop::Lifecycle::Shown);
         if self.account_id == 0 {
             let _ = self.login_view.show(self.login.window());
             return;
@@ -126,6 +134,7 @@ impl Controller {
             return;
         }
         self.press(false);
+        self.desktop.lifecycle(rble_desktop::Lifecycle::Hidden);
         self.visible = false;
         self.open(0, None);
         let ui = self.window.global::<State>();
@@ -371,6 +380,17 @@ impl Controller {
     pub fn action(&mut self, action: &str) {
         let ui = self.window.global::<State>();
         match action {
+            "debug-export" | "debug-clear" | "debug-on" | "debug-off" => {
+                use rble_desktop::DebugAction;
+                self.dispatch(Command::Debug {
+                    action: match action {
+                        "debug-export" => DebugAction::Export,
+                        "debug-clear" => DebugAction::Clear,
+                        "debug-on" => DebugAction::Enable,
+                        _ => DebugAction::Disable,
+                    },
+                });
+            }
             "logout" => {
                 self.press(false);
                 self.dispatch(Command::Logout);
@@ -451,6 +471,20 @@ impl Controller {
         match event {
             Update::ConnectionCheck { .. } | Update::SoundCheck { .. } => {
                 self.checks.update(event, &self.login)
+            }
+            Update::Debug {
+                enabled,
+                action,
+                path,
+            } => {
+                ui.set_debug_enabled(enabled);
+                if matches!(action, rble_desktop::DebugAction::Clear) {
+                    ui.set_error(false);
+                    ui.set_message("已清空本机诊断记录。".into());
+                }
+                if let Some(path) = path {
+                    crate::media::export_debug(path);
+                }
             }
             Update::Media { event } => self.files.update(&ui, event),
             Update::Ready { host, resumable } => {
@@ -683,6 +717,9 @@ impl Controller {
                 view::wardrobe(&ui, &self.inventory, &self.equipped);
             }
             Update::Voice { phase, room } => {
+                if phase != "offline" {
+                    self.interrupt_delivery();
+                }
                 let connected = room.is_some();
                 if !connected || self.room.as_ref().map(|r| r.udp) != room.as_ref().map(|r| r.udp) {
                     ui.set_quality("".into());

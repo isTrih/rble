@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Native.command("lifecycle", "state" to "shown")
         showPicture(isInPictureInPictureMode)
         Calls.foreground()
     }
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         Calls.ptt(false)
         Calls.history(null)
+        Native.command("lifecycle", "state" to "hidden")
         AdminRequests.clear()
         super.onPause()
     }

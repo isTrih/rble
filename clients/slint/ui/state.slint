@@ -87,7 +87,13 @@ export global State {
     in-out property <string> message;
     in-out property <bool> error;
     in-out property <int> panel: 0;
+    in-out property <bool> debug-enabled:true;
     in-out property <bool> about;
+    in-out property <string> build-label: "0.1.0 · 预览版 3";
+    in-out property <string> update-label: "检查更新";
+    in-out property <string> update-note;
+    in-out property <bool> updating;
+    callback update-app();
     in-out property <bool> confirm-logout;
     in-out property <string> removing;
     in-out property <bool> reveal;

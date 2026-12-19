@@ -152,7 +152,7 @@ impl PreviewStore {
             .no_proxy()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(20))
             .build()?;
         Ok(Self {
             directory: root.join("previews").join(namespace),
@@ -226,6 +226,7 @@ impl PreviewStore {
             if raw.len() + chunk.len() > meta.bytes as usize {
                 return Err(invalid());
             }
+            session.traffic.pace(chunk.len()).await;
             raw.extend_from_slice(&chunk);
         }
         let target = file.clone();

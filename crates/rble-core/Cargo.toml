@@ -13,6 +13,9 @@ sonora = { version = "0.3", optional = true }
 sonora-ns = { version = "0.3", optional = true }
 neteq = { version = "1.0.4", default-features = false, optional = true }
 sha2.workspace = true
+ring = "0.17"
+base64.workspace = true
+semver = "1"
 image = {version="0.25.10", default-features=false, features=["jpeg","png","webp"]}
 mp4san = "0.5.4"
 tempfile.workspace = true
@@ -60,6 +63,9 @@ default = ["audio","cache"]
 audio = ["dep:cpal","dep:oboe","dep:audio_thread_priority","dep:rtrb","dep:rubato","dep:sonora","dep:sonora-ns","dep:neteq"]
 cache = ["dep:rusqlite"]
 
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 prost-build = "0.14"

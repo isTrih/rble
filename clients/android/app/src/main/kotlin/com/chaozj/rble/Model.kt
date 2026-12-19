@@ -84,6 +84,7 @@ internal data class CallState(
     val chat: Chat? = null, val receipt: Pair<String, Boolean>? = null,
     val devices: List<Device> = emptyList(), val history: List<Connection> = emptyList(),
     val grants: List<Grant> = emptyList(), val worn: List<Long> = emptyList(),
+    val debugEnabled: Boolean = true, val debugPath: String = "", val debugExport: Int = 0,
     val diagnostics: String = "", val notice: String = "",
     val inputCallbacks: Long = 0, val outputCallbacks: Long = 0,
     val media: Boolean = false,
@@ -261,6 +262,14 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "inventory" -> {
         val grants = event.rows("items") { Grant(it.getLong("grant_id"), it.text("kind"), it.text("name")) }
         change { it.copy(grants = grants, worn = event.ids("equipped")) }
+    }
+    "debug" -> {
+        val enabled = event.getBoolean("enabled")
+        val clear = event.getString("action") == "clear"
+        val path = event.text("path")
+        change { it.copy(debugEnabled = enabled, debugPath = path,
+            debugExport = it.debugExport + if (path.isNotEmpty()) 1 else 0,
+            notice = if (clear) "已清空本机诊断记录。" else it.notice) }
     }
     "quality" -> {
         val q = event.getJSONObject("state")

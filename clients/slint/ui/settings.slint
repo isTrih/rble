@@ -123,9 +123,15 @@ component AudioSettings inherits ScrollView {
             Hint {help:"冻结动态装扮，语音状态变化时才重绘。Windows 自动识别全屏游戏。";}
             if State.fullscreen: Caption {text:"已检测全屏游戏";color:Colors.leaf;}
         }
+        HorizontalLayout {height:34px;spacing:10px;alignment:start;
+            CheckBox {text:"本机诊断";checked:State.debug-enabled;toggled=>{State.action(self.checked?"debug-on":"debug-off");}}
+            Hint {help:"保留最近 1 MiB 运行状态，仅存本机。不含聊天、语音、地址或凭据。";}
+            Action {label:"导出记录";light:true;clicked=>{State.action("debug-export");}}
+            Action {label:"清空";light:true;clicked=>{State.action("debug-clear");}}
+        }
         CheckBox {text:"语音悬浮窗";checked:State.overlay;toggled=>{State.float-window(self.checked);}}
         HorizontalLayout {height:40px;spacing:14px;
-            Caption {text:"OpenMoji";}
+            Caption {text:"Fluent Emoji";}
             Rich {value:"🐣  🥰  🎧  🇨🇳  👋🏽  👩‍💻  👨‍👩‍👧‍👦  ❤️";size:25px;horizontal-stretch:1;}
         }
     }

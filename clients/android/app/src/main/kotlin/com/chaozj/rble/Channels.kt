@@ -122,7 +122,7 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             Box(Modifier.size(40.dp).background(if (active) colors.surface else colors.surfaceContainer, RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center) {
-                if (lane.avatar.isNotBlank()) Text(lane.avatar, fontFamily = LocalEmojiFont.current, fontSize = 22.sp)
+                if (lane.avatar.isNotBlank()) ChannelGlyph(lane.avatar)
                 else Glyph(when {
                     lane.forum -> R.drawable.ic_message_square_text
                     lane.mode == "voice_only" -> R.drawable.ic_headset

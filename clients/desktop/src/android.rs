@@ -104,6 +104,23 @@ pub extern "system" fn Java_com_chaozj_rble_Native_send<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// A single compressed glyph, decoded by Android directly into the UI cache.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_chaozj_rble_Native_glyph<'local>(
+    mut caller: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    text: JString<'local>,
+) -> jni::sys::jbyteArray {
+    caller
+        .with_env(|env| -> JResult<jni::sys::jbyteArray> {
+            let Some(data) = super::emoji::fluent(&text.to_string()) else {
+                return Ok(std::ptr::null_mut());
+            };
+            Ok(env.byte_array_from_slice(data)?.into_raw())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 pub fn read(server: &ServerAddress) -> Result<String> {
     let bridge = BRIDGE.get().ok_or(Error::Cache)?;
     let value = bridge

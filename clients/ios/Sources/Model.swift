@@ -21,6 +21,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var talking = Set<UInt32>()
     var sound = Sound()
     var quality: VoiceQuality?
+    var debugEnabled = true
+    var debugExport: URL?
     var audio = AudioOptions()
     var pressing = false
     private(set) var openingMic = false
@@ -536,6 +538,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             hardware.stop()
             clearMessage()
             rble_discard_images()
+        case .debug(let action, let enabled, let path):
+            debugEnabled = enabled
+            if action == "clear" { debugExport = nil }
+            if let path { debugExport = URL(fileURLWithPath: path) }
         case .quality(let data): if connected { quality = data }
         case .voice(let state, let next):
             if room?.udp != next?.udp || next == nil { quality = nil }

@@ -5,21 +5,35 @@ use std::cell::RefCell;
 use time::OffsetDateTime;
 
 thread_local! {
+    static PIXELS:RefCell<rble_desktop::render::TexturePool<String,Image>>=RefCell::new(rble_desktop::render::TexturePool::new(1024*1024));
     static GLYPHS:RefCell<emoji::Renderer>=RefCell::new(emoji::Renderer::default());
 }
 pub fn release_images() {
     GLYPHS.with_borrow_mut(emoji::Renderer::clear);
+    PIXELS.with_borrow_mut(|cache| cache.clear());
+}
+fn glyph(font: &mut emoji::Renderer, s: &str) -> Option<Image> {
+    PIXELS.with_borrow_mut(|cache| {
+        let key = s.to_owned();
+        if let Some(image) = cache.get(&key) {
+            return Some(image.clone());
+        }
+        let data = font.render(s, 64)?;
+        let bitmap = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, 64, 64);
+        let image = Image::from_rgba8_premultiplied(bitmap);
+        cache.put(key, data.len(), image.clone());
+        Some(image)
+    })
 }
 pub fn pieces(text: SharedString) -> ModelRc<Piece> {
     GLYPHS.with_borrow_mut(|font| {
         emoji::runs(&text)
             .into_iter()
             .map(|(s, is_emoji)| {
-                if is_emoji && let Some(data) = font.render(s, 64) {
-                    let bitmap = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, 64, 64);
+                if is_emoji && let Some(picture) = glyph(font, s) {
                     Piece {
                         text: s.into(),
-                        picture: Image::from_rgba8_premultiplied(bitmap),
+                        picture,
                         emoji: true,
                     }
                 } else {

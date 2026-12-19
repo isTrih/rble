@@ -62,7 +62,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.2.20"
-      - name: Verify desktop ZIP creation and clean rebuilds
+      - name: Verify desktop bundle contents and clean rebuilds
         run: bun test clients/slint/archive.test.ts
       - name: Install the locked Rust compiler
         run: |
@@ -85,6 +85,11 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: clients/slint
         run: cargo run --locked --features tray-test
+      - name: Test Chinese setup, locked upgrades and per-user uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: clients/slint
+        run: ./setup-smoke.ps1
       - name: Test the shared client on this operating system
         run: cargo test --locked -p rble-core -p rble-desktop --lib
       - name: Build the iOS simulator without any signing material

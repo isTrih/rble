@@ -10,7 +10,7 @@ use slint::{Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashSet, path::PathBuf};
 
 thread_local! {
-    static SURFACES:RefCell<TexturePool<Preview, Image>>=RefCell::new(TexturePool::default());
+    static SURFACES:RefCell<TexturePool<Preview, Image>>=RefCell::new(TexturePool::new(16*1024*1024));
 }
 
 pub fn avatar(id: Option<i64>) -> SharedString {
@@ -77,6 +77,37 @@ pub fn choose(kind: SharedString) {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = kind;
+}
+pub fn export_debug(path: PathBuf) {
+    #[cfg(any(target_os = "macos", windows))]
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(dest) = rfd::FileDialog::new()
+            .set_file_name("Rble-debug.jsonl")
+            .save_file()
+        else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("rble-export".into())
+            .spawn(move || {
+                let ok = dest != path && std::fs::copy(path, dest).is_ok();
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_app(|c| {
+                        c.update(if ok {
+                            rble_desktop::Update::Notice {
+                                message: "诊断记录已保存。",
+                            }
+                        } else {
+                            rble_desktop::Update::Failure {
+                                message: "无法保存诊断记录。",
+                            }
+                        })
+                    })
+                });
+            });
+    });
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
 }
 fn send(desktop: &Desktop, action: MediaAction) -> bool {
     desktop.dispatch(Command::Media {

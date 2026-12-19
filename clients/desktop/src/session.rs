@@ -21,12 +21,17 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+pub(super) struct Workers<'a> {
+    pub voice: &'a tokio::runtime::Handle,
+    pub trace: super::diagnostics::Trace,
+}
 pub(super) async fn run(
     config: Configuration,
     mut rx: mpsc::Receiver<Command>,
     voice: watch::Sender<Intent>,
     emit: &Emit,
     checks: &super::checks::Checks,
+    workers: Workers<'_>,
 ) -> Result<()> {
     fs::create_dir_all(&config.directory).map_err(|_| Error::Cache)?;
     let mut cache = Cache::open(&config.directory.join("client.sqlite"))?;
@@ -67,7 +72,16 @@ pub(super) async fn run(
                 continue;
             }
         };
-        let result = signed_in(&mut login, &cache, &config.directory, &mut rx, &voice, emit).await;
+        let result = signed_in(
+            &mut login,
+            &cache,
+            &config.directory,
+            &mut rx,
+            &voice,
+            emit,
+            &workers,
+        )
+        .await;
         voice.send_replace(Intent::default());
         if rx.is_closed() && matches!(result, Err(Error::Disconnected)) {
             // Closing the app keeps a remembered session. An explicit Logout
@@ -280,6 +294,7 @@ async fn signed_in(
     rx: &mut mpsc::Receiver<Command>,
     voice: &watch::Sender<Intent>,
     emit: &Emit,
+    workers: &Workers<'_>,
 ) -> Result<()> {
     let session = &login.session;
     let host = session.server();
@@ -309,7 +324,11 @@ async fn signed_in(
     // coalesce while locked, and key-down transitions are never persisted.
     let mut driver = tokio::task::JoinSet::new();
     let (identity, updates, controls) = (session.clone(), emit.clone(), voice.clone());
-    driver.spawn(async move { room::run(&identity, controls, active, published, &updates).await });
+    let trace = workers.trace.clone();
+    driver.spawn_on(
+        async move { room::run(&identity, controls, active, published, &updates, &trace).await },
+        workers.voice,
+    );
     let actions = async {
         // A slow audio driver may stall device enumeration. Coalesce duplicate
         // requests, and never hold the account/management request queue behind it.

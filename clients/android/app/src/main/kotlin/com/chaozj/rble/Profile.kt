@@ -1,6 +1,10 @@
 package com.chaozj.rble
 
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
+import java.io.File
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,7 +62,7 @@ private fun About(close: () -> Unit) {
             Text("Rble ${BuildConfig.VERSION_NAME} · arm64")
             TextButton(onClick = { runCatching { uri.openUri("https://github.com/isTrih/rble") } }) { Text("三氢 @istrih ↗") }
             Small("IP 归属地数据由纯真 CZ88 提供")
-            Small("表情由 OpenMoji 设计 · CC BY-SA 4.0")
+            Small("Fluent Emoji · MIT / OpenMoji · CC BY-SA 4.0")
             if (credits == null) {
                 val scope = rememberCoroutineScope()
                 TextButton(onClick = {
@@ -75,6 +79,48 @@ private fun About(close: () -> Unit) {
             }
         }
     }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
+}
+
+@Composable
+private fun DiagnosticsPane(state: CallState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pending by rememberSaveable { mutableStateOf(false) }
+    var request by rememberSaveable { mutableIntStateOf(0) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val file = File(context.noBackupFilesDir, "diagnostics/Rble-debug.jsonl")
+        if (uri != null) scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    require(file.isFile && file.length() <= 1024 * 1024)
+                    file.inputStream().use { input ->
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
+                    }
+                }.isSuccess
+            }
+            Calls.notice(if (ok) "诊断记录已保存。" else "无法保存诊断记录。")
+        }
+    }
+    LaunchedEffect(Unit) { Native.command("debug", "action" to "status") }
+    LaunchedEffect(state.debugExport) {
+        if (pending && request != state.debugExport) {
+            pending = false
+            save.launch("Rble-debug.jsonl")
+        }
+    }
+    Pane {
+        Option("本机诊断", state.debugEnabled) {
+            Native.command("debug", "action" to if (it) "enable" else "disable")
+        }
+        Small("本机最多保留 1 MiB 记录，不含聊天内容、语音、地址或凭据。", Modifier.padding(horizontal = 16.dp))
+        Row(Modifier.padding(horizontal = 6.dp)) {
+            TextButton(onClick = {
+                request = state.debugExport
+                pending = Native.command("debug", "action" to "export")
+            }) { Text("导出记录") }
+            TextButton(onClick = { pending = false; Native.command("debug", "action" to "clear") }) { Text("清空") }
+        }
+    }
 }
 
 @Composable
@@ -131,6 +177,7 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                 ActionRow(R.drawable.ic_info, "关于 Rble") { sheet = "关于 Rble" }
             }
         }
+        item { DiagnosticsPane(state) }
         item {
             TextButton(onClick = { sheet = "退出登录" }, modifier = Modifier.fillMaxWidth()) {
                 Text("退出登录", color = colors.error)

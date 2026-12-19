@@ -1,4 +1,10 @@
 fn main() {
+    let build = include_str!("build-number.txt")
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    assert!(build > 0);
+    println!("cargo:rustc-env=RBLE_DESKTOP_BUILD={build}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=rble.ico");
         println!("cargo:rerun-if-changed=rble.manifest");

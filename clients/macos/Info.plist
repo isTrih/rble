@@ -13,5 +13,5 @@
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSMicrophoneUsageDescription</key><string>开启麦克风后，Rble 使用它发送实时频道语音。</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSHumanReadableCopyright</key><string>Rble contributors · Emoji by OpenMoji, CC BY-SA 4.0</string>
+    <key>NSHumanReadableCopyright</key><string>Rble contributors · Fluent Emoji, MIT · OpenMoji, CC BY-SA 4.0</string>
 </dict></plist>

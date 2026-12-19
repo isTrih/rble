@@ -11,6 +11,7 @@ rble-desktop = { path = "../desktop" }
 time = {version="0.3",features=["local-offset"]}
 webbrowser = "1"
 global-hotkey = "0.11"
+tokio = {version="1",features=["rt","time"]}
 url = "2"
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "unstable-winit-030", "renderer-femtovg-wgpu", "system-tray"] }
 

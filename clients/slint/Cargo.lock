@@ -4442,6 +4442,7 @@ dependencies = [
  "slint",
  "slint-build",
  "time",
+ "tokio",
  "url",
  "webbrowser",
  "windows-sys 0.61.2",
@@ -4453,6 +4454,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "audio_thread_priority",
+ "base64 0.22.1",
  "bytes",
  "cpal",
  "futures-util",
@@ -4468,12 +4470,14 @@ dependencies = [
  "rand 0.8.8",
  "rble-protocol",
  "reqwest",
+ "ring",
  "rtrb",
  "rubato",
  "rusqlite",
  "rustix 1.1.6",
  "rustls",
  "rustls-pemfile",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -4495,6 +4499,7 @@ name = "rble-desktop"
 version = "0.1.0"
 dependencies = [
  "emojis",
+ "image",
  "jni",
  "keyring",
  "ndk-context",
@@ -4505,6 +4510,7 @@ dependencies = [
  "swash",
  "tokio",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

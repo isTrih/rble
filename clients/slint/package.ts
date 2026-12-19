@@ -1,11 +1,11 @@
 // Build locally with "bun clients/slint/package.ts macos" or "... windows".
 // A release never enables the preview feature or reads the sandbox CA.
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { notices } from "../notices";
-import { archiveBundle, checkBundle } from "./archive";
+import { checkBundle } from "./archive";
 
 const platform=process.argv[2];
 if(!["macos","windows"].includes(platform)) throw new Error("Choose macos or windows.");
@@ -23,7 +23,8 @@ const bin=mac?join(product,"Contents/MacOS"):product;
 const resources=mac?join(product,"Contents/Resources"):join(product,"Notices");
 const asset=join(root,"clients/assets");
 const version=Bun.TOML.parse(readFileSync(join(dir,"Cargo.toml"),"utf8")).package.version;
-const archive=join(folder,"Rble-"+version+"-"+label+".zip");
+const build=readFileSync(join(dir,"build-number.txt"),"utf8").trim();
+if(!/^\d+$/.test(build))throw new Error("Invalid build counter");
 const env={...process.env} as Record<string,string>;
 delete env.SDKROOT;
 delete env.CARGO_TARGET_DIR;
@@ -85,6 +86,7 @@ if(mac){
   const reference=join(dir,"../macos");
   const plist=join(product,"Contents/Info.plist");
   copyFileSync(join(reference,"Info.plist"),plist);
+  run("plutil",["-replace","CFBundleVersion","-string",build,plist]);
   run("plutil",["-replace","CFBundleShortVersionString","-string",version,plist]);
   run("plutil",["-replace","NSMicrophoneUsageDescription","-string","麦克风用于频道内语音通话和 3 秒本地试音。试音内容仅在本机回放。",plist]);
   run("plutil",["-lint",plist]);
@@ -101,5 +103,6 @@ if(mac){
   if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME)/i.test(pe))
     throw new Error("Unexpected x64 runtime dependency.");
 }
-const hash=archiveBundle(product, files, archive);
-console.log(basename(archive)+" · "+hash);
+checkBundle(product,files);
+if(mac) console.log("Rble.app · checked. Use the signed app to build the installer.");
+else run(process.execPath,["--no-env-file",join(dir,"windows-installer.ts"),folder]);

@@ -1,5 +1,13 @@
 package com.chaozj.rble
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.em
 import android.icu.lang.UCharacter
 import android.icu.lang.UProperty
 import android.icu.text.BreakIterator
@@ -31,7 +39,21 @@ internal fun safeLink(value: String) = value.length <= 2048 && value.none { it.i
     uri.scheme in listOf("https", "http") && uri.userInfo == null && !uri.host.isNullOrEmpty()
 }.getOrDefault(false)
 
-private fun AnnotatedString.Builder.appendEmoji(text: String, font: FontFamily) {
+private object GlyphCache : LruCache<String, Bitmap>(2 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    override fun create(key: String) = Native.emoji(key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+}
+
+@Composable
+internal fun ChannelGlyph(text: String) {
+    val image = remember(text) { GlyphCache[text]?.asImageBitmap() }
+    if (image == null) Text(text, fontFamily = LocalEmojiFont.current, fontSize = 22.sp)
+    else Image(image, text, Modifier.size(26.dp))
+}
+
+private fun AnnotatedString.Builder.appendEmoji(
+    text: String, font: FontFamily, icons: MutableMap<String, InlineTextContent>,
+) {
     val iterator = BreakIterator.getCharacterInstance()
     iterator.setText(text)
     var start = iterator.first()
@@ -42,8 +64,19 @@ private fun AnnotatedString.Builder.appendEmoji(text: String, font: FontFamily) 
         val emoji = UCharacter.hasBinaryProperty(cp, UProperty.EMOJI_PRESENTATION) ||
             UCharacter.hasBinaryProperty(cp, UProperty.EXTENDED_PICTOGRAPHIC) ||
             (end - start > 1 && text[start + 1] == '\uFE0F')
-        if (emoji) withStyle(SpanStyle(fontFamily = font)) { append(text, start, end) }
-        else append(text, start, end)
+        if (!emoji) append(text, start, end) else {
+            val cluster = text.substring(start, end)
+            if (cluster !in icons && icons.size < 48) {
+                GlyphCache[cluster]?.let { bitmap ->
+                    val picture = bitmap.asImageBitmap()
+                    icons[cluster] = InlineTextContent(Placeholder(1.18.em, 1.18.em, PlaceholderVerticalAlign.TextCenter)) {
+                        Image(picture, contentDescription = null, Modifier.fillMaxSize())
+                    }
+                }
+            }
+            if (cluster in icons) appendInlineContent(cluster, cluster)
+            else withStyle(SpanStyle(fontFamily = font)) { append(text, start, end) }
+        }
         start = end
     }
 }
@@ -52,7 +85,8 @@ private fun AnnotatedString.Builder.appendEmoji(text: String, font: FontFamily) 
 private fun RichText(message: Message) {
     val font = LocalEmojiFont.current
     val palette = colors
-    val rich = remember(message, font, palette) {
+    val (rich, icons) = remember(message, font, palette) {
+        val inline = mutableMapOf<String, InlineTextContent>()
         buildAnnotatedString {
             for (run in message.runs) {
                 val style = SpanStyle(
@@ -66,13 +100,13 @@ private fun RichText(message: Message) {
                 withStyle(style) {
                     if (safeLink(run.url)) withLink(LinkAnnotation.Url(run.url,
                         TextLinkStyles(SpanStyle(color = palette.primary, textDecoration = TextDecoration.Underline)))) {
-                        appendEmoji(run.text, font)
-                    } else appendEmoji(run.text, font)
+                        appendEmoji(run.text, font, inline)
+                    } else appendEmoji(run.text, font, inline)
                 }
             }
-        }
+        } to inline
     }
-    if (rich.isNotEmpty()) Text(rich, lineHeight = 24.sp)
+    if (rich.isNotEmpty()) Text(rich, inlineContent = icons, lineHeight = 24.sp)
     message.card?.let { card ->
         val uri = LocalUriHandler.current
         Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainer) {

@@ -334,6 +334,7 @@ enum Refresh {
     Member(i64),
 }
 struct Cards {
+    trace: super::diagnostics::Trace,
     session: Session,
     ids: BTreeSet<i64>,
     data: watch::Sender<BTreeMap<i64, MemberCard>>,
@@ -468,6 +469,7 @@ async fn connected(
     }
     intent.apply_levels(&audio, &roster);
     let mut status = audio.status();
+    let mut sample_at = Instant::now() + Duration::from_secs(5);
     let mut wake_check = None;
     let mut speakers = Speakers::default();
     cards.load(&roster, Refresh::All);
@@ -526,6 +528,11 @@ async fn connected(
                     emit(Update::Quality { state:crate::Diagnostics { network:voice.quality(), playback:audio.playback() } });
                 }
                 intent=desired;
+            },
+            _=sleep_until(sample_at)=>{
+                // One local sample, no extra Pings, disk or UI callbacks.
+                cards.trace.sample(crate::Diagnostics { network:voice.quality(),playback:audio.playback() });
+                sample_at=Instant::now()+Duration::from_secs(5);
             },
             _=expire(wake_check.map(|(until,_)|until))=>{
                 if let Some((_,before))=wake_check.take()
@@ -647,13 +654,16 @@ pub(super) async fn run(
     current: watch::Sender<Option<u32>>,
     data: watch::Sender<BTreeMap<i64, MemberCard>>,
     emit: &Emit,
+    trace: &super::diagnostics::Trace,
 ) -> Result<()> {
     let mut rx = controls.subscribe();
     let mut wait = 1;
     let mut last_channel = None;
+    let mut call = None;
     loop {
         let intent = rx.borrow_and_update().clone();
         if !intent.enabled {
+            call.take();
             last_channel = None;
             wait = 1;
             if rx.changed().await.is_err() {
@@ -661,6 +671,7 @@ pub(super) async fn run(
             }
             continue;
         }
+        call.get_or_insert_with(|| session.prioritize_voice());
         emit(Update::Voice {
             phase: if wait == 1 {
                 "connecting"
@@ -677,6 +688,7 @@ pub(super) async fn run(
             Ok(link) => {
                 wait = 1;
                 let cards = Cards {
+                    trace: trace.clone(),
                     session: session.clone(),
                     ids: BTreeSet::new(),
                     data: data.clone(),

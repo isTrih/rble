@@ -40,6 +40,9 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
             std::process::exit(1);
         }
         let main = app.window();
+        if let Some(m) = rble_desktop::memory(){
+            println!("MEM phase={phase} cycle={cycles} working_kib={} private_kib={:?} commit_kib={} peak_kib={}",m.working_kib,m.private_working_kib,m.private_commit_kib,m.peak_kib);
+        }
         match phase {
             0 if reachable(login.window()) => login.window().set_minimized(true),
             1 if login.window().with_winit_window(|w| w.is_minimized()) == Some(Some(true)) => {

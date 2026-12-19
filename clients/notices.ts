@@ -22,6 +22,8 @@ export function notices(cwd:string, target:string, destination:string) {
   const names=(pkg:Crate)=>pkg.name+" "+pkg.version;
   const parts=["Rble · https://github.com/isTrih/rble",
     "Third-party notices for "+target, "Emoji designed by OpenMoji · https://openmoji.org/ · CC BY-SA 4.0"];
+  parts.push("Fluent Emoji · https://github.com/microsoft/fluentui-emoji · https://github.com/lobehub/fluent-emoji",
+    ...["microsoft.txt","lobe.txt"].map(file=>readFileSync(join(import.meta.dir,"assets/fluent",file),"utf8")));
   const own=report.crates.map(v=>v.package);
   const slint=own.find(pkg=>pkg.name==="slint");
   if(slint){

@@ -4,8 +4,10 @@
 mod android;
 mod checks;
 mod community;
+mod diagnostics;
 pub use checks::CheckLine;
 pub use community::Place;
+pub use diagnostics::{DebugAction, Memory, memory};
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
 mod ffi;
@@ -20,7 +22,7 @@ mod timeline;
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
     audio::{Devices, Options, Playback, SoundPhase, SoundProgress, Status},
-    chat, render,
+    chat, render, updates,
     voice::Quality,
 };
 use rble_core::{Error, Result, ServerAddress};
@@ -139,6 +141,12 @@ pub enum Command {
     },
     ListAudio,
     Diagnostics,
+    Debug {
+        action: DebugAction,
+    },
+    Lifecycle {
+        state: Lifecycle,
+    },
     ReopenAudio,
     WakeVoice,
     Refresh,
@@ -146,6 +154,11 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    Debug {
+        action: DebugAction,
+        enabled: bool,
+        path: Option<PathBuf>,
+    },
     Media {
         event: MediaEvent,
     },
@@ -298,8 +311,18 @@ impl Update {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lifecycle {
+    Shown,
+    Hidden,
+    UpdateStarted,
+    UpdateFailed,
+    UpdateVerified,
+}
 type Emit = Arc<dyn Fn(Update) + Send + Sync>;
 pub struct Desktop {
+    trace: diagnostics::Trace,
     tx: mpsc::Sender<Command>,
     voice: watch::Sender<room::Intent>,
     checks: Arc<checks::Checks>,
@@ -346,7 +369,14 @@ impl Desktop {
         let (tx, rx) = mpsc::channel(64);
         let (voice, _) = watch::channel(room::Intent::default());
         let state = voice.clone();
-        let emit: Emit = Arc::new(send);
+        let sink: Emit = Arc::new(send);
+        let trace = diagnostics::Trace::start(&config.directory, sink.clone());
+        let observer = trace.clone();
+        let emit: Emit = Arc::new(move |event| {
+            observer.update(&event);
+            sink(event)
+        });
+        let samples = trace.clone();
         // Socket tasks run independently of Keychain, SQLite and UI projection.
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -362,11 +392,46 @@ impl Desktop {
         thread::Builder::new()
             .name("rble-session".into())
             .spawn(move || {
-                if let Err(e) = rt.block_on(session::run(config, rx, state, &emit, &gate)) {
+                // Give UDP, TLS fallback and the mixer handoff a private executor.
+                // The runtime is owned by this OS thread so teardown never blocks
+                // a Tokio worker. Media, SQLite and UI jobs cannot run on it.
+                let voice_rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .thread_name("rble-voice-net")
+                    .enable_all()
+                    .build();
+                let result = voice_rt.map_err(Error::from).and_then(|voice_rt| {
+                    rt.block_on(session::run(
+                        config,
+                        rx,
+                        state,
+                        &emit,
+                        &gate,
+                        session::Workers {
+                            voice: voice_rt.handle(),
+                            trace: samples,
+                        },
+                    ))
+                });
+                if let Err(e) = result {
                     emit(Update::failure(&e));
                 }
             })?;
-        Ok(Self { tx, voice, checks })
+        Ok(Self {
+            tx,
+            voice,
+            checks,
+            trace,
+        })
+    }
+    pub fn lifecycle(&self, event: Lifecycle) {
+        self.trace.state(match event {
+            Lifecycle::Shown => "shown",
+            Lifecycle::Hidden => "hidden",
+            Lifecycle::UpdateStarted => "update_started",
+            Lifecycle::UpdateFailed => "update_failed",
+            Lifecycle::UpdateVerified => "update_verified",
+        });
     }
     /// Direct, level-triggered control. Neither disk access, network calls nor
     /// the ordinary UI command queue can delay a mute, release or disconnect.
@@ -374,6 +439,14 @@ impl Desktop {
         if self.tx.is_closed() {
             return false;
         }
+        if let Command::Debug { action } = command {
+            return self.trace.action(action);
+        }
+        if let Command::Lifecycle { state } = command {
+            self.lifecycle(state);
+            return true;
+        }
+        self.trace.command(&command);
         if matches!(
             command,
             Command::Login { .. }
@@ -457,7 +530,12 @@ mod tests {
             tokio::runtime::Handle::current(),
             Arc::new(|_| {}),
         ));
-        let app = Desktop { tx, voice, checks };
+        let app = Desktop {
+            tx,
+            voice,
+            checks,
+            trace: Default::default(),
+        };
         assert!(app.dispatch(Command::Refresh));
         assert!(app.dispatch(Command::CancelCheck));
         assert!(!app.dispatch(Command::CheckConnection {

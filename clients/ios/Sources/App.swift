@@ -61,8 +61,13 @@ final class SwitcherPreview {
             }
             .onChange(of: phase, initial: true) { _, state in
                 model.protect(state != .active)
-                if state == .background { model.enterBackground(); Glyphs.clear() }
+                if state == .background {
+                    model.send("lifecycle", ["state": "hidden"])
+                    model.enterBackground()
+                    Glyphs.clear()
+                }
                 if state == .active {
+                    if model.account != nil { model.send("lifecycle", ["state": "shown"]) }
                     preview.restore()
                     model.resume()
                 }
