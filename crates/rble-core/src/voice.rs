@@ -171,6 +171,8 @@ struct Shared {
     visit: AtomicU64,
     send_drops: AtomicU64,
     receive_drops: AtomicU64,
+    #[cfg(all(test, feature = "audio"))]
+    dequeue_clock: std::sync::OnceLock<mpsc::Sender<(u64, std::time::Instant)>>,
 }
 #[derive(Clone)]
 pub struct VoiceSender {
@@ -178,6 +180,14 @@ pub struct VoiceSender {
     shared: Arc<Shared>,
 }
 impl VoiceSender {
+    /// The isolated driver test drains this bounded probe after playout.
+    #[cfg(all(test, feature = "audio"))]
+    pub(crate) fn trace_dequeue(&self, frames: usize) -> mpsc::Receiver<(u64, std::time::Instant)> {
+        let (tx, rx) = mpsc::channel(frames);
+        self.shared.dequeue_clock.set(tx).unwrap();
+        rx
+    }
+
     pub fn max_bandwidth(&self) -> u32 {
         self.shared.bandwidth.load(Ordering::Relaxed)
     }
@@ -675,6 +685,11 @@ impl Link {
                 if at.elapsed() > MAX_QUEUE_AGE {
                     self.shared.send_drops.fetch_add(1, Ordering::Relaxed);
                     return Ok(());
+                }
+                #[cfg(all(test, feature = "audio"))]
+                if let Some(tx) = self.shared.dequeue_clock.get() {
+                    tx.try_send((audio.frame_number, std::time::Instant::now()))
+                        .unwrap();
                 }
                 self.last_media = Some(at);
                 media.clear();

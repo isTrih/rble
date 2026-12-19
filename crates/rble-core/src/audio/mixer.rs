@@ -180,6 +180,10 @@ pub struct Totals {
     pub concealed: u64,
     /// Samples removed by pitch-preserving catch-up at 48 kHz.
     pub shortened: u64,
+    /// Only the single-speaker driver test needs to match a concealment
+    /// against the actual missing packet, including a second wait for it.
+    #[cfg(test)]
+    pub(super) last_gap: u64,
 }
 
 fn relay_gain(packet: &Audio) -> f32 {
@@ -401,6 +405,10 @@ impl Speaker {
         }
         if concealed {
             stats.concealed += (len / TICK) as u64;
+            #[cfg(test)]
+            {
+                stats.last_gap = next;
+            }
         } else {
             stats.received += (len / TICK) as u64;
         }

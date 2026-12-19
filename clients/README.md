@@ -126,6 +126,8 @@ Run `cargo test --locked --release -p rble-core --test latency paced_opus_relay 
 
 With a private, loopback-only `RBLE_TEST_ROOT` and a 48 kHz output device, run `cargo test --locked --release -p rble-core --lib driver_clocked_relay -- --ignored --nocapture --test-threads=1`. The test creates two disposable members, sends synthetic voice through the isolated encrypted relay and uses real output callbacks as a clock. The driver receives only digital silence. No microphone opens.
 
+Each endpoint has a separate single-worker voice runtime. Compare `Driver send queue`, `Driver transport`, `Driver socket to event` and `Driver event to mixer` to locate stalls. Transport includes packet processing and scheduling on both endpoints. `Driver gaps` counts 10 ms concealment decisions by the last completed stage. One late frame can cause more than one decision and still play. The per-frame probes compile only for tests.
+
 For the local sound check, `cargo test --locked -p rble-core --lib sound_check::` uses synthetic input. Add `-- --include-ignored --test-threads=1` to play three seconds of digital silence on the default output. Both variants leave the microphone closed.
 
 The test observes samples accepted by the device callback after age and channel checks. It fails on rejected samples and reports software shortfalls separately from native xruns. Its timing includes worker wake-up. Release of push-to-talk, mute, room changes and leave invalidate queued microphone packets directly at dispatch.
@@ -136,7 +138,7 @@ Capture and playback track progress independently. On a stall longer than 50 ms,
 
 With a digitally silent output reference the DSP bypasses AEC3 until actual sound starts. A short crossfade protects ongoing speech. After one second of render silence, both input paths must be quiet before bypassing again. The mixer keeps only a sequence number, a timestamp and a count of healthy ticks between talkspurts. Several short consecutive calls can establish enough evidence to reduce the next turn's startup by 10 ms.
 
-Record original frame retention, combined PLC/FEC, device underruns and P50/P95/P99 separately. The local relay test measures pre-encode through post-decode. Only paired physical input and output recordings on a calibrated timebase establish acoustic latency. See the [measurement guide](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/en/latency.md).
+Record original frame retention, combined PLC/FEC, device underruns and P50/P95/P99 separately. The local relay test measures pre-encode through post-decode. Only paired physical input and output recordings on a calibrated timebase establish acoustic latency. See the [measurement guide](https://github.com/isTrih/rble-docs/blob/main/guides/en/latency.md).
 
 ## Notices
 

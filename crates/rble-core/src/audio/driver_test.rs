@@ -14,6 +14,93 @@ use std::{collections::VecDeque, path::PathBuf, sync::mpsc, thread};
 use tokio::time::timeout;
 
 const COUNT: usize = 1200;
+
+/// Timestamps stay local to the synthetic, single-speaker fixture. Record
+/// actual playout decisions and attribute them only once the stream is over:
+/// a frame missing at its deadline can still be received and played later.
+#[derive(Clone, Copy)]
+struct Arrival {
+    socket: Instant,
+    delivered: Instant,
+    mixed: Instant,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Gaps {
+    not_sent: usize,
+    send_queue: usize,
+    not_received: usize,
+    transport: usize,
+    delivery: usize,
+    mixer: usize,
+    buffered: usize,
+}
+
+impl Gaps {
+    fn record(
+        &mut self,
+        due: Instant,
+        encoded: Option<Instant>,
+        dequeued: Option<Instant>,
+        arrival: Option<Arrival>,
+    ) {
+        if encoded.is_none_or(|at| at > due) {
+            self.not_sent += 1;
+        } else if dequeued.is_none_or(|at| at > due) {
+            self.send_queue += 1;
+        } else if let Some(a) = arrival {
+            if a.socket > due {
+                self.transport += 1;
+            } else if a.delivered > due {
+                self.delivery += 1;
+            } else if a.mixed > due {
+                self.mixer += 1;
+            } else {
+                self.buffered += 1;
+            }
+        } else {
+            self.not_received += 1;
+        }
+    }
+}
+
+#[test]
+fn late_audio_and_missing_audio_are_distinct_at_the_device_clock() {
+    let t = Instant::now();
+    let ms = |n| t + Duration::from_millis(n);
+    let encoded = Some(ms(1));
+    let dequeued = Some(ms(2));
+    let arrived = Some(Arrival {
+        socket: ms(3),
+        delivered: ms(5),
+        mixed: ms(7),
+    });
+    let mut gaps = Gaps::default();
+    for n in [0, 1, 2, 4, 6, 8] {
+        gaps.record(ms(n), encoded, dequeued, arrived);
+    }
+    gaps.record(ms(8), encoded, dequeued, None);
+    assert_eq!(
+        gaps,
+        Gaps {
+            not_sent: 1,
+            send_queue: 1,
+            not_received: 1,
+            transport: 1,
+            delivery: 1,
+            mixer: 1,
+            buffered: 1
+        }
+    );
+    // Two waits for the same number must both count, even if the send
+    // task eventually discards an expired packet without a dequeue event.
+    for n in [8, 18] {
+        gaps.record(ms(n), encoded, None, None);
+    }
+    assert_eq!(gaps.send_queue, 3);
+    assert_eq!(gaps.not_received, 1);
+}
+
 async fn ready(link: &mut Voice) {
     timeout(Duration::from_secs(6), async {
         while !link.roster().udp || link.roster().members.len() < 2 {
@@ -25,6 +112,9 @@ async fn ready(link: &mut Voice) {
 }
 
 fn report(name: &str, values: &mut [Duration]) -> Duration {
+    if values.is_empty() {
+        return Duration::MAX;
+    }
     values.sort_unstable();
     let at = |p: usize| values[(values.len() - 1) * p / 100];
     let ms = |p| at(p).as_secs_f64() * 1000.;
@@ -38,37 +128,48 @@ fn report(name: &str, values: &mut [Duration]) -> Duration {
     at(99)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "needs private test CA, isolated server and 48 kHz output hardware"]
-async fn driver_clocked_relay() {
+fn driver_clocked_relay() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").expect("explicit sandbox root"));
     let ca = std::fs::read(root.join("certificates/ca.pem")).unwrap();
     let invite = std::fs::read_to_string(root.join("private/member.invite")).unwrap();
-    let client = Client::new(ServerAddress::new("127.0.0.1").unwrap(), Some(&ca)).unwrap();
     let id = format!("da_{:016x}", rand::random::<u64>());
     let password = format!("{:032x}", rand::random::<u128>());
     let device = Installation::native("silent-driver".into());
-    let alice = client
-        .register(&id, &password, invite.trim(), &device)
-        .await
-        .unwrap();
-    let bob = client
-        .register(&format!("{id}_b"), &password, invite.trim(), &device)
-        .await
-        .unwrap();
-    let (mut a, mut b) = (alice.voice().await.unwrap(), bob.voice().await.unwrap());
-    ready(&mut a).await;
-    ready(&mut b).await;
+    // Match two independent native clients. Each endpoint owns a voice
+    // worker. Neither socket task can migrate to the other endpoint.
+    let connect = |name: &str| {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = Client::new(ServerAddress::new("127.0.0.1").unwrap(), Some(&ca)).unwrap();
+        let user = rt
+            .block_on(client.register(name, &password, invite.trim(), &device))
+            .unwrap();
+        let link = rt.block_on(user.voice()).unwrap();
+        (rt, user, link)
+    };
+    let (sender, alice, mut a) = connect(&id);
+    let (receiver, bob, mut b) = connect(&format!("{id}_b"));
+    sender.block_on(ready(&mut a));
+    receiver.block_on(ready(&mut b));
     let source = a.roster().session;
     let tx = a.sender();
+    let mut clock = tx.trace_dequeue(COUNT);
     let (out, incoming) = mpsc::sync_channel(96);
     let worker = thread::current();
-    let listen = tokio::spawn(async move {
-        while let Ok(event) = b.next().await {
+    let listen = receiver.spawn(async move {
+        while let Ok((socket, event)) = b.next_timed().await {
             if let Event::Audio { packet, via_udp } = event
                 && packet.sender_session == source
             {
-                if out.try_send((Instant::now(), packet, via_udp)).is_err() {
+                if out
+                    .try_send((socket, Instant::now(), packet, via_udp))
+                    .is_err()
+                {
                     break;
                 }
                 worker.unpark();
@@ -94,6 +195,9 @@ async fn driver_clocked_relay() {
     let mut dsp = Processor::new(true, true).unwrap();
     let mut mixer = Mixer::default();
     let mut sent = Vec::with_capacity(COUNT);
+    let mut encoded = Vec::with_capacity(COUNT);
+    let mut arrivals = vec![None; COUNT];
+    let mut missed = Vec::with_capacity(COUNT);
     let mut relay = Vec::with_capacity(COUNT);
     let mut rendered = Vec::with_capacity(COUNT);
     let mut markers = VecDeque::<(usize, Instant)>::new();
@@ -122,9 +226,16 @@ async fn driver_clocked_relay() {
         {
             break;
         }
-        for (at, packet, udp) in incoming.try_iter() {
+        for (socket, delivered, packet, udp) in incoming.try_iter() {
             assert!(udp);
-            relay.push(at.duration_since(sent[packet.frame_number as usize - 1]));
+            let i = packet.frame_number as usize - 1;
+            let arrival = Arrival {
+                socket,
+                delivered,
+                mixed: Instant::now(),
+            };
+            assert!(arrivals[i].replace(arrival).is_none(), "duplicate frame");
+            relay.push(delivered.duration_since(sent[i]));
             mixer.push(packet);
         }
         let mut retry = None;
@@ -136,9 +247,17 @@ async fn driver_clocked_relay() {
                 break;
             }
             if !mixer.silent() {
+                let before = mixer.totals().concealed;
+                let due = Instant::now();
                 let decoded = mixer.mix_observed(|_, number, offset| {
                     markers.push_back((submitted + offset, sent[number as usize - 1]));
                 });
+                let after = mixer.totals();
+                if after.concealed != before {
+                    // This fixture sends only 10 ms frames from one talker.
+                    assert_eq!(after.concealed - before, 1);
+                    missed.push((after.last_gap as usize - 1, due));
+                }
                 assert!(decoded.iter().all(|v| v.is_finite() && v.abs() <= 1.));
             }
             output.send(epoch, &[0.; TICK]).unwrap();
@@ -159,6 +278,7 @@ async fn driver_clocked_relay() {
             sent.push(Instant::now());
             dsp.process(&mut wave, || silence).unwrap();
             let packet = mic.encode(&mut wave, true).unwrap().unwrap();
+            encoded.push(Instant::now());
             assert!(
                 tx.send_opus(sent.len() as u64, packet, sent.len() == COUNT)
                     .unwrap()
@@ -180,8 +300,8 @@ async fn driver_clocked_relay() {
     drop(stream);
     listen.abort();
     drop(a);
-    alice.logout().await.unwrap();
-    bob.logout().await.unwrap();
+    sender.block_on(alice.logout()).unwrap();
+    receiver.block_on(bob.logout()).unwrap();
     let stats = mixer.totals();
     eprintln!(
         "Driver {} samples, received {}/{COUNT}, rendered {}, concealed {} ticks, xruns {}, output short {} samples, grace {}",
@@ -195,7 +315,57 @@ async fn driver_clocked_relay() {
     );
     assert_eq!(meter.snapshot().input_us, None);
     assert_eq!(sent.len(), COUNT);
+    let mut dequeued = vec![None; COUNT];
+    while let Ok((number, at)) = clock.try_recv() {
+        assert!(dequeued[number as usize - 1].replace(at).is_none());
+    }
+    assert_eq!(missed.len() as u64, stats.concealed);
+    let mut gaps = Gaps::default();
+    for (i, due) in missed {
+        gaps.record(
+            due,
+            encoded.get(i).copied(),
+            dequeued.get(i).copied().flatten(),
+            arrivals.get(i).copied().flatten(),
+        );
+    }
+    eprintln!(
+        "Driver gaps not_sent={} send_queue={} not_received={} transport={} delivery={} mixer={} buffered={}",
+        gaps.not_sent,
+        gaps.send_queue,
+        gaps.not_received,
+        gaps.transport,
+        gaps.delivery,
+        gaps.mixer,
+        gaps.buffered
+    );
+    // Transport includes packet framing, both socket tasks and the relay.
+    // These are application timestamps, not hardware or network timestamps.
+    let mut encode = Vec::with_capacity(COUNT);
+    let mut queue = Vec::with_capacity(COUNT);
+    let mut transport = Vec::with_capacity(COUNT);
+    let mut delivery = Vec::with_capacity(COUNT);
+    let mut pending = Vec::with_capacity(COUNT);
+    for (i, a) in arrivals.into_iter().enumerate() {
+        encode.push(encoded[i] - sent[i]);
+        if let Some(at) = dequeued[i] {
+            queue.push(at - encoded[i]);
+        }
+        if let Some(a) = a {
+            transport.push(a.socket - dequeued[i].expect("received before sending"));
+            delivery.push(a.delivered - a.socket);
+            pending.push(a.mixed - a.delivered);
+        }
+    }
+    report("Driver DSP and Opus", &mut encode);
+    report("Driver send queue", &mut queue);
+    report("Driver transport", &mut transport);
+    report("Driver socket to event", &mut delivery);
+    report("Driver event to mixer", &mut pending);
+    // Keep the complete breakdown on failed runs, too.
+    let relay_p99 = report("DSP, encode and relay", &mut relay);
+    let rendered_p99 = report("DSP to silent callback", &mut rendered);
     assert!(relay.len() * 100 >= 99 * COUNT && rendered.len() * 100 >= 99 * COUNT);
-    assert!(report("DSP, encode and relay", &mut relay) < Duration::from_millis(30));
-    assert!(report("DSP to silent callback", &mut rendered) < Duration::from_millis(100));
+    assert!(relay_p99 < Duration::from_millis(30));
+    assert!(rendered_p99 < Duration::from_millis(100));
 }
