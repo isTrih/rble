@@ -21,13 +21,15 @@ struct Job {
     success: &'static str,
 }
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1 << 20 {
         format!("{:.1} KiB", bytes as f64 / 1024.)
-    } else {
+    } else if bytes < 1 << 30 {
         format!("{:.1} MiB", bytes as f64 / 1048576.)
+    } else {
+        format!("{:.2} GiB", bytes as f64 / 1073741824.)
     }
 }
 impl Library {

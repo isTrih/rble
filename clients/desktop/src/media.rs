@@ -21,6 +21,9 @@ use tokio::{
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MediaAction {
+    Cache {
+        clear: bool,
+    },
     Preview {
         target: Preview,
     },
@@ -49,6 +52,9 @@ pub enum MediaAction {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MediaEvent {
+    Cache {
+        bytes: Option<u64>,
+    },
     Ready {
         enabled: bool,
         remaining: Option<u64>,
@@ -87,6 +93,7 @@ fn done(emit: &Emit, request: String, success: bool, attachment: Option<Attachme
 }
 pub(super) fn refused(action: MediaAction, emit: &Emit) {
     match action {
+        MediaAction::Cache { .. } => send(emit, MediaEvent::Cache { bytes: None }),
         MediaAction::Preview { target } => send(emit, MediaEvent::Preview { target, path: None }),
         MediaAction::Cancel { .. } | MediaAction::Close { .. } => (),
         MediaAction::Open { upload_id } => send(
@@ -185,6 +192,7 @@ pub(super) async fn run(
     let mut work: JoinSet<Result<Output>> = JoinSet::new();
     let mut pending: Pending = None;
     let mut previews = JoinSet::new();
+    let mut cache = JoinSet::new();
     let mut opening: JoinSet<Result<Opened>> = JoinSet::new();
     let mut opened = None;
     let mut viewing = None;
@@ -253,9 +261,16 @@ pub(super) async fn run(
                     }
                 }
             }
+            Some(bytes)=cache.join_next()=>send(emit,MediaEvent::Cache{bytes:bytes.ok().flatten()}),
             action=rx.recv()=>{
                 let Some(action)=action else{return Ok(())};
                 match action {
+                    MediaAction::Cache{clear}=>{
+                        if cache.is_empty(){
+                            let storage=store.clone();
+                            cache.spawn(async move {storage.cache(clear).await.ok()});
+                        }
+                    }
                     MediaAction::Preview{target}=>{
                         if requested.insert(target) {
                             if waiting.len()>=48 && let Some(old)=waiting.pop_front() {

@@ -14,12 +14,10 @@ use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tempfile::{NamedTempFile, TempDir};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-
-const PREVIEW_BUDGET: u64 = 128 * MIB;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
 #[serde(
@@ -94,34 +92,98 @@ fn validate_meta(file: &FileMeta, avatar: bool) -> Result<()> {
     }
     Ok(())
 }
-fn prune(directory: &Path, keep: &Path, budget: u64) -> Result<()> {
-    let mut files = Vec::new();
-    let mut size = 0;
-    for e in fs::read_dir(directory)?.flatten() {
-        let path = e.path();
-        if path.extension().is_none_or(|s| s != "png") || !e.file_type()?.is_file() {
+// Never let cleanup or a write traverse a link under the application's data directory.
+fn ensure_directory(dir: &Path, create: bool) -> Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if create {
+                fs::create_dir_all(dir)?;
+                if !fs::symlink_metadata(dir)?.is_dir() {
+                    return Err(Error::Cache);
+                }
+            }
+            Ok(())
+        }
+        _ => Err(Error::Cache),
+    }
+}
+
+fn ensure_account(directory: &Path, create: bool) -> Result<()> {
+    ensure_directory(directory.parent().ok_or(Error::Cache)?, create)?;
+    ensure_directory(directory, create)
+}
+
+// Cache eviction belongs to the member. Only touch files whose exact names
+// could have been produced by this cache, never active views or exports.
+fn cache_bytes(directory: &Path, clear: bool) -> Result<u64> {
+    ensure_account(directory, false)?;
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(_) => return Err(Error::Cache),
+    };
+    let mut bytes = 0u64;
+    for e in entries {
+        let e = e?;
+        let name = e.file_name();
+        let Some((hash, suffix)) = name.to_str().and_then(|s| s.split_at_checked(64)) else {
+            continue;
+        };
+        if !matches!(suffix, "-160.png" | "-640.png" | ".media")
+            || !hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || !e.file_type()?.is_file()
+        {
             continue;
         }
-        let Ok(info) = e.metadata() else { continue };
-        size += info.len();
-        if path != keep {
-            files.push((
-                info.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                info.len(),
-                path,
-            ));
+        if clear && fs::remove_file(e.path()).is_ok() {
+            continue;
+        }
+        if let Ok(info) = e.metadata() {
+            bytes = bytes.saturating_add(info.len());
         }
     }
-    files.sort_unstable();
-    for (_, len, path) in files {
-        if size <= budget {
-            break;
-        }
-        if fs::remove_file(path).is_ok() {
-            size = size.saturating_sub(len);
-        }
+    Ok(bytes)
+}
+
+// Retain the compressed, hash-verified source. A viewer holds its own link,
+// so clearing the cache never invalidates a movie that is already playing.
+fn reuse(path: &Path, target: &Path, meta: &FileMeta) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|info| info.is_file() && info.len() == meta.bytes) {
+        return false;
     }
-    Ok(())
+    if fs::hard_link(path, target)
+        .or_else(|_| fs::copy(path, target).map(|_| ()))
+        .is_err()
+    {
+        let _ = fs::remove_file(target);
+        return false;
+    }
+    let mut hash = Sha256::new();
+    let valid = fs::symlink_metadata(target).is_ok_and(|info| info.is_file())
+        && fs::File::open(target)
+            .and_then(|f| std::io::copy(&mut std::io::Read::take(f, meta.bytes + 1), &mut hash))
+            .is_ok_and(|n| n == meta.bytes && format!("{:x}", hash.finalize()) == meta.sha256);
+    if !valid {
+        let _ = fs::remove_file(target);
+        let _ = fs::remove_file(path);
+    }
+    valid
+}
+
+fn retain(source: &Path, dest: &Path) {
+    if fs::hard_link(source, dest).is_ok() {
+        return;
+    }
+    // Filesystems without hard links still get atomic publication.
+    let Some(dir) = dest.parent() else { return };
+    if let Ok(temp) = NamedTempFile::new_in(dir)
+        && fs::copy(source, temp.path()).is_ok()
+    {
+        let _ = temp.persist(dest);
+    }
 }
 
 fn publish(path: &Path, meta: &FileMeta, raw: Vec<u8>, edge: u32) -> Result<()> {
@@ -135,13 +197,13 @@ fn publish(path: &Path, meta: &FileMeta, raw: Vec<u8>, edge: u32) -> Result<()> 
     }
     let image = fit(image, edge);
     let directory = path.parent().ok_or(Error::Cache)?;
-    fs::create_dir_all(directory).map_err(|_| Error::Cache)?;
+    ensure_account(directory, true)?;
     let mut temp = NamedTempFile::new_in(directory).map_err(|_| Error::Cache)?;
     image
         .write_to(temp.as_file_mut(), ImageFormat::Png)
         .map_err(|_| Error::Cache)?;
     temp.persist(path).map_err(|_| Error::Cache)?;
-    prune(directory, path, PREVIEW_BUDGET)
+    Ok(())
 }
 
 /// The UI only receives a path to a verified, bounded local file. The session
@@ -213,7 +275,6 @@ fn verify_primary(directory: TempDir, path: PathBuf, meta: FileMeta, ext: &str) 
             image
                 .save_with_format(&verified, ImageFormat::Png)
                 .map_err(|_| Error::Cache)?;
-            fs::remove_file(path)?;
             verified
         }
         _ => return Err(invalid()),
@@ -288,18 +349,19 @@ impl PreviewStore {
             640
         };
         let file = self.directory.join(format!("{}-{edge}.png", meta.sha256));
-        let target = file.clone();
-        if tokio::task::spawn_blocking(move || {
-            fs::symlink_metadata(&target)
-                .is_ok_and(|m| m.is_file() && (1..=2 * MIB).contains(&m.len()))
-                && fs::File::options()
-                    .write(true)
-                    .open(&target)
-                    .is_ok_and(|f| f.set_modified(SystemTime::now()).is_ok())
+        let check = file.clone();
+        let hit = tokio::task::spawn_blocking(move || {
+            ensure_account(check.parent().ok_or(Error::Cache)?, false)?;
+            Ok::<_, Error>(
+                fs::symlink_metadata(&check)
+                    .is_ok_and(|m| m.is_file() && (1..=2 * MIB).contains(&m.len()))
+                    && image::image_dimensions(check)
+                        .is_ok_and(|(w, h)| (1..=edge).contains(&w) && (1..=edge).contains(&h)),
+            )
         })
         .await
-        .unwrap_or(false)
-        {
+        .map_err(|_| Error::Cache)??;
+        if hit {
             return Ok(file);
         }
         let mut raw = Vec::with_capacity(meta.bytes as usize);
@@ -319,8 +381,6 @@ impl PreviewStore {
         out: &mut (impl AsyncWrite + Unpin),
         progress: Option<&Transfer>,
     ) -> Result<()> {
-        let mut hash = Sha256::new();
-        let mut received = 0_u64;
         match source {
             Origin::Private { id, kind } => {
                 let object = Private {
@@ -329,17 +389,12 @@ impl PreviewStore {
                     bytes: meta.bytes,
                     sha256: &meta.sha256,
                 };
-                while received < meta.bytes {
-                    let chunk = object
-                        .read(session, &self.client, received, progress)
-                        .await?;
-                    out.write_all(&chunk).await?;
-                    hash.update(&chunk);
-                    received += chunk.len() as u64;
-                }
+                object
+                    .download(session, &self.client, out, progress)
+                    .await?;
             }
             Origin::Public(url) => {
-                let mut response = self.client.get(url).send().await?;
+                let response = self.client.get(url).send().await?;
                 if response.status() != reqwest::StatusCode::OK
                     || response.content_length().is_some_and(|n| n != meta.bytes)
                     || response
@@ -348,21 +403,20 @@ impl PreviewStore {
                 {
                     return Err(Error::Protocol);
                 }
-                while let Some(chunk) = response.chunk().await? {
-                    if received + chunk.len() as u64 > meta.bytes {
-                        return Err(invalid());
-                    }
-                    out.write_all(&chunk).await?;
-                    hash.update(&chunk);
-                    received += chunk.len() as u64;
-                    if let Some(t) = progress {
-                        t.progress(received, meta.bytes);
-                    }
+                let mut hash = Sha256::new();
+                crate::files::stream_response(
+                    response,
+                    out,
+                    &mut hash,
+                    0..meta.bytes,
+                    meta.bytes,
+                    progress,
+                )
+                .await?;
+                if format!("{:x}", hash.finalize()) != meta.sha256 {
+                    return Err(invalid());
                 }
             }
-        }
-        if received != meta.bytes || format!("{:x}", hash.finalize()) != meta.sha256 {
-            return Err(invalid());
         }
         out.flush().await?;
         Ok(())
@@ -386,23 +440,38 @@ impl PreviewStore {
         let ext = primary_extension(&object.metadata, media.purpose == Purpose::Video)?;
         let parent = self.directory.join("views");
         let temp = tokio::task::spawn_blocking(move || {
-            fs::create_dir_all(&parent)?;
-            tempfile::Builder::new().prefix("view-").tempdir_in(parent)
+            ensure_account(parent.parent().ok_or(Error::Cache)?, true)?;
+            ensure_directory(&parent, true)?;
+            Ok::<_, Error>(
+                tempfile::Builder::new()
+                    .prefix("view-")
+                    .tempdir_in(parent)?,
+            )
         })
         .await
         .map_err(|_| Error::Cache)??;
         let path = temp.path().join(format!("primary.{ext}"));
-        let mut output =
-            tokio::io::BufWriter::with_capacity(64 * 1024, tokio::fs::File::create(&path).await?);
-        self.fetch(
-            session,
-            source,
-            &object.metadata,
-            &mut output,
-            Some(progress),
-        )
-        .await?;
-        drop(output);
+        let cached = self
+            .directory
+            .join(format!("{}.media", object.metadata.sha256));
+        let (saved, view, meta) = (cached.clone(), path.clone(), object.metadata.clone());
+        let hit = tokio::task::spawn_blocking(move || reuse(&saved, &view, &meta))
+            .await
+            .map_err(|_| Error::Cache)?;
+        if !hit {
+            let mut output = tokio::io::BufWriter::with_capacity(
+                64 * 1024,
+                tokio::fs::File::create_new(&path).await?,
+            );
+            self.fetch(
+                session,
+                source,
+                &object.metadata,
+                &mut output,
+                Some(progress),
+            )
+            .await?;
+        }
         // A transfer may outlive a membership or the referencing message.
         let current = session.media(id).await?;
         if current.purpose != media.purpose
@@ -412,7 +481,21 @@ impl PreviewStore {
         {
             return Err(Error::Protocol);
         }
-        tokio::task::spawn_blocking(move || verify_primary(temp, path, object.metadata, ext))
+        tokio::task::spawn_blocking(move || {
+            let result = verify_primary(temp, path.clone(), object.metadata, ext)?;
+            if !hit {
+                retain(&path, &cached)
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(|_| Error::Cache)?
+    }
+
+    /// Explicit user request only. No directory walks on login or a cache hit.
+    pub async fn cache(&self, clear: bool) -> Result<u64> {
+        let directory = self.directory.clone();
+        tokio::task::spawn_blocking(move || cache_bytes(&directory, clear))
             .await
             .map_err(|_| Error::Cache)?
     }
@@ -449,7 +532,49 @@ mod tests {
         }
     }
     #[test]
-    fn verify_before_decoding_and_bound_disk_storage() {
+    fn disk_cache_has_no_budget_and_clearing_keeps_active_views() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("account");
+        fs::create_dir(&directory).unwrap();
+        let bytes = b"verified";
+        let meta = FileMeta {
+            mime: "video/mp4".into(),
+            bytes: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            width: 64,
+            height: 64,
+            duration_ms: 1000,
+        };
+        let cached = directory.join(format!("{}.media", meta.sha256));
+        let view = directory.join("active.mp4");
+        fs::write(&cached, b"changed!").unwrap();
+        assert!(!reuse(&cached, &view, &meta));
+        assert!(!cached.exists() && !view.exists());
+        fs::write(&cached, bytes).unwrap();
+        assert!(reuse(&cached, &view, &meta));
+        let large = directory.join(format!("{}.media", "1".repeat(64)));
+        let size = 150 * MIB;
+        fs::File::create(&large).unwrap().set_len(size).unwrap();
+        assert_eq!(cache_bytes(&directory, false).unwrap(), size + meta.bytes);
+        assert_eq!(cache_bytes(&directory, true).unwrap(), 0);
+        assert_eq!(fs::read(view).unwrap(), bytes);
+        assert!(!cached.exists() && !large.exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_never_follows_links() {
+        let root = tempfile::tempdir().unwrap();
+        let other = root.path().join("unrelated");
+        fs::create_dir(&other).unwrap();
+        let asset = other.join(format!("{}.media", "a".repeat(64)));
+        fs::write(&asset, b"keep").unwrap();
+        let link = root.path().join("member");
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert!(cache_bytes(&link, true).is_err());
+        assert!(asset.exists());
+    }
+    #[test]
+    fn verify_before_decoding_and_clear_only_our_files() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("current.png");
         let mut bytes = Cursor::new(Vec::new());
@@ -476,8 +601,13 @@ mod tests {
         assert_eq!(image::image_dimensions(&file).unwrap(), (16, 8));
         let old = temp.path().join("old.png");
         fs::write(&old, [0; 200]).unwrap();
-        prune(temp.path(), &file, fs::metadata(&file).unwrap().len()).unwrap();
-        assert!(!old.exists() && file.exists());
+        let cached = temp.path().join(format!("{}.media", meta.sha256));
+        let thumb = temp.path().join(format!("{}-640.png", meta.sha256));
+        fs::write(&cached, [1; 4]).unwrap();
+        fs::write(&thumb, [2; 6]).unwrap();
+        assert_eq!(cache_bytes(temp.path(), false).unwrap(), 10);
+        assert_eq!(cache_bytes(temp.path(), true).unwrap(), 0);
+        assert!(old.exists() && file.exists() && !cached.exists() && !thumb.exists());
         meta.sha256 = "../bad".into();
         assert!(validate_meta(&meta, true).is_err());
     }

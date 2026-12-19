@@ -11,7 +11,8 @@ const folder=process.argv[2]?resolve(process.argv[2]):resolve(here,"../../build/
 const product=join(folder,"Rble");
 const files=["Rble.exe",...["LICENSE","OpenMoji-License.txt","OpenMoji-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Notices/"+f)];
 checkBundle(product,files);
-const name="Rble-"+version+"-"+build+"-windows-x64-setup.exe";
+const delta=process.argv.includes("--delta-target");
+const name="Rble-"+version+"-"+build+"-windows-x64-"+(delta?"update":"setup")+".exe";
 const staging=mkdtempSync(join(folder,".setup-"));
 try {
   const windows=process.platform==="win32";
@@ -19,6 +20,7 @@ try {
   const compiler=process.env.MAKENSIS??"makensis";
   const file=join(staging,name);
   const args=["V3","INPUTCHARSET","UTF8","DVERSION="+version,"DBUILD="+build,"DSOURCE="+product,"DOUTPUT="+file];
+  if(delta)args.push("DRBLE_DELTA");
   const result=Bun.spawnSync([compiler,...args.map(v=>v==="UTF8"?v:opt+v),"setup.nsi"],{cwd:here,stdout:"pipe",stderr:"pipe"});
   if(!result.success) { console.error(result.stderr.toString().slice(-1200));throw Error("NSIS failed"); }
   const bytes=readFileSync(file);

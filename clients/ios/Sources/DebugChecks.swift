@@ -199,6 +199,16 @@ enum DebugChecks {
         }
         try "\(original) \(encoded)".write(to: base.appending(path: "movie-bytes"), atomically: true, encoding: .utf8)
         files.close()
+        files.open(id)
+        try await wait("reopen cached movie") { files.opened?.video == true }
+        files.mediaCache()
+        try await wait("media usage") { !files.checkingCache && (files.cacheBytes ?? 0) >= encoded }
+        files.mediaCache(clear: true)
+        try await wait("clear media") { !files.checkingCache && files.cacheBytes == 0 }
+        guard let playing = files.opened?.url, FileManager.default.fileExists(atPath: playing.path) else {
+            throw Failure(step: "active movie after cleanup")
+        }
+        files.close()
         guard let imageID = parts.first?.uploadId else { throw Failure(step: "image id") }
         files.open(imageID)
         try await wait("image in app") { files.opened?.video == false && files.opened?.url.isFileURL == true }

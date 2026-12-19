@@ -36,6 +36,7 @@ struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
     var managing = false
     @State private var confirmLogout = false
+    @State private var clearMedia = false
     @State private var about = false
     @AppStorage("hideInSwitcher") private var hideInSwitcher = false
 
@@ -76,6 +77,21 @@ struct SettingsPage: View {
                 Section {
                     NavigationLink { SoundPreferences() } label: { Label("语音设置", systemImage: "waveform") }
                     NavigationLink { LocalDiagnostics() } label: { Label("本机诊断", systemImage: "stethoscope") }
+                    if model.files.enabled {
+                        Button { clearMedia = true } label: {
+                            LabeledContent {
+                                if model.files.checkingCache { ProgressView() }
+                                else if let bytes = model.files.cacheBytes {
+                                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                }
+                            } label: { Label("媒体缓存", systemImage: "internaldrive") }
+                        }
+                        .onAppear { model.files.mediaCache() }
+                        .disabled(model.files.checkingCache)
+                        .confirmationDialog("清理此账号在本机的头像、图片和视频缓存？", isPresented: $clearMedia, titleVisibility: .visible) {
+                            Button("清理缓存", role: .destructive) { model.files.mediaCache(clear: true) }
+                        }
+                    }
                     Toggle("隐藏多任务预览", isOn: $hideInSwitcher)
                     NavigationLink { DevicesPage() } label: { Label("登录设备", systemImage: "desktopcomputer") }
                     NavigationLink { ConnectionHistory(user: user.id) } label: { Label("连接记录", systemImage: "lock.shield") }

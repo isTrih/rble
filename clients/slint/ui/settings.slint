@@ -129,6 +129,11 @@ component AudioSettings inherits ScrollView {
             Action {label:"导出记录";light:true;clicked=>{State.action("debug-export");}}
             Action {label:"清空";light:true;clicked=>{State.action("debug-clear");}}
         }
+        if State.media-ready: HorizontalLayout {height:34px;spacing:10px;alignment:start;
+            Caption {text:"媒体缓存  " + (State.cache-busy ? "处理中…" : State.cache-size);}
+            Hint {help:"只清理当前账号在本机缓存的头像、图片和视频，不影响消息和已保存的文件。";}
+            Action {label:"清理缓存";light:true;enabled:!State.cache-busy;clicked=>{State.file("clear-cache","");}}
+        }
         CheckBox {text:"语音悬浮窗";checked:State.overlay;toggled=>{State.float-window(self.checked);}}
         HorizontalLayout {height:40px;spacing:14px;
             Caption {text:"Fluent Emoji";}

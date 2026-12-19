@@ -125,5 +125,6 @@ internal fun Login(state: CallState) {
         TextButton(onClick = { register = !register && !reset; reset = false; invite.clearText(); password.clearText() }, enabled = enabled) {
             Text(if (register || reset) "返回登录" else "使用邀请码注册")
         }
+        if (!register && !reset) UpdateButton(editing = username.isNotEmpty() || password.text.isNotEmpty() || showHost)
     }
 }

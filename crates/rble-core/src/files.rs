@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter};
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -242,7 +242,7 @@ impl Session {
             .map_err(|_| Error::Cache)?
             .map_err(|_| Error::Cache)?;
         let (out, temp) = temp.into_parts();
-        let mut out = tokio::fs::File::from_std(out);
+        let mut out = BufWriter::with_capacity(64 * 1024, tokio::fs::File::from_std(out));
         let http = upload::client()?;
         let route = format!("files/{}/download", file.id);
         let object = Private {
@@ -251,22 +251,12 @@ impl Session {
             bytes: file.bytes,
             sha256: &file.sha256,
         };
-        let mut offset = 0;
-        let mut hash = Sha256::new();
-        while offset < file.bytes {
-            t.check()?;
-            t.signal(Phase::Transferring, offset, file.bytes);
-            let chunk = t.run(object.read(self, &http, offset, Some(t))).await?;
-            out.write_all(&chunk).await.map_err(|_| Error::Cache)?;
-            hash.update(&chunk);
-            offset += chunk.len() as u64;
-        }
-        if format!("{:x}", hash.finalize()) != file.sha256 {
-            return Err(Error::Protocol);
-        }
+        t.signal(Phase::Transferring, 0, file.bytes);
+        t.run(object.download(self, &http, &mut out, Some(t)))
+            .await?;
         t.check()?;
         out.flush().await.map_err(|_| Error::Cache)?;
-        out.sync_all().await.map_err(|_| Error::Cache)?;
+        out.get_ref().sync_all().await.map_err(|_| Error::Cache)?;
         drop(out);
         t.check()?;
         tokio::task::spawn_blocking(move || {
@@ -299,13 +289,31 @@ async fn request_part<T, F: Future<Output = Result<T>>>(mut get: impl FnMut() ->
 }
 
 impl Private<'_> {
-    pub async fn read(
+    pub async fn download(
+        &self,
+        session: &Session,
+        http: &Client,
+        out: &mut (impl AsyncWrite + Unpin),
+        progress: Option<&Transfer>,
+    ) -> Result<()> {
+        let mut hash = Sha256::new();
+        for offset in (0..self.bytes).step_by(DOWNLOAD_CHUNK as usize) {
+            let response = self.range(session, http, offset).await?;
+            let end = (offset + DOWNLOAD_CHUNK).min(self.bytes);
+            stream_response(response, out, &mut hash, offset..end, self.bytes, progress).await?;
+        }
+        if format!("{:x}", hash.finalize()) != self.sha256 {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
+    async fn range(
         &self,
         session: &Session,
         http: &Client,
         offset: u64,
-        progress: Option<&Transfer>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<reqwest::Response> {
         if offset >= self.bytes
             || self.bytes > MAX_FILE_BYTES
             || !offset.is_multiple_of(DOWNLOAD_CHUNK)
@@ -329,7 +337,7 @@ impl Private<'_> {
             60,
             session.storage_loopback(),
         )?;
-        let mut res = http
+        let res = http
             .get(url)
             .header(header::RANGE, grant.range)
             .timeout(Duration::from_secs(90))
@@ -348,21 +356,45 @@ impl Private<'_> {
         {
             return Err(Error::Protocol);
         }
-        let mut buf = Vec::with_capacity(bytes as usize);
-        while let Some(chunk) = res.chunk().await? {
-            if buf.len() + chunk.len() > bytes as usize {
-                return Err(Error::Protocol);
-            }
-            buf.extend_from_slice(&chunk);
-            if let Some(t) = progress {
-                t.progress(offset + buf.len() as u64, self.bytes)
-            }
-        }
-        if buf.len() != bytes as usize {
+        Ok(res)
+    }
+}
+
+// Authenticate the range headers before the first byte. Stream into the
+// unpublished file and hash incrementally, without allocating the full range
+// or monopolising the caller's executor during a large local download.
+pub(crate) async fn stream_response(
+    mut response: reqwest::Response,
+    out: &mut (impl AsyncWrite + Unpin),
+    hash: &mut Sha256,
+    range: std::ops::Range<u64>,
+    total: u64,
+    progress: Option<&Transfer>,
+) -> Result<()> {
+    let mut offset = range.start;
+    let mut budget = 0;
+    while let Some(chunk) = response.chunk().await? {
+        if offset + chunk.len() as u64 > range.end {
             return Err(Error::Protocol);
         }
-        Ok(buf)
+        for part in chunk.chunks(64 * 1024) {
+            out.write_all(part).await.map_err(|_| Error::Cache)?;
+            hash.update(part);
+            offset += part.len() as u64;
+            budget += part.len();
+            if budget >= 64 * 1024 {
+                tokio::task::yield_now().await;
+                budget = 0;
+            }
+        }
+        if let Some(t) = progress {
+            t.progress(offset, total);
+        }
     }
+    if offset != range.end {
+        return Err(Error::Protocol);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -14,6 +14,8 @@ import android.view.View
 import android.widget.FrameLayout
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,6 +87,9 @@ class MainActivity : ComponentActivity() {
             addView(compact)
         })
         showPicture(isInPictureInPictureMode)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) { AppUpdates.monitor(application) }
+        }
         lifecycleScope.launch {
             Calls.flow.collect { state ->
                 if (compact.visibility == View.VISIBLE) {
@@ -259,7 +264,11 @@ private fun Rble(picture: CallPicture) {
                                 NavigationBar(containerColor = colors.surface, windowInsets = WindowInsets(0)) {
                                     Tab.entries.forEach { item ->
                                         NavigationBarItem(selected = tab == item && !ChannelFiles.shown, onClick = { ChannelFiles.shown = false; tab = item },
-                                            icon = { Glyph(item.icon) }, label = { Text(item.label) })
+                                            icon = {
+                                                BadgedBox(badge = { if (item == Tab.Profile && AppUpdates.label != null) Badge() }) {
+                                                    Glyph(item.icon)
+                                                }
+                                            }, label = { Text(item.label) })
                                     }
                                 }
                             }

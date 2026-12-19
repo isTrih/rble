@@ -1,11 +1,19 @@
 Unicode true
 RequestExecutionLevel user
 ManifestDPIAware true
-SetCompressor /SOLID lzma
-SetCompressorDictSize 16
+!ifdef RBLE_DELTA
+  ; Keep the installed program visible to zstd's external dictionary.
+  SetCompress off
+!else
+  SetCompressor /SOLID lzma
+  SetCompressorDictSize 16
+!endif
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
+Var AutoUpdate
+Var Retries
 
 Name "Rble"
 Caption "Rble 安装程序"
@@ -55,6 +63,17 @@ Function .onInit
   ${If} $0 > ${BUILD}
     MessageBox MB_OK|MB_ICONSTOP "已经安装了更高版本的 Rble。" /SD IDOK
     Abort
+  ${EndIf}
+  ; A CI or unattended /S installation alone must never start the client.
+  StrCpy $AutoUpdate 0
+  StrCpy $Retries 60
+  ${If} ${Silent}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/RBLEAUTO" $1
+    ${IfNot} ${Errors}
+      StrCpy $AutoUpdate 1
+    ${EndIf}
   ${EndIf}
   ; Use a fixed per-user destination even when launched from a legacy ZIP.
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Rble"
@@ -134,10 +153,20 @@ Section "Rble"
   recover:
     Rename "$INSTDIR\Rble.previous" "$INSTDIR\Rble.exe"
   busy:
+    ; The app starts us before quitting. Never kill the old process, even on timeout.
+    ${If} $AutoUpdate == 1
+    ${AndIf} $Retries > 0
+      IntOp $Retries $Retries - 1
+      Sleep 250
+      Goto retry
+    ${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "无法替换 Rble。请在托盘退出 Rble 后重试。" /SD IDCANCEL IDRETRY retry
     Delete "$INSTDIR\Rble.pending"
     Abort
   done:
+    ${If} $AutoUpdate == 1
+      Exec '"$INSTDIR\Rble.exe"'
+    ${EndIf}
 SectionEnd
 
 Section "Uninstall"

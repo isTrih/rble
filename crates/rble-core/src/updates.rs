@@ -1,5 +1,5 @@
-//! Download only an authenticated desktop installer. Neither server settings
-//! nor mirror responses can change the trust root, file name or release tag.
+//! The app's own update feed is independent of the voice server selected at login.
+//! Only signed, expiring records on the fixed HTTPS origin can name an installer.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use reqwest::{Client, redirect::Policy};
 use ring::signature::{ED25519, UnparsedPublicKey};
@@ -8,16 +8,22 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
 
-const INDEX: &str = "https://istrih.github.io/rble-docs/desktop-v1.json";
+const ORIGIN: &str = "https://chat.trih.top:64740/rble-media/media/releases";
 const ROOT: &str = include_str!("release-public.txt");
-const MAX_BYTES: u64 = 160 * 1024 * 1024;
-const MAX_INDEX: usize = 16 * 1024;
+const MAX_INDEX: usize = 32 * 1024;
+const MIB: u64 = 1 << 20;
+const PLATFORMS: [(&str, &str); 3] = [
+    ("windows-x64", "-setup.exe"),
+    ("macos-arm64", ".pkg"),
+    ("android-arm64", ".apk"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Issue {
     Network,
@@ -48,28 +54,44 @@ struct Envelope {
 struct Manifest {
     schema: u8,
     channel: String,
-    release: String,
-    version: String,
-    build: u32,
     issued: u64,
     expires: u64,
-    assets: Vec<Asset>,
+    packages: Vec<Package>,
 }
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Asset {
+struct Package {
     platform: String,
+    version: String,
+    build: u32,
+    full: Artifact,
+    deltas: Vec<Delta>,
+}
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Artifact {
     file: String,
     size: u64,
     sha256: String,
 }
-
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Delta {
+    format: String,
+    from_build: u32,
+    base_size: u64,
+    base_sha256: String,
+    patch: Artifact,
+    result: Artifact,
+}
 #[derive(Clone)]
 pub struct Offer {
     name: String,
-    release: String,
+    build: u32,
     expires: u64,
-    asset: Asset,
+    folder: &'static str,
+    full: Artifact,
+    delta: Option<Delta>,
 }
 fn clock() -> Result<u64> {
     Ok(SystemTime::now()
@@ -77,6 +99,83 @@ fn clock() -> Result<u64> {
         .map_err(|_| Issue::Stale)?
         .as_secs())
 }
+fn hash_ok(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn verify_file(path: &Path, size: u64, expected: &str) -> Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(Issue::Invalid);
+    }
+    let f = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    if f.metadata()?.len() != size
+        || io::copy(&mut f.take(size + 1), &mut hash)? != size
+        || format!("{:x}", hash.finalize()) != expected
+    {
+        return Err(Issue::Invalid);
+    }
+    Ok(())
+}
+impl Artifact {
+    fn matches(&self, expected: &str) -> bool {
+        self.file == expected && (1..=160 * MIB).contains(&self.size) && hash_ok(&self.sha256)
+    }
+    fn verify_contents(&self, path: &Path) -> Result<()> {
+        verify_file(path, self.size, &self.sha256)
+    }
+    fn save(&self, temp: NamedTempFile, folder: &Path) -> Result<PathBuf> {
+        let dest = folder.join(&self.file);
+        temp.as_file().sync_all()?;
+        self.verify_contents(temp.path())?;
+        temp.persist(&dest).map_err(|_| Issue::Storage)?;
+        Ok(dest)
+    }
+    async fn fetch(
+        &self,
+        http: &Client,
+        group: &str,
+        folder: &Path,
+        progress: &mut impl FnMut(u8),
+    ) -> Result<NamedTempFile> {
+        let mut response = http
+            .get(format!("{ORIGIN}/{group}/{}", self.file))
+            .timeout(Duration::from_secs(600))
+            .send()
+            .await?
+            .error_for_status()?;
+        if response.status() != 200
+            || response
+                .content_length()
+                .is_some_and(|len| len != self.size)
+        {
+            return Err(Issue::Invalid);
+        }
+        let mut file = NamedTempFile::new_in(folder)?;
+        let mut count = 0u64;
+        let mut last = 0;
+        let mut hash = Sha256::new();
+        while let Some(bytes) = response.chunk().await? {
+            count += bytes.len() as u64;
+            if count > self.size {
+                return Err(Issue::Invalid);
+            }
+            hash.update(&bytes);
+            file.write_all(&bytes)?;
+            let percent = (count * 100 / self.size) as u8;
+            if percent >= last + 5 {
+                last = percent;
+                progress(percent);
+            }
+        }
+        if count != self.size || format!("{:x}", hash.finalize()) != self.sha256 {
+            return Err(Issue::Invalid);
+        }
+        Ok(file)
+    }
+}
+
 fn validate(
     bytes: &[u8],
     key: &[u8],
@@ -95,256 +194,213 @@ fn validate(
         .verify(&payload, &sig)
         .map_err(|_| Issue::Invalid)?;
     let m: Manifest = serde_json::from_slice(&payload).map_err(|_| Issue::Invalid)?;
-    let v = Version::parse(&m.version).map_err(|_| Issue::Invalid)?;
-    let current = Version::parse(running).map_err(|_| Issue::Invalid)?;
-    if m.schema != 1
-        || m.channel != "preview"
-        || !v.build.is_empty()
-        || !v.pre.is_empty()
-        || m.build == 0
-        || m.release != format!("desktop-v{v}-preview.{}", m.build)
-        || m.assets.len() != 2
-    {
+    if m.schema != 2 || m.channel != "preview" || m.packages.len() != PLATFORMS.len() {
         return Err(Issue::Invalid);
     }
     if m.issued > now.saturating_add(900)
         || m.expires <= now
         || m.expires <= m.issued
         || m.expires - m.issued > 121 * 86400
-        || m.build < build
-        || v < current
-        || (m.build == build && v != current)
     {
         return Err(Issue::Stale);
     }
     let mut selected = None;
-    for (platform, suffix) in [("windows-x64", "-setup.exe"), ("macos-arm64", ".pkg")] {
-        let a = m
-            .assets
+    for (platform, suffix) in PLATFORMS {
+        let p = m
+            .packages
             .iter()
-            .find(|a| a.platform == platform)
+            .find(|p| p.platform == platform)
             .ok_or(Issue::Invalid)?;
-        if a.file != format!("Rble-{v}-{}-{platform}{suffix}", m.build)
-            || !(1024 * 1024..=MAX_BYTES).contains(&a.size)
-            || a.sha256.len() != 64
-            || !a
-                .sha256
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        let v = Version::parse(&p.version).map_err(|_| Issue::Invalid)?;
+        let stem = format!("Rble-{v}-{}-{platform}", p.build);
+        if p.build == 0
+            || !v.build.is_empty()
+            || !v.pre.is_empty()
+            || p.full.size < MIB
+            || !p.full.matches(&format!("{stem}{suffix}"))
+            || p.deltas.len() > 4
         {
             return Err(Issue::Invalid);
         }
+        for (i, d) in p.deltas.iter().enumerate() {
+            let valid_result = match platform {
+                "android-arm64" => d.result == p.full,
+                "windows-x64" => d.result.matches(&format!("{stem}-update.exe")),
+                _ => d.result.matches(&format!("{stem}-update.pkg")),
+            };
+            if d.format != "zstd-prefix-v1"
+                || d.from_build == 0
+                || d.from_build >= p.build
+                || p.deltas[..i].iter().any(|x| x.from_build == d.from_build)
+                || !hash_ok(&d.base_sha256)
+                || !(MIB..=96 * MIB).contains(&d.base_size)
+                || !d
+                    .patch
+                    .matches(&format!("{stem}-from-{}.zst", d.from_build))
+                || d.patch.size >= p.full.size
+                || !valid_result
+                || d.result.size < MIB
+            {
+                return Err(Issue::Invalid);
+            }
+        }
         if platform == target {
-            selected = Some(a.clone());
+            selected = Some((p, v));
         }
     }
-    let asset = selected.ok_or(Issue::Invalid)?;
-    Ok((m.build > build).then(|| Offer {
-        name: format!("{v} · 预览版 {}", m.build),
-        release: m.release,
+    let (p, v) = selected.ok_or(Issue::Invalid)?;
+    let current = Version::parse(running).map_err(|_| Issue::Invalid)?;
+    if v < current || p.build < build || (p.build == build && v != current) {
+        return Err(Issue::Stale);
+    }
+    Ok((p.build > build).then(|| Offer {
+        name: format!("{v} · 预览版 {}", p.build),
+        build: p.build,
         expires: m.expires,
-        asset,
+        folder: if target == "android-arm64" {
+            "android"
+        } else {
+            "desktop"
+        },
+        full: p.full.clone(),
+        delta: p.deltas.iter().find(|d| d.from_build == build).cloned(),
     }))
 }
-
 fn client() -> Result<Client> {
     Ok(Client::builder()
         .https_only(true)
+        .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(8))
-        .redirect(Policy::limited(5))
-        .user_agent("Rble-Update/1")
+        .read_timeout(Duration::from_secs(35))
+        .user_agent("Rble-Update/2")
         .build()?)
 }
-
 pub async fn check(target: &str, running: &str, build: u32) -> Result<Option<Offer>> {
     let mut response = client()?
-        .get(INDEX)
-        .timeout(Duration::from_secs(16))
+        .get(format!("{ORIGIN}/updates-v2.json"))
+        .timeout(Duration::from_secs(18))
         .send()
         .await?
         .error_for_status()?;
-    let mut json = Vec::new();
+    if response.status() != 200 {
+        return Err(Issue::Network);
+    }
+    let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if json.len() + chunk.len() > MAX_INDEX {
+        if bytes.len() + chunk.len() > MAX_INDEX {
             return Err(Issue::Invalid);
         }
-        json.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&chunk);
     }
     let key = B64.decode(ROOT.trim()).map_err(|_| Issue::Invalid)?;
-    validate(&json, &key, target, running, build, clock()?)
+    validate(&bytes, &key, target, running, build, clock()?)
 }
 
+impl Delta {
+    fn matches_base(&self, path: &Path) -> bool {
+        // Hash before fetching. Do not hold a large dictionary during downloads.
+        verify_file(path, self.base_size, &self.base_sha256).is_ok()
+    }
+    fn base(&self, path: &Path) -> Result<Vec<u8>> {
+        // Use the installed executable (desktop) or the installed, signed base
+        // APK (Android). No assumption that the user kept the old installer.
+        let file = fs::File::open(path)?;
+        if !file.metadata()?.is_file() || file.metadata()?.len() != self.base_size {
+            return Err(Issue::Invalid);
+        }
+        let mut bytes = vec![0; self.base_size as usize];
+        (&file).read_exact(&mut bytes)?;
+        if format!("{:x}", Sha256::digest(&bytes)) != self.base_sha256 {
+            return Err(Issue::Invalid);
+        }
+        Ok(bytes)
+    }
+    fn apply(&self, base: &[u8], patch: NamedTempFile, folder: &Path) -> Result<PathBuf> {
+        let mut output = NamedTempFile::new_in(folder)?;
+        let mut decoder =
+            zstd::stream::read::Decoder::with_ref_prefix(BufReader::new(patch.reopen()?), base)?;
+        decoder.window_log_max(27)?;
+        // Never trust a compressed length, even for a signed patch.
+        let written = io::copy(&mut decoder.take(self.result.size + 1), &mut output)?;
+        if written != self.result.size {
+            return Err(Issue::Invalid);
+        }
+        self.result.save(output, folder)
+    }
+}
 impl Offer {
     pub fn name(&self) -> &str {
         &self.name
     }
-    fn urls(&self) -> [String; 2] {
-        let url = format!(
-            "https://github.com/isTrih/rble/releases/download/{}/{}",
-            self.release, self.asset.file
-        );
-        [format!("https://all.hlmirror.com/{url}"), url]
+    pub fn expires_at(&self) -> u64 {
+        self.expires
+    }
+    pub fn build(&self) -> u32 {
+        self.build
+    }
+    pub fn file(&self) -> &str {
+        &self.full.file
+    }
+    pub fn sha256(&self) -> &str {
+        &self.full.sha256
     }
     pub fn verified(&self, path: &Path) -> Result<()> {
         if self.expires <= clock()? {
             return Err(Issue::Stale);
         }
-        let meta = fs::symlink_metadata(path)?;
-        if !meta.is_file()
-            || meta.len() != self.asset.size
-            || path.file_name().and_then(|n| n.to_str()) != Some(&self.asset.file)
-        {
-            return Err(Issue::Invalid);
-        }
-        let mut file = fs::File::open(path)?;
-        let mut hash = Sha256::new();
-        io::copy(&mut file, &mut hash)?;
-        if format!("{:x}", hash.finalize()) != self.asset.sha256 {
-            return Err(Issue::Invalid);
-        }
-        Ok(())
+        self.artifacts()
+            .find(|a| path.file_name().and_then(|s| s.to_str()) == Some(&a.file))
+            .ok_or(Issue::Invalid)?
+            .verify_contents(path)
     }
-    pub async fn download(&self, folder: &Path, mut progress: impl FnMut(u8)) -> Result<PathBuf> {
+    fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        self.delta
+            .iter()
+            .map(|d| &d.result)
+            .chain(std::iter::once(&self.full))
+    }
+    pub async fn download(
+        &self,
+        folder: &Path,
+        base: Option<&Path>,
+        mut progress: impl FnMut(u8),
+    ) -> Result<PathBuf> {
         if self.expires <= clock()? {
             return Err(Issue::Stale);
         }
         fs::create_dir_all(folder)?;
-        let dest = folder.join(&self.asset.file);
-        if self.verified(&dest).is_ok() {
-            return Ok(dest);
+        if !fs::symlink_metadata(folder)?.is_dir() {
+            return Err(Issue::Storage);
+        }
+        for asset in self.artifacts() {
+            let dest = folder.join(&asset.file);
+            if self.verified(&dest).is_ok() {
+                return Ok(dest);
+            }
         }
         let http = client()?;
-        let mut last = Issue::Network;
-        for url in self.urls() {
-            match self.fetch(&http, &url, folder, &mut progress).await {
-                Ok(file) => {
-                    file.as_file().sync_all()?;
-                    file.persist(&dest).map_err(|_| Issue::Storage)?;
-                    self.verified(&dest)?;
-                    return Ok(dest);
-                }
-                Err(e @ (Issue::Network | Issue::Invalid)) => last = e,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(last)
-    }
-    async fn fetch(
-        &self,
-        client: &Client,
-        url: &str,
-        folder: &Path,
-        progress: &mut impl FnMut(u8),
-    ) -> Result<NamedTempFile> {
-        let mut response = client
-            .get(url)
-            .timeout(Duration::from_secs(300))
-            .send()
-            .await?
-            .error_for_status()?;
-        if response.status() != 200
-            || response
-                .content_length()
-                .is_some_and(|n| n != self.asset.size)
+        let path = if let (Some(delta), Some(source)) = (&self.delta, base)
+            && delta.matches_base(source)
+            && let Ok(patch) = delta
+                .patch
+                .fetch(&http, "patches", folder, &mut progress)
+                .await
+            && let Ok(bytes) = delta.base(source)
+            && let Ok(path) = delta.apply(&bytes, patch, folder)
         {
-            return Err(Issue::Invalid);
-        }
-        let mut file = NamedTempFile::new_in(folder)?;
-        let mut count = 0u64;
-        let mut previous = 0;
-        let mut hash = Sha256::new();
-        while let Some(chunk) = response.chunk().await? {
-            count += chunk.len() as u64;
-            if count > self.asset.size {
-                return Err(Issue::Invalid);
-            }
-            hash.update(&chunk);
-            file.write_all(&chunk)?;
-            let percent = (100 * count / self.asset.size) as u8;
-            if percent >= previous + 5 {
-                previous = percent;
-                progress(percent);
-            }
-        }
-        if count != self.asset.size || format!("{:x}", hash.finalize()) != self.asset.sha256 {
-            return Err(Issue::Invalid);
-        }
-        Ok(file)
+            path
+        } else {
+            progress(0);
+            let file = self
+                .full
+                .fetch(&http, self.folder, folder, &mut progress)
+                .await?;
+            self.full.save(file, folder)?
+        };
+        self.verified(&path)?;
+        Ok(path)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ring::{
-        rand::SystemRandom,
-        signature::{Ed25519KeyPair, KeyPair},
-    };
-    use serde_json::json;
-    #[tokio::test]
-    async fn verifies_exact_bytes_arch_time_build_and_local_contents() {
-        let pair = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
-        let signer = Ed25519KeyPair::from_pkcs8(pair.as_ref()).unwrap();
-        let dummy = vec![0; 1024 * 1024];
-        let digest = format!("{:x}", Sha256::digest(&dummy));
-        let now = clock().unwrap();
-        let m = json!({"schema":1,"channel":"preview","release":"desktop-v0.1.0-preview.3","version":"0.1.0",
-         "build":3,"issued":now,"expires":now+8000,"assets":[
-            {"platform":"windows-x64","file":"Rble-0.1.0-3-windows-x64-setup.exe","size":dummy.len(),"sha256":digest},
-            {"platform":"macos-arm64","file":"Rble-0.1.0-3-macos-arm64.pkg","size":dummy.len(),"sha256":digest}]});
-        let encode = |msg: &serde_json::Value| {
-            let bytes = serde_json::to_vec(msg).unwrap();
-            serde_json::to_vec(&json!({"payload":B64.encode(&bytes),"signature":B64.encode(signer.sign(&bytes).as_ref())})).unwrap()
-        };
-        let inspect = |bytes: &[u8], build, now| {
-            validate(
-                bytes,
-                signer.public_key().as_ref(),
-                "windows-x64",
-                "0.1.0",
-                build,
-                now,
-            )
-        };
-        let bytes = encode(&m);
-        let offer = inspect(&bytes, 2, now).unwrap().unwrap();
-        assert!(
-            offer.urls()[0].starts_with("https://all.hlmirror.com/https://github.com/isTrih/rble/")
-        );
-        assert!(inspect(&bytes, 3, now).unwrap().is_none());
-        assert!(matches!(inspect(&bytes, 4, now), Err(Issue::Stale)));
-        assert!(matches!(inspect(&bytes, 2, now + 8100), Err(Issue::Stale)));
-        let mut tampered = bytes.clone();
-        tampered[18] ^= 1;
-        assert!(inspect(&tampered, 2, now).is_err());
-        let mut bogus = m;
-        bogus["assets"][0]["file"] = json!("../setup.exe");
-        assert!(inspect(&encode(&bogus), 2, now).is_err());
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(&offer.asset.file);
-        fs::write(&path, &dummy).unwrap();
-        offer.verified(&path).unwrap();
-        let saved = offer
-            .download(dir.path(), |_| panic!("already verified on disk"))
-            .await
-            .unwrap();
-        assert_eq!(saved, path);
-        fs::write(&path, vec![1; dummy.len()]).unwrap();
-        assert_eq!(offer.verified(&path), Err(Issue::Invalid));
-        assert_eq!(B64.decode(ROOT.trim()).unwrap().len(), 32);
-    }
-
-    // Opt-in post-publication check. Only use public endpoints and disposable
-    // files. Do not invoke either installer or touch the user's update cache.
-    #[tokio::test]
-    #[ignore = "requires a published desktop preview and network access"]
-    async fn published_installers_match_trusted_index() {
-        for platform in ["windows-x64", "macos-arm64"] {
-            let offer = check(platform, "0.0.0", 0).await.unwrap().unwrap();
-            let folder = tempfile::tempdir().unwrap();
-            let path = offer.download(folder.path(), |_| {}).await.unwrap();
-            offer.verified(&path).unwrap();
-            println!("{platform} verified {}", offer.name());
-        }
-    }
-}
+mod tests;

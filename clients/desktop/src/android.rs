@@ -104,6 +104,52 @@ pub extern "system" fn Java_com_chaozj_rble_Native_send<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// Called only by the app update worker, independent of login and the voice
+/// executor. Android's own package manager handles signing certificates.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_chaozj_rble_Native_fetchUpdate<'local>(
+    mut caller: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    directory: JString<'local>,
+    installed: JString<'local>,
+    version: JString<'local>,
+    build: i32,
+) -> jni::sys::jstring {
+    use rble_core::updates::{self, Issue};
+    use serde_json::json;
+    caller
+        .with_env(|env| -> JResult<jni::sys::jstring> {
+            let download = || -> std::result::Result<_, Issue> {
+                let folder = PathBuf::from(directory.to_string());
+                let source = PathBuf::from(installed.to_string());
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let Some(offer) = rt.block_on(updates::check(
+                    "android-arm64",
+                    &version.to_string(),
+                    build.try_into().map_err(|_| Issue::Invalid)?,
+                ))?
+                else {
+                    return Ok(json!({"state":"current"}));
+                };
+                rt.block_on(offer.download(&folder, Some(&source), |_| {}))?;
+                Ok(
+                    json!({"state":"ready","file":offer.file(),"name":offer.name(),
+                "build":offer.build(),"sha256":offer.sha256(),"expires":offer.expires_at()}),
+                )
+            };
+            let result = download().unwrap_or_else(|e| {
+                json!({"state":match e {
+                    Issue::Network=>"offline",Issue::Storage=>"storage",Issue::Stale=>"stale",
+                    Issue::Invalid=>"invalid",
+                }})
+            });
+            Ok(JString::from_str(env, result.to_string())?.into_raw())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// A single compressed glyph, decoded by Android directly into the UI cache.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_chaozj_rble_Native_glyph<'local>(

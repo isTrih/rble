@@ -226,6 +226,15 @@ impl Files {
         event: MediaEvent,
     ) {
         match event {
+            MediaEvent::Cache { bytes } => {
+                ui.set_cache_busy(false);
+                ui.set_cache_size(
+                    bytes
+                        .map(crate::controller::library::size)
+                        .unwrap_or_else(|| "无法读取".into())
+                        .into(),
+                );
+            }
             MediaEvent::Ready { enabled, .. } => ui.set_media_ready(enabled),
             MediaEvent::Preview { target, path } => {
                 if !self.waiting.remove(&target) {
@@ -388,6 +397,18 @@ impl Files {
     }
     pub fn action(&mut self, desktop: &Desktop, ui: &State, action: &str, value: &str) {
         match action {
+            "clear-cache" | "cache" => {
+                if !ui.get_cache_busy()
+                    && send(
+                        desktop,
+                        MediaAction::Cache {
+                            clear: action == "clear-cache",
+                        },
+                    )
+                {
+                    ui.set_cache_busy(true);
+                }
+            }
             "cancel" => self.cancel(desktop, ui),
             "clear-avatar" => self.start(desktop, ui, "avatar", None, None),
             "close" => self.close(desktop, ui),

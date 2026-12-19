@@ -59,7 +59,8 @@ private fun About(close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("关于 Rble") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Brand(58)
-            Text("Rble ${BuildConfig.VERSION_NAME} · arm64")
+            Text("Rble ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · arm64")
+            if (credits == null) UpdateButton()
             TextButton(onClick = { runCatching { uri.openUri("https://github.com/isTrih/rble") } }) { Text("三氢 @istrih ↗") }
             Small("IP 归属地数据由纯真 CZ88 提供")
             Small("Fluent Emoji · MIT / OpenMoji · CC BY-SA 4.0")
@@ -174,7 +175,15 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                 ActionRow(R.drawable.ic_palette, "我的装扮") { Native.command("inventory"); sheet = "我的装扮" }
                 ActionRow(R.drawable.ic_smartphone, "登录设备") { Native.command("devices"); sheet = "登录设备" }
                 ActionRow(R.drawable.ic_shield_check, "我的连接记录") { sheet = "我的连接记录" }
-                ActionRow(R.drawable.ic_info, "关于 Rble") { sheet = "关于 Rble" }
+                if (state.media) {
+                    val context = LocalContext.current
+                    LaunchedEffect(Unit) { MediaFiles.mediaCache() }
+                    val usage = MediaFiles.cacheBytes?.let { android.text.format.Formatter.formatFileSize(context, it) }
+                    ActionRow(R.drawable.ic_folder, "媒体缓存  " + if (MediaFiles.checkingCache) "处理中…" else usage.orEmpty()) {
+                        if (!MediaFiles.checkingCache) sheet = "媒体缓存"
+                    }
+                }
+                ActionRow(R.drawable.ic_info, if (AppUpdates.label == null) "关于 Rble" else "关于 Rble · 更新已就绪") { sheet = "关于 Rble" }
             }
         }
         item { DiagnosticsPane(state) }
@@ -186,6 +195,10 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
     }
     when (sheet) {
         "管理中心" -> if (account.manages) Management(state, account, close)
+        "媒体缓存" -> AlertDialog(onDismissRequest = close, title = { Text("清理媒体缓存？") },
+            text = { Text("只清理此账号在本机的头像、图片和视频缓存。消息和已保存的文件会保留。") },
+            confirmButton = { TextButton(onClick = { MediaFiles.mediaCache(true); close() }) { Text("清理缓存") } },
+            dismissButton = { TextButton(onClick = close) { Text("取消") } })
         "关于 Rble" -> About(close)
         "编辑资料" -> {
             var nickname by remember { mutableStateOf(account.nickname) }

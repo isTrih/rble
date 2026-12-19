@@ -16,6 +16,8 @@ pub use files::{FileAction, FileEvent};
 mod media;
 pub use media::{MediaAction, MediaEvent};
 pub use rble_core::pictures::Preview;
+#[cfg(not(target_os = "ios"))]
+pub use rble_core::updates;
 mod room;
 mod security;
 mod session;
@@ -24,7 +26,7 @@ mod timeline;
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
     audio::{Devices, Options, Playback, SoundPhase, SoundProgress, Status},
-    chat, files as storage, render, updates,
+    chat, files as storage, render,
     voice::Quality,
 };
 use rble_core::{Error, Result, ServerAddress};
@@ -461,6 +463,11 @@ impl Desktop {
             checks,
             trace,
         })
+    }
+    // Includes the interval before the UI receives its first connecting
+    // event, channel moves, and reconnects during server maintenance.
+    pub fn voice_active(&self) -> bool {
+        self.voice.borrow().enabled
     }
     pub fn lifecycle(&self, event: Lifecycle) {
         self.trace.state(match event {

@@ -2,17 +2,19 @@
 // step. --check builds, expands and checks a disposable unsigned installer.
 import {mkdtempSync, lstatSync, mkdirSync, readFileSync, rmSync, renameSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
+import {gunzipSync, gzipSync} from "node:zlib";
 import {checkBundle, macExecutables as executables, setMacModes} from "./archive";
 
 const here=import.meta.dir;
 const checkOnly=process.argv[2]==="--check";
-const args=process.argv.slice(checkOnly?3:2);
+const delta=process.argv.includes("--delta-target");
+const args=process.argv.slice(checkOnly?3:2).filter(v=>v!=="--delta-target");
 if(process.platform!=="darwin" || args.length!==2) throw Error("Use a Mac and supply Rble.app and an output directory.");
 const app=resolve(args[0]), dir=resolve(args[1]);
 const version=Bun.TOML.parse(readFileSync(join(here,"Cargo.toml"),"utf8")).package.version;
 const build=readFileSync(join(here,"build-number.txt"),"utf8").trim();
 if(!/^\d+\.\d+\.\d+$/.test(version)||!/^[1-9]\d*$/.test(build))throw Error("Invalid build");
-const name="Rble-"+version+"-"+build+"-macos-arm64.pkg";
+const name="Rble-"+version+"-"+build+"-macos-arm64"+(delta?"-update":"")+".pkg";
 const bundle="top.trih.rble";
 const identifier=bundle+".pkg";
 const files=[...executables,"Contents/Info.plist","Contents/_CodeSignature/CodeResources",
@@ -75,6 +77,20 @@ try {
     run("plutil",["-replace","0."+k,t,v,contents]);
   run("pkgbuild",["--root",root,"--component-plist",contents,"--ownership","recommended",
      "--identifier",identifier,"--version",version+"."+build,"--install-location","/Applications",join(temp,"App.pkg")]);
+  if(delta){
+    // Preserve every CPIO byte and the BOM. Gzip stored blocks let the external
+    // dictionary match the running Mach-O. Sign the final package afterwards.
+    const component=join(temp,"App.pkg"), unpacked=join(temp,"component");
+    run("pkgutil",["--expand",component,unpacked]);
+    const payload=join(unpacked,"Payload");
+    const contents=gunzipSync(readFileSync(payload));
+    const stored=gzipSync(contents,{level:0});
+    if(!gunzipSync(stored).equals(contents) || stored.length<contents.length)
+      throw Error("Unexpected delta payload.");
+    writeFileSync(payload,stored);
+    renameSync(component, join(temp,"original.pkg"));
+    run("pkgutil",["--flatten",unpacked,component]);
+  }
   for(const [file,title,text] of [
     ["welcome","安装 Rble","将在「应用程序」中安装 Rble "+version+" 预览版 "+build+"。请先退出正在运行的 Rble。登录状态和声音设置将保留。"],
     ["done","Rble 已安装","请在「应用程序」中打开 Rble。登录后，单击频道查看消息，双击进入语音。"]

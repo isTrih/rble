@@ -1,6 +1,6 @@
 # Rble for Android
 
-Kotlin and Jetpack Compose for 64-bit ARM phones on Android 14 or newer. This is a development build. No public APK or signing key is distributed here.
+Kotlin and Jetpack Compose for 64-bit ARM phones on Android 14 or newer. Public APKs are available from the [download page](https://istrih.github.io/rble-docs/downloads/). Signing credentials remain outside this repository.
 
 原生端与桌面及 iOS 共用 Rust 账号会话、TLS、WebSocket、UDP 语音、Opus、降噪、回声消除和频道消息协议。Kotlin 负责系统授权、前台通话通知、界面与 Keystore。JNI 只传命令和界面状态，音频数据留在 Rust 和系统音频设备之间。
 
@@ -27,6 +27,12 @@ bun --no-env-file check-apk.ts release
 ```
 
 Only the default release uses the public package name. It is unsigned. For a local, non-debuggable test package use `./gradlew assembleRelease -PrbleInternal=true`. It uses an isolated `.internal` application ID and the local development signing key. It cannot update a public release. Do not distribute that key or package through a public release channel. Keep production signing separate.
+
+## Updates and local storage
+
+The public build checks Rble object storage for a signed manifest while the app is in the foreground. The Rust worker uses the installed APK as a zstd dictionary when it matches the signed base. Kotlin independently checks the new package name, build, signing certificate, expiry and SHA-256. The system installer receives a temporary read-only URI for the verified APK. The app opens the unknown-source settings only after an explicit choice. Neither debug nor internal builds fetch public updates.
+
+Open 我的 → 媒体缓存 to view or clear this server account's cached media. Disk usage has no fixed cap. The app verifies access before displaying a cached item. Channel files saved to a document provider are independent of this cache.
 
 ## Phone checks
 

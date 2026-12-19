@@ -422,8 +422,16 @@ async fn voice_attachments() {
         assert!(movie.is_file());
         drop(opened);
         assert!(!movie.exists());
+        // A new reader simulates restarting the app. The test CDN counts all
+        // GETs and will fail the lab if a second copy crosses the network.
+        let next = PreviewStore::new(&root, &reader, &base).unwrap();
+        let replay = next.open(&reader, video.id, &progress).await.unwrap();
+        assert!(replay.video && replay.path.is_file());
         let picture = cache.open(&reader, photo.id, &progress).await.unwrap();
         assert!(!picture.video);
+        let again = next.open(&reader, photo.id, &progress).await.unwrap();
+        assert_eq!(image::image_dimensions(&again.path).unwrap(), (800, 450));
+        assert!(next.cache(false).await.unwrap() > 0);
         assert_eq!(image::image_dimensions(&picture.path).unwrap(), (800, 450));
         (id, photo.id, video.id)
     };
@@ -570,6 +578,8 @@ async fn voice_attachments() {
             .await
             .is_err()
     );
+    assert_eq!(cache.cache(true).await.unwrap(), 0);
+    assert!(view.path.is_file());
     owner.delete_file(file.id).await.unwrap();
     assert!(
         reader

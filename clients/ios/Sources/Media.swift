@@ -23,6 +23,7 @@ struct PictureKey: Codable, Hashable {
 struct MediaUpdate: Decodable {
     let kind: String
     let enabled, success: Bool?
+    let bytes: Int64?
     let request, path: String?
     let video: Bool?
     struct Progress: Decodable { let done, total: UInt64 }
@@ -86,6 +87,13 @@ nonisolated final class PickedMedia: Transferable, Sendable {
 @Observable final class MediaFiles {
     @ObservationIgnored private unowned let model: Model
     private(set) var enabled = false
+    private(set) var cacheBytes: Int64?
+    private(set) var checkingCache = false
+
+    func mediaCache(clear: Bool = false) {
+        guard enabled, !checkingCache else { return }
+        checkingCache = action(["kind": "cache", "clear": clear])
+    }
     var canAvatar: Bool { enabled && model.account?.has(11) == true }
     private(set) var uploading = false
     private(set) var changingAvatar = false
@@ -108,6 +116,9 @@ nonisolated final class PickedMedia: Transferable, Sendable {
 
     func receive(_ event: MediaUpdate) {
         switch event.kind {
+        case "cache":
+            checkingCache = false
+            cacheBytes = event.bytes
         case "ready":
             enabled = event.enabled == true
         case "done":
@@ -180,6 +191,8 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     func signOut() {
         finish()
         enabled = false
+        checkingCache = false
+        cacheBytes = nil
         discardPreviews()
     }
     func cancelDraft() { if uploading { cancel() } }

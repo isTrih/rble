@@ -114,6 +114,16 @@ class VoiceTest {
         compose.waitUntilExactlyOneExists(hasContentDescription("关闭预览"), 3000)
         icon("关闭预览")
         waitFor("video closed") { MediaFiles.opening == null }
+        onMain { MediaFiles.open(post.files.last()) }
+        waitFor("cached movie") { MediaFiles.video && MediaFiles.localPath?.let { File(it).isFile } == true }
+        val live = File(requireNotNull(MediaFiles.localPath))
+        onMain { MediaFiles.mediaCache() }
+        waitFor("media usage") { !MediaFiles.checkingCache && (MediaFiles.cacheBytes ?: 0L) >= live.length() }
+        onMain { MediaFiles.mediaCache(true) }
+        waitFor("cache cleared") { !MediaFiles.checkingCache && MediaFiles.cacheBytes == 0L }
+        check(live.isFile)
+        icon("关闭预览")
+        waitFor("cached movie closed") { MediaFiles.opening == null }
         onMain { MediaFiles.open(post.files.first()) }
         waitFor("open picture") { !MediaFiles.video && MediaFiles.localPath?.let { File(it).isFile } == true }
         compose.waitUntilExactlyOneExists(hasContentDescription("图片预览"), 5000)

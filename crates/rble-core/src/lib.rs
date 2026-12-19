@@ -11,6 +11,7 @@ pub mod chat;
 mod check;
 pub mod files;
 pub mod pictures;
+#[cfg(not(target_os = "ios"))]
 pub mod updates;
 pub mod upload;
 pub use check::ConnectionCheck;

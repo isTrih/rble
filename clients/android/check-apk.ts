@@ -32,7 +32,7 @@ if (!debug) {
   for (const marker of ["loopback.pem", "qa-invite", "BEGIN PRIVATE KEY", "/Users/", "RBLE_MEDIA_TEST_ROOT"]) {
     if (contents.includes(marker)) throw Error("Review release inputs");
   }
-  for (const marker of ["Java_com_chaozj_rble_Native_start", "Java_com_chaozj_rble_Native_send", "OpenMoji", "libopus"]) {
+  for (const marker of ["Java_com_chaozj_rble_Native_start", "Java_com_chaozj_rble_Native_send", "Java_com_chaozj_rble_Native_fetchUpdate", "OpenMoji", "libopus"]) {
     if (!contents.includes(marker)) throw Error("Required release assets missing");
   }
 }

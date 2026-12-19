@@ -35,6 +35,8 @@ internal class ChatEditor {
     val pending = mutableStateOf<String?>(null)
     var parts by mutableStateOf<List<Attachment>>(emptyList())
         private set
+    val unsaved get() = text.value.isNotEmpty() || title.value.isNotEmpty() || tags.value.isNotEmpty() ||
+        parts.isNotEmpty() || pending.value != null || reply.value != null || edit.value != null || writing.value
     private var changed = false
     private val mentions = mutableMapOf<String, String>()
 
@@ -145,9 +147,9 @@ internal object MediaFiles {
     }
     // Drafts only live in memory, bounded to 16 recently visited conversations.
     private val drafts = linkedMapOf<Destination, ChatEditor>()
+    val hasDrafts get() = editor.unsaved || drafts.values.any { it.unsaved }
     fun switch(old: Destination?, next: Destination?) {
-        if (old != null && (editor.text.value.isNotBlank() || editor.title.value.isNotBlank() ||
-                editor.reply.value != null || editor.edit.value != null || editor.parts.isNotEmpty())) {
+        if (old != null && editor.unsaved) {
             drafts[old] = editor
             if (drafts.size > 16) drafts.remove(drafts.keys.first())
         }
@@ -161,8 +163,21 @@ internal object MediaFiles {
     fun submitted(nonce: String, success: Boolean) {
         (drafts.values + editor).firstOrNull { it.pending.value == nonce }?.submitted(success)
     }
+    var cacheBytes by mutableStateOf<Long?>(null)
+        private set
+    var checkingCache by mutableStateOf(false)
+        private set
+    fun mediaCache(clear: Boolean = false) {
+        if (!checkingCache && Calls.current.media) {
+            checkingCache = action(obj("kind" to "cache", "clear" to clear))
+        }
+    }
     fun clear(account: Boolean) {
-        if (account) drafts.clear()
+        if (account) {
+            drafts.clear()
+            cacheBytes = null
+            checkingCache = false
+        }
         if (busy && (account || !avatar)) {
             if (account) finish() else cancel()
         }
@@ -262,6 +277,10 @@ internal object MediaFiles {
     }
     fun receive(update: JSONObject) {
         when (update.optString("kind")) {
+            "cache" -> {
+                checkingCache = false
+                cacheBytes = update.optLong("bytes", -1L).takeIf { it >= 0 }
+            }
             "done" -> if (update.optString("request") == request) {
                 if (update.optBoolean("success") && !avatar) {
                     update.optJSONObject("attachment")?.let { editor.add(Attachment.parse(it)) }

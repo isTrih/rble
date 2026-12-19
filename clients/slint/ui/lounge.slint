@@ -97,6 +97,9 @@ component Rail inherits Rectangle {
         }
         Rectangle {height:1px;background:#e5e8f3;}
         ListView {for c in State.lanes: LaneItem {lane:c;}}
+        if State.update-ready: Action {
+            label:"更新已就绪";size:13px;clicked=>{State.about=true;}
+        }
         if State.file-status!="" && State.panel!=7: Action {
             label: State.file-status;size:12px;
             clicked=>{State.library("progress","");}

@@ -374,6 +374,9 @@ impl Controller {
                 });
             }
             5 => {
+                if ui.get_media_ready() {
+                    self.files.action(&self.desktop, &ui, "cache", "");
+                }
                 ui.set_audio_devices_loaded(false);
                 self.dispatch(Command::ListAudio);
                 if ui.get_connected() {
@@ -567,6 +570,8 @@ impl Controller {
                 ui.set_can_manage(false);
                 ui.set_signed_in(false);
                 ui.set_media_ready(false);
+                ui.set_cache_size("".into());
+                ui.set_cache_busy(false);
                 ui.set_avatar_busy(false);
                 ui.set_upload_avatar(false);
                 ui.set_avatar("".into());
@@ -763,6 +768,7 @@ impl Controller {
                 }
                 ui.set_phase(phase.into());
                 if phase == "offline" {
+                    self.schedule_install(3);
                     self.audio.muted = true;
                     ui.set_muted(true);
                     self.tray.set_mic(false);

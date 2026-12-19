@@ -8,6 +8,9 @@ component LoginForm inherits Rectangle {
     in-out property <int> mode <=> State.login-mode;
     private property <string> username;
     private property <string> invite;
+    private property <bool> dirty: root.username != "" || root.invite != "" || password.value != "" || root.mode != 0;
+    changed dirty => { State.login-editing = root.dirty; }
+    init => { State.login-editing = false; }
     private property <bool> ready: !Tester.opened && !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
     function choose(v:int) {
         root.mode = v;
@@ -39,6 +42,7 @@ component LoginForm inherits Rectangle {
             x:parent.width - 86px; y:13px; icon:@image-url("../../assets/lucide/headphones.svg");
             enabled:!State.busy; label:"连接与声音"; clicked=>{ Tester.action("open"); }
         }
+        if State.update-ready: Action { x:18px; y:56px; width:86px; height:29px; size:12px; label:"更新就绪";clicked=>{State.about=true;} }
         Tool {x:parent.width - 48px; y:13px;icon:@image-url("../../assets/lucide/info.svg");label:"关于 Rble";clicked=>{State.about=true;}}
     }
     VerticalLayout {

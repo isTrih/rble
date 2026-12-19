@@ -347,8 +347,17 @@ fn native_state_transitions() {
     );
     assert!(app.dispatch(Command::Logout));
     next(&rx, |e| matches!(e, Update::SignedOut));
-    for f in std::fs::read_dir(dir.path()).unwrap() {
-        let bytes = std::fs::read(f.unwrap().path()).unwrap();
+    // Include newly created diagnostic and media subdirectories in the privacy check.
+    drop(app);
+    let mut pending = vec![dir.path().to_owned()];
+    while let Some(path) = pending.pop() {
+        let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+        if kind.is_dir() {
+            pending.extend(std::fs::read_dir(path).unwrap().map(|f| f.unwrap().path()));
+            continue;
+        }
+        assert!(kind.is_file());
+        let bytes = std::fs::read(path).unwrap();
         for sensitive in [password.as_bytes(), username.as_bytes(), "山雀".as_bytes()] {
             assert!(
                 !bytes
@@ -1041,6 +1050,14 @@ async fn public_appearance_refreshes_voice_scrollback_and_pins_without_rejoining
     .unwrap();
     let (author, alice, id, instance, _dir_a) = participant(&root);
     let (reader, bob, _, _, _dir_b) = participant(&root);
+    // Browsing and sending a message no longer wait for the voice handshake.
+    // Check continuity only after both users have joined over encrypted UDP.
+    for events in [&alice, &bob] {
+        next(events, |u| {
+            matches!(u, Update::Voice {room:Some(r),..}
+            if r.udp && r.current==0 && r.members.iter().any(|p|p.member.user_id==Some(id)))
+        });
+    }
     let author_id = i64::from(id);
     let post = |action| {
         assert!(author.dispatch(Command::Chat {

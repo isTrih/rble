@@ -42,6 +42,14 @@ On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/
 
 登录后单击频道浏览文字和成员，双击进入语音。语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
 
+## Installer updates
+
+Desktop preview 4 and the public Android build 5 poll the signed `updates-v2.json` feed at the fixed Rble release origin. The channel is separate from the selected community. Background checks and downloads run on startup and about every six hours. A 15-minute retry follows a failed check. Local debug, internal and UI-test builds skip automatic checks.
+
+Full installers use the standard packaging commands above. Run the same installer script with a final `--delta-target` to prepare the alternate desktop installer used for patch generation. Validate and notarize both Mac packages. The signed feed authenticates each installed dictionary, patch and reconstructed artifact separately. Any unavailable or incompatible patch falls back to the full installer.
+
+Windows invokes the per-user installer with `/S /RBLEAUTO` only when voice, reconnects, in-flight files and unsaved work are clear. The installer waits for the old process to exit and relaunches the app. A normal `/S` install does not launch Rble. Mac and Android require an explicit installation action. All downloads and patch operations run outside the voice executor.
+
 ## iOS
 
 Apple Silicon, Xcode 26, stable Rust, CMake and Bun are required. The app target is `com.chaozj.rble`. The Xcode build phase compiles the appropriate Rust static library. Release builds collect third-party notices using cargo-about.
@@ -80,7 +88,7 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 
 - 桌面选择 JPEG、PNG、WebP 图片或兼容的 MP4、MOV、WebM 视频。Windows 优先用系统媒体转码器，macOS 安装包带有使用 AVFoundation 的独立编码工具。系统解码器无法打开视频时可以使用本机 FFmpeg（含 libx264、AAC）和 ffprobe，限制解码和编码线程，转码进程以较低优先级运行。
 - iOS 与 Android 使用系统照片选择器，仅访问选中项目。系统在应用私有目录内按方向缩放照片。iOS 使用 AVFoundation，Android 使用 Media3 在后台重新编码视频。输出为 720p 级别的 MP4，保留已有音轨，不会在转换失败时改传原片。
-- 共享 Rust 内核按质量 72 生成有损 WebP，保留透明通道。聊天图片最长边 2560 像素，缩略图 480，视频封面 640，头像居中裁切至不超过 512。每次只对压缩后的主文件和缩略图或封面申请直传。视频上限 256 MiB 和 1 小时。MP4 索引位于媒体数据之前。消息只带已确认的上传 ID 或外链。桌面和手机仅按需请求可见预览，限制为 3 个并行任务，每个服务器账号有独立的 128 MiB 磁盘预算。网络预览校验摘要、类型和尺寸。缓存读取也要鉴权。CDN 请求独立于登录客户端。
+- 共享 Rust 内核按质量 72 生成有损 WebP，保留透明通道。聊天图片最长边 2560 像素，缩略图 480，视频封面 640，头像居中裁切至不超过 512。每次只对压缩后的主文件和缩略图或封面申请直传。视频上限 256 MiB 和 1 小时。MP4 索引位于媒体数据之前。消息只带已确认的上传 ID 或外链。桌面和手机仅按需请求可见预览，限制为 3 个并行任务，磁盘缓存按服务器和账号隔离，没有固定容量上限。头像、缩略图、封面和点开过的图片、视频会复用本机副本。重新打开完整附件时核对授权、大小和 SHA-256。桌面在「音频与显示」、iOS 在「设置」、Android 在「我的」查看或清理当前账号的媒体缓存。清理不会移除已保存的频道文件或打断播放。内存和 GPU 纹理仍受单独的预算限制。
 - 全部上传和编解码均在音频回调之外执行。使用 `cargo test --locked -p rble-core --lib pictures::video -- --ignored` 验证本机 FFmpeg 和 MP4/WebM 预处理。
 
 ## 频道文件

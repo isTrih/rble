@@ -456,6 +456,22 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(ui.get_pending_link().is_empty());
                 ui.invoke_file("play".into(),"".into());
                 ui.invoke_file("close".into(),"".into());
+                ui.invoke_file("open".into(),last().unwrap().files.row_data(1).unwrap().key);
+                step=69;
+            }
+            70 if ui.get_viewer() && ui.get_viewing() && ui.get_video()=>{
+                ui.invoke_file("cache".into(),"".into());
+                assert!(ui.get_cache_busy());
+            }
+            71 if !ui.get_cache_busy()=>{
+                assert!(!matches!(ui.get_cache_size().as_str(),""|"0 B"|"无法读取"));
+                ui.invoke_file("clear-cache".into(),"".into());
+                assert!(ui.get_cache_busy());
+            }
+            72 if !ui.get_cache_busy()=>{
+                assert_eq!(ui.get_cache_size(),"0 B");
+                assert!(ui.get_viewing() && ui.get_video());
+                ui.invoke_file("close".into(),"".into());
                 ui.invoke_file("open".into(),last().unwrap().files.row_data(0).unwrap().key);
                 step=49;
             }
