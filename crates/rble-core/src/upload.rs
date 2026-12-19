@@ -145,11 +145,20 @@ pub struct Asset {
     pub id: i64,
     pub revision: i64,
     pub asset: Value,
+    #[serde(default)]
+    pub static_file: Option<FileMeta>,
 }
 
 impl Session {
     pub async fn media_usage(&self) -> Result<Usage> {
         self.call(Method::GET, "media", None).await
+    }
+    pub async fn media(&self, id: i64) -> Result<Media> {
+        let media: Media = self.call(Method::GET, &format!("media/{id}"), None).await?;
+        if id <= 0 || media.id != id || media.objects.len() > 2 {
+            return Err(Error::Protocol);
+        }
+        Ok(media)
     }
     pub async fn asset(&self, id: i64) -> Result<Asset> {
         let asset: Asset = self
@@ -210,6 +219,10 @@ impl Session {
             return Err(Error::Protocol);
         }
         let local = matches!(self.server().host(), "127.0.0.1" | "::1");
+        // Only the dedicated debug AVD uses the host alias. adb reverse maps
+        // storage onto device loopback. Release builds cannot use this alias.
+        #[cfg(all(target_os = "android", debug_assertions))]
+        let local = local || self.server().host() == "10.0.2.2";
         let destinations = input
             .parts()
             .zip(&ticket.uploads)

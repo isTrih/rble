@@ -18,7 +18,13 @@ export struct Labels {
     badges: [string],
     all-badges: string,
 }
+export struct Attachment {
+    key: string,
+    url: string,
+    video: bool,
+}
 export struct Member {
+    picture: string,
     labels: Labels,
     id: int,
     user-id: int,
@@ -41,6 +47,8 @@ export struct ListRow {
     active: bool,
 }
 export struct Post {
+    picture: string,
+    files: [Attachment],
     labels: Labels,
     key: string,
     author: string,
@@ -115,6 +123,19 @@ export global State {
     in-out property <string> announcement;
     in-out property <string> description;
     in-out property <bool> can-send;
+    in-out property <bool> media-ready;
+    in-out property <bool> can-upload;
+    in-out property <bool> can-avatar;
+    in-out property <string> avatar;
+    in-out property <string> initial;
+    in-out property <bool> uploading;
+    in-out property <bool> avatar-busy;
+    in-out property <[Attachment]> files;
+    in-out property <int> preview-revision;
+    in-out property <bool> add-url;
+    in-out property <string> file-url;
+    in-out property <bool> video-url;
+    out property <bool> allow-file: can-send && can-upload && !uploading && !avatar-busy && !pending && files.length<4;
     in-out property <bool> can-pin;
     in-out property <bool> can-moderate;
     in-out property <bool> can-manage;
@@ -152,6 +173,10 @@ export global State {
     in-out property <int> scroll-end;
     in-out property <int> login-mode;
     pure callback pieces(string) -> [Piece];
+    pure callback picture(string,int) -> image;
+    callback fetch(string);
+    callback choose(string);
+    callback file(string,string);
     callback submit();
     callback post(string,string);
     callback volume(int,int);

@@ -52,7 +52,7 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
                 Pane(Modifier.padding(top = 8.dp)) {
                     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Monogram(state.account?.nickname.orEmpty(), size = 60)
+                        Monogram(state.account?.nickname.orEmpty(), size = 60, asset = state.account?.avatar)
                         Heading(state.account?.nickname.orEmpty())
                         Button(onClick = { Calls.join() }, modifier = Modifier.fillMaxWidth().height(52.dp),
                             shape = RoundedCornerShape(16.dp), enabled = !state.inCall) {
@@ -112,7 +112,7 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
                                 selected = member.user
                             }.padding(start = 20.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Monogram(member.display, speaking)
+                                Monogram(member.display, speaking, asset = member.avatar)
                                 Column(Modifier.weight(1f)) {
                                     Text(member.display + if (myself) "（我）" else "", fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)

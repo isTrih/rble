@@ -114,12 +114,19 @@ struct Avatar: View {
     let name: String
     var talking = false
     var size: CGFloat = 42
+    var asset: Int64?
     var body: some View {
         Glyphs.label(String(name.prefix(1)))
             .font(.system(size: size * 0.43, weight: .semibold))
             .foregroundStyle(talking ? Color.leaf : .iris)
             .frame(width: size, height: size)
             .background((talking ? Color.leaf : .iris).opacity(0.12), in: .circle)
+            .overlay {
+                if let asset {
+                    LocalPicture(key: PictureKey(kind: "avatar", id: asset), fill: true)
+                        .frame(width: size, height: size).clipShape(.circle)
+                }
+            }
             .overlay(Circle().strokeBorder(talking ? Color.leaf : .clear, lineWidth: 2))
             .accessibilityHidden(true)
     }

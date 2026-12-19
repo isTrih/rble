@@ -56,6 +56,33 @@ class VoiceTest {
         File(root, "qa-invite").delete()
     }
 
+    private fun media() {
+        waitFor("media service") { it.media && it.canAvatar && it.chat?.upload == true }
+        val picture = File(root, "qa-media-photo")
+        val clip = File(root, "qa-media-clip")
+        onMain { MediaFiles.select(true, false) { picture.inputStream() } }
+        waitFor("avatar") { it.account?.avatar != null && !MediaFiles.busy }
+        onMain { MediaFiles.select(false, false) { picture.inputStream() } }
+        waitFor("media picture") { MediaFiles.editor.parts.size == 1 }
+        onMain { MediaFiles.select(false, true) { clip.inputStream() } }
+        waitFor("media video") { MediaFiles.editor.parts.size == 2 }
+        icon("发送")
+        waitFor("media post") { it.chat?.messages?.lastOrNull()?.files?.size == 2 }
+        val post = checkNotNull(Calls.current.chat).messages.last()
+        check(post.files.last().video)
+        val cache = File(root, "lab/previews")
+        waitFor("media preview") { cache.walkTopDown().count { it.isFile && it.extension == "png" } >= 3 }
+        screenshot("attachments")
+        onMain { MediaFiles.open(post.files.last()) }
+        waitFor("open attachment") { MediaFiles.link?.endsWith("/primary") == true }
+        click("取消")
+        onMain { Calls.chat(checkNotNull(Calls.current.chat), obj("kind" to "withdraw", "id" to post.id)) }
+        waitFor("withdraw") { it.chat?.messages?.lastOrNull()?.text == null }
+        onMain { MediaFiles.clearAvatar() }
+        waitFor("reset avatar") { it.account?.avatar == null && !MediaFiles.busy }
+        File(root, "qa-media-result").writeText("PASS")
+    }
+
     @Test fun voiceMessagingAndBackground() {
         check(BuildConfig.DEBUG && File(root, "loopback.pem").isFile && File(root, "qa-invite").isFile)
         waitFor("local trust") { it.ready && it.host == "10.0.2.2" && !it.busy }
@@ -114,6 +141,7 @@ class VoiceTest {
         check(Calls.current.receipt?.second == true) { "Reply was rejected" }
         waitFor("quote") { it.chat?.messages?.any { message -> message.text == "收到" && message.author == it.account?.id && message.quote != null } == true }
         screenshot("chat")
+        if (InstrumentationRegistry.getArguments().getString("media") == "true") media()
         val microphoneTest = InstrumentationRegistry.getArguments().getString("microphone") == "true"
         onMain {
             Calls.audio(if (microphoneTest) Calls.current.audio.copy(muted = false, deaf = false)

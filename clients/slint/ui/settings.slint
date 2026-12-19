@@ -1,15 +1,23 @@
 import { ComboBox, CheckBox, ListView, ScrollView } from "std-widgets.slint";
 import { ChannelAdmin } from "admin.slint";
-import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool } from "controls.slint";
+import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool, Avatar } from "controls.slint";
 import { State, ListRow } from "state.slint";
 
 component Profile inherits VerticalLayout {
     alignment: start;
     spacing: 18px;
     HorizontalLayout {
-        height: 42px;
+        height: 48px;
+        spacing: 12px;
+        Avatar {side:48px;letter:State.initial;mine:true;picture:State.avatar;}
         Rich { value: nick.value; weight: 750; size: 20px; horizontal-stretch: 1; }
         Caption { text: "@" + State.username + "   " + State.level; }
+    }
+    if State.can-avatar: HorizontalLayout {
+        height:36px;spacing:10px;alignment:start;
+        Action {label:State.avatar-busy?"处理中…":"更换头像";enabled:!State.uploading && !State.avatar-busy;clicked=>{State.choose("avatar");}}
+        if State.avatar!="": Action {label:"恢复默认";light:true;enabled:!State.avatar-busy && !State.uploading;clicked=>{State.file("clear-avatar","");}}
+        if State.avatar-busy: Action {label:"取消";light:true;clicked=>{State.file("cancel","");}}
     }
     nick := Field { caption: "昵称"; value: State.nickname; }
     bio := Field { caption: "个人简介"; value: State.bio; placeholder: "写一句自我介绍"; }

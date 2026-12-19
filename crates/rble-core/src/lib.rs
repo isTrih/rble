@@ -8,6 +8,7 @@ pub mod audio;
 pub mod cache;
 pub mod chat;
 mod check;
+pub mod pictures;
 pub mod upload;
 pub use check::ConnectionCheck;
 mod crypto;

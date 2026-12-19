@@ -111,6 +111,7 @@ pub fn room(ui: &State, room: &Room, active: &[u32]) {
         .map(|m| {
             let u = &m.member;
             Member {
+                picture: crate::media::avatar(m.avatar_asset_id),
                 labels: labels(&m.equipment),
                 id: u.session as i32,
                 volume: i32::from(m.volume),

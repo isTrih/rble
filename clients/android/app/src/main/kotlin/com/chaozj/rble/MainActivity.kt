@@ -71,6 +71,7 @@ private val Dark = darkColorScheme(
     tertiaryContainer = Color(0xFF0E493D), onTertiaryContainer = Color(0xFFB6F7DC),
 )
 internal val colors @Composable get() = MaterialTheme.colorScheme
+internal val LocalMediaReady = compositionLocalOf { false }
 internal val LocalEmojiFont = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
 
 @Composable
@@ -84,12 +85,13 @@ internal fun Brand(size: Int) {
 }
 
 @Composable
-internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40) {
+internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, asset: Long? = null) {
     val initial = if (name.isEmpty()) "R" else name.substring(0, name.offsetByCodePoints(0, 1))
     Box(Modifier.size(size.dp).background(if (talking) colors.tertiary else colors.primaryContainer, CircleShape),
         contentAlignment = Alignment.Center) {
         Text(initial, color = if (talking) colors.onTertiary else colors.onPrimaryContainer,
             fontSize = (size * 0.4f).sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (asset != null) LocalPicture(PictureKey("avatar", asset), Modifier.size((size - 4).dp).clip(CircleShape), fill = true)
     }
 }
 
@@ -149,7 +151,7 @@ private fun Rble() {
         }
     }
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
-        CompositionLocalProvider(LocalEmojiFont provides emoji) {
+        CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMediaReady provides state.media) {
             Scaffold(
                 containerColor = colors.background,
                 snackbarHost = { SnackbarHost(snackbar) },
@@ -158,6 +160,7 @@ private fun Rble() {
                 Box(Modifier.padding(padding).fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
                     if (account == null) Login(state)
                     else key(account.id) {
+                        MediaDialog()
                         var tab by rememberSaveable { mutableStateOf(Tab.Channels) }
                         val keyboard = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
                         BackHandler(tab != Tab.Channels) { tab = Tab.Channels }

@@ -26,7 +26,7 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-private fun safeLink(value: String) = runCatching {
+internal fun safeLink(value: String) = value.length <= 2048 && value.none { it.isISOControl() || it == '\\' } && runCatching {
     val uri = value.toUri()
     uri.scheme in listOf("https", "http") && uri.userInfo == null && !uri.host.isNullOrEmpty()
 }.getOrDefault(false)
@@ -98,7 +98,7 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
     val active = item.text != null
     Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Monogram(item.nickname, size = 36)
+        Monogram(item.nickname, size = 36, asset = item.avatar)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
@@ -109,6 +109,7 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
             if (active) {
                 item.quote?.let { Small("┃ " + it) }
                 RichText(item)
+                item.files.forEach { AttachmentTile(it) }
             } else Small("消息已撤回")
         }
         if (active && (page.send || page.pin || page.moderate || mine)) {
@@ -154,17 +155,19 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
     key(page.instance) {
         val scroll = rememberLazyListState()
         var pins by remember { mutableStateOf(false) }
-        var reply by remember { mutableStateOf<Message?>(null) }
-        var edit by remember { mutableStateOf<Message?>(null) }
-        var input by remember { mutableStateOf("") }
-        var card by remember { mutableStateOf<Card?>(null) }
+        val editor = MediaFiles.editor
+        var reply by editor.reply
+        var edit by editor.edit
+        var input by editor.text
+        var card by editor.card
         var designing by remember { mutableStateOf(false) }
-        var pending by remember { mutableStateOf<String?>(null) }
+        var pending by editor.pending
         LaunchedEffect(state.receipt) {
             val receipt = state.receipt
             if (receipt != null && receipt.first == pending) {
                 pending = null
                 if (receipt.second) {
+                    editor.reset()
                     input = ""; reply = null; edit = null; card = null; pins = false
                     scroll.scrollToItem(0)
                 }
@@ -187,8 +190,11 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
                     Small(if (pins) "暂无置顶消息" else "还没有消息")
                 } else LazyColumn(state = scroll, reverseLayout = true, contentPadding = PaddingValues(vertical = 8.dp)) {
                     items(rows.asReversed(), key = { it.id }) { post ->
-                        Post(post, state.account?.id ?: -1, page, { if (pending == null) { reply = it; edit = null; pins = false } }, {
-                            if (pending == null) { edit = it; reply = null; input = it.text.orEmpty(); card = it.card; pins = false }
+                        Post(post, state.account?.id ?: -1, page, { if (pending == null) {
+                            if (edit != null) { editor.reset(); input = ""; card = null }
+                            reply = it; edit = null; pins = false
+                        } }, {
+                            if (pending == null) { editor.reset(it.files); edit = it; reply = null; input = it.text.orEmpty(); card = it.card; pins = false }
                         })
                     }
                     if (page.older && !pins) item {
@@ -209,12 +215,14 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
                 if (label.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Small(label, Modifier.weight(1f), 1)
                     IconButton(onClick = {
-                        if (edit != null) input = ""
+                        if (edit != null) { editor.reset(); input = "" }
                         reply = null; edit = null; card = null
                     }, enabled = pending == null) { Glyph(R.drawable.ic_x, "取消") }
                 }
+                PendingFiles(editor, enabled = pending == null)
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { designing = true }, enabled = pending == null) { Glyph(R.drawable.ic_plus, "添加卡片") }
+                    AddContent(page, pending == null) { designing = true }
+                    if (state.media && page.upload) MediaPicker(avatar = false, enabled = pending == null && editor.parts.size < 4)
                     OutlinedTextField(input, { if (it.length <= 4000) input = it }, Modifier.weight(1f),
                         placeholder = { Text("发送消息") }, shape = RoundedCornerShape(18.dp), maxLines = 4, enabled = pending == null)
                     FilledIconButton(onClick = {
@@ -223,10 +231,11 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
                             "url" to item.url.takeIf { it.isNotBlank() },
                             "fields" to JSONArray(item.fields.map { obj("label" to it.first, "value" to it.second) })) }
                         val body = obj("text" to input, "card" to c)
+                        editor.attach(body)
                         val action: JSONObject = edit?.let { obj("kind" to "edit", "nonce" to nonce, "id" to it.id, "body" to body) }
                             ?: obj("kind" to "send", "message" to obj("nonce" to nonce, "reply_to" to reply?.id, "body" to body))
                         if (Calls.chat(page, action)) pending = nonce
-                    }, enabled = (input.isNotBlank() || card != null) && pending == null) {
+                    }, enabled = (input.isNotBlank() || card != null || editor.parts.isNotEmpty()) && pending == null && (!MediaFiles.busy || MediaFiles.avatar)) {
                         Glyph(R.drawable.ic_send_horizontal, "发送")
                     }
                 }

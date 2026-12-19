@@ -44,6 +44,14 @@ A member can read their own connection history. Another member's history require
 
 On a visible change, the active voice channel receives an `appearance.changed` invalidation with the member id, profile revision and empty payload. Apply a newer card to that author's roster row, history and pins without advancing the channel revision. The notification is available in voice-only channels as well. Reading or replaying chat still requires a mixed channel and the appropriate permissions.
 
+## Direct media and channel access
+
+Storage is optional. With no S3 configuration the server reports media disabled and text and voice keep working. With storage enabled, reserve a group via `POST /api/v1/media/uploads`. PUT to each returned storage URL using exactly the signed headers, then call the confirmation endpoint. The gateway only handles bounded JSON. A pending object cannot be referenced by a post or selected as an avatar. Bucket lifecycle must expire the private `incoming/` prefix. Only publish the confirmed `media/` prefix through a separate origin. See [OpenAPI](openapi.json) for exact request and response shapes.
+
+For a channel image or video include the current channel instance when reserving the upload. The draft accepts up to four unique attachments, for example `{"kind":"image","upload_id":42}` or `{"kind":"external_video","url":"https://example.org/clip.mp4"}`. Sending requires the same active visit, permission to send and the upload bit (11). An edit with no attachments field preserves existing references, while an empty array removes them. The service never fetches an external URL. The server also never trusts a caller-supplied object key as an attachment.
+
+Migration 009 indexes references by post. A reader needs an active authorized voice session in a mixed channel containing a live reference. The owner and media moderators have independent access. Withdrawing a post or removing its last reference immediately revokes lookup for that channel. Previously obtained public CDN URLs and copies are outside the account service's control. On takedown, the API hides the object, invalidates affected posts and quotes, and schedules storage cleanup. Purge any CDN copies separately for urgent removals.
+
 ## Verification
 
 ```sh

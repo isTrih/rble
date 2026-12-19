@@ -10,11 +10,11 @@ internal data class AudioOptions(
         "noise_suppression" to denoise, "echo_cancellation" to echo)
 }
 
-internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int)
+internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int, val avatar: Long? = null)
 internal data class Lane(val id: Long?, val name: String, val avatar: String, val depth: Int, val canEnter: Boolean, val voiceOnly: Boolean)
 internal data class Member(
     val session: Long, val user: Long?, val channel: Long, val display: String,
-    val location: String, val muted: Boolean, val volume: Int, val title: String,
+    val location: String, val muted: Boolean, val volume: Int, val title: String, val avatar: Long? = null,
 )
 internal data class Room(
     val channel: Long, val session: Long, val udp: Boolean,
@@ -32,11 +32,12 @@ internal data class Card(val title: String, val icon: String, val fields: List<P
 internal data class Message(
     val id: Long, val author: Long, val nickname: String, val at: Long, val edited: Boolean,
     val pinned: Boolean, val text: String?, val runs: List<Run>, val quote: String?, val card: Card?,
+    val avatar: Long? = null, val files: List<Attachment> = emptyList(),
 )
 internal data class Chat(
     val channel: Long, val instance: String, val announcement: String, val description: String,
     val send: Boolean, val pin: Boolean, val moderate: Boolean, val older: Boolean,
-    val pins: List<Message>, val messages: List<Message>,
+    val pins: List<Message>, val messages: List<Message>, val upload: Boolean = false,
 )
 internal data class Device(val id: String, val name: String, val current: Boolean, val expires: Long)
 internal data class Grant(val id: Long, val kind: String, val name: String)
@@ -53,6 +54,7 @@ internal data class CallState(
     val grants: List<Grant> = emptyList(), val worn: List<Long> = emptyList(),
     val diagnostics: String = "", val notice: String = "",
     val inputCallbacks: Long = 0, val outputCallbacks: Long = 0,
+    val media: Boolean = false, val canAvatar: Boolean = false,
 ) {
     val inCall get() = phase != "offline"
     val phaseText get() = when (phase) {
@@ -89,7 +91,7 @@ private fun room(r: JSONObject) = Room(
         val title = peer.optJSONObject("equipment")?.optJSONArray("title")?.optJSONObject(0)?.text("label").orEmpty()
         Member(peer.getLong("session"), peer.number("user_id"), peer.getLong("channel"), peer.getString("display"),
             peer.text("flag") + peer.text("region"), peer.getBoolean("muted") || peer.getBoolean("self_muted")
-                || peer.getBoolean("suppressed"), peer.getInt("volume"), title)
+                || peer.getBoolean("suppressed"), peer.getInt("volume"), title, peer.number("avatar_asset_id"))
     },
 )
 
@@ -102,7 +104,8 @@ private fun message(item: JSONObject): Message {
     val runs = content?.rows("runs") { r -> Run(r.text("text"), r.optBoolean("bold"),
         r.optBoolean("italic"), r.optBoolean("strike"), r.optBoolean("code"), r.optBoolean("quote"), r.text("url")) }.orEmpty()
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
-        !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card)
+        !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
+        item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty())
 }
 
 private fun chat(s: JSONObject): Chat {
@@ -111,7 +114,7 @@ private fun chat(s: JSONObject): Chat {
     val access = s.getJSONObject("access")
     return Chat(channel.getLong("id"), channel.getString("instance"), profile.text("announcement"), profile.text("description"),
         access.getBoolean("send"), access.getBoolean("pin"), access.getBoolean("moderate"), !s.isNull("before"),
-        s.rows("pins", ::message), s.rows("messages", ::message))
+        s.rows("pins", ::message), s.rows("messages", ::message), access.optBoolean("upload"))
 }
 
 internal typealias Change = (CallState) -> CallState
@@ -124,7 +127,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "busy" -> change { it.copy(busy = event.getBoolean("active")) }
     "account" -> {
         val u = event.getJSONObject("user")
-        val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"))
+        val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"), u.number("avatar_asset_id"))
         change { it.copy(account = user) }
     }
     "signed_out" -> change { CallState(host = it.host, ready = true) }
@@ -143,6 +146,15 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "messages" -> {
         val page = event.optJSONObject("snapshot")?.let(::chat)
         change { state -> state.copy(chat = page?.takeIf { it.channel == state.room?.channel }) }
+    }
+    "media" -> {
+        val response = event.getJSONObject("event")
+        if (response.getString("kind") == "ready") change {
+            it.copy(media = response.optBoolean("enabled"), canAvatar = response.optBoolean("can_avatar"))
+        } else change {
+            MediaFiles.receive(response)
+            it
+        }
     }
     "submission" -> change { it.copy(receipt = event.text("nonce") to event.getBoolean("success")) }
     "speaking" -> change { it.copy(speaking = event.ids("sessions").toSet()) }

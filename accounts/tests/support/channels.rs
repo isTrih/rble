@@ -531,3 +531,130 @@ async fn media_grants_follow_active_voice_and_effective_upload_policy() {
         0
     );
 }
+
+#[tokio::test]
+async fn attachments_require_the_real_publisher_room_and_an_active_post() {
+    let f = super::media::setup(super::media::config(1024));
+    f.bridge().await;
+    let admin = f.admin().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let bob = f.register("bobby", SEED, 201).await;
+    f.admit(&admin, OWNER, ROOT).await;
+    f.admit(&alice, ALICE, ROOT).await;
+    f.admit(&bob, BOB, LOUNGE).await;
+    let (a, m, b) = (token(&admin), token(&alice), token(&bob));
+    let path = "channels/0/messages";
+    let post = |n, items: Value| {
+        let mut msg = draft(n, "");
+        msg["body"]["attachments"] = items;
+        msg
+    };
+    let external = json!({"kind":"external_image","url":"https://cdn.invalid/photo.webp"});
+    f.post(path, m, post(1, json!([external])), 403).await;
+    assert_eq!(f.get("channels/0", m, 200).await["access"]["upload"], false);
+    let allow = json!({"scope":"channel","resource":0,"subject":"user","subject_id":id(&alice),"allow":"2048","deny":"0"});
+    f.call("PUT", "admin/overrides", a, allow, 200).await;
+    for url in [
+        "data:image/png;base64,AAAA",
+        "file:///tmp/example",
+        "https://user@cdn.invalid/p",
+        "javascript:void(0)",
+    ] {
+        f.post(
+            path,
+            m,
+            post(1, json!([{"kind":"external_image","url":url}])),
+            400,
+        )
+        .await;
+    }
+    f.post(path, m, post(1, json!([external, external])), 400)
+        .await;
+    let image = super::media::file(b"preview");
+    let upload = f
+        .post(
+            "media/uploads",
+            m,
+            json!({"purpose":"image","channel":ROOT,"primary":image,"variant":image}),
+            201,
+        )
+        .await;
+    let uid = upload["id"].as_i64().unwrap();
+    let file = json!({"kind":"image","upload_id":uid});
+    let media = format!("media/{uid}");
+    f.post(path, m, post(1, json!([file])), 404).await;
+    // Confirmation behavior is covered by the real S3 fixture. Seed only the
+    // post-confirmation state needed for these membership and moderation checks.
+    let db = f.db();
+    db.execute(
+        "UPDATE upload_intents SET state='confirmed',confirmed_at=unixepoch() WHERE id=?",
+        [uid],
+    )
+    .unwrap();
+    for part in ["primary", "thumbnail"] {
+        db.execute(
+            "INSERT INTO media_objects VALUES(?1,?2,'media/object/'||?2,'etag')",
+            rusqlite::params![uid, part],
+        )
+        .unwrap();
+    }
+    f.post(path, a, post(1, json!([file])), 404).await;
+    f.post(
+        path,
+        m,
+        post(1, json!([{"kind":"video","upload_id":uid}])),
+        404,
+    )
+    .await;
+    assert!(
+        f.get("channels/0", m, 200).await["messages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let key = f.post(path, m, post(1, json!([file])), 200).await["id"].clone();
+    let msg = format!("{path}/{key}");
+    f.get(&media, b, 404).await;
+    assert!(f.presence(BOB, 2, ROOT, true).await);
+    assert_eq!(f.get(&media, b, 200).await["id"], uid);
+    f.call("PATCH", &msg, m, json!({"text":"caption"}), 200)
+        .await;
+    let page = f.get("channels/0", b, 200).await;
+    assert_eq!(page["messages"][0]["content"]["attachments"], json!([file]));
+    f.call(
+        "PATCH",
+        &msg,
+        m,
+        json!({"text":"invalid","attachments":[{"kind":"image","upload_id":uid+1}]}),
+        404,
+    )
+    .await;
+    f.get(&media, b, 200).await;
+    f.call("DELETE", &msg, m, Value::Null, 200).await;
+    f.get(&media, b, 404).await;
+    let second = f.post(path, m, post(2, json!([file])), 200).await;
+    let mut reply = draft(3, "quote");
+    reply["reply_to"] = second["id"].clone();
+    f.post(path, b, reply, 200).await;
+    f.post(path, m, post(4, json!([file, external])), 200).await;
+    let before = f.get("channels/0", b, 200).await;
+    assert_eq!(before["messages"][2]["quote"]["summary"], "[图片]");
+    f.call("DELETE", &format!("admin/{media}"), a, Value::Null, 200)
+        .await;
+    f.get(&media, b, 404).await;
+    let delta = f
+        .get(&format!("channels/0?since={}", before["revision"]), b, 200)
+        .await;
+    assert_eq!(delta["messages"][0]["content"]["attachments"], json!([]));
+    assert_eq!(delta["messages"][1]["quote"]["summary"], "[附件已撤下]");
+    assert_eq!(
+        delta["messages"][2]["content"]["attachments"],
+        json!([external])
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM message_uploads", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

@@ -55,7 +55,7 @@ const httpLink={...text(1024),pattern:"^https?://",format:"uri"};
 const mediaPurpose=enumeration("avatar","cosmetic","image","video","icon","theme","release","patch");
 const part=enumeration("primary","thumbnail","poster","animated");
 const emoji={...text(64),description:"Empty or one supported emoji sequence."};
-const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. No HTML, images or scripts."},card:optional(ref("Card"))};
+const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. No embedded HTML, images or scripts."},card:optional(ref("Card")),attachments:list(ref("Attachment"),4)};
 const schemas:Record<string,Schema>={
   MediaUsage:object({enabled:flag,quota_bytes:integer(),used_bytes:integer(),reserved_bytes:integer(),pending:integer(),public_base_url:optional(httpLink)}),
   FileMeta:object({mime:text(80,1),bytes:integer(1,1073741824),sha256:{...text(64,64),pattern:"^[0-9a-f]{64}$"},
@@ -68,7 +68,7 @@ const schemas:Record<string,Schema>={
   MediaObject:object({kind:part,key,metadata:ref("FileMeta")}),
   Media:object({id,purpose:mediaPurpose,objects:list(ref("MediaObject"),2,1),public_base_url:httpLink,confirmed_at:stamp}),
   Avatar:object({upload_id:id}),
-  Asset:object({id,revision:id,asset:ref("AssetDescriptor")}),
+  Asset:object({id,revision:id,asset:ref("AssetDescriptor"),static_file:optional(ref("FileMeta"))}),
   MediaList:object({totals:object({used_bytes:integer(),reserved_bytes:integer(),awaiting_cleanup:integer()}),
     items:list(object({id,owner:id,state:enumeration("pending","publishing","confirmed","expired","removed"),
     bytes:id,purpose:mediaPurpose,created_at:stamp,confirmed_at:optional(stamp),cleanup_pending:flag}),100)}),
@@ -86,13 +86,15 @@ const schemas:Record<string,Schema>={
   JukeboxCommandV1:{oneOf:[object({op:{const:"enqueue"},track_id:text()}),object({op:enumeration("remove","vote_skip"),queue_id:text()}),
     object({op:enumeration("pause","resume")})],description:"Reserved for a future voice-channel application. No HTTP endpoint is active."},
   NowPlayingV1:object({instance,revision:id,queue_id:text(),title:text(),requested_by:id,position_ms:integer(),paused:flag}),
+  Attachment:{oneOf:[object({kind:enumeration("image","video"),upload_id:id}),object({kind:enumeration("external_image","external_video"),url:httpLink})],
+    description:"Channel uploads must belong to this member and channel. External URLs are never proxied. Omit attachments on edit to retain the current list."},
   Draft:object(draft,["text"]),
   SendMessage:object({nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),body:ref("Draft")},["nonce","body"]),
   Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink},["text"]),
   Content:object({...draft,runs:list(ref("Run"),192)}),
   Message:object({id,author:id,profile_revision:id,nickname:text(48),equipment:equip(false),avatar_asset_id:optional(id),created_at:stamp,edited_at:optional(stamp),
     content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag}),
-  ChannelState:object({channel:ref("Channel"),access:object({send:flag,pin:flag,moderate:flag,configure:flag}),
+  ChannelState:object({channel:ref("Channel"),access:object({send:flag,upload:flag,pin:flag,moderate:flag,configure:flag}),
     revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag}),
   Ok:object({ok:{const:true}}),Error:object({error:text()}),Id:object({id}),
   Device:object(device,[]),
@@ -226,13 +228,13 @@ operation("get","cosmetics","Read the active appearance catalog","Catalog");
 operation("get","media","Read media availability, quota and current CDN base","MediaUsage");
 operation("post","media/uploads","Reserve a media group and sign 180-second direct S3 PUTs","UploadTicket","Upload","MEDIA_UPLOAD or purpose-specific publishing permission");
 operation("post","media/uploads/{id}/confirm","Check all parts with HEAD and promote them inside the bucket. Safe to repeat.","Media");
-operation("get","media/{id}","Fetch confirmed metadata as the owner or a media moderator","Media");
+operation("get","media/{id}","Fetch confirmed metadata as the owner, a media moderator or a present reader of an attached post","Media");
 operation("get","admin/media","List media records and cleanup status","MediaList",undefined,"MEDIA_MANAGE");
 operation("delete","admin/media/{id}","Immediately withdraw media and queue storage cleanup","Id",undefined,"MEDIA_MANAGE");
 operation("post","voice/tickets","Issue one 30-second, server-bound voice ticket","VoiceTicket","IssueVoice","VOICE_CONNECT");
 operation("get","channels","Read labels and visual sections for the current voice server","Directory",undefined,"VOICE_CONNECT");
 operation("get","channels/{channel}","Read the joined channel, latest messages and public pins. Voice-only returns empty lists.","ChannelState",undefined,"VOICE_CONNECT + CHANNEL_VIEW");
-operation("post","channels/{channel}/messages","Send Markdown or a display card, optionally in reply to a message in the same channel","Id","SendMessage","MESSAGES_SEND + native TextMessage");
+operation("post","channels/{channel}/messages","Send Markdown, a display card or attachments, optionally in reply to a message in the same channel","Id","SendMessage","MESSAGES_SEND + native TextMessage");
 operation("patch","channels/{channel}/messages/{id}","Edit your own message","Id","Draft","MESSAGES_SEND + native TextMessage");
 operation("delete","channels/{channel}/messages/{id}","Withdraw a message and erase its public pin and quote excerpt","Id",undefined,"Author or MESSAGES_MODERATE");
 operation("put","channels/{channel}/messages/{id}/pin","Pin publicly for this channel","Id",undefined,"MESSAGES_PIN");

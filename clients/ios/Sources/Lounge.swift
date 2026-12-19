@@ -160,7 +160,7 @@ private struct CallBanner: View {
                 if !size.isAccessibilitySize {
                     HStack(spacing: -10) {
                         ForEach(room.participants.prefix(2)) { member in
-                            Avatar(name: member.display, talking: model.talking.contains(member.id), size: 34)
+                            Avatar(name: member.display, talking: model.talking.contains(member.id), size: 34, asset: member.avatarAssetId)
                                 .background(.background, in: .circle)
                         }
                     }
@@ -248,7 +248,7 @@ struct MemberList: View {
                 PeerPage(session: peer.id)
             } label: {
                 HStack(spacing: 12) {
-                    Avatar(name: peer.display, talking: model.talking.contains(peer.id))
+                    Avatar(name: peer.display, talking: model.talking.contains(peer.id), asset: peer.avatarAssetId)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Glyphs.label(peer.display).font(.headline).lineLimit(1)
@@ -281,7 +281,7 @@ private struct PeerPage: View {
             if let room = model.room, let member = room.participants.first(where: { $0.id == session }) {
                 Section {
                     HStack(spacing: 14) {
-                        Avatar(name: member.display, talking: model.talking.contains(session), size: 60)
+                        Avatar(name: member.display, talking: model.talking.contains(session), size: 60, asset: member.avatarAssetId)
                         VStack(alignment: .leading, spacing: 4) {
                             Glyphs.label(member.display).font(.headline)
                             Text("@\(member.username)").font(.callout).foregroundStyle(.secondary)

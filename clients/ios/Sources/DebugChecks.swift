@@ -120,6 +120,47 @@ enum DebugChecks {
         model.toggleOutput()
     }
 
+    private static func media(_ model: Model, base: URL) async throws {
+        let files = model.files
+        try await wait("media permissions") { files.canAvatar && files.allowFile }
+        let voice = model.room?.session
+        let image = base.appending(path: "photo.png")
+        files.pick(avatar: true) { try PickedMedia(image, movie: false) }
+        try await wait("avatar") { !files.busy && model.account?.avatarAssetId != nil }
+        guard let face = model.account?.avatarAssetId,
+              let path = await files.preview(PictureKey(kind: "avatar", id: face)),
+              FileManager.default.fileExists(atPath: path) else { throw Failure(step: "avatar preview") }
+        files.pick(avatar: false) { try PickedMedia(image, movie: false) }
+        try await wait("picture") { !files.busy && model.draft.attachments.count == 1 }
+        files.pick(avatar: false) { try PickedMedia(base.appending(path: "sample.mp4"), movie: true) }
+        try await wait("video") { !files.busy && model.draft.attachments.count == 2 }
+        let parts = model.draft.attachments
+        for file in parts {
+            guard let target = file.target, let path = await files.preview(target),
+                  FileManager.default.fileExists(atPath: path) else { throw Failure(step: "preview") }
+        }
+        files.addLink("https://outside.invalid/a", video: false)
+        guard model.draft.attachments.count == 3, let link = model.draft.attachments.last,
+              link.target == nil else { throw Failure(step: "link") }
+        files.remove(link)
+        model.submit()
+        try await wait("media message") { model.draft.pending == nil && model.timeline?.messages.last?.content?.attachments == parts }
+        guard let post = model.timeline?.messages.last, let id = parts.last?.uploadId else { throw Failure(step: "post") }
+        files.open(id)
+        try await wait("primary link") { files.opened?.url.path.hasSuffix("/primary") == true }
+        model.draft = Draft(text: "更新说明", editing: post.id)
+        model.submit()
+        try await wait("retain media") {
+            model.draft.pending == nil && model.timeline?.messages.last?.content?.text == "更新说明"
+                && model.timeline?.messages.last?.content?.attachments == parts
+        }
+        _ = model.messageAction(["kind": "withdraw", "id": post.id])
+        try await wait("withdraw attachment") { model.timeline?.messages.last?.content == nil }
+        guard voice == model.room?.session, model.room?.udp == true else { throw Failure(step: "voice during upload") }
+        files.clearAvatar()
+        try await wait("clear avatar") { !files.busy && model.account?.avatarAssetId == nil }
+    }
+
     static func runIfRequested(_ model: Model) {
         let env = ProcessInfo.processInfo.environment
         guard !started, env["RBLE_SMOKE"] == "1", let path = env["RBLE_LOCAL_TEST"] else { return }
@@ -201,6 +242,7 @@ enum DebugChecks {
                         return state.name == visit.name && state.members == visit.count && state.phase == .connected
                     }
                 }
+                if env["RBLE_MEDIA"] == "1" { try await media(model, base: base) }
                 if switchApps { try await backgroundCall(model, base: base, expire: expire) }
                 model.send("diagnostics")
                 try await wait("network timings") { model.quality?.udpRttMs != nil }

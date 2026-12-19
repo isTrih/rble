@@ -1,0 +1,340 @@
+//! Only local selection events carry paths. Message rows contain opaque IDs or
+//! links requiring a separate browser confirmation.
+use crate::{Attachment as Tile, State, controller::with_app};
+use rble_desktop::{
+    Command, Desktop, MediaAction, MediaEvent, Preview,
+    chat::{self, Attachment},
+    render::TexturePool,
+};
+use slint::{Image, ModelRc, SharedString, VecModel};
+use std::{cell::RefCell, collections::HashSet, path::PathBuf};
+
+thread_local! {
+    static SURFACES:RefCell<TexturePool<Preview, Image>>=RefCell::new(TexturePool::default());
+}
+
+pub fn avatar(id: Option<i64>) -> SharedString {
+    id.map_or_else(SharedString::new, |id| format!("avatar/{id}").into())
+}
+pub fn tiles(items: &[Attachment]) -> ModelRc<Tile> {
+    let items = items
+        .iter()
+        .map(|part| {
+            let mut tile = Tile {
+                video: part.is_video(),
+                ..Tile::default()
+            };
+            match part {
+                Attachment::Image { upload_id } => tile.key = format!("image/{upload_id}").into(),
+                Attachment::Video { upload_id } => tile.key = format!("video/{upload_id}").into(),
+                Attachment::ExternalImage { url } | Attachment::ExternalVideo { url } => {
+                    tile.url = url.as_str().into()
+                }
+            }
+            tile
+        })
+        .collect::<Vec<_>>();
+    ModelRc::new(VecModel::from(items))
+}
+
+fn parse(key: &str) -> Option<Preview> {
+    let (kind, id) = key.split_once('/')?;
+    let id = id.parse::<i64>().ok().filter(|n| *n > 0)?;
+    match kind {
+        "image" => Some(Preview::Image(id)),
+        "video" => Some(Preview::Video(id)),
+        "avatar" => Some(Preview::Avatar(id)),
+        _ => None,
+    }
+}
+pub fn picture(key: SharedString, _revision: i32) -> Image {
+    parse(&key)
+        .and_then(|target| SURFACES.with_borrow_mut(|pool| pool.get(&target).cloned()))
+        .unwrap_or_default()
+}
+pub fn fetch(key: SharedString) {
+    if let Some(target) = parse(&key) {
+        // Slint can instantiate a row while the controller is projecting a model.
+        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.preview(target)));
+    }
+}
+pub fn choose(kind: SharedString) {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let mut context = None;
+        with_app(|app| context = app.selection(&kind));
+        let Some(context) = context else { return };
+        let dialog = rfd::FileDialog::new();
+        let selected = match kind.as_str() {
+            "image" | "avatar" => dialog.add_filter("图片", &["jpg", "jpeg", "png", "webp"]),
+            "video" => dialog.add_filter("视频", &["mp4", "mov", "m4v", "webm", "mkv"]),
+            _ => return,
+        }
+        .pick_file();
+        if let Some(path) = selected {
+            with_app(|app| app.selected(&kind, context, path));
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = kind;
+}
+fn send(desktop: &Desktop, action: MediaAction) -> bool {
+    desktop.dispatch(Command::Media {
+        action: Box::new(action),
+    })
+}
+fn fail(ui: &State, reason: &str) {
+    ui.set_error(true);
+    ui.set_message(reason.into());
+}
+
+#[derive(Default)]
+pub struct Files {
+    pub generation: u64,
+    waiting: HashSet<Preview>,
+    pending: Option<String>,
+    opening: Option<i64>,
+    draft: Vec<Attachment>,
+    changed: bool,
+}
+impl Files {
+    pub fn preview(&mut self, desktop: &Desktop, target: Preview) {
+        if SURFACES.with_borrow_mut(|pool| pool.get(&target).is_some()) {
+            return;
+        }
+        if self.waiting.insert(target) && !send(desktop, MediaAction::Preview { target }) {
+            self.waiting.remove(&target);
+        }
+    }
+    pub fn suspend(&mut self, ui: &State) {
+        self.generation = self.generation.wrapping_add(1);
+        self.waiting.clear();
+        self.opening = None;
+        SURFACES.with_borrow_mut(TexturePool::clear);
+        ui.set_preview_revision(ui.get_preview_revision().wrapping_add(1));
+    }
+    pub fn update(&mut self, ui: &State, event: MediaEvent) {
+        match event {
+            MediaEvent::Ready {
+                enabled,
+                can_avatar,
+                ..
+            } => {
+                ui.set_media_ready(enabled);
+                ui.set_can_avatar(can_avatar);
+            }
+            MediaEvent::Preview { target, path } => {
+                if !self.waiting.remove(&target) {
+                    return;
+                }
+                let Some(image) = path.and_then(|p| Image::load_from_path(&p).ok()) else {
+                    return;
+                };
+                let size = image.size();
+                let cost = size.width as usize * size.height as usize * 4;
+                if SURFACES.with_borrow_mut(|pool| pool.put(target, cost, image)) {
+                    ui.set_preview_revision(ui.get_preview_revision().wrapping_add(1));
+                }
+            }
+            MediaEvent::Open { upload_id, url } => {
+                if self.opening == Some(upload_id) && ui.get_pending_link().is_empty() {
+                    self.opening = None;
+                    ui.set_pending_link(url.into());
+                }
+            }
+            MediaEvent::Done {
+                request,
+                success,
+                attachment,
+            } => {
+                if self.pending.as_deref() != Some(request.as_str()) {
+                    return;
+                }
+                self.pending = None;
+                ui.set_uploading(false);
+                ui.set_avatar_busy(false);
+                if success && let Some(file) = attachment {
+                    self.add(ui, file)
+                }
+            }
+        }
+    }
+    fn add(&mut self, ui: &State, item: Attachment) {
+        if self.draft.len() >= 4 || self.draft.contains(&item) {
+            fail(ui, "附件重复或已达到 4 个。");
+            return;
+        }
+        self.changed = true;
+        self.draft.push(item);
+        ui.set_files(tiles(&self.draft));
+        ui.set_add_url(false);
+        ui.set_file_url("".into());
+        ui.set_message("".into());
+    }
+    pub fn reset(&mut self, desktop: &Desktop, ui: &State) {
+        if ui.get_uploading() {
+            self.cancel(desktop, ui);
+        }
+        self.draft.clear();
+        self.changed = false;
+        ui.set_files(ModelRc::default());
+        ui.set_add_url(false);
+        ui.set_file_url("".into());
+        ui.set_video_url(false);
+    }
+    pub fn edit(&mut self, ui: &State, parts: &[Attachment]) {
+        self.draft = parts.to_vec();
+        ui.set_files(tiles(parts));
+    }
+    pub fn parts(&self) -> Option<Vec<Attachment>> {
+        self.changed.then(|| self.draft.clone())
+    }
+    fn cancel(&mut self, desktop: &Desktop, ui: &State) {
+        if let Some(request) = self.pending.take() {
+            send(desktop, MediaAction::Cancel { request });
+        }
+        ui.set_uploading(false);
+        ui.set_avatar_busy(false);
+    }
+    pub fn start(
+        &mut self,
+        desktop: &Desktop,
+        ui: &State,
+        kind: &str,
+        path: Option<PathBuf>,
+        channel: Option<&chat::Channel>,
+    ) {
+        if self.pending.is_some() || !ui.get_media_ready() {
+            return;
+        }
+        let request = chat::nonce();
+        let avatar = kind == "avatar";
+        let action = if avatar {
+            if !ui.get_can_avatar() {
+                return;
+            }
+            MediaAction::Avatar {
+                request: request.clone(),
+                path,
+            }
+        } else {
+            let (Some(path), Some(channel)) = (path, channel) else {
+                return;
+            };
+            if !ui.get_allow_file() {
+                return;
+            }
+            MediaAction::Attach {
+                request: request.clone(),
+                channel: channel.id,
+                instance: channel.instance.clone(),
+                path,
+                video: kind == "video",
+                info: None,
+            }
+        };
+        if send(desktop, action) {
+            self.pending = Some(request);
+            ui.set_uploading(!avatar);
+            ui.set_avatar_busy(avatar);
+            ui.set_message("".into());
+        } else {
+            fail(ui, "上传队列忙，请稍后重试。")
+        }
+    }
+    pub fn action(&mut self, desktop: &Desktop, ui: &State, action: &str, value: &str) {
+        match action {
+            "cancel" => self.cancel(desktop, ui),
+            "clear-avatar" => self.start(desktop, ui, "avatar", None, None),
+            "open" => {
+                if let Some(Preview::Image(upload_id) | Preview::Video(upload_id)) = parse(value)
+                    && send(desktop, MediaAction::Open { upload_id })
+                {
+                    self.opening = Some(upload_id);
+                }
+            }
+            "remove" if !ui.get_pending() => {
+                if let Ok(n) = value.parse::<usize>()
+                    && n < self.draft.len()
+                {
+                    self.draft.remove(n);
+                    self.changed = true;
+                    ui.set_files(tiles(&self.draft));
+                }
+            }
+            "link" if ui.get_allow_file() => {
+                let Some(url) = external(value.trim()) else {
+                    fail(ui, "请输入不含登录信息的 HTTP 或 HTTPS 链接。");
+                    return;
+                };
+                self.add(
+                    ui,
+                    if ui.get_video_url() {
+                        Attachment::ExternalVideo { url }
+                    } else {
+                        Attachment::ExternalImage { url }
+                    },
+                );
+            }
+            _ => (),
+        }
+    }
+}
+fn external(value: &str) -> Option<String> {
+    let parsed = url::Url::parse(value).ok()?;
+    (parsed.as_str().len() <= 1024
+        && matches!(parsed.scheme(), "http" | "https")
+        && parsed.host().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control))
+    .then(|| parsed.into())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::Model;
+    #[test]
+    fn only_local_ids_can_trigger_fetches() {
+        for key in [
+            "file:///example",
+            "https://outside.invalid",
+            "avatar/0",
+            "image/-1",
+            "video/12/34",
+            "other/3",
+        ] {
+            assert!(parse(key).is_none());
+        }
+        let list = tiles(&[
+            Attachment::Image {
+                upload_id: i64::MAX,
+            },
+            Attachment::ExternalVideo {
+                url: "https://outside.invalid/video".into(),
+            },
+        ]);
+        assert_eq!(
+            parse(&list.row_data(0).unwrap().key),
+            Some(Preview::Image(i64::MAX))
+        );
+        let external = list.row_data(1).unwrap();
+        assert!(external.key.is_empty() && external.video && !external.url.is_empty());
+    }
+    #[test]
+    fn validates_external_links_without_contacting_them() {
+        for link in [
+            "file:///example",
+            "https://user@outside.invalid",
+            "javascript:alert(1)",
+            "https://site.invalid/\n",
+        ] {
+            assert!(external(link).is_none());
+        }
+        assert_eq!(
+            external("http://outside.invalid").unwrap(),
+            "http://outside.invalid/"
+        );
+    }
+}

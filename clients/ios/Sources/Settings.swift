@@ -15,7 +15,7 @@ struct SettingsPage: View {
                             EditProfile(nickname: user.nickname, bio: user.bio)
                         } label: {
                             HStack(spacing: 14) {
-                                Avatar(name: user.nickname, size: 54)
+                                Avatar(name: user.nickname, size: 54, asset: user.avatarAssetId)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Glyphs.label(user.nickname).font(.headline).lineLimit(1)
                                     Text("@\(user.username) · Lv.\(user.level) · \(user.xp) XP")
@@ -66,6 +66,20 @@ private struct EditProfile: View {
     @State var bio: String
     var body: some View {
         Form {
+            if model.files.canAvatar {
+                Section {
+                    HStack {
+                        Avatar(name: nickname, size: 56, asset: model.account?.avatarAssetId)
+                        if model.files.changingAvatar {
+                            ProgressView()
+                            Button("取消") { model.files.cancel() }
+                        } else { MediaPicker(avatar: true) }
+                    }
+                    if model.account?.avatarAssetId != nil {
+                        Button("恢复默认头像") { model.files.clearAvatar() }.disabled(model.files.busy)
+                    }
+                }
+            }
             Section("昵称") { TextField("昵称", text: $nickname) }
             Section("个人简介") { TextField("介绍一下自己", text: $bio, axis: .vertical).lineLimit(3...8) }
         }

@@ -9,7 +9,7 @@ export function vectors(destination: string) {
     "mic","mic-off","volume-2","volume-x","phone-off","radio","messages-square",
     "send-horizontal","chevron-right","headphones","plus","pin","user-round","smartphone",
     "shield-check","check","ellipsis","square-pen","info","globe","headset","x","palette",
-    "audio-lines","lock-keyhole",
+    "audio-lines","lock-keyhole","image","film","play","link-2",
   ];
   for(const name of icons) {
     const raw=readFileSync(join(import.meta.dir,"../assets/lucide",name+".svg"),"utf8");

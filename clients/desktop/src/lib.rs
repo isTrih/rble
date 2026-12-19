@@ -7,6 +7,9 @@ pub use checks::CheckLine;
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
 mod ffi;
+mod media;
+pub use media::{MediaAction, MediaEvent};
+pub use rble_core::pictures::Preview;
 mod room;
 mod security;
 mod session;
@@ -76,6 +79,9 @@ pub enum Command {
         user_id: Option<i64>,
     },
     Inventory,
+    Media {
+        action: Box<MediaAction>,
+    },
     Wear {
         grant_ids: Vec<i64>,
     },
@@ -125,6 +131,9 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    Media {
+        event: MediaEvent,
+    },
     ConnectionCheck {
         request: u32,
         accounts: CheckLine,
@@ -227,6 +236,16 @@ impl Update {
                 "请先进入对应语音频道。"
             }
             Error::Api(409, _) => "当前内容有冲突，请刷新后重试。",
+            Error::Api(_, s) if s == "invalid_picture" => {
+                "请使用 32 MiB、2400 万像素以内的 JPEG、PNG 或 WebP 图片。"
+            }
+            Error::Api(_, s) if s == "invalid_video" => {
+                "请检查视频格式、时长和大小。单段视频最长 1 小时、最大 256 MiB。"
+            }
+            Error::Api(_, s) if s == "video_tools" => "发送视频需要本机安装 FFmpeg 和 ffprobe。",
+            Error::Api(_, s) if s == "media_disabled" => "此服务器未开启媒体存储。",
+            Error::Api(_, s) if s == "quota_exceeded" => "剩余存储空间不足。",
+            Error::Api(_, s) if s == "upload_failed" => "直传失败，请检查网络或存储服务。",
             Error::Api(400, _) => "提交的内容不符合要求，请检查后重试。",
             Error::Api(_, _) => "服务暂时不可用，请稍后再试。",
             Error::Rejected(_) => "语音服务器拒绝了连接，请核对账号及权限。",

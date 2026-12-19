@@ -89,18 +89,11 @@ struct MessageRow: View {
     @State private var withdrawing = false
     @State private var external: URL?
 
-    private func safeURL(_ raw: String) -> URL? {
-        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme), url.host != nil,
-              url.user == nil, url.password == nil else { return nil }
-        return url
-    }
-
     private func rich(_ runs: [Post.Run]) -> Text {
         var result = Text("")
         for run in runs {
             var text = Glyphs.label(run.text)
-            if let raw = run.url, let link = safeURL(raw) {
+            if let raw = run.url, let link = webLink(raw) {
                 var label = AttributedString(run.text)
                 label.link = link
                 text = Text(label).underline()
@@ -118,7 +111,7 @@ struct MessageRow: View {
     var body: some View {
         let own = post.author == model.account?.id
         HStack(alignment: .top, spacing: 10) {
-            if !own { Avatar(name: post.nickname, size: 36) }
+            if !own { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId) }
             VStack(alignment: own ? .trailing : .leading, spacing: 5) {
                 HStack(spacing: 5) {
                     if post.pinned { Image(systemName: "pin.fill").foregroundStyle(Color.iris) }
@@ -138,12 +131,15 @@ struct MessageRow: View {
                         if !content.runs.isEmpty {
                             rich(content.runs)
                                 .environment(\.openURL, OpenURLAction { url in
-                                    external = safeURL(url.absoluteString)
+                                    external = webLink(url.absoluteString)
                                     return .handled
                                 })
                         }
+                        ForEach(content.attachments ?? [], id: \.self) { file in
+                            MessageAttachment(file: file) { external = $0 }
+                        }
                         if let card = content.card {
-                            CardView(card: card) { raw in external = safeURL(raw) }
+                            CardView(card: card) { raw in external = webLink(raw) }
                         }
                     }
                     .padding(.vertical, 10).padding(.horizontal, 13)
@@ -182,7 +178,8 @@ struct MessageRow: View {
             }
             if own {
                 Button("编辑", systemImage: "pencil") {
-                    model.draft = Draft(text: content.text, editing: post.id, reference: "编辑消息", card: content.card)
+                    model.draft = Draft(text: content.text, editing: post.id, reference: "编辑消息", card: content.card,
+                                        attachments: content.attachments ?? [])
                     dismiss?()
                 }
             }
@@ -225,6 +222,9 @@ private struct CardView: View {
 private struct Composer: View {
     @Environment(Model.self) private var model
     @State private var editingCard = false
+    @State private var addingLink = false
+    @State private var videoLink = false
+    @State private var link = ""
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -241,6 +241,7 @@ private struct Composer: View {
                     }.labelStyle(.iconOnly)
                 }.foregroundStyle(.secondary)
             }
+            if !model.draft.attachments.isEmpty || model.files.uploading { DraftMedia() }
             if let card = model.draft.card {
                 HStack {
                     Button(card.title, systemImage: "rectangle.on.rectangle") { editingCard = true }
@@ -251,20 +252,35 @@ private struct Composer: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 8) {
-                Button("添加卡片", systemImage: "plus.circle") { editingCard = true }
-                    .font(.title2).frame(width: 36, height: 42)
+                Menu("添加内容", systemImage: "plus.circle") {
+                    Button("卡片", systemImage: "rectangle.on.rectangle") { editingCard = true }
+                    if model.timeline?.access.upload == true {
+                        Button("图片链接", systemImage: "link") { videoLink = false; addingLink = true }
+                            .disabled(!model.files.allowFile)
+                        Button("视频链接", systemImage: "video") { videoLink = true; addingLink = true }
+                            .disabled(!model.files.allowFile)
+                    }
+                }.font(.title2).frame(width: 34, height: 44)
+                if model.files.enabled && model.timeline?.access.upload == true {
+                    MediaPicker(avatar: false).font(.title3).frame(width: 34, height: 44)
+                }
                 TextField("发送消息", text: $state.draft.text, axis: .vertical)
                     .focused($focused).lineLimit(1...5)
                     .padding(.vertical, 10).padding(.horizontal, 15)
                     .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 22))
                 Button("发送", systemImage: "arrow.up.circle.fill") { model.submit() }
                     .font(.system(size: 32)).frame(width: 38, height: 42)
-                    .disabled(!model.draft.valid)
+                    .disabled(!model.draft.valid || model.files.uploading)
             }.labelStyle(.iconOnly)
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .disabled(model.draft.pending != nil)
         .onChange(of: model.draft.reference) { _, value in if !value.isEmpty { focused = true } }
+        .alert(videoLink ? "添加视频链接" : "添加图片链接", isPresented: $addingLink) {
+            TextField("https://…", text: $link).textInputAutocapitalization(.never).keyboardType(.URL)
+            Button("取消", role: .cancel) { link = "" }
+            Button("添加") { model.files.addLink(link, video: videoLink); link = "" }
+        }
         .sheet(isPresented: $editingCard) { CardEditor(card: model.draft.card ?? Card()).privacyShield() }
     }
 }

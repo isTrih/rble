@@ -1,6 +1,6 @@
 import { TextEdit, LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { State, Post } from "state.slint";
-import { Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate } from "controls.slint";
+import { State, Post, Attachment } from "state.slint";
+import { Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate, Preview } from "controls.slint";
 
 component Card inherits Rectangle {
     in property <Post> item;
@@ -25,6 +25,33 @@ component Card inherits Rectangle {
     }
 }
 
+component AttachmentTile inherits Rectangle {
+    in property <Attachment> part;
+    private property <bool> remote: part.url!="";
+    height:remote?36px:154px;
+    border-radius:10px;background:Colors.base;clip:true;
+    accessible-role:button;
+    accessible-label: (remote?"打开外部":"查看")+(part.video?"视频":"图片");
+    function open() {
+        if root.remote { State.pending-link=root.part.url; }
+        else { State.file("open",root.part.key); }
+    }
+    accessible-action-default=>{root.open();}
+    preview:=Preview {key:root.part.key;image-fit:contain;width:parent.width;height:parent.height;}
+    if preview.source.width==0: HorizontalLayout {
+        padding-left:12px;padding-right:12px;spacing:9px;alignment:center;
+        Image {source:root.part.video?@image-url("../../assets/lucide/film.svg"):@image-url("../../assets/lucide/image.svg");height:18px;width:18px;colorize:Colors.iris;}
+        Caption {text:root.accessible-label; color:Colors.iris;}
+        if root.remote: Caption {text:root.part.url;horizontal-stretch:1;min-width:0px;}
+        Image {source:@image-url("../../assets/lucide/external-link.svg");width:15px;height:15px;colorize:Colors.iris;}
+    }
+    if preview.source.width>0 && root.part.video: Rectangle {
+        border-radius:20px;width:40px;height:40px;background:#10152eb0;
+        Image {source:@image-url("../../assets/lucide/play.svg");width:20px;height:20px;colorize:white;}
+    }
+    TouchArea {mouse-cursor:pointer;clicked=>{root.open();}}
+}
+
 component Message inherits Rectangle {
     in property <Post> item;
     height:max(62px,rowBody.preferred-height + 20px);
@@ -33,7 +60,7 @@ component Message inherits Rectangle {
         HorizontalLayout {
             padding-left:20px; padding-right:18px; padding-top:10px; padding-bottom:10px;spacing:12px;
             Rectangle {width:38px;
-                Avatar {y:3px;side:37px;letter:root.item.initial;mine:root.item.mine;}
+                Avatar {picture:root.item.picture;y:3px;side:37px;letter:root.item.initial;mine:root.item.mine;}
             }
             rowBody:=VerticalLayout {
                 horizontal-stretch:1;spacing:4px;
@@ -65,6 +92,7 @@ component Message inherits Rectangle {
                     link-clicked(target)=>{State.pending-link=target;}
                 }
                 if root.item.card-title!="": Card { item:root.item; }
+                for part in root.item.files: AttachmentTile { part:part; }
             }
         }
     if !root.item.removed && hover.has-hover: Rectangle {
@@ -108,8 +136,38 @@ component EmojiPicker inherits Rectangle {
     }
 }
 
+component PendingFiles inherits HorizontalLayout {
+    height:33px; spacing:5px;
+    for part[i] in State.files: Rectangle {
+        min-width:38px;max-width:78px;border-radius:7px;clip:true;background:Colors.lilac;
+        HorizontalLayout {
+            padding-left:3px;spacing:1px;
+            Rectangle {
+                min-width:10px;max-width:38px;
+                preview:=Preview {key:part.key;width:parent.width;height:parent.height;image-fit:cover;}
+                if preview.source.width==0: Image {
+                    source:part.video?@image-url("../../assets/lucide/film.svg"):@image-url("../../assets/lucide/image.svg");
+                    width:min(parent.width,18px);height:18px;colorize:Colors.iris;
+                }
+            }
+            Tool {label:"移除附件";width:24px;height:26px;enabled:!State.pending;size:15px;
+                icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.file("remove",""+i);}}
+        }
+    }
+    if State.uploading: Caption {text:"上传中…";min-width:0px;}
+    if State.uploading: Tool {label:"取消上传";width:24px;icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.file("cancel","");}}
+    Rectangle {horizontal-stretch:1;}
+}
+component LinkField inherits HorizontalLayout {
+    height:34px;spacing:4px;
+    Action {label:State.video-url?"视频":"图片";size:12px;height:32px;clicked=>{State.video-url=!State.video-url;}}
+    LineEdit {text<=>State.file-url;min-width:0px;horizontal-stretch:1;placeholder-text:"https://…";accepted=>{State.file("link",State.file-url);}}
+    Tool {label:"添加外部链接";icon:@image-url("../../assets/lucide/check.svg");enabled:State.allow-file && State.file-url!="";clicked=>{State.file("link",State.file-url);}}
+    Tool {label:"取消";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.add-url=false;State.file-url="";}}
+}
+
 component Composer inherits Rectangle {
-    height: 124px + (State.attach-card?149px:0px) + (State.reply!="" || State.editing!=""?36px:0px);
+    height: 124px + (State.files.length>0 || State.uploading?38px:0px) + (State.add-url?39px:0px) + (State.attach-card?149px:0px) + (State.reply!="" || State.editing!=""?36px:0px);
     VerticalLayout {
         padding-left:18px;padding-right:18px;padding-bottom:16px;
         Rectangle {
@@ -132,6 +190,8 @@ component Composer inherits Rectangle {
                     TextEdit {enabled:!State.pending;text<=>State.card-body;placeholder-text:"每行一个字段，例如  时间：今晚 8 点";height:65px;}
                     LineEdit {enabled:!State.pending;text<=>State.card-url;placeholder-text:"可选链接";height:34px;}
                 }
+                if State.files.length>0 || State.uploading: PendingFiles {}
+                if State.add-url: LinkField {}
                 input:=TextEdit {
                     text<=>State.draft;font-size:15px;wrap:word-wrap;
                     enabled:!State.pending;placeholder-text:"发消息到 " + State.channel-name;
@@ -146,9 +206,12 @@ component Composer inherits Rectangle {
                     height:34px;spacing:3px;
                     Tool {enabled:!State.pending;label:"表情";icon:@image-url("../../assets/lucide/smile.svg");selected:State.picker;clicked=>{State.picker=!State.picker;}}
                     Tool {enabled:!State.pending;label:"卡片";icon:@image-url("../../assets/lucide/panels-top-left.svg");selected:State.attach-card;clicked=>{State.attach-card=!State.attach-card;}}
+                    if State.can-upload && State.media-ready: Tool {label:"发送图片";icon:@image-url("../../assets/lucide/image.svg");enabled:State.allow-file;clicked=>{State.choose("image");}}
+                    if State.can-upload && State.media-ready: Tool {label:"发送视频";icon:@image-url("../../assets/lucide/film.svg");enabled:State.allow-file;clicked=>{State.choose("video");}}
+                    if State.can-upload: Tool {label:"添加图片或视频链接";icon:@image-url("../../assets/lucide/link-2.svg");selected:State.add-url;enabled:State.allow-file;clicked=>{State.add-url=!State.add-url;}}
                     Hint {help:"支持 Markdown 粗体、斜体、删除线、引用、代码和链接。Shift + Enter 换行。";}
                     Rectangle {horizontal-stretch:1;}
-                    Tool {label:State.editing==""?"发送":"保存";solid:true;width:44px;enabled:!State.pending && (State.draft!="" || (State.attach-card && State.card-title!=""));
+                    Tool {label:State.editing==""?"发送":"保存";solid:true;width:44px;enabled:!State.pending && !State.uploading && !State.add-url && (State.draft!="" || State.files.length>0 || (State.attach-card && State.card-title!=""));
                         icon:State.editing==""?@image-url("../../assets/lucide/send-horizontal.svg"):@image-url("../../assets/lucide/check.svg");
                         clicked=>{State.submit();}
                     }

@@ -86,13 +86,22 @@ internal fun Profile(state: CallState, account: Account) {
             Pane {
                 Row(Modifier.fillMaxWidth().clickable { sheet = "编辑资料" }.padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Monogram(account.nickname, size = 54)
+                    Monogram(account.nickname, size = 54, asset = account.avatar)
                     Column(Modifier.weight(1f)) {
                         Text(account.nickname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
                         Small("@${account.name} · Lv.${account.level}")
                         if (account.bio.isNotEmpty()) Small(account.bio)
                     }
                     Glyph(R.drawable.ic_square_pen, "编辑资料", color = colors.primary)
+                }
+            }
+        }
+        if (state.canAvatar) item {
+            Pane {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MediaPicker(avatar = true)
+                    if (account.avatar != null) TextButton(onClick = MediaFiles::clearAvatar, enabled = !MediaFiles.busy) { Text("恢复默认") }
+                    if (MediaFiles.avatar) TextButton(onClick = MediaFiles::cancel) { Text("取消") }
                 }
             }
         }

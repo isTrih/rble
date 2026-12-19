@@ -168,6 +168,9 @@ fn capture_when_ready(
                     ..Member::default()
                 },
             ])));
+            ui.set_media_ready(true);
+            ui.set_can_avatar(true);
+            ui.set_initial("云".into());
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
             ui.set_picker(true);
@@ -250,6 +253,8 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let dir = PathBuf::from(dir).join("private");
     let invite = std::fs::read_to_string(dir.join("member.invite"))?;
     let owner = std::env::var("RBLE_SMOKE_OWNER").as_deref() == Ok("1");
+    let media = std::env::var("RBLE_SMOKE_MEDIA").as_deref() == Ok("1");
+    let mut tested_files = false;
     let mut original = slint::SharedString::new();
     let mut reply_id = slint::SharedString::new();
     let weak = app.as_weak();
@@ -334,6 +339,59 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             {
                 with_app(Controller::show);
             }
+            6 if media && !tested_files && ui.get_can_send() && ui.get_allow_file() && ui.get_media_ready()=>{
+                ui.invoke_open(1);
+                with_app(|c|{
+                    let stamp=c.selection("avatar").expect("avatar permissions");
+                    c.selected("avatar",stamp,dir.parent().unwrap().join("photo.png"));
+                });
+                assert!(ui.get_avatar_busy());
+                step=29;
+            }
+            30 if !ui.get_avatar_busy() && ui.invoke_picture(ui.get_avatar(),ui.get_preview_revision()).size().width>0=>{
+                ui.invoke_open(0);
+                with_app(|c|{
+                    let stamp=c.selection("image").unwrap();
+                    c.selected("image",stamp,dir.parent().unwrap().join("photo.png"));
+                });
+                assert!(ui.get_uploading());
+                ui.invoke_submit();
+                assert!(!ui.get_pending());
+            }
+            31 if !ui.get_uploading() && ui.get_files().row_count()==1=>{
+                with_app(|c|{
+                    let stamp=c.selection("video").unwrap();
+                    c.selected("video",stamp,dir.parent().unwrap().join("sample.mp4"));
+                });
+            }
+            32 if !ui.get_uploading() && ui.get_files().row_count()==2 && ui.get_files().iter().all(|part|ui.invoke_picture(part.key,ui.get_preview_revision()).size().width>0)=>{
+                ui.invoke_file("link".into(),"https://outside.invalid/example".into());
+                assert_eq!(ui.get_files().row_count(),3);
+                ui.invoke_file("remove".into(),"2".into());
+                assert_eq!(ui.get_files().row_count(),2);
+                ui.invoke_submit();
+                assert!(ui.get_pending());
+            }
+            33 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.files.row_count()==2)=>{
+                let post=last().unwrap();
+                ui.invoke_file("open".into(),post.files.row_data(1).unwrap().key);
+            }
+            34 if !ui.get_pending_link().is_empty()=>{
+                assert!(ui.get_pending_link().ends_with("/primary"));
+                ui.set_pending_link("".into());
+                ui.invoke_post("edit".into(),last().unwrap().key);
+                assert_eq!(ui.get_files().row_count(),2);
+                ui.set_draft("保留附件".into());
+                ui.invoke_submit();
+            }
+            35 if !ui.get_pending() && last().is_some_and(|p|p.files.row_count()==2 && p.plain=="保留附件")=>{
+                ui.invoke_post("withdraw".into(),last().unwrap().key);
+            }
+            36 if last().is_some_and(|p|p.removed)=>{
+                tested_files=true;
+                step=5;
+            }
+            6 if media && !tested_files=>return,
             6 if ui.get_connected() && ui.get_members().row_count()==1 && ui.get_can_send() => {
                 assert!(ui.get_muted() && ui.get_deaf());
                 ui.set_ptt(true);ui.invoke_shortcut(3);
@@ -450,6 +508,7 @@ fn sample_chat(ui: &State) {
         edited_at: None,
         pinned: false,
         content: Some(Content {
+            attachments: vec![],
             text: text.into(),
             runs: vec![Run {
                 text: text.into(),
@@ -510,6 +569,7 @@ fn sample_chat(ui: &State) {
             },
         },
         access: Access {
+            upload: true,
             send: true,
             pin: true,
             moderate: true,

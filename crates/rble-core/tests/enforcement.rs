@@ -320,6 +320,7 @@ async fn channels_default_acl_messages_and_public_pins() {
             nonce: chat::nonce(),
             reply_to: None,
             body: Draft {
+                attachments: None,
                 text: "**一起玩**".into(),
                 card: Some(Card {
                     title: "开始组队".into(),
@@ -350,6 +351,7 @@ async fn channels_default_acl_messages_and_public_pins() {
         let reply = chat::Send {
             nonce: chat::nonce(),
             body: Draft {
+                attachments: None,
                 text: "收到".into(),
                 card: None,
             },

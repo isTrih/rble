@@ -61,11 +61,37 @@ pub struct ActionV1 {
     pub label: String,
 }
 
+/// Only an upload reference or an explicitly external URL crosses the chat
+/// boundary. Never accept storage keys, pre-signed targets or HTML from a post.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Attachment {
+    Image { upload_id: i64 },
+    Video { upload_id: i64 },
+    ExternalImage { url: String },
+    ExternalVideo { url: String },
+}
+
+impl Attachment {
+    pub fn upload_id(&self) -> Option<i64> {
+        match self {
+            Self::Image { upload_id } | Self::Video { upload_id } => Some(*upload_id),
+            _ => None,
+        }
+    }
+    pub fn is_video(&self) -> bool {
+        matches!(self, Self::Video { .. } | Self::ExternalVideo { .. })
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Draft {
     pub text: String,
     pub card: Option<Card>,
+    /// Omit on edit to preserve existing attachments, including for old clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<Attachment>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -101,6 +127,8 @@ pub struct Content {
     pub text: String,
     pub runs: Vec<Run>,
     pub card: Option<Card>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -133,6 +161,8 @@ pub struct Message {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
     pub send: bool,
+    #[serde(default)]
+    pub upload: bool,
     pub pin: bool,
     pub moderate: bool,
     pub configure: bool,

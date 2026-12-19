@@ -1,0 +1,177 @@
+package com.chaozj.rble
+
+import android.app.Application
+import androidx.compose.runtime.*
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class PictureKey(val kind: String, val id: Long) {
+    fun json() = obj("kind" to kind, "id" to id)
+}
+
+internal data class Attachment(val kind: String, val id: Long?, val url: String?) {
+    val video get() = kind == "video" || kind == "external_video"
+    val picture get() = id?.takeIf { kind == "video" || kind == "image" }?.let { PictureKey(kind, it) }
+    fun json() = obj("kind" to kind, "upload_id" to id, "url" to url)
+    companion object {
+        fun parse(value: JSONObject) = Attachment(value.getString("kind"),
+            value.optLong("upload_id").takeIf { it > 0 }, value.optString("url").takeIf { it.isNotEmpty() })
+    }
+}
+
+/** One editor per live visit. Survives navigation to the member list or
+ * system picker. No private message or URI is saved in Activity state. */
+internal class ChatEditor {
+    val reply = mutableStateOf<Message?>(null)
+    val edit = mutableStateOf<Message?>(null)
+    val text = mutableStateOf("")
+    val card = mutableStateOf<Card?>(null)
+    val pending = mutableStateOf<String?>(null)
+    var parts by mutableStateOf<List<Attachment>>(emptyList())
+        private set
+    private var changed = false
+
+    fun add(part: Attachment) {
+        if (part in parts || parts.size >= 4) { Calls.notice("附件重复或已达到 4 个。"); return }
+        parts = parts + part
+        changed = true
+    }
+
+    fun remove(part: Attachment) { parts = parts - part; changed = true }
+    fun attach(body: JSONObject) { if (changed) body.put("attachments", JSONArray(parts.map { it.json() })) }
+    fun reset(items: List<Attachment> = emptyList()) {
+        if (MediaFiles.busy && !MediaFiles.avatar) MediaFiles.cancel()
+        parts = items
+        changed = false
+    }
+}
+
+internal object MediaFiles {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var home: File
+    private val previews = mutableMapOf<PictureKey, CompletableDeferred<String?>>()
+    private var opening: Long? = null
+    private var task: Job? = null
+    private var directory: File? = null
+    private var request: String? = null
+    var editor by mutableStateOf(ChatEditor())
+        private set
+    var link by mutableStateOf<String?>(null)
+    var busy by mutableStateOf(false)
+        private set
+    var avatar by mutableStateOf(false)
+        private set
+
+    fun initialize(app: Application) {
+        home = File(app.cacheDir, "compose-media")
+        val old = home.listFiles().orEmpty()
+        scope.launch(Dispatchers.IO) { old.forEach { it.deleteRecursively() } }
+    }
+    private fun action(data: JSONObject) = Native.command("media", "action" to data)
+
+    private fun finish() {
+        request = null
+        busy = false
+        avatar = false
+        task?.cancel()
+        task = null
+        directory?.let { dir -> scope.launch(Dispatchers.IO) { dir.deleteRecursively() } }
+        directory = null
+    }
+    fun cancel() {
+        request?.let { action(obj("kind" to "cancel", "request" to it)) }
+        finish()
+    }
+    fun clear(account: Boolean) {
+        if (busy && (account || !avatar)) {
+            if (account) finish() else cancel()
+        }
+        editor = ChatEditor()
+        previews.values.toList().forEach { it.complete(null) }
+        previews.clear()
+        link = null
+        opening = null
+    }
+    fun clearAvatar() {
+        if (busy || !Calls.current.canAvatar) return
+        val nonce = UUID.randomUUID().toString()
+        if (action(obj("kind" to "avatar", "request" to nonce))) {
+            request = nonce
+            busy = true
+            avatar = true
+        }
+    }
+    fun select(face: Boolean, movie: Boolean, read: () -> InputStream?) {
+        val current = Calls.current
+        val page = current.chat
+        if (busy || !current.media || (face && (!current.canAvatar || movie))) return
+        if (!face && (page?.upload != true || !page.send || editor.pending.value != null || editor.parts.size == 4)) return
+        val nonce = UUID.randomUUID().toString()
+        request = nonce
+        busy = true
+        avatar = face
+        task = scope.launch {
+            val dir = File(home, nonce)
+            var handedOff = false
+            try {
+                val transfer = withContext(Dispatchers.IO) {
+                    check(dir.mkdirs())
+                    requireNotNull(read()).use { prepareMedia(dir, it, movie) }
+                }
+                if (nonce != request) return@launch
+                if (!face) {
+                    if (Calls.current.chat?.instance != page?.instance || Calls.current.chat?.upload != true) return@launch
+                    transfer.put("instance", page?.instance).put("channel", page?.channel).put("video", movie)
+                }
+                transfer.put("kind", if (face) "avatar" else "attach").put("request", nonce)
+                handedOff = action(transfer)
+                if (handedOff) directory = dir
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (nonce == request) Calls.notice("无法处理文件。请选择照片或 256 MiB 以内的 MP4 视频。")
+            } finally {
+                if (!handedOff) {
+                    if (request == nonce) finish()
+                    withContext(NonCancellable + Dispatchers.IO) { dir.deleteRecursively() }
+                }
+            }
+        }
+    }
+    suspend fun preview(key: PictureKey): String? {
+        if (!Calls.current.media) return null
+        val reply = previews[key] ?: run {
+            if (!action(obj("kind" to "preview", "target" to key.json()))) return null
+            CompletableDeferred<String?>().also { previews[key] = it }
+        }
+        return withTimeoutOrNull(30000) { reply.await() }
+    }
+    fun open(part: Attachment) {
+        if (part.url != null) {
+            if (safeLink(part.url)) link = part.url
+        } else if (part.id != null && action(obj("kind" to "open", "upload_id" to part.id))) opening = part.id
+    }
+    fun receive(update: JSONObject) {
+        when (update.optString("kind")) {
+            "done" -> if (update.optString("request") == request) {
+                if (update.optBoolean("success") && !avatar) {
+                    update.optJSONObject("attachment")?.let { editor.add(Attachment.parse(it)) }
+                }
+                finish()
+            }
+            "open" -> if (update.optLong("upload_id") == opening) {
+                link = update.optString("url").takeIf(::safeLink)
+                opening = null
+            }
+            "preview" -> {
+                val key = update.optJSONObject("target") ?: return
+                val result = previews.remove(PictureKey(key.optString("kind"), key.optLong("id")))
+                result?.complete(if (update.isNull("path")) null else update.optString("path"))
+            }
+        }
+    }
+}

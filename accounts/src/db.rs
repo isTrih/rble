@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/006_remember.sql"),
     include_str!("../migrations/007_channel_jobs.sql"),
     include_str!("../migrations/008_media.sql"),
+    include_str!("../migrations/009_attachments.sql"),
 ];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Startup {

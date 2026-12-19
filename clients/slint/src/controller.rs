@@ -34,6 +34,7 @@ pub struct Controller {
     local_down: bool,
     snapshot: Option<Box<chat::Snapshot>>,
     reply: Option<i64>,
+    files: crate::media::Files,
     pending: Option<String>,
     directory: Option<Box<chat::Directory>>,
     channel: Option<Box<chat::Channel>>,
@@ -68,6 +69,7 @@ impl Controller {
             shortcut: Default::default(),
             snapshot: None,
             reply: None,
+            files: Default::default(),
             pending: None,
             directory: None,
             channel: None,
@@ -126,6 +128,7 @@ impl Controller {
         ui.set_about(false);
         ui.set_confirm_logout(false);
         ui.set_removing("".into());
+        self.files.suspend(&ui);
         view::release_images();
         let _ = self.window.hide();
     }
@@ -360,6 +363,7 @@ impl Controller {
                 self.configure();
             }
             "cancel-draft" => {
+                self.files.reset(&self.desktop, &ui);
                 self.reply = None;
                 messages::reset(&ui);
             }
@@ -397,6 +401,7 @@ impl Controller {
             Update::ConnectionCheck { .. } | Update::SoundCheck { .. } => {
                 self.checks.update(event, &self.login)
             }
+            Update::Media { event } => self.files.update(&ui, event),
             Update::Ready { host, resumable } => {
                 let login = self.login.global::<State>();
                 login.set_host(host.into());
@@ -421,6 +426,8 @@ impl Controller {
                     ui.set_message("".into());
                 }
                 self.account_id = user.id;
+                ui.set_avatar(crate::media::avatar(user.avatar_asset_id));
+                ui.set_initial(rble_desktop::emoji::initial(&user.nickname).into());
                 ui.set_username(user.username.into());
                 ui.set_nickname(user.nickname.into());
                 ui.set_bio(user.bio.into());
@@ -462,6 +469,12 @@ impl Controller {
                 ui.set_game(false);
                 ui.set_can_manage(false);
                 ui.set_signed_in(false);
+                ui.set_media_ready(false);
+                ui.set_avatar_busy(false);
+                ui.set_can_avatar(false);
+                ui.set_avatar("".into());
+                ui.set_initial("".into());
+                self.files = Default::default();
                 ui.set_connected(false);
                 ui.set_online(false);
                 ui.set_phase("offline".into());
@@ -705,6 +718,7 @@ impl Controller {
                     ui.set_pending(false);
                     if success {
                         self.reply = None;
+                        self.files.reset(&self.desktop, &ui);
                         messages::reset(&ui);
                     }
                 }
@@ -753,7 +767,46 @@ impl Controller {
 }
 
 impl Controller {
+    pub fn preview(&mut self, target: rble_desktop::Preview) {
+        if self.visible && self.window.global::<State>().get_media_ready() {
+            self.files.preview(&self.desktop, target);
+        }
+    }
+    pub fn file(&mut self, op: &str, value: &str) {
+        if self.visible {
+            self.files
+                .action(&self.desktop, &self.window.global::<State>(), op, value)
+        }
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn selection(&self, kind: &str) -> Option<(i64, u64)> {
+        let ui = self.window.global::<State>();
+        (self.visible
+            && self.account_id > 0
+            && ui.get_media_ready()
+            && (if kind == "avatar" {
+                ui.get_can_avatar() && ui.get_panel() == 1
+            } else {
+                ui.get_allow_file() && ui.get_panel() == 0
+            }))
+        .then_some((self.account_id, self.files.generation))
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn selected(&mut self, kind: &str, context: (i64, u64), path: std::path::PathBuf) {
+        if self.selection(kind) == Some(context) {
+            self.files.start(
+                &self.desktop,
+                &self.window.global::<State>(),
+                kind,
+                Some(path),
+                self.snapshot.as_ref().map(|s| &s.channel),
+            );
+        }
+    }
     fn clear_chat(&mut self) {
+        let ui = self.window.global::<State>();
+        self.files.reset(&self.desktop, &ui);
+        self.files.suspend(&ui);
         self.snapshot = None;
         self.reply = None;
         self.pending = None;
@@ -783,12 +836,13 @@ impl Controller {
     }
     pub fn send(&mut self) {
         let ui = self.window.global::<State>();
-        if self.pending.is_some() || !ui.get_can_send() {
+        if self.pending.is_some() || !ui.get_can_send() || ui.get_uploading() || ui.get_add_url() {
             return;
         }
-        let Some(body) = messages::draft(&ui) else {
+        let Some(mut body) = messages::draft(&ui) else {
             return;
         };
+        body.attachments = self.files.parts();
         let nonce = chat::nonce();
         let action = if let Ok(id) = ui.get_editing().parse::<i64>() {
             ChatAction::Edit {
@@ -835,10 +889,13 @@ impl Controller {
                 if self.account_id == item.author && view.access.send && self.pending.is_none() =>
             {
                 self.reply = None;
+                self.files.reset(&self.desktop, &ui);
+                self.files.edit(&ui, &content.attachments);
                 messages::edit(&ui, item);
             }
             "reply" if view.access.send && self.pending.is_none() => {
                 if !ui.get_editing().is_empty() {
+                    self.files.reset(&self.desktop, &ui);
                     messages::reset(&ui)
                 }
                 self.reply = Some(id);

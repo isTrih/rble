@@ -232,7 +232,17 @@ export component Nameplate inherits Rectangle {
     }
 }
 
+// ListView creates only visible rows. Network work starts on creation or
+// when an existing row is reused, never as a side effect of a paint binding.
+export component Preview inherits Image {
+    in property <string> key;
+    private property <string> wanted: State.media-ready ? root.key : "";
+    source: State.picture(root.wanted,State.preview-revision);
+    init => { if self.wanted!="" { State.fetch(self.wanted); } }
+    changed wanted => { if self.wanted!="" { State.fetch(self.wanted); } }
+}
 export component Avatar inherits Rectangle {
+    in property <string> picture;
     in property <string> letter;
     in property <length> side: 36px;
     in property <bool> mine;
@@ -242,5 +252,9 @@ export component Avatar inherits Rectangle {
     border-color: root.talking ? Colors.leaf : transparent;
     border-width: 2px;
     background: root.mine ? #e6e8ff : #dcf5ed;
-    Rich {value:root.letter; size:root.side*0.44; width: root.side*0.5; weight:650; ink:root.mine?Colors.iris:#177761;}
+    Rectangle {
+        width:root.width - 4px;height:self.width;border-radius:self.width/2;clip:true;
+        preview:=Preview { key:root.picture; width:parent.width; height:parent.height; image-fit:cover; }
+    }
+    if preview.source.width==0: Rich {value:root.letter; size:root.side*0.44; width: root.side*0.5; weight:650; ink:root.mine?Colors.iris:#177761;}
 }

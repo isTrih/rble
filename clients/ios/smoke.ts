@@ -10,6 +10,7 @@ const bundle = "com.chaozj.rble";
 const admin = flags.includes("--admin");
 const screenshots = flags.includes("--screenshots");
 const activity = flags.includes("--activity");
+const media = flags.includes("--media");
 const expire = flags.includes("--expire");
 const suspend = flags.includes("--suspend") || expire;
 const switchApps = suspend || flags.includes("--background");
@@ -29,12 +30,14 @@ const dir = mkdtempSync(join(data, "Library/Caches/RbleTest-"));
 try {
   mkdirSync(join(dir, "certificates"));
   copyFileSync(join(sandbox, "certificates/ca.pem"), join(dir, "certificates/ca.pem"));
+  if(media) for(const name of ["photo.png","sample.mp4"]) copyFileSync(join(sandbox,name),join(dir,name));
   const input = join(sandbox, "private", admin ? "test-owner.local" : "member.invite");
   copyFileSync(input, join(dir, "login.local"));
   chmodSync(join(dir, "login.local"), 0o600);
   const processName = simulator(["launch", "--terminate-running-process", device, bundle, "-AppleLanguages", "(zh-Hans)"], {
     SIMCTL_CHILD_RBLE_LOCAL_TEST: dir,
     SIMCTL_CHILD_RBLE_SMOKE: "1",
+    SIMCTL_CHILD_RBLE_MEDIA: media ? "1" : "0",
     SIMCTL_CHILD_RBLE_SMOKE_OWNER: admin ? "1" : "0",
     SIMCTL_CHILD_RBLE_SWITCH_APPS: switchApps ? "1" : "0",
     SIMCTL_CHILD_RBLE_EXPIRE: expire ? "1" : "0",

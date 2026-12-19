@@ -17,7 +17,7 @@ internal object Calls {
     var service: VoiceService? = null
     private var requested = false
 
-    fun initialize(application: Application) { app = application }
+    fun initialize(application: Application) { app = application; MediaFiles.initialize(application) }
     fun hasMic() = app.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     fun notice(message: String) { state.value = current.copy(notice = message) }
 
@@ -25,6 +25,9 @@ internal object Calls {
         val before = current
         val next = change(before)
         if (next.inCall && !requested) return
+        if (before.account?.id != next.account?.id || before.chat?.instance != next.chat?.instance) {
+            MediaFiles.clear(before.account?.id != next.account?.id)
+        }
         state.value = next
         if (!next.audio.muted && !hasMic()) audio(next.audio.copy(muted = true))
         if ((before.inCall && !next.inCall) || (before.account != null && next.account == null)) {
@@ -76,6 +79,7 @@ internal object Calls {
     fun leave() {
         requested = false
         Native.command("leave")
+        MediaFiles.clear(false)
         state.value = current.copy(phase = "offline", room = null, chat = null, joinedAt = 0,
             speaking = emptySet(), inputFailed = false, outputFailed = false, diagnostics = "")
         stopService()

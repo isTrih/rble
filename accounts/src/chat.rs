@@ -10,6 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+mod attachments;
+pub(crate) use attachments::{can_read_upload, remove_upload};
 
 const PAGE: usize = 32;
 const MAX_PINS: usize = 12;
@@ -25,7 +27,6 @@ struct Room {
     channel: Channel,
     revision: i64,
     access: Access,
-    upload: bool,
 }
 
 /// A member's other logged-in devices are not present in this channel.
@@ -48,8 +49,10 @@ fn current(db: &Connection, now: i64, actor: &Actor, expected: Option<u32>) -> R
     )?;
     member.require(P::VOICE_CONNECT | P::CHANNEL_VIEW)?;
     let mixed = channel.profile.mode == Mode::Mixed;
+    let send = mixed && can_text && member.permissions.contains(P::MESSAGES_SEND);
     let access = Access {
-        send: mixed && can_text && member.permissions.contains(P::MESSAGES_SEND),
+        send,
+        upload: send && member.permissions.contains(P::MEDIA_UPLOAD),
         pin: mixed && member.permissions.contains(P::MESSAGES_PIN),
         moderate: mixed && member.permissions.contains(P::MESSAGES_MODERATE),
         configure: actor.permissions.contains(P::CHANNELS_MANAGE),
@@ -58,7 +61,6 @@ fn current(db: &Connection, now: i64, actor: &Actor, expected: Option<u32>) -> R
         channel,
         revision,
         access,
-        upload: member.permissions.contains(P::MEDIA_UPLOAD),
     })
 }
 
@@ -67,7 +69,7 @@ pub fn require_upload(db: &Connection, now: i64, actor: &Actor, instance: &str) 
     if room.channel.instance != instance {
         return Err(Error::conflict("channel_changed"));
     }
-    if !room.upload || !room.access.send {
+    if !room.access.upload {
         return Err(Error::FORBIDDEN);
     }
     Ok(())
@@ -271,6 +273,7 @@ pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> R
     {
         return Err(Error::NOT_FOUND);
     }
+    let parts = input.body.attachments.clone().unwrap_or_default();
     let (content, summary) = rich::normalize(input.body)?;
     let revision = next(db, key)?;
     db.execute(
@@ -292,7 +295,9 @@ pub fn post(db: &Connection, now: i64, actor: &Actor, id: u32, input: Send) -> R
     } else {
         "message.sent"
     };
-    notify(db, now, actor, &r, db.last_insert_rowid(), event)
+    let message = db.last_insert_rowid();
+    attachments::link(db, &r, actor.id, message, &parts)?;
+    notify(db, now, actor, &r, message, event)
 }
 
 pub enum Action {
@@ -349,11 +354,19 @@ pub fn update(
                 "message.unpinned"
             }
         }
-        Action::Edit(body) => {
+        Action::Edit(mut body) => {
             if actor.id != author || !r.access.send {
                 return Err(Error::FORBIDDEN);
             }
+            let replacements = body.attachments.clone();
+            if replacements.is_none() {
+                body.attachments = Some(attachments::existing(db, id)?);
+            }
             let (content, summary) = rich::normalize(body)?;
+            if let Some(parts) = replacements {
+                db.execute("DELETE FROM message_uploads WHERE message_id=?", [id])?;
+                attachments::link(db, &r, author, id, &parts)?;
+            }
             db.execute(
                 "UPDATE messages SET content=?,summary=?,edited_at=?,revision=? WHERE id=?",
                 params![content, summary, now, next(db, key)?, id],
@@ -364,6 +377,7 @@ pub fn update(
             if actor.id != author && !r.access.moderate {
                 return Err(Error::FORBIDDEN);
             }
+            db.execute("DELETE FROM message_uploads WHERE message_id=?", [id])?;
             db.execute("UPDATE messages SET content=NULL,summary=NULL,reply_to=NULL,pinned_at=NULL,pinned_by=NULL,revision=? WHERE id=?",
                 params![next(db,key)?,id])?;
             "message.withdrawn"

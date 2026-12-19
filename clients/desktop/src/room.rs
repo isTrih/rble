@@ -28,6 +28,7 @@ pub struct Peer {
     pub region: String,
     pub level: Option<i64>,
     pub volume: u16,
+    pub avatar_asset_id: Option<i64>,
     pub equipment: rble_core::Equipment,
 }
 #[derive(Serialize, Clone)]
@@ -126,6 +127,7 @@ impl Room {
                 let location = card.and_then(|c| c.location.as_ref());
                 Peer {
                     member: m.clone(),
+                    avatar_asset_id: card.and_then(|c| c.avatar_asset_id),
                     volume: m
                         .user_id
                         .and_then(|id| intent.levels.get(&id))

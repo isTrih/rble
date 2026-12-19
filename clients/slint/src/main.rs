@@ -5,6 +5,7 @@ compile_error!("Rble requires Windows x64.");
 compile_error!("Desktop releases target macOS 26 and Windows 10 22H2 x64 or newer.");
 mod checks;
 mod controller;
+mod media;
 mod messages;
 mod platform;
 #[cfg(feature = "preview")]
@@ -133,6 +134,10 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     });
     ui.on_shortcut(|id| with_app(|c| c.change_hotkey(id)));
     ui.on_float_window(|visible| with_app(|c| c.float(visible)));
+    ui.on_picture(media::picture);
+    ui.on_fetch(media::fetch);
+    ui.on_choose(media::choose);
+    ui.on_file(|op, value| with_app(|app| app.file(&op, &value)));
     ui.on_submit(|| with_app(Controller::send));
     ui.on_post(|op, id| with_app(|c| c.post(&op, &id)));
     ui.on_manage(|op, id| with_app(|c| c.manage(&op, &id)));

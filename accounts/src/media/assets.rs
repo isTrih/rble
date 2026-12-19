@@ -42,7 +42,20 @@ pub(crate) fn asset(db: &Connection, id: i64) -> Result<Value> {
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    Ok(json!({"id":id,"revision":revision,"asset":serde_json::from_str::<Value>(&raw)?}))
+    let descriptor: Value = serde_json::from_str(&raw)?;
+    // Managed assets carry verification data from the confirmed object. A
+    // legacy, manually provisioned descriptor has no trusted file digest.
+    let file: Option<String> = db
+        .query_row(
+            "SELECT json_extract(i.request,'$.primary') FROM media_objects o
+         JOIN upload_intents i ON i.id=o.upload_id
+         WHERE o.object_key=? AND o.kind='primary' AND i.state='confirmed'",
+            [descriptor["static_key"].as_str().ok_or(Error::INTERNAL)?],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(json!({"id":id,"revision":revision,"asset":descriptor,
+        "static_file": file.as_deref().map(serde_json::from_str::<Value>).transpose()?}))
 }
 
 fn changed(db: &Connection, now: i64, actor: i64, account: i64) -> Result<()> {

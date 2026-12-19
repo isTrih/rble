@@ -32,7 +32,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var inventory = [Grant]()
     var equipped = [Int64]()
     var timeline: Timeline?
-    var draft = Draft()
+    @ObservationIgnored lazy var files = MediaFiles(self)
+    var draft = Draft() {
+        didSet { if oldValue.id != draft.id { files.cancelDraft() } }
+    }
     var directory: Directory?
     var channel: Channel?
     var message = ""
@@ -234,6 +237,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     func enterBackground() {
         background = true
+        files.discardPreviews()
         checks.stop()
         microphone.cancel()
         if phase == "reconnecting" || phase == "connecting" { window.begin() }
@@ -351,8 +355,12 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }
 
     func submit() {
-        guard timeline?.access.send == true, draft.valid else { return }
+        guard timeline?.access.send == true, draft.valid, !files.uploading else { return }
         var body: [String: Any] = ["text": draft.text.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if draft.changedFiles {
+            do { body["attachments"] = try object(draft.attachments) }
+            catch { self.error("无法发送附件。"); return }
+        }
         if let card = draft.card {
             do { body["card"] = try object(card) }
             catch { self.error("无法发送这张卡片。"); return }
@@ -387,7 +395,9 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             account = user
             if !user.canReadConnections && historyTarget != user.id { clearHistory() }
             if !user.canManageChannels { directory = nil; channel = nil }
+        case .media(let event): files.receive(event)
         case .signedOut:
+            files.signOut()
             microphone.cancel()
             window.end()
             visit = nil
@@ -419,6 +429,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .voice(let state, let next):
             if room?.udp != next?.udp || next == nil { quality = nil }
             if next?.current != room?.current || next == nil {
+                files.discardPreviews()
                 microphone.cancel()
                 release()
                 timeline = nil

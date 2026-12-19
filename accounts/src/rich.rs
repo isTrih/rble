@@ -1,7 +1,7 @@
 //! Parse only the subset supported by all clients. Never render user HTML.
 use crate::{Error, Result, security::valid_text};
 use pulldown_cmark::{Event, Options, Parser, Tag};
-use rble_protocol::chat::{Content, Draft, Run};
+use rble_protocol::chat::{Attachment, Content, Draft, Run};
 use unicode_segmentation::UnicodeSegmentation;
 
 const INVALID: Error = Error::bad("invalid_message");
@@ -109,7 +109,37 @@ pub fn normalize(input: Draft) -> Result<(String, String)> {
     } else {
         runs.iter().map(|r| r.text.as_str()).collect::<String>()
     };
-    let summary = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut attachments = input.attachments.unwrap_or_default();
+    if attachments.len() > 4 {
+        return Err(Error::bad("attachment_limit"));
+    }
+    for part in &mut attachments {
+        match part {
+            Attachment::ExternalImage { url } | Attachment::ExternalVideo { url } => {
+                *url = address(url)?;
+            }
+            _ if part.upload_id().is_none_or(|id| id <= 0) => return Err(INVALID),
+            _ => (),
+        }
+    }
+    if attachments
+        .iter()
+        .enumerate()
+        .any(|(i, part)| attachments[..i].contains(part))
+    {
+        return Err(Error::bad("duplicate_attachment"));
+    }
+    let mut summary = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+    if summary.is_empty()
+        && let Some(first) = attachments.first()
+    {
+        summary = if first.is_video() {
+            "[视频]"
+        } else {
+            "[图片]"
+        }
+        .into();
+    }
     if summary.is_empty() {
         return Err(INVALID);
     }
@@ -118,7 +148,12 @@ pub fn normalize(input: Draft) -> Result<(String, String)> {
         .take(96)
         .take_while(|g| g.len() <= 64)
         .collect();
-    let content = serde_json::to_string(&Content { text, runs, card })?;
+    let content = serde_json::to_string(&Content {
+        text,
+        runs,
+        card,
+        attachments,
+    })?;
     if content.len() > 24 * 1024 {
         return Err(INVALID);
     }
@@ -132,6 +167,7 @@ mod tests {
         normalize(Draft {
             text: text.into(),
             card: None,
+            attachments: None,
         })
     }
     #[test]

@@ -124,7 +124,7 @@ component Person inherits Rectangle {
     border-radius:12px;
     HorizontalLayout {
         y:0px;height:root.header-height;padding-left:10px;padding-right:10px;spacing:9px;
-        Rectangle {width:35px;Avatar {letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
+        Rectangle {width:35px;Avatar {picture:root.member.picture;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
         VerticalLayout {
             horizontal-stretch:1;alignment:center;spacing:3px;
             Rich {value:root.member.name+(root.member.mine?"  · 我":"");size:14px;weight:610;height:21px;}

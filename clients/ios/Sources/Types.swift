@@ -2,6 +2,7 @@ import Foundation
 
 struct Account: Decodable, Identifiable {
     let id: Int64
+    let avatarAssetId: Int64?
     let username, nickname, bio, permissions: String
     let level, xp: Int64
     var canReadConnections: Bool { ((UInt64(permissions) ?? 0) & (1 << 18)) != 0 }
@@ -83,7 +84,7 @@ struct Equipment: Decodable {
 
 struct Peer: Decodable, Identifiable {
     let session, channel: UInt32
-    let userId: Int64?
+    let userId, avatarAssetId: Int64?
     let username, display, flag, region: String
     let equipment: Equipment?
     let level: Int64?
@@ -214,7 +215,9 @@ struct Post: Decodable, Identifiable {
         let text: String
         let runs: [Run]
         let card: Card?
+        let attachments: [Attachment]?
     }
+    let avatarAssetId: Int64?
     let id, author, createdAt: Int64
     let equipment: Equipment?
     let nickname: String
@@ -224,12 +227,16 @@ struct Post: Decodable, Identifiable {
     let pinned: Bool
     var summary: String {
         let brief = content?.card?.title ?? content?.runs.map(\.text).joined() ?? "消息已撤回"
-        return nickname + " · " + String(brief.prefix(80))
+        let fallback = content?.attachments?.first?.video == true ? "[视频]" : "[图片]"
+        return nickname + " · " + (brief.isEmpty ? fallback : String(brief.prefix(80)))
     }
 }
 
 struct Timeline: Decodable {
-    struct Access: Decodable { let send, pin, moderate, configure: Bool }
+    struct Access: Decodable {
+        let send, pin, moderate, configure: Bool
+        let upload: Bool?
+    }
     let channel: Channel
     let access: Access
     let revision: Int64
@@ -238,14 +245,17 @@ struct Timeline: Decodable {
 }
 
 struct Draft {
+    let id = UUID()
     var text = ""
     var replyingTo: Int64?
     var editing: Int64?
     var reference = ""
     var card: Card?
+    var attachments = [Attachment]()
+    var changedFiles = false
     var pending: String?
     var valid: Bool {
-        pending == nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || card != nil)
+        pending == nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || card != nil || !attachments.isEmpty)
     }
 }
 
@@ -257,13 +267,14 @@ enum NativeEvent: Decodable {
     case quality(VoiceQuality)
     case voice(String, Room?), speaking(Set<UInt32>), sound(Sound), preferences(AudioOptions)
     case devices([LoginDevice]), history(Int64, [ConnectionRecord]), inventory([Grant], [Int64])
+    case media(MediaUpdate)
     case messages(Timeline?), submission(String, Bool)
     case directory(Directory), channel(Channel)
     case connectivity(Bool), notice(String, Bool), unknown
 
     enum Key: String, CodingKey {
         case type, active, host, resumable, user, items, userId, equipped, phase, room, state, options
-        case directory, channel, snapshot, sessions, success, nonce, online, message, request
+        case directory, channel, snapshot, sessions, success, nonce, online, message, request, event
     }
 
     init(from decoder: Decoder) throws {
@@ -285,6 +296,7 @@ enum NativeEvent: Decodable {
         case "devices": try .devices(value(.items))
         case "history": try .history(value(.userId), value(.items))
         case "inventory": try .inventory(value(.items), value(.equipped))
+        case "media": try .media(value(.event))
         case "messages": try .messages(value(.snapshot))
         case "submission": try .submission(value(.nonce), value(.success))
         case "admin_directory": try .directory(value(.directory))

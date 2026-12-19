@@ -70,6 +70,7 @@ fn styled(runs: &[Run], plain: &str) -> StyledText {
 fn project(item: &Message, me: i64) -> Post {
     let at = view::stamp(item.created_at);
     let mut post = Post {
+        picture: crate::media::avatar(item.avatar_asset_id),
         labels: view::labels(&item.equipment),
         key: item.id.to_string().into(),
         author: item.nickname.as_str().into(),
@@ -92,6 +93,7 @@ fn project(item: &Message, me: i64) -> Post {
     let Some(content) = &item.content else {
         return post;
     };
+    post.files = crate::media::tiles(&content.attachments);
     if let Some(q) = &item.quote {
         post.quote = format!(
             "{}  ·  {}",
@@ -148,6 +150,7 @@ pub fn display(ui: &State, view: &Snapshot, me: i64) {
     ui.set_voice_only(profile.mode == Mode::VoiceOnly);
     ui.set_announcement(profile.announcement.as_str().into());
     ui.set_description(profile.description.as_str().into());
+    ui.set_can_upload(view.access.upload);
     ui.set_can_send(view.access.send);
     ui.set_can_pin(view.access.pin);
     ui.set_can_moderate(view.access.moderate);
@@ -175,6 +178,7 @@ pub fn clear(ui: &State) {
     ui.set_announcement("".into());
     ui.set_description("".into());
     ui.set_loaded(false);
+    ui.set_can_upload(false);
     ui.set_can_send(false);
     ui.set_can_pin(false);
     ui.set_can_moderate(false);
@@ -222,7 +226,11 @@ pub fn draft(ui: &State) -> Option<Draft> {
             url: (!url.is_empty()).then_some(url),
         });
     }
-    (!text.is_empty() || card.is_some()).then_some(Draft { text, card })
+    (!text.is_empty() || card.is_some() || ui.get_files().row_count() > 0).then_some(Draft {
+        text,
+        card,
+        attachments: None,
+    })
 }
 pub fn edit(ui: &State, item: &Message) {
     let Some(content) = &item.content else { return };

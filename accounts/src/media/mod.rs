@@ -65,7 +65,7 @@ impl Pending {
         bytes: u64,
     ) -> Result<Ticket> {
         let (used, reserved, count) = usage(db, now, a.id)?;
-        if bytes > storage.quota.saturating_sub(used + reserved) {
+        if bytes > storage.quota.saturating_sub(used.saturating_add(reserved)) {
             return Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"));
         }
         if count >= 8
@@ -312,7 +312,10 @@ impl Service {
                 [id],
                 |r| r.get(0),
             )?;
-            if a.id != owner && !a.permissions.contains(P::MEDIA_MANAGE) {
+            if a.id != owner
+                && !a.permissions.contains(P::MEDIA_MANAGE)
+                && !chat::can_read_upload(db, now, &a, id)?
+            {
                 return Err(Error::NOT_FOUND);
             }
             media(db, id, &storage.public_base)
@@ -416,6 +419,7 @@ pub(crate) fn remove(db: &Connection, now: i64, actor: &Actor, id: i64) -> Resul
         |r| r.get(0),
     )?;
     assets::withdraw(db, now, actor, id)?;
+    chat::remove_upload(db, now, actor, id)?;
     events::record(
         db,
         now,

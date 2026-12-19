@@ -1,0 +1,389 @@
+import AVFoundation
+import CoreTransferable
+import ImageIO
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Attachment: Codable, Hashable {
+    let kind: String
+    var uploadId: Int64?
+    var url: String?
+    var video: Bool { kind == "video" || kind == "external_video" }
+    var target: PictureKey? {
+        guard let uploadId, kind == "image" || kind == "video" else { return nil }
+        return PictureKey(kind: kind, id: uploadId)
+    }
+}
+
+struct PictureKey: Codable, Hashable {
+    let kind: String
+    let id: Int64
+}
+
+struct MediaUpdate: Decodable {
+    let kind: String
+    let enabled, canAvatar, success: Bool?
+    let request, path, url: String?
+    let target: PictureKey?
+    let attachment: Attachment?
+    let uploadId: Int64?
+}
+
+func webLink(_ raw: String) -> URL? {
+    guard raw.utf8.count <= 2048, !raw.contains("\\"),
+          !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+          let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+          ["http", "https"].contains(scheme), url.host != nil,
+          url.user == nil, url.password == nil else { return nil }
+    return url
+}
+
+// The system only grants access during the import callback. Work from a
+// private copy, with a per-selection owner that survives until Rust is done.
+nonisolated final class PickedMedia: Transferable, Sendable {
+    let directory, source: URL
+    let movie: Bool
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { try Self($0.file, movie: false) }
+        FileRepresentation(importedContentType: .movie) { try Self($0.file, movie: true) }
+    }
+    init(_ file: URL, movie: Bool) throws {
+        let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true, let length = values.fileSize,
+              (1...(movie ? 256 : 64) * 1024 * 1024).contains(length) else { throw CocoaError(.fileReadTooLarge) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "rble-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let path = folder.appending(path: movie ? "input.mov" : "input.image")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        do { try FileManager.default.copyItem(at: file, to: path) }
+        catch { try? FileManager.default.removeItem(at: folder); throw error }
+        self.movie = movie
+        directory = folder
+        source = path
+    }
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    struct Prepared: Sendable {
+        let path: String
+        var poster: String?
+        var width = 0, height = 0, duration = 0
+    }
+
+    private func write(_ frame: CGImage, to url: URL, alpha: Bool = false) throws {
+        let format = alpha ? UTType.png : UTType.jpeg
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, format.identifier as CFString, 1, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        CGImageDestinationAddImage(dest, frame, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    @concurrent func prepare() async throws -> Prepared {
+        try Task.checkCancellation()
+        if !movie {
+            let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 4096, kCGImageSourceCreateThumbnailWithTransform: true]
+            guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let alpha = ![CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+            let output = directory.appending(path: alpha ? "photo.png" : "photo.jpg")
+            try write(image, to: output, alpha: alpha)
+            return Prepared(path: output.path)
+        }
+        let asset = AVURLAsset(url: source)
+        let seconds = try await asset.load(.duration).seconds
+        guard seconds.isFinite, seconds > 0, seconds <= 3600,
+              let video = try await asset.loadTracks(withMediaType: .video).first else { throw CocoaError(.fileReadCorruptFile) }
+        let size = try await video.load(.naturalSize)
+        guard (1...8192).contains(size.width), (1...8192).contains(size.height),
+              size.width * size.height <= 40_000_000 else { throw CocoaError(.fileReadTooLarge) }
+        let output = directory.appending(path: "clip.mp4")
+        let poster = directory.appending(path: "cover.jpg")
+        let compatible = await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetPassthrough,
+                                                                  with: asset, outputFileType: .mp4)
+        let preset = compatible ? AVAssetExportPresetPassthrough : AVAssetExportPreset1920x1080
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else { throw CocoaError(.fileReadCorruptFile) }
+        exporter.metadataItemFilter = .forSharing()
+        exporter.shouldOptimizeForNetworkUse = true
+        exporter.fileLengthLimit = 256 * 1024 * 1024
+        try await exporter.export(to: output, as: .mp4)
+        try Task.checkCancellation()
+        let clip = AVURLAsset(url: output)
+        guard let stream = try await clip.loadTracks(withMediaType: .video).first else { throw CocoaError(.fileReadCorruptFile) }
+        let (dimensions, rotation) = try await stream.load(.naturalSize, .preferredTransform)
+        let oriented = dimensions.applying(rotation)
+        let w = abs(oriented.width.rounded()), h = abs(oriented.height.rounded())
+        guard (1...8192).contains(w), (1...8192).contains(h) else { throw CocoaError(.fileReadCorruptFile) }
+        let generator = AVAssetImageGenerator(asset: clip)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 640, height: 640)
+        let frame = try await generator.image(at: .zero)
+        try write(frame.image, to: poster)
+        return Prepared(path: output.path, poster: poster.path, width: Int(w), height: Int(h),
+                        duration: max(1, Int((seconds * 1000).rounded())))
+    }
+}
+
+@Observable final class MediaFiles {
+    @ObservationIgnored private unowned let model: Model
+    private(set) var enabled = false
+    private(set) var canAvatar = false
+    private(set) var uploading = false
+    private(set) var changingAvatar = false
+    var busy: Bool { uploading || changingAvatar }
+    @ObservationIgnored private var item: PickedMedia?
+    @ObservationIgnored private var preparation: Task<Void, Never>?
+    @ObservationIgnored private var request: String?
+    @ObservationIgnored private var waiting = [PictureKey: [CheckedContinuation<String?, Never>]]()
+    @ObservationIgnored private var opening: Int64?
+    private(set) var opened: (id: Int64, url: URL)?
+    init(_ model: Model) { self.model = model }
+
+    private func action(_ details: [String: Any]) -> Bool { model.send("media", ["action": details]) }
+    var allowFile: Bool {
+        !busy && model.timeline?.access.upload == true && model.draft.pending == nil &&
+        model.timeline?.access.send == true && model.draft.attachments.count < 4
+    }
+
+    func receive(_ event: MediaUpdate) {
+        switch event.kind {
+        case "ready":
+            enabled = event.enabled == true
+            canAvatar = enabled && event.canAvatar == true
+        case "done":
+            guard let request, request == event.request else { return }
+            if uploading, event.success == true, let attachment = event.attachment {
+                append(attachment)
+            }
+            finish()
+        case "preview":
+            guard let key = event.target else { return }
+            waiting.removeValue(forKey: key)?.forEach { $0.resume(returning: event.path) }
+        case "open":
+            if let id = opening, id == event.uploadId, let raw = event.url, let url = webLink(raw) {
+                opened = (id, url)
+                opening = nil
+            }
+        default: break
+        }
+    }
+
+    func open(_ id: Int64) {
+        opened = nil
+        if action(["kind": "open", "upload_id": id]) { opening = id }
+    }
+
+    func preview(_ key: PictureKey) async -> String? {
+        guard enabled, !model.background, !Task.isCancelled else { return nil }
+        return await withCheckedContinuation { result in
+            if waiting[key] == nil && !action(["kind": "preview", "target": ["kind": key.kind, "id": key.id]]) {
+                result.resume(returning: nil)
+                return
+            }
+            waiting[key, default: []].append(result)
+        }
+    }
+    func discardPreviews() {
+        opening = nil
+        opened = nil
+        for callbacks in waiting.values { callbacks.forEach { $0.resume(returning: nil) } }
+        waiting.removeAll()
+    }
+
+    func signOut() {
+        finish()
+        enabled = false
+        canAvatar = false
+        discardPreviews()
+    }
+    func cancelDraft() { if uploading { cancel() } }
+    func cancel() {
+        if let request, item != nil || changingAvatar { _ = action(["kind": "cancel", "request": request]) }
+        finish()
+    }
+    private func finish() {
+        preparation?.cancel()
+        preparation = nil
+        item = nil
+        request = nil
+        changingAvatar = false
+        uploading = false
+    }
+    func clearAvatar() {
+        guard canAvatar, !busy else { return }
+        let id = UUID().uuidString
+        if action(["kind": "avatar", "request": id]) {
+            request = id
+            changingAvatar = true
+        }
+    }
+    func addLink(_ raw: String, video: Bool) {
+        guard allowFile, let url = webLink(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.absoluteString.utf8.count <= 1024 else { model.error("请检查图片或视频链接。"); return }
+        append(Attachment(kind: video ? "external_video" : "external_image", url: url.absoluteString))
+    }
+    private func append(_ file: Attachment) {
+        guard model.draft.attachments.count < 4, !model.draft.attachments.contains(file) else {
+            model.error("附件重复或已达到 4 个。")
+            return
+        }
+        model.draft.attachments.append(file)
+        model.draft.changedFiles = true
+    }
+    func remove(_ file: Attachment) {
+        model.draft.attachments.removeAll { $0 == file }
+        model.draft.changedFiles = true
+    }
+
+    func pick(avatar: Bool, load: @escaping @MainActor () async throws -> PickedMedia?) {
+        guard enabled, !busy, avatar ? canAvatar : allowFile else { return }
+        model.clearMessage()
+        let id = UUID().uuidString
+        let channel = model.timeline?.channel
+        let draft = model.draft.id
+        request = id
+        uploading = !avatar
+        changingAvatar = avatar
+        preparation = Task {
+            do {
+                guard let file = try await load(), !(avatar && file.movie) else { throw CocoaError(.fileReadCorruptFile) }
+                let result = try await file.prepare()
+                guard request == id, !Task.isCancelled else { return }
+                var command: [String: Any] = ["kind": avatar ? "avatar" : "attach", "request": id, "path": result.path]
+                if !avatar {
+                    guard let channel, model.timeline?.channel.instance == channel.instance, model.draft.id == draft,
+                          model.timeline?.access.upload == true else { finish(); return }
+                    command["channel"] = channel.id
+                    command["instance"] = channel.instance
+                    command["video"] = file.movie
+                    if let poster = result.poster {
+                        command["info"] = ["poster": poster, "width": result.width,
+                                           "height": result.height, "duration_ms": result.duration]
+                    }
+                }
+                item = file
+                if !action(command) { finish() }
+            } catch {
+                guard request == id else { return }
+                if !Task.isCancelled { model.error("无法读取这项媒体。请选择照片或 256 MiB 以内的视频。") }
+                finish()
+            }
+        }
+    }
+}
+
+struct MediaPicker: View {
+    @Environment(Model.self) private var model
+    let avatar: Bool
+    @State private var showing = false
+    @State private var selection: PhotosPickerItem?
+    @State private var draft: UUID?
+    @State private var user: Int64?
+    var body: some View {
+        Button(avatar ? "更换头像" : "照片或视频", systemImage: avatar ? "person.crop.circle" : "photo.on.rectangle") {
+            draft = model.draft.id
+            user = model.account?.id
+            showing = true
+        }
+        .disabled(model.files.busy || (!avatar && !model.files.allowFile))
+        .photosPicker(isPresented: $showing, selection: $selection, matching: avatar ? .images : .any(of: [.images, .videos]),
+                      preferredItemEncoding: .current)
+        .onChange(of: selection) { _, chosen in
+            guard let chosen else { return }
+            selection = nil
+            guard user == model.account?.id, avatar || draft == model.draft.id else { return }
+            model.files.pick(avatar: avatar) { try await chosen.loadTransferable(type: PickedMedia.self) }
+        }
+    }
+}
+
+// Only visible rows own decoded surfaces. Rust authenticates even cache hits.
+struct LocalPicture: View {
+    @Environment(Model.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    let key: PictureKey
+    var fill = false
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+            } else { Color.clear }
+        }
+        .task(id: scenePhase == .active && model.files.enabled ? key : nil) {
+            image = nil
+            guard scenePhase == .active, let path = await model.files.preview(key),
+                  !Task.isCancelled, let source = UIImage(contentsOfFile: path) else { return }
+            let ready = await source.byPreparingForDisplay()
+            if !Task.isCancelled { image = ready }
+        }
+        .onDisappear { image = nil }
+    }
+}
+
+struct MessageAttachment: View {
+    @Environment(Model.self) private var model
+    let file: Attachment
+    var open: (URL) -> Void
+    @State private var requested = false
+    var body: some View {
+        Button {
+            if let target = file.target {
+                requested = true
+                model.files.open(target.id)
+            } else if let raw = file.url, let url = webLink(raw) { open(url) }
+        } label: {
+            if let target = file.target {
+                ZStack {
+                    Color(uiColor: .tertiarySystemBackground)
+                    Image(systemName: file.video ? "film" : "photo").foregroundStyle(.secondary)
+                    LocalPicture(key: target)
+                    if file.video {
+                        Image(systemName: "play.fill").foregroundStyle(.white).padding(12)
+                            .background(.black.opacity(0.55), in: .circle)
+                    }
+                }.frame(height: 156).clipShape(.rect(cornerRadius: 12))
+            } else {
+                Label(file.video ? "外部视频" : "外部图片", systemImage: "arrow.up.right.square")
+                    .font(.subheadline).frame(minHeight: 38)
+            }
+        }.buttonStyle(.plain)
+        .accessibilityLabel(file.video ? "打开视频" : "打开图片")
+        .onChange(of: model.files.opened?.id) { _, _ in
+            if requested, let result = model.files.opened, result.id == file.uploadId {
+                requested = false
+                open(result.url)
+            }
+        }
+    }
+}
+
+struct DraftMedia: View {
+    @Environment(Model.self) private var model
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(model.draft.attachments, id: \.self) { file in
+                Button { model.files.remove(file) } label: {
+                    ZStack {
+                        Color.softIris
+                        Image(systemName: file.video ? "film" : "photo")
+                        if let key = file.target { LocalPicture(key: key, fill: true) }
+                    }
+                    .frame(width: 52, height: 46).clipShape(.rect(cornerRadius: 9))
+                    .overlay(alignment: .topTrailing) {
+                        Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, Color.black.opacity(0.65))
+                    }
+                }.accessibilityLabel("移除附件")
+            }
+            if model.files.uploading {
+                ProgressView().controlSize(.small)
+                Button("取消上传", systemImage: "xmark.circle") { model.files.cancel() }
+                    .labelStyle(.iconOnly).frame(width: 42, height: 44)
+            }
+            Spacer()
+        }
+    }
+}

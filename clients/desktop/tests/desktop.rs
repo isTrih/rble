@@ -262,6 +262,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
                 nonce: chat::nonce(),
                 reply_to: None,
                 body: Draft {
+                    attachments: None,
                     text: format!("**{unique}** 组队"),
                     card: Some(Card {
                         title: "今晚开黑".into(),
@@ -297,6 +298,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
                 nonce: chat::nonce(),
                 reply_to: Some(id),
                 body: Draft {
+                    attachments: None,
                     text: "收到".into(),
                     card: None,
                 },
@@ -316,6 +318,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
             id,
             nonce: chat::nonce(),
             body: Draft {
+                attachments: None,
                 text: "改到明天".into(),
                 card: None,
             },
@@ -379,6 +382,7 @@ fn two_clients_voice_bound_chat_and_preferences() {
                 nonce: old_nonce.clone(),
                 reply_to: None,
                 body: Draft {
+                    attachments: None,
                     text: "旧频道草稿".into(),
                     card: None,
                 },
@@ -476,6 +480,7 @@ async fn public_appearance_refreshes_voice_scrollback_and_pins_without_rejoining
             nonce: chat::nonce(),
             reply_to: None,
             body: Draft {
+                attachments: None,
                 text: "频道见 🎙️".into(),
                 card: None,
             },

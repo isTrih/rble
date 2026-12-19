@@ -933,7 +933,7 @@
     "/api/v1/media/{id}": {
       "get": {
         "operationId": "getMediaId",
-        "summary": "Fetch confirmed metadata as the owner or a media moderator",
+        "summary": "Fetch confirmed metadata as the owner, a media moderator or a present reader of an attached post",
         "tags": [
           "Media"
         ],
@@ -1211,7 +1211,7 @@
     "/api/v1/channels/{channel}/messages": {
       "post": {
         "operationId": "postChannelsChannelMessages",
-        "summary": "Send Markdown or a display card, optionally in reply to a message in the same channel",
+        "summary": "Send Markdown, a display card or attachments, optionally in reply to a message in the same channel",
         "tags": [
           "Channels"
         ],
@@ -3260,12 +3260,23 @@
           },
           "asset": {
             "$ref": "#/components/schemas/AssetDescriptor"
+          },
+          "static_file": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "id",
           "revision",
-          "asset"
+          "asset",
+          "static_file"
         ]
       },
       "MediaList": {
@@ -3822,6 +3833,56 @@
           "paused"
         ]
       },
+      "Attachment": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video"
+                ]
+              },
+              "upload_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "kind",
+              "upload_id"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "external_image",
+                  "external_video"
+                ]
+              },
+              "url": {
+                "type": "string",
+                "maxLength": 1024,
+                "pattern": "^https?://",
+                "format": "uri"
+              }
+            },
+            "required": [
+              "kind",
+              "url"
+            ]
+          }
+        ],
+        "description": "Channel uploads must belong to this member and channel. External URLs are never proxied. Omit attachments on edit to retain the current list."
+      },
       "Draft": {
         "type": "object",
         "additionalProperties": false,
@@ -3829,7 +3890,7 @@
           "text": {
             "type": "string",
             "maxLength": 4000,
-            "description": "Up to 8 KiB of Markdown. No HTML, images or scripts."
+            "description": "Up to 8 KiB of Markdown. No embedded HTML, images or scripts."
           },
           "card": {
             "anyOf": [
@@ -3840,6 +3901,13 @@
                 "type": "null"
               }
             ]
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "maxItems": 4
           }
         },
         "required": [
@@ -3917,7 +3985,7 @@
           "text": {
             "type": "string",
             "maxLength": 4000,
-            "description": "Up to 8 KiB of Markdown. No HTML, images or scripts."
+            "description": "Up to 8 KiB of Markdown. No embedded HTML, images or scripts."
           },
           "card": {
             "anyOf": [
@@ -3928,6 +3996,13 @@
                 "type": "null"
               }
             ]
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "maxItems": 4
           },
           "runs": {
             "type": "array",
@@ -3940,6 +4015,7 @@
         "required": [
           "text",
           "card",
+          "attachments",
           "runs"
         ]
       },
@@ -4307,6 +4383,9 @@
               "send": {
                 "type": "boolean"
               },
+              "upload": {
+                "type": "boolean"
+              },
               "pin": {
                 "type": "boolean"
               },
@@ -4319,6 +4398,7 @@
             },
             "required": [
               "send",
+              "upload",
               "pin",
               "moderate",
               "configure"

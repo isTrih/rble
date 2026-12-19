@@ -1,7 +1,7 @@
 //! Session state is owned by one background runtime. Dropping an authenticated
 //! scope cancels the event stream, all pending requests and both voice sockets.
 use super::{
-    Command, Configuration, Emit, Update,
+    Command, Configuration, Emit, Update, media,
     room::{self, Intent},
     security, timeline,
 };
@@ -67,7 +67,7 @@ pub(super) async fn run(
                 continue;
             }
         };
-        let result = signed_in(&mut login, &cache, &mut rx, &voice, emit).await;
+        let result = signed_in(&mut login, &cache, &config.directory, &mut rx, &voice, emit).await;
         voice.send_replace(Intent::default());
         if rx.is_closed() && matches!(result, Err(Error::Disconnected)) {
             // Closing the app keeps a remembered session. An explicit Logout
@@ -276,6 +276,7 @@ async fn maintain(
 async fn signed_in(
     login: &mut Login,
     cache: &Cache,
+    directory: &std::path::Path,
     rx: &mut mpsc::Receiver<Command>,
     voice: &watch::Sender<Intent>,
     emit: &Emit,
@@ -302,6 +303,7 @@ async fn signed_in(
     let (published, cards) = watch::channel(Default::default());
     let (notify, notifications) = watch::channel(timeline::Invalidation::default());
     let (chat, commands) = mpsc::channel(16);
+    let (files, media_actions) = mpsc::channel(64);
     // Native voice observes the latest controls directly. SQLite writes can
     // coalesce while locked, and key-down transitions are never persisted.
     let mut driver = tokio::task::JoinSet::new();
@@ -334,6 +336,11 @@ async fn signed_in(
             };
             match command {
                 Command::Logout => return Ok(()),
+                Command::Media { action } => {
+                    if let Err(e) = files.try_send(*action) {
+                        media::refused(e.into_inner(), emit);
+                    }
+                }
                 Command::ListAudio => {
                     if scan.is_empty() {
                         scan.spawn_blocking(audio::devices);
@@ -375,6 +382,7 @@ async fn signed_in(
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
         result=stream(session,emit,&tx,&notify,voice)=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
+        result=media::run(session,directory,media_actions,current.clone(),emit)=>result,
         result=timeline::run(session,current,voice,notifications,commands,cards,emit)=>result,
         result=maintain(session,&login.device,&mut login.proof,&mut login.saved,emit)=>result,
     };

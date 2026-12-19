@@ -35,6 +35,10 @@ Only the default release uses the public package name. It is unsigned. For a loc
 3. Test both muted and open microphone with another device. Switch apps and lock the screen for at least a minute. Verify the session and clock, UDP status and both directions on return. Press-to-talk must release on departure from the foreground. Disconnect a headset and take a phone call. The microphone must never automatically reopen after interruption.
 4. End the session from the notification and the in-app control in separate runs. Verify service removal, wake lock release and absence of background recording. Check device-specific battery restrictions and physical audio latency separately.
 
+## Photos and clips
+
+The system photo picker needs no blanket storage or photo library permission. Supported local video tracks are remuxed to MP4 on a worker. Rust validates the fast-start layout and sends the cover and video directly to S3. The picker and in-flight draft belong to one channel visit. Switching tabs preserves the draft, leaving the channel clears it. Images are resolved through authorized metadata and decoded only while the corresponding row is visible.
+
 ## Isolated instrumentation
 
 The `VoiceTest` instrumented test is designed for a dedicated ARM64 emulator with a disposable local Rble installation. It requires the development-only CA and a temporary invitation fixture in app-private storage. The host harness injects them over standard input. The test creates a random local member, exercises the real TLS and voice stack, and logs out. It does not use an external test account. Debug builds restrict the test CA to the emulator host alias. Both release variants exclude that trust path.

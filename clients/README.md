@@ -70,6 +70,15 @@ On a device, repeat with the screen locked, a Bluetooth headset, an incoming pho
 
 The optional VoiceActivity WidgetKit extension requires a separate signing identifier under the app team. It shows the channel, member count and entry time on the Lock Screen and expanded Dynamic Island. Compact mode shows the number of participants and duration. The system renders the clock without per-second client updates. Disable the activity in 语音设置 or iOS Settings. The in-app banner remains available independently. The widget does not run the voice connection.
 
+## 聊天附件和头像
+
+在开启直传的服务上，拥有上传权限的成员可在个人资料中更换或恢复默认头像。混合频道中可以选择图片或视频，上传完成后点发送，单条消息最多 4 个附件。点草稿附件旁的叉号移除。文字、卡片和引用可以与附件组合。离开频道时丢弃草稿并取消传输。发送前已完成确认的对象占用配额，管理员可在媒体管理页撤下。外链默认只显示入口，确认打开后浏览器才会访问外部网站。
+
+- 桌面选择 JPEG、PNG、WebP 图片或兼容的 MP4、MOV、WebM 视频。视频需要在本机安装 FFmpeg 和 ffprobe。客户端最多使用两个解码线程，保留兼容音视频流、移除容器元数据并提取静态封面。没有随包分发 FFmpeg。
+- iOS 与 Android 使用系统照片选择器，仅访问选中项目。系统在应用私有目录内按方向缩放照片并生成 MP4 和封面。iOS 优先保留兼容流，Android 对兼容轨道重新封装。选取的源文件不会发送给账号服务。
+- Rust 对头像居中裁切并生成最长边 512 像素的 WebP。图片和视频分开上传原图与缩略图、视频与封面。视频上限 256 MiB 和 1 小时。MP4 索引位于媒体数据之前。消息只带已确认的上传 ID 或外链。桌面和手机仅按需请求可见预览，限制为 3 个并行任务，每个服务器账号有独立的 128 MiB 磁盘预算。网络预览校验摘要、类型和尺寸。缓存读取也要鉴权。CDN 请求独立于登录客户端。
+- 全部上传和编解码均在音频回调之外执行。使用 `cargo test --locked -p rble-core --lib real_faststart_and_poster -- --ignored` 验证本机 FFmpeg 和 MP4/WebM 预处理。
+
 ## Voice tests
 
 语音优先于界面和后台任务。48 kHz 单声道，默认每包 10 ms，允许时目标码率 64 kbps。语音数据优先使用经过认证的 UDP。网络恶化时回退至 TLS 隧道并继续探测。音频设备回调只做必要的转换、无锁队列和唤醒，Opus、AEC、降噪及混音由独立线程处理。
