@@ -211,7 +211,7 @@ struct DeviceCheckView: View {
             }
         }
         .onDisappear { test.stop() }
-        .privacyShield()
+        .withNotices()
     }
 
     private func reading(_ label: String, icon: String, _ result: ConnectionReport.Reading?) -> some View {

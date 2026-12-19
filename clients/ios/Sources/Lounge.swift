@@ -30,7 +30,7 @@ struct Lounge: View {
         .overlay { CallOverlay() }
         .sheet(isPresented: $settings) { SettingsPage() }
         .sheet(isPresented: $state.showAdmin) { SettingsPage(managing: true) }
-        .sheet(isPresented: $state.callSheet) { CallSheet().privacyShield() }
+        .sheet(isPresented: $state.callSheet) { CallSheet().withNotices() }
     }
 }
 
@@ -115,7 +115,7 @@ private struct ChannelScreen: View {
                 if let page = model.timeline {
                     ForumList(page: page, showNew: false) { discussions = false }.navigationTitle("子话题")
                 }
-            }.privacyShield()
+            }.withNotices()
         }
         .sheet(isPresented: $pins) {
             NavigationStack {
@@ -130,7 +130,7 @@ private struct ChannelScreen: View {
                 }
                 .navigationTitle("频道置顶").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("完成") { pins = false } }
-            }.privacyShield()
+            }.withNotices()
         }
         .onChange(of: model.timeline?.pins.isEmpty) { _, empty in if empty != false { pins = false } }
     }
@@ -225,6 +225,32 @@ private struct PeerPage: View {
     }
 }
 
+struct OutputMenu: View {
+    @Environment(Model.self) private var model
+    var body: some View {
+        Menu {
+            Button("扬声器", systemImage: model.route == .speaker ? "checkmark" : "speaker.wave.2") {
+                model.selectOutput(true)
+            }
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                Button("听筒", systemImage: model.route == .receiver ? "checkmark" : "iphone") {
+                    model.selectOutput(false)
+                }
+            }
+            Button("自动选择（耳机优先）", systemImage: "headphones") { model.selectOutput(nil) }
+        } label: {
+            HStack(spacing: 8) {
+                Label(model.route.name, systemImage: model.route.icon).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }.frame(minHeight: 44)
+        }
+        .disabled(model.interrupted || !model.connected)
+        .accessibilityLabel("通话输出")
+        .accessibilityValue(model.route.name)
+        .accessibilityIdentifier("call-output")
+    }
+}
+
 struct VoiceBar: View {
     @Environment(Model.self) private var model
     var body: some View {
@@ -239,6 +265,13 @@ struct VoiceBar: View {
                 Button(model.sound.inputError ? "重试麦克风" : "重试播放", systemImage: "arrow.clockwise") {
                     model.restoreAudio(manual: true)
                 }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            }
+            if !model.interrupted {
+                HStack {
+                    Text("通话输出").foregroundStyle(.secondary)
+                    Spacer()
+                    OutputMenu()
+                }.font(.subheadline.weight(.medium))
             }
             HStack(spacing: 10) {
                 Button(model.audio.muted ? "打开麦克风" : "关闭麦克风",

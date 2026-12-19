@@ -192,6 +192,6 @@ struct PlaceInfo: View {
                 }.navigationTitle(place.name).navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("完成") { dismiss() } }
             } else { ContentUnavailableView("频道不可用", systemImage: "lock") }
-        }.presentationDetents([.medium, .large]).privacyShield()
+        }.presentationDetents([.medium, .large]).withNotices()
     }
 }

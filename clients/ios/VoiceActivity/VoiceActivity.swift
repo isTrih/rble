@@ -39,9 +39,15 @@ private struct CallStatus: View {
 
 private struct Symbol: View {
     let state: State
+    var lockScreen = false
+    private var tint: Color {
+        if !lockScreen { return state.phase == .connected ? .mint : .orange }
+        return state.phase == .connected ? Color(red: 0.03, green: 0.44, blue: 0.33)
+                                         : Color(red: 0.63, green: 0.27, blue: 0.02)
+    }
     var body: some View {
         Image(systemName: state.phase == .connected ? "waveform" : "waveform.slash")
-            .foregroundStyle(state.phase == .connected ? Color.mint : .orange)
+            .foregroundStyle(tint)
             .accessibilityHidden(true)
     }
 }
@@ -51,9 +57,9 @@ private struct Symbol: View {
         ActivityConfiguration(for: VoiceAttributes.self) { context in
             let state = context.state
             HStack(spacing: 12) {
-                Symbol(state: state)
+                Symbol(state: state, lockScreen: true)
                     .font(.title2.weight(.semibold))
-                    .frame(width: 44, height: 44).background(.white.opacity(0.1), in: .circle)
+                    .frame(width: 44, height: 44).background(.black.opacity(0.05), in: .circle)
                 VStack(alignment: .leading, spacing: 5) {
                     ChannelLabel(state: state)
                     CallStatus(state: state, stale: context.isStale)
@@ -65,9 +71,10 @@ private struct Symbol: View {
                 }.frame(maxWidth: 94, alignment: .trailing).multilineTextAlignment(.trailing)
             }
             .padding(.leading, 25).padding(.trailing, 20).padding(.vertical, 18)
-            .foregroundStyle(.white)
-            .activityBackgroundTint(Color(red: 0.09, green: 0.10, blue: 0.19))
-            .activitySystemActionForegroundColor(.white)
+            .foregroundStyle(Color(red: 0.1, green: 0.13, blue: 0.23))
+            .environment(\.colorScheme, .light)
+            .activityBackgroundTint(Color(red: 0.96, green: 0.97, blue: 1))
+            .activitySystemActionForegroundColor(.black)
         } dynamicIsland: { context in
             let state = context.state
             return DynamicIsland {

@@ -300,7 +300,6 @@ struct MediaPicker: View {
 // Only visible rows own decoded surfaces. Rust authenticates even cache hits.
 struct LocalPicture: View {
     @Environment(Model.self) private var model
-    @Environment(\.scenePhase) private var scenePhase
     let key: PictureKey
     var fill = false
     @State private var image: UIImage?
@@ -310,9 +309,9 @@ struct LocalPicture: View {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else { Color.clear }
         }
-        .task(id: scenePhase == .active && model.files.enabled ? key : nil) {
+        .task(id: !model.background && model.files.enabled ? key : nil) {
             image = nil
-            guard scenePhase == .active, let path = await model.files.preview(key),
+            guard !model.background, let path = await model.files.preview(key),
                   !Task.isCancelled, let source = UIImage(contentsOfFile: path) else { return }
             let ready = await source.byPreparingForDisplay()
             if !Task.isCancelled { image = ready }

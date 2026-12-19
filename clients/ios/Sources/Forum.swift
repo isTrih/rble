@@ -52,7 +52,7 @@ struct ForumList: View {
                     .buttonStyle(.glassProminent).controlSize(.large).padding(.vertical, 8)
             }
         }
-        .sheet(isPresented: $creating) { NewPost().privacyShield() }
+        .sheet(isPresented: $creating) { NewPost().withNotices() }
         .task(id: showNew && !model.protected ? page.topics.map(\.id).max() : nil) {
             guard showNew, !model.protected, let id = page.topics.map(\.id).max() else { return }
             _ = model.messageAction(["kind": "seen", "id": id])

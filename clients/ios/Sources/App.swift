@@ -2,28 +2,38 @@ import AVFAudio
 import Combine
 import SwiftUI
 
-// Sheets are separate presentation layers. Shield each one before iOS
-// captures an app-switcher snapshot, including nested administrative editors.
-private struct PrivacyShield: ViewModifier {
-    @Environment(Model.self) private var model
-    func body(content: Content) -> some View {
-        content
-            .overlay(alignment: .top) { NoticeLayer() }
-            .accessibilityHidden(model.protected)
-            .overlay {
-                if model.protected {
-                    Color(uiColor: .systemBackground).ignoresSafeArea()
-                }
-            }
-    }
+// A sheet has its own presentation layer above the root notices.
+extension View {
+    func withNotices() -> some View { overlay(alignment: .top) { NoticeLayer() } }
 }
 
-extension View {
-    func privacyShield() -> some View { modifier(PrivacyShield()) }
+// Put an optional cover over the whole window immediately before the system
+// takes its switcher snapshot. This also covers presented sheets, without
+// rebuilding navigation or hiding the app when Control Center appears.
+final class SwitcherPreview {
+    private var cover: UIView?
+    var covered: Bool { cover?.superview != nil }
+
+    func hide(in window: UIWindow?, enabled: Bool) {
+        guard enabled, let window, !covered else { return }
+        let view = UIView(frame: window.bounds)
+        view.backgroundColor = .systemBackground
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.isUserInteractionEnabled = false
+        window.addSubview(view)
+        cover = view
+    }
+
+    func restore() {
+        cover?.removeFromSuperview()
+        cover = nil
+    }
 }
 
 @main struct RbleApp: App {
     @State private var model = Model.shared
+    @State private var preview = SwitcherPreview()
+    @AppStorage("hideInSwitcher") private var hideInSwitcher = false
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -35,14 +45,13 @@ extension View {
             .overlay(alignment: .top) { NoticeLayer() }
             .environment(model)
             .tint(.iris)
-            .overlay {
-                if model.protected {
-                    ZStack {
-                        Color(uiColor: .systemBackground).ignoresSafeArea()
-                        Bird(size: 100)
-                    }
-                    .accessibilityHidden(true)
-                }
+            .preferredColorScheme(.light)
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { note in
+                guard let scene = note.object as? UIWindowScene else { return }
+                preview.hide(in: scene.keyWindow, enabled: hideInSwitcher)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)) { _ in
+                preview.restore()
             }
             .task {
                 model.start()
@@ -53,7 +62,10 @@ extension View {
             .onChange(of: phase, initial: true) { _, state in
                 model.protect(state != .active)
                 if state == .background { model.enterBackground(); Glyphs.clear() }
-                if state == .active { model.resume() }
+                if state == .active {
+                    preview.restore()
+                    model.resume()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
                 .receive(on: DispatchQueue.main)) { note in

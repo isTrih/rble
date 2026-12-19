@@ -2,6 +2,7 @@
 import Foundation
 import AVFAudio
 import ActivityKit
+import UIKit
 
 /// Exercise the actual protocol using an isolated, loopback-only CA. This
 /// code is excluded from both release and device builds. No mic is opened.
@@ -40,6 +41,23 @@ enum DebugChecks {
         model.interruption(began: true)
         model.leave()
         guard !model.interrupted, model.phase == "offline" else { throw Failure(step: "canceljoin") }
+    }
+
+    private static func presentation() throws {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+              window.traitCollection.userInterfaceStyle == .light else { throw Failure(step: "light interface") }
+        let preview = SwitcherPreview()
+        preview.hide(in: window, enabled: false)
+        guard !preview.covered else { throw Failure(step: "automatic mask") }
+        preview.hide(in: window, enabled: true)
+        guard preview.covered else { throw Failure(step: "optional mask") }
+        preview.restore()
+        guard !preview.covered,
+              CallOutput(port: .builtInReceiver, name: "speaker") == .receiver,
+              CallOutput(port: .builtInSpeaker, name: "receiver") == .speaker,
+              CallOutput(port: .bluetoothHFP, name: "Air") == .accessory("Air"),
+              CallOutput(port: .headphones, name: "") == .accessory("外接设备"),
+              CallOutput(port: nil, name: "speaker") == .idle else { throw Failure(step: "output types") }
     }
 
     private static func permissions() async throws {
@@ -87,6 +105,28 @@ enum DebugChecks {
         guard let session = model.room?.session, let visit = model.visit, visit.count > 0,
               model.audio.muted, !model.audio.deaf else { throw Failure(step: "invalid call") }
         let attempts = model.reconnects
+        let destination = model.path
+        let draft = model.draft.id
+        let sessionAPI = AVAudioSession.sharedInstance()
+        try await wait("output route") { model.route != .idle }
+        let port = sessionAPI.currentRoute.outputs.first
+        guard model.route == CallOutput(port: port?.portType, name: port?.portName ?? ""),
+              sessionAPI.category == .playAndRecord,
+              sessionAPI.categoryOptions.contains(.defaultToSpeaker) else { throw Failure(step: "actual output") }
+        for _ in 0..<5 {
+            model.protect(true)
+            model.protect(false)
+            model.resume()
+        }
+        guard model.path == destination, model.draft.id == draft, !model.background,
+              model.room?.session == session, model.visit?.entered == visit.entered else {
+            throw Failure(step: "transient focus")
+        }
+        model.selectOutput(false)
+        try await wait("listen only receiver request") { !sessionAPI.categoryOptions.contains(.defaultToSpeaker) }
+        model.selectOutput(true)
+        try await wait("listen only speaker request") { sessionAPI.categoryOptions.contains(.defaultToSpeaker) }
+        guard model.audio.muted && !model.audio.deaf else { throw Failure(step: "independent output") }
         try await Task.sleep(for: .milliseconds(500))
         model.send("diagnostics")
         try await wait("playback") { (model.quality?.playback.outputCallbacks ?? 0) > 0 }
@@ -282,6 +322,7 @@ enum DebugChecks {
                     throw Failure(step: "public appearance")
                 }
                 try await wait("bootstrap") { model.host == "127.0.0.1" && !model.protected }
+                try presentation()
                 try await permissions()
                 let checks = model.checks
                 checks.open()

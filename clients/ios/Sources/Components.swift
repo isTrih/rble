@@ -2,7 +2,7 @@ import SwiftUI
 
 extension Color {
     static let iris = Color(red: 0.32, green: 0.36, blue: 0.91)
-    static let leaf = Color(red: 0.03, green: 0.55, blue: 0.42)
+    static let leaf = Color(red: 0.03, green: 0.44, blue: 0.33)
     static let softIris = Color.iris.opacity(0.10)
 }
 

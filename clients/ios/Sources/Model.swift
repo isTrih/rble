@@ -32,8 +32,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         openingMic = false
         audioOperation &+= 1
     }
-    var speaker = true
-    var route = "系统默认"
+    var route: CallOutput { hardware.output }
+    var defaultSpeaker = UserDefaults.standard.object(forKey: "defaultSpeaker") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(defaultSpeaker, forKey: "defaultSpeaker") }
+    }
     var tunnel = false
     var sessions = [LoginDevice]()
     var history = [ConnectionRecord]()
@@ -64,7 +66,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     @ObservationIgnored private let hardware = AudioSession()
     @ObservationIgnored lazy var checks = DeviceCheck(self, hardware: hardware)
     @ObservationIgnored private let window = ReconnectWindow()
-    @ObservationIgnored private(set) var background = false
+    private(set) var background = false
     private(set) var reconnects = 0
     private(set) var visit: ChannelVisit?
     @ObservationIgnored private let live = LiveCall()
@@ -153,7 +155,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         cancelInput()
         joining &+= 1
         let request = joining
-        if !inCall { reconnects = 0 }
+        if !inCall {
+            reconnects = 0
+            hardware.preferredSpeaker = defaultSpeaker
+        }
         let begin: (Bool) -> Void = { [self] ready in
             guard joining == request else { return }
             guard ready && send("join", id.map { ["channel": $0] } ?? [:]) else {
@@ -214,11 +219,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         }
     }
 
-    func setSpeaker(_ on: Bool) {
-        hardware.setSpeaker(on) { [self] ready in
-            guard ready else { error("无法更改音频输出。"); return }
-            speaker = on
+    func selectOutput(_ speaker: Bool?) {
+        guard connected, !interrupted, !protected else { return }
+        release()
+        hardware.select(speaker: speaker ?? defaultSpeaker, automatic: speaker == nil) { [self] ready in
+            guard connected, !interrupted else { return }
             refreshRoute()
+            if !ready { error("无法更改音频输出，请检查当前设备。") }
         }
     }
 
@@ -275,6 +282,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }
 
     func protect(_ inactive: Bool) {
+        guard protected != inactive else { return }
         protected = inactive
         microphone.scene(active: !inactive)
         if inactive {
@@ -288,6 +296,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }
 
     func enterBackground() {
+        guard !background else { return }
         background = true
         files.discardPreviews()
         checks.stop()
@@ -296,6 +305,12 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }
 
     func resume() {
+        // Control Center, permission prompts and system sheets only make
+        // the scene inactive. Leave healthy audio, previews and data alone.
+        guard background else {
+            if inCall { live.sync(self) }
+            return
+        }
         background = false
         picture.foreground()
         window.end()
@@ -351,7 +366,6 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     private func refreshRoute(force: Bool = false) {
         hardware.refresh { [self] changed in
-            route = hardware.description
             if inCall && !interrupted && (changed || force) {
                 release()
                 send("reopen_audio")
@@ -549,7 +563,6 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
                 interrupted = false
                 hardware.stop()
             }
-            route = hardware.description
         case .speaking(let ids): talking = ids
         case .sound(let state): sound = state
         case .preferences(let value): audio = value

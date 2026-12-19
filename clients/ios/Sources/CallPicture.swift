@@ -27,19 +27,19 @@ private struct ParticipantView: View {
     let scene: CallScene
     var body: some View {
         ZStack {
-            Color(red: 0.085, green: 0.105, blue: 0.18).ignoresSafeArea()
+            Color(red: 0.96, green: 0.97, blue: 1).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Image(systemName: scene.interrupted ? "waveform.slash" : "waveform").foregroundStyle(.mint)
+                    Image(systemName: scene.interrupted ? "waveform.slash" : "waveform").foregroundStyle(Color.leaf)
                     Text(scene.channel).font(.title3.bold()).lineLimit(1)
                     Spacer(minLength: 6)
                     Image(systemName: scene.muted ? "mic.slash.fill" : "mic.fill").foregroundStyle(.secondary)
                 }
                 if !scene.connected || scene.interrupted {
-                    Text(scene.interrupted ? "音频暂停" : "正在重连").foregroundStyle(.orange)
+                    Text(scene.interrupted ? "音频暂停" : "正在重连").foregroundStyle(Color(red: 0.63, green: 0.27, blue: 0.02))
                 } else if !scene.speakers.isEmpty {
                     Label(scene.speakers.joined(separator: "、"), systemImage: "speaker.wave.2.fill")
-                        .lineLimit(1).foregroundStyle(.mint)
+                        .lineLimit(1).foregroundStyle(Color.leaf)
                 } else { Text("语音通话中").foregroundStyle(.secondary) }
                 HStack {
                     Text("\(scene.members) 人")
@@ -47,7 +47,7 @@ private struct ParticipantView: View {
                     Text("\(scene.entered, style: .time) 加入")
                 }.font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }.padding(.horizontal, 20).padding(.vertical, 10).minimumScaleFactor(0.7)
-        }.preferredColorScheme(.dark)
+        }.preferredColorScheme(.light)
     }
 }
 
@@ -81,6 +81,7 @@ final class CallPicture: NSObject, AVPictureInPictureControllerDelegate {
         if anchor !== view || pip == nil {
             close()
             let call = AVPictureInPictureVideoCallViewController()
+            call.overrideUserInterfaceStyle = .light
             call.preferredContentSize = CGSize(width: 312, height: 154)
             let host = UIHostingController(rootView: ParticipantView(scene: scene))
             host.safeAreaRegions = []

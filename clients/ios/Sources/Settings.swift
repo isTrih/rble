@@ -6,6 +6,7 @@ struct SettingsPage: View {
     var managing = false
     @State private var confirmLogout = false
     @State private var about = false
+    @AppStorage("hideInSwitcher") private var hideInSwitcher = false
 
     var body: some View {
         NavigationStack {
@@ -17,10 +18,10 @@ struct SettingsPage: View {
         }
         .id(model.admin.revision)
         .sheet(isPresented: Binding(get: { model.admin.secret != nil }, set: { if !$0 { model.admin.hideSecrets() } })) {
-            OneTimeValue().privacyShield()
+            OneTimeValue().withNotices()
         }
         .onDisappear { model.admin.close() }
-        .privacyShield()
+        .withNotices()
     }
 
     private var settings: some View {
@@ -43,6 +44,7 @@ struct SettingsPage: View {
                 }
                 Section {
                     NavigationLink { SoundPreferences() } label: { Label("语音设置", systemImage: "waveform") }
+                    Toggle("隐藏多任务预览", isOn: $hideInSwitcher)
                     NavigationLink { DevicesPage() } label: { Label("登录设备", systemImage: "desktopcomputer") }
                     NavigationLink { ConnectionHistory(user: user.id) } label: { Label("连接记录", systemImage: "lock.shield") }
                 }
@@ -60,7 +62,7 @@ struct SettingsPage: View {
             }
         }
         .navigationTitle("我的设置")
-        .sheet(isPresented: $about) { About().privacyShield() }
+        .sheet(isPresented: $about) { About().withNotices() }
         .confirmationDialog("退出此设备并撤销当前会话？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
                 model.release()
@@ -124,8 +126,17 @@ private struct SoundPreferences: View {
                 }
             }
             Section("输出") {
-                LabeledContent("当前设备", value: model.route)
-                Toggle("通话默认外放", isOn: Binding(get: { model.speaker }, set: { model.setSpeaker($0) }))
+                if model.inCall {
+                    LabeledContent("通话输出") { OutputMenu() }
+                }
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Picker("接通时无耳机", selection: Binding(
+                        get: { model.defaultSpeaker }, set: { model.defaultSpeaker = $0 }
+                    )) {
+                        Text("扬声器").tag(true)
+                        Text("听筒").tag(false)
+                    }
+                }
                 if model.picture.supported {
                     Toggle("切到后台时使用画中画", isOn: Binding(
                         get: { model.pictureEnabled }, set: { model.pictureEnabled = $0 }

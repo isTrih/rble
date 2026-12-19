@@ -98,13 +98,44 @@ final class ReconnectWindow {
     }
 }
 
+/// A requested route can differ from the one granted by iOS. Never present
+/// a preference, a localized port name or the receive mute as the route.
+nonisolated enum CallOutput: Equatable, Sendable {
+    case idle, speaker, receiver, accessory(String)
+
+    init(port: AVAudioSession.Port?, name: String) {
+        switch port {
+        case nil: self = .idle
+        case .builtInSpeaker: self = .speaker
+        case .builtInReceiver: self = .receiver
+        default: self = .accessory(name.isEmpty ? "外接设备" : name)
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .idle: "未启用"
+        case .speaker: "扬声器"
+        case .receiver: "听筒"
+        case .accessory(let name): name
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .idle: "speaker"
+        case .speaker: "speaker.wave.2.fill"
+        case .receiver: "iphone"
+        case .accessory: "headphones"
+        }
+    }
+}
+
 /// AVAudioSession controls iOS routing. The Rust worker owns the RemoteIO
 /// streams, signal processing, encoder and network queue.
 private actor AudioDriver {
     private let native = AVAudioSession.sharedInstance()
     private var active = false
-    private var duplex = false
-    private(set) var speaker = true
 
     // The same default device name can represent different sample rates
     // after headset insertion, Bluetooth profile changes or an interruption.
@@ -121,12 +152,18 @@ private actor AudioDriver {
                      outputs: native.outputNumberOfChannels)
     }
 
-    func changedRoute() -> Bool {
-        guard active else { return false }
+    private var output: CallOutput {
+        guard active else { return .idle }
+        let port = native.currentRoute.outputs.first
+        return CallOutput(port: port?.portType, name: port?.portName ?? "")
+    }
+
+    func snapshot() -> (CallOutput, Bool) {
+        guard active else { return (.idle, false) }
         let next = current
-        guard next != opened else { return false }
-        opened = next
-        return true
+        let changed = next != opened
+        if changed { opened = next }
+        return (output, changed)
     }
 
     private func voiceOptions(_ speaker: Bool) -> AVAudioSession.CategoryOptions {
@@ -135,56 +172,54 @@ private actor AudioDriver {
         return options
     }
 
-    func activate(recording: Bool, revalidate: Bool = false) throws {
-        // Retain the selected receiver/headset while muting. The Rust worker
-        // closes its input endpoint independently of the output route.
-        let needsDuplex = recording || (duplex && AVAudioApplication.shared.recordPermission == .granted)
-        let category: AVAudioSession.Category = needsDuplex ? .playAndRecord : .playback
-        let mode: AVAudioSession.Mode = needsDuplex ? .voiceChat : .default
-        if !active || duplex != needsDuplex || native.category != category || native.mode != mode {
-            try native.setCategory(category, mode: mode, options: needsDuplex ? voiceOptions(speaker) : [.mixWithOthers])
-            // A headset or telephony route may negotiate a different rate.
+    func activate(recording: Bool, speaker: Bool, revalidate: Bool) throws -> CallOutput {
+        // Receiver routing needs playAndRecord even when just listening.
+        // Only an explicit, permitted unmute opens a Rust input stream.
+        if recording && AVAudioApplication.shared.recordPermission != .granted {
+            throw CocoaError(.userCancelled)
+        }
+        let changed = !active || native.category != .playAndRecord || native.mode != .voiceChat
+            || native.categoryOptions.contains(.defaultToSpeaker) != speaker
+        if changed {
+            try native.setCategory(.playAndRecord, mode: .voiceChat, options: voiceOptions(speaker))
             try? native.setPreferredSampleRate(48_000)
             try? native.setPreferredIOBufferDuration(0.005)
             try? native.setPrefersNoInterruptionsFromSystemAlerts(true)
-        } else if !revalidate {
-            return
         }
-        try native.setActive(true)
-        if !active { opened = current }
-        active = true
-        duplex = needsDuplex
+        if changed || revalidate {
+            try native.setActive(true)
+            let first = !active
+            active = true
+            // A temporary override also redirects the microphone. Never
+            // steal an accessory on join, resume or mic changes.
+            if speaker && output == .receiver { try? native.overrideOutputAudioPort(.speaker) }
+            if first { opened = current }
+        }
+        return output
     }
 
-    func setSpeaker(_ on: Bool) throws {
-        if active && duplex {
-            try native.setCategory(.playAndRecord, mode: .voiceChat, options: voiceOptions(on))
-            try native.overrideOutputAudioPort(.none)
-        }
-        speaker = on
-    }
-
-    var description: String {
-        guard active else { return "系统默认" }
-        return native.currentRoute.outputs.first?.portName ?? "系统默认"
+    func select(speaker: Bool, automatic: Bool) throws -> CallOutput {
+        guard active else { return .idle }
+        try native.setCategory(.playAndRecord, mode: .voiceChat, options: voiceOptions(speaker))
+        try native.overrideOutputAudioPort(speaker && !automatic ? .speaker : .none)
+        return output
     }
 
     func stop() {
         if active { try? native.setActive(false, options: .notifyOthersOnDeactivation) }
         active = false
         opened = nil
-        duplex = false
     }
 }
 
 /// AVAudioSession can block on route negotiation. Keep the requests ordered
 /// off the main actor and invalidate callbacks on leave or route loss.
-final class AudioSession {
+@Observable final class AudioSession {
     private let device = AudioDriver()
-    private var queue: Task<Void, Never>?
-    private var generation = 0
-    private(set) var description = "系统默认"
-    private var refreshing = false
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    private(set) var output: CallOutput = .idle
+    @ObservationIgnored var preferredSpeaker = true
 
     private func enqueue(_ action: @escaping @MainActor () async -> Void) {
         let before = queue
@@ -199,10 +234,9 @@ final class AudioSession {
         enqueue { [self] in
             guard request == generation else { return }
             do {
-                try await device.activate(recording: recording, revalidate: revalidate)
-                let route = await device.description
+                let result = try await device.activate(recording: recording, speaker: preferredSpeaker, revalidate: revalidate)
                 guard request == generation else { return }
-                description = route
+                output = result
                 completion(true)
             } catch {
                 if request == generation { completion(false) }
@@ -210,30 +244,36 @@ final class AudioSession {
         }
     }
 
-    func setSpeaker(_ on: Bool, then completion: @escaping (Bool) -> Void) {
+    func select(speaker: Bool, automatic: Bool, then completion: @escaping (Bool) -> Void) {
+        let request = generation
         enqueue { [self] in
-            do { try await device.setSpeaker(on); completion(true) }
-            catch { completion(false) }
+            guard request == generation else { return }
+            do {
+                let result = try await device.select(speaker: speaker, automatic: automatic)
+                guard request == generation else { return }
+                preferredSpeaker = speaker
+                output = result
+                completion(true)
+            } catch {
+                if request == generation { completion(false) }
+            }
         }
     }
 
     func refresh(then completion: @escaping (Bool) -> Void) {
-        guard !refreshing else { return }
-        refreshing = true
         let request = generation
         enqueue { [self] in
-            defer { refreshing = false }
-            let route = await device.description
-            let changed = await device.changedRoute()
             guard request == generation else { return }
-            description = route
+            let (actual, changed) = await device.snapshot()
+            guard request == generation else { return }
+            output = actual
             completion(changed)
         }
     }
 
     func stop() {
         generation &+= 1
-        description = "系统默认"
+        output = .idle
         enqueue { [device] in await device.stop() }
     }
 }

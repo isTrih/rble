@@ -122,7 +122,7 @@ struct SignInView: View {
                 }
             }
             .sheet(isPresented: $checks.presented, onDismiss: { checks.stop() }) { DeviceCheckView() }
-            .sheet(isPresented: $about) { About().privacyShield() }
+            .sheet(isPresented: $about) { About().withNotices() }
         }
     }
 

@@ -100,10 +100,11 @@ try {
   const outcome = readFileSync(result, "utf8");
   if (outcome !== "PASS") throw Error(/^FAIL [a-z ]+$/.test(outcome) ? outcome : "Smoke test failed");
   if (switchApps && !switched) throw Error("App switch was not exercised.");
+  if (switchApps) console.log("PASS listen-only routes, transient focus, draft and call continuity");
   if (activity) console.log("PASS Live Activity creation, channel switch, privacy toggle and immediate dismissal");
   if (expire) console.log("PASS 42s suspended, real server expiry, recovered room and visit, live playback, no mic");
   else if (switched) console.log("PASS 35s app switch" + (suspend ? " (21s suspended)" : "") + ", same process / session / visit, no reconnect, live playback, no mic");
-  console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, interruption during reconnect, headset privacy, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, pre-voice chat, quote, edit, withdraw, move, logout");
+  console.log("PASS iOS light appearance, switcher privacy, actual output mapping, " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, interruption during reconnect, headset privacy, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, pre-voice chat, quote, edit, withdraw, move, logout");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
