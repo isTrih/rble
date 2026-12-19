@@ -168,7 +168,7 @@ internal object MediaFiles {
     var checkingCache by mutableStateOf(false)
         private set
     fun mediaCache(clear: Boolean = false) {
-        if (!checkingCache && Calls.current.media) {
+        if (!checkingCache) {
             checkingCache = action(obj("kind" to "cache", "clear" to clear))
         }
     }

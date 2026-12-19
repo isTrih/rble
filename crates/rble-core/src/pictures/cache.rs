@@ -1,6 +1,7 @@
 //! Per-account disk cache. Ask the service for authorized metadata before a
 //! read, including on a cache hit. No user-supplied URL is fetched implicitly.
 mod motion;
+mod view;
 use super::{MIB, decode, fit, invalid};
 use crate::files::{Private, Transfer};
 use crate::{
@@ -13,13 +14,19 @@ use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
-use tempfile::{NamedTempFile, TempDir};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tempfile::NamedTempFile;
+use tokio::{
+    io::{AsyncWrite, AsyncWriteExt},
+    sync::Mutex as Gate,
+};
+use view::View;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
 #[serde(
@@ -37,8 +44,26 @@ pub enum Preview {
 #[derive(Clone)]
 pub struct PreviewStore {
     directory: PathBuf,
+    server: crate::ServerAddress,
+    account: i64,
     client: Client,
     base: Url,
+}
+
+// Independent views can resolve the same bytes through different media IDs.
+// Serialize only a single cache path, never network or disk work under the
+// registry lock. Weak entries live at most until the next access.
+fn download_gate(file: &Path) -> Arc<Gate<()>> {
+    type Registry = Mutex<HashMap<PathBuf, Weak<Gate<()>>>>;
+    static ACTIVE: LazyLock<Registry> = LazyLock::new(Registry::default);
+    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    active.retain(|_, gate| gate.strong_count() != 0);
+    if let Some(gate) = active.get(file).and_then(Weak::upgrade) {
+        return gate;
+    }
+    let gate = Arc::new(Gate::new(()));
+    active.insert(file.to_owned(), Arc::downgrade(&gate));
+    gate
 }
 
 fn public_url(base: &str) -> Result<Url> {
@@ -120,6 +145,9 @@ fn ensure_account(directory: &Path, create: bool) -> Result<()> {
 // could have been produced by this cache, never active views or exports.
 fn cache_bytes(directory: &Path, clear: bool) -> Result<u64> {
     ensure_account(directory, false)?;
+    if clear {
+        view::reclaim(&directory.join("views"));
+    }
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -226,9 +254,11 @@ fn publish(path: &Path, meta: &FileMeta, raw: Vec<u8>, edge: u32) -> Result<()> 
 /// The UI only receives a path to a verified, bounded local file. The session
 /// retains ownership until the viewer closes, the user navigates or signs out.
 pub struct Opened {
-    _directory: TempDir,
+    _directory: View,
     pub path: PathBuf,
     pub video: bool,
+    /// True when the verified primary was already present on this device.
+    pub cached: bool,
 }
 enum Origin {
     Public(Url),
@@ -271,7 +301,13 @@ fn primary_extension(meta: &FileMeta, video: bool) -> Result<&'static str> {
     }
 }
 
-fn verify_primary(directory: TempDir, path: PathBuf, meta: FileMeta, ext: &str) -> Result<Opened> {
+fn verify_primary(
+    directory: View,
+    path: PathBuf,
+    meta: FileMeta,
+    ext: &str,
+    cached: bool,
+) -> Result<Opened> {
     use std::io::{BufReader, Read};
     let path = match ext {
         "mp4" => super::video::frontload(&path, directory.path())?,
@@ -300,6 +336,7 @@ fn verify_primary(directory: TempDir, path: PathBuf, meta: FileMeta, ext: &str) 
         _directory: directory,
         path,
         video: ext != "image",
+        cached,
     })
 }
 
@@ -312,6 +349,12 @@ fn account_directory(root: &Path, session: &Session) -> PathBuf {
 }
 
 impl Session {
+    /// Count or clear only this member's on-disk media. This operation is
+    /// independent of the current S3 configuration. Run it on a file worker.
+    pub fn media_cache_bytes(&self, root: &Path, clear: bool) -> Result<u64> {
+        cache_bytes(&account_directory(root, self), clear)
+    }
+
     /// Opt a media worker into reusing its own confirmed encodes. The
     /// caller supplies the application directory, never a server path.
     pub fn with_upload_cache(mut self, root: &Path) -> Self {
@@ -393,9 +436,18 @@ impl PreviewStore {
             .build()?;
         Ok(Self {
             directory: account_directory(root, session),
+            server: session.server().clone(),
+            account: session.user.id,
             client,
             base: public_url(base)?,
         })
+    }
+
+    fn check_account(&self, session: &Session) -> Result<()> {
+        if self.account != session.user.id || session.server() != &self.server {
+            return Err(Error::Protocol);
+        }
+        Ok(())
     }
 
     async fn source(&self, session: &Session, preview: Preview) -> Result<(Origin, FileMeta)> {
@@ -435,13 +487,15 @@ impl PreviewStore {
     }
 
     pub async fn preview(&self, session: &Session, preview: Preview) -> Result<PathBuf> {
+        self.check_account(session)?;
         let (source, meta) = self.source(session, preview).await?;
         let edge = if matches!(preview, Preview::Avatar(_)) {
             160
         } else {
             640
         };
-        self.picture(session, source, meta, edge).await
+        self.picture(session, source, meta, edge, Some(preview))
+            .await
     }
 
     /// Presentation files are selected by a verified snapshot, never a URL
@@ -453,6 +507,7 @@ impl PreviewStore {
         key: &str,
         icon: bool,
     ) -> Result<PathBuf> {
+        self.check_account(session)?;
         let meta = snapshot.resources.get(key).ok_or(Error::Protocol)?;
         let edge = if icon { 256 } else { 1280 };
         if !snapshot.valid()
@@ -467,7 +522,8 @@ impl PreviewStore {
             return Err(invalid());
         }
         let source = Origin::Public(object_url(&self.base, key, "primary")?);
-        self.picture(session, source, meta.clone(), edge).await
+        self.picture(session, source, meta.clone(), edge, None)
+            .await
     }
 
     async fn picture(
@@ -476,8 +532,23 @@ impl PreviewStore {
         source: Origin,
         meta: FileMeta,
         edge: u32,
+        preview: Option<Preview>,
     ) -> Result<PathBuf> {
         let file = self.directory.join(format!("{}-{edge}.png", meta.sha256));
+        let pending = download_gate(&file);
+        let guard = match pending.clone().try_lock_owned() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let guard = pending.lock_owned().await;
+                // Access may have been revoked while another view was fetching.
+                if let Some(target) = preview
+                    && self.source(session, target).await?.1 != meta
+                {
+                    return Err(Error::Protocol);
+                }
+                guard
+            }
+        };
         let check = file.clone();
         let hit = tokio::task::spawn_blocking(move || {
             ensure_account(check.parent().ok_or(Error::Cache)?, false)?;
@@ -496,9 +567,12 @@ impl PreviewStore {
         let mut raw = Vec::with_capacity(meta.bytes as usize);
         self.fetch(session, source, &meta, &mut raw, None).await?;
         let target = file.clone();
-        tokio::task::spawn_blocking(move || publish(&target, &meta, raw, edge))
-            .await
-            .map_err(|_| Error::Cache)??;
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            publish(&target, &meta, raw, edge)
+        })
+        .await
+        .map_err(|_| Error::Cache)??;
         Ok(file)
     }
 
@@ -554,6 +628,11 @@ impl PreviewStore {
     /// Only a deliberate action fetches the primary. The owner of this future
     /// can drop it at any await point to cancel and erase the partial file.
     pub async fn open(&self, session: &Session, id: i64, progress: &Transfer) -> Result<Opened> {
+        self.check_account(session)?;
+        progress.run(self.open_view(session, id, progress)).await
+    }
+
+    async fn open_view(&self, session: &Session, id: i64, progress: &Transfer) -> Result<Opened> {
         let media = session.media(id).await?;
         if !matches!(media.purpose, Purpose::Image | Purpose::Video)
             || public_url(&media.public_base_url)? != self.base
@@ -570,12 +649,7 @@ impl PreviewStore {
         let parent = self.directory.join("views");
         let temp = tokio::task::spawn_blocking(move || {
             ensure_account(parent.parent().ok_or(Error::Cache)?, true)?;
-            ensure_directory(&parent, true)?;
-            Ok::<_, Error>(
-                tempfile::Builder::new()
-                    .prefix("view-")
-                    .tempdir_in(parent)?,
-            )
+            View::new(&parent)
         })
         .await
         .map_err(|_| Error::Cache)??;
@@ -583,6 +657,7 @@ impl PreviewStore {
         let cached = self
             .directory
             .join(format!("{}.media", object.metadata.sha256));
+        let guard = download_gate(&cached).lock_owned().await;
         let (saved, view, meta) = (cached.clone(), path.clone(), object.metadata.clone());
         let hit = tokio::task::spawn_blocking(move || reuse(&saved, &view, &meta))
             .await
@@ -611,7 +686,8 @@ impl PreviewStore {
             return Err(Error::Protocol);
         }
         tokio::task::spawn_blocking(move || {
-            let result = verify_primary(temp, path.clone(), object.metadata, ext)?;
+            let _guard = guard;
+            let result = verify_primary(temp, path.clone(), object.metadata, ext, hit)?;
             if !hit {
                 retain(&path, &cached)
             }
@@ -633,6 +709,34 @@ impl PreviewStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn independent_downloads_and_cancellation_release_their_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let item = root.path().join("reader/photo.media");
+        let gate = download_gate(&item);
+        let first = gate.clone().lock_owned().await;
+        assert!(download_gate(&item).try_lock().is_err());
+        for different in ["reader/video.media", "sender/photo.media"] {
+            assert!(
+                download_gate(&root.path().join(different))
+                    .try_lock()
+                    .is_ok()
+            );
+        }
+        let progress = Transfer::default();
+        let waiting = progress.run(async { Ok(download_gate(&item).lock_owned().await) });
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        progress.cancel();
+        assert!(matches!(waiting.await, Err(Error::Api(499, _))));
+        assert!(gate.try_lock().is_err());
+        drop(first);
+        assert!(gate.try_lock().is_ok());
+        let dead = Arc::downgrade(&gate);
+        drop(gate);
+        assert!(dead.upgrade().is_none());
+    }
+
     #[test]
     fn never_joins_external_or_staging_uris_to_a_cdn_origin() {
         let base = public_url("https://cdn.invalid/community").unwrap();
@@ -700,6 +804,32 @@ mod tests {
         assert_eq!(fs::read(view).unwrap(), bytes);
         assert!(!cached.exists() && !large.exists());
     }
+    // Logical size only. Sparse files exercise the same 64-bit accounting
+    // as a member's history without downloading or allocating actual videos.
+    #[cfg(unix)]
+    #[test]
+    fn local_history_can_exceed_twenty_gibibytes() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("history");
+        fs::create_dir(&dir).unwrap();
+        let size = 256 * MIB;
+        for i in 0..84 {
+            let file = fs::File::create(dir.join(format!("{i:064x}.media"))).unwrap();
+            if i == 0 {
+                file.set_len(MIB).unwrap();
+                if file.metadata().unwrap().blocks() != 0 {
+                    return; // Avoid allocating real space on non-sparse volumes.
+                }
+            }
+            file.set_len(size).unwrap();
+        }
+        assert_eq!(cache_bytes(&dir, false).unwrap(), 21 * 1024 * MIB);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 84);
+        assert_eq!(cache_bytes(&dir, true).unwrap(), 0);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
     #[cfg(unix)]
     #[test]
     fn cleanup_never_follows_links() {

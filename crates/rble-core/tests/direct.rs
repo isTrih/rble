@@ -435,7 +435,14 @@ async fn voice_attachments() {
             .preview(&owner, Preview::Avatar(face))
             .await
             .unwrap();
-        let path = cache.preview(&reader, Preview::Avatar(face)).await.unwrap();
+        assert!(cache.preview(&owner, Preview::Avatar(face)).await.is_err());
+        let second = PreviewStore::new(&root, &reader, &base).unwrap();
+        let (one, two) = tokio::join!(
+            cache.preview(&reader, Preview::Avatar(face)),
+            second.preview(&reader, Preview::Avatar(face)),
+        );
+        let path = one.unwrap();
+        assert_eq!(path, two.unwrap());
         assert_ne!(own, path);
         assert_eq!(image::image_dimensions(path).unwrap(), (160, 160));
         let photo = owner
@@ -509,13 +516,8 @@ async fn voice_attachments() {
             (Preview::Video(video.id), video.id),
         ] {
             assert!(own.preview(&owner, target).await.unwrap().is_file());
-            assert!(
-                own.open(&owner, id, &progress)
-                    .await
-                    .unwrap()
-                    .path
-                    .is_file()
-            );
+            let opened = own.open(&owner, id, &progress).await.unwrap();
+            assert!(opened.cached && opened.path.is_file());
         }
         assert!(own.cache(false).await.unwrap() > 0);
         assert_eq!(own.cache(true).await.unwrap(), 0);
@@ -523,10 +525,14 @@ async fn voice_attachments() {
         let view = reader.channel(0, None, None).await.unwrap();
         let post = view.messages.iter().find(|m| m.id == id).unwrap();
         assert!(post.content.as_ref().unwrap().attachments == attachments);
-        let preview = cache
-            .preview(&reader, Preview::Image(photo.id))
-            .await
-            .unwrap();
+        // Concurrent cold reads from different views must share a single
+        // download. Both callers still need independent authorization.
+        let (one, two) = tokio::join!(
+            cache.preview(&reader, Preview::Image(photo.id)),
+            second.preview(&reader, Preview::Image(photo.id)),
+        );
+        let preview = one.unwrap();
+        assert_eq!(preview, two.unwrap());
         assert_eq!(image::image_dimensions(&preview).unwrap(), (480, 270));
         assert_eq!(
             cache
@@ -535,26 +541,40 @@ async fn voice_attachments() {
                 .unwrap(),
             preview
         );
-        let poster = cache
-            .preview(&reader, Preview::Video(video.id))
-            .await
-            .unwrap();
+        let (one, two) = tokio::join!(
+            cache.preview(&reader, Preview::Video(video.id)),
+            second.preview(&reader, Preview::Video(video.id)),
+        );
+        let poster = one.unwrap();
+        assert_eq!(poster, two.unwrap());
         assert_eq!(image::image_dimensions(poster).unwrap(), (640, 360));
         let progress = Transfer::default();
-        let opened = cache.open(&reader, video.id, &progress).await.unwrap();
+        let (one, two) = tokio::join!(
+            cache.open(&reader, video.id, &progress),
+            second.open(&reader, video.id, &external),
+        );
+        let (opened, other) = (one.unwrap(), two.unwrap());
         assert!(opened.video && opened.path.extension().unwrap() == "mp4");
+        assert!(other.video && other.path != opened.path);
+        assert_ne!(opened.cached, other.cached);
         let movie = opened.path.clone();
         assert!(movie.is_file());
         drop(opened);
-        assert!(!movie.exists());
+        assert!(!movie.exists() && other.path.is_file());
         // A new reader simulates restarting the app. The test CDN counts all
         // GETs and will fail the lab if a second copy crosses the network.
         let next = PreviewStore::new(&root, &reader, &base).unwrap();
         let replay = next.open(&reader, video.id, &progress).await.unwrap();
-        assert!(replay.video && replay.path.is_file());
-        let picture = cache.open(&reader, photo.id, &progress).await.unwrap();
-        assert!(!picture.video);
+        assert!(replay.cached && replay.video && replay.path.is_file());
+        let (one, two) = tokio::join!(
+            cache.open(&reader, photo.id, &progress),
+            second.open(&reader, photo.id, &external),
+        );
+        let (picture, parallel) = (one.unwrap(), two.unwrap());
+        assert!(!picture.video && !parallel.video && picture.path != parallel.path);
+        assert_ne!(picture.cached, parallel.cached);
         let again = next.open(&reader, photo.id, &progress).await.unwrap();
+        assert!(again.cached);
         assert_eq!(image::image_dimensions(&again.path).unwrap(), (800, 450));
         assert!(next.cache(false).await.unwrap() > 0);
         assert_eq!(image::image_dimensions(&picture.path).unwrap(), (800, 450));

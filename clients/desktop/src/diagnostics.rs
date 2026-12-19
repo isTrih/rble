@@ -204,6 +204,8 @@ impl Trace {
                 MediaAction::Avatar { .. } => "avatar",
                 MediaAction::Cancel { .. } => "cancel_upload",
                 MediaAction::Open { .. } => "preview",
+                MediaAction::Cache { clear: true } => "cache_clear",
+                MediaAction::Cache { clear: false } => "cache_measure",
                 _ => return,
             },
             _ => return,
@@ -251,6 +253,26 @@ impl Trace {
             Update::Media {
                 event: MediaEvent::Done { .. },
             } => "upload_failed",
+            Update::Media {
+                event:
+                    MediaEvent::Open {
+                        path: Some(_),
+                        cached,
+                        ..
+                    },
+            } => {
+                if *cached {
+                    "preview_disk"
+                } else {
+                    "preview_downloaded"
+                }
+            }
+            Update::Media {
+                event: MediaEvent::Cache { bytes: Some(_) },
+            } => "cache_ok",
+            Update::Media {
+                event: MediaEvent::Cache { bytes: None },
+            } => "cache_failed",
             Update::Management { data: Some(_), .. } => "manage_ok",
             Update::Management { .. } => "manage_failed",
             Update::ConnectionCheck {
@@ -373,13 +395,26 @@ mod tests {
             invite: Some("sensitive".into()),
             remember: true,
         });
-        trace.update(&Update::Media {
-            event: MediaEvent::Open {
+        for cached in [false, true] {
+            let event = MediaEvent::Open {
                 upload_id: 999,
                 path: Some("sensitive".into()),
                 video: false,
-            },
-        });
+                cached,
+            };
+            assert!(
+                serde_json::to_value(&event)
+                    .unwrap()
+                    .get("cached")
+                    .is_none()
+            );
+            trace.update(&Update::Media { event });
+        }
+        for bytes in [Some(12345678), None] {
+            trace.update(&Update::Media {
+                event: MediaEvent::Cache { bytes },
+            });
+        }
         trace.update(&Update::Failure {
             message: "sensitive",
         });
@@ -392,6 +427,20 @@ mod tests {
         };
         let data = fs::read_to_string(&path).unwrap();
         assert!(data.contains("login") && data.contains("error") && !data.contains("sensitive"));
+        for state in [
+            "preview_disk",
+            "preview_downloaded",
+            "cache_ok",
+            "cache_failed",
+        ] {
+            assert!(data.contains(state));
+        }
+        for line in data.lines() {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            if entry["data"]["event"] == "state" {
+                assert_eq!(entry["data"].as_object().unwrap().len(), 2);
+            }
+        }
         assert!(trace.action(DebugAction::Disable));
         trace.state("unused");
         assert!(trace.action(DebugAction::Clear));

@@ -44,7 +44,7 @@ On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/
 
 ## Installer updates
 
-Desktop preview 6 and public Android build 7 check `updates-preview-v3.json` at the fixed HTTPS release origin. Older preview builds continue to use the signed V2 feed. The build-time `RBLE_RELEASE_CHANNEL` can also select `beta` or `stable`. Joining a community never changes this choice. The V3 signature covers the channel, start time, rollout in basis points, minimum build, icon pack version, hashes and expiration. A local random bucket makes rollout stable without sending a device or account ID. Clients remember the newest verified manifest to reject replay and reject changes to published package bytes. A community's `release.changed` event only prompts a fresh check of the official feed. Background checks and downloads run on startup and about every six hours. A 15-minute retry follows a failed check. Local debug, internal and UI-test builds skip automatic checks.
+Desktop preview 6 and later and public Android build 7 and later check `updates-preview-v3.json` at the fixed HTTPS release origin. Older preview builds continue to use the signed V2 feed. The build-time `RBLE_RELEASE_CHANNEL` can also select `beta` or `stable`. Joining a community never changes this choice. The V3 signature covers the channel, start time, rollout in basis points, minimum build, icon pack version, hashes and expiration. A local random bucket makes rollout stable without sending a device or account ID. Clients remember the newest verified manifest to reject replay and reject changes to published package bytes. A community's `release.changed` event only prompts a fresh check of the official feed. Background checks and downloads run on startup and about every six hours. A 15-minute retry follows a failed check. Local debug, internal and UI-test builds skip automatic checks.
 
 Full installers use the standard packaging commands above. Run the same installer script with a final `--delta-target` to prepare the alternate desktop installer used for patch generation. Validate and notarize both Mac packages. The signed feed authenticates each installed dictionary, patch and reconstructed artifact separately. Any unavailable or incompatible patch falls back to the full installer.
 
@@ -88,7 +88,9 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 
 - 桌面选择 JPEG、PNG、WebP 图片或兼容的 MP4、MOV、WebM 视频。Windows 优先用系统媒体转码器，macOS 安装包带有使用 AVFoundation 的独立编码工具。系统解码器无法打开视频时可以使用本机 FFmpeg（含 libx264、AAC）和 ffprobe，限制解码和编码线程，转码进程以较低优先级运行。
 - iOS 与 Android 使用系统照片选择器，仅访问选中项目。系统在应用私有目录内按方向缩放照片。iOS 使用 AVFoundation，Android 使用 Media3 在后台重新编码视频。输出为 720p 级别的 MP4，保留已有音轨，不会在转换失败时改传原片。
-- 共享 Rust 内核按质量 72 生成有损 WebP，保留透明通道。聊天图片最长边 2560 像素，缩略图 480，视频封面 640，头像居中裁切至不超过 512。每次只对压缩后的主文件和缩略图或封面申请直传。视频上限 256 MiB 和 1 小时。MP4 索引位于媒体数据之前。消息只带已确认的上传 ID 或外链。桌面和手机仅按需请求可见预览，限制为 3 个并行任务，磁盘缓存按服务器和账号隔离，没有固定容量上限。头像、缩略图、封面和点开过的图片、视频会复用本机副本。发送端在对象确认或服务端确认复用后，将本机压缩成品存入相同的缓存，首次查看自己发出的内容也无需再次下载。重新打开完整附件时核对授权、大小和 SHA-256。缓存写入失败不影响已成功的上传。桌面在「音频与显示」、iOS 在「设置」、Android 在「我的」查看或清理当前账号的媒体缓存。清理不会移除已保存的频道文件或打断播放。内存和 GPU 纹理仍受单独的预算限制。
+- 共享 Rust 内核按质量 72 生成有损 WebP，保留透明通道。聊天图片最长边 2560 像素，缩略图 480，视频封面 640，头像居中裁切至不超过 512。每次只对压缩后的主文件和缩略图或封面申请直传。视频上限 256 MiB 和 1 小时。MP4 索引位于媒体数据之前。消息只带已确认的上传 ID 或外链。桌面和手机按需加载可见预览，最多同时处理 3 个任务。
+- 磁盘缓存按服务器和账号隔离，没有固定容量上限。头像、缩略图、封面和点开过的图片、视频会复用本机副本。发送端在对象确认或服务端确认复用后，将本机压缩成品存入相同的缓存，首次查看自己发出的内容也无需再次下载。同一进程的多个视图同时打开同一份素材时共用一次下载。重新打开完整附件时核对授权、大小和 SHA-256。缓存写入失败不影响已成功的上传。
+- 桌面在「音频与显示」、iOS 在「设置」、Android 在「我的」查看或清理当前账号的媒体缓存。已登录用户在服务器关闭媒体存储时仍能清理。清理会回收异常退出留下的临时预览，保留正在播放的内容和已保存的频道文件。内存与 GPU 纹理单独设限。开启本机诊断后，完整预览的来源会记为 `preview_disk` 或 `preview_downloaded`，不包含附件 ID、路径或链接。
 - 全部上传和编解码均在音频回调之外执行。使用 `cargo test --locked -p rble-core --lib pictures::video -- --ignored` 验证本机 FFmpeg 和 MP4/WebM 预处理。
 
 ## 频道文件

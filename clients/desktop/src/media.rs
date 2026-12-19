@@ -71,6 +71,8 @@ pub enum MediaEvent {
         upload_id: i64,
         path: Option<PathBuf>,
         video: bool,
+        #[serde(skip)]
+        cached: bool,
     },
     Done {
         request: String,
@@ -102,6 +104,7 @@ pub(super) fn refused(action: MediaAction, emit: &Emit) {
                 upload_id,
                 path: None,
                 video: false,
+                cached: false,
             },
         ),
         other => {
@@ -193,7 +196,6 @@ pub(super) async fn run(
     let mut work: JoinSet<Result<Output>> = JoinSet::new();
     let mut pending: Pending = None;
     let mut previews = JoinSet::new();
-    let mut cache = JoinSet::new();
     let mut opening: JoinSet<Result<Opened>> = JoinSet::new();
     let mut opened = None;
     let mut viewing = None;
@@ -224,7 +226,7 @@ pub(super) async fn run(
                 opening=JoinSet::new();
                 drop(opened.take());
                 if let Some(upload_id)=viewing.take() {
-                    send(emit,MediaEvent::Open{upload_id,path:None,video:false});
+                    send(emit,MediaEvent::Open{upload_id,path:None,video:false,cached:false});
                 }
                 previews=JoinSet::new();
                 for target in requested.drain(){send(emit,MediaEvent::Preview{target,path:None});}
@@ -251,27 +253,21 @@ pub(super) async fn run(
                 let Some(upload_id)=viewing else {continue};
                 match result.unwrap_or(Err(Error::Cache)) {
                     Ok(file)=>{
-                        send(emit,MediaEvent::Open{upload_id,path:Some(file.path.clone()),video:file.video});
+                        send(emit,MediaEvent::Open{upload_id,path:Some(file.path.clone()),video:file.video,cached:file.cached});
                         opened=Some(file);
                     }
                     Err(Error::Revoked)=>return Err(Error::Revoked),
                     Err(_)=>{
                         viewing=None;
-                        send(emit,MediaEvent::Open{upload_id,path:None,video:false});
+                        send(emit,MediaEvent::Open{upload_id,path:None,video:false,cached:false});
                         emit(Update::Failure{message:"附件已撤下、格式无效或当前无法访问。"})
                     }
                 }
             }
-            Some(bytes)=cache.join_next()=>send(emit,MediaEvent::Cache{bytes:bytes.ok().flatten()}),
             action=rx.recv()=>{
                 let Some(action)=action else{return Ok(())};
                 match action {
-                    MediaAction::Cache{clear}=>{
-                        if cache.is_empty(){
-                            let storage=store.clone();
-                            cache.spawn(async move {storage.cache(clear).await.ok()});
-                        }
-                    }
+                    MediaAction::Cache{..}=>unreachable!("handled by the session"),
                     MediaAction::Preview{target}=>{
                         if requested.insert(target) {
                             if waiting.len()>=48 && let Some(old)=waiting.pop_front() {

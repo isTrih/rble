@@ -431,9 +431,7 @@ impl Controller {
                 });
             }
             5 => {
-                if ui.get_media_ready() {
-                    self.files.action(&self.desktop, &ui, "cache", "");
-                }
+                self.files.action(&self.desktop, &ui, "cache", "");
                 ui.set_audio_devices_loaded(false);
                 self.dispatch(Command::ListAudio);
                 if ui.get_connected() {

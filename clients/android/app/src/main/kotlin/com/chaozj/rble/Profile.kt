@@ -176,13 +176,11 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                 ActionRow(R.drawable.ic_palette, "我的装扮") { Native.command("inventory"); sheet = "我的装扮" }
                 ActionRow(R.drawable.ic_smartphone, "登录设备") { Native.command("devices"); sheet = "登录设备" }
                 ActionRow(R.drawable.ic_shield_check, "我的连接记录") { sheet = "我的连接记录" }
-                if (state.media) {
-                    val context = LocalContext.current
-                    LaunchedEffect(Unit) { MediaFiles.mediaCache() }
-                    val usage = MediaFiles.cacheBytes?.let { android.text.format.Formatter.formatFileSize(context, it) }
-                    ActionRow(R.drawable.ic_folder, "媒体缓存  " + if (MediaFiles.checkingCache) "处理中…" else usage.orEmpty()) {
-                        if (!MediaFiles.checkingCache) sheet = "媒体缓存"
-                    }
+                val context = LocalContext.current
+                LaunchedEffect(Unit) { MediaFiles.mediaCache() }
+                val usage = MediaFiles.cacheBytes?.let { android.text.format.Formatter.formatFileSize(context, it) }
+                ActionRow(R.drawable.ic_folder, "媒体缓存  " + if (MediaFiles.checkingCache) "处理中…" else usage.orEmpty()) {
+                    if (!MediaFiles.checkingCache) sheet = "媒体缓存"
                 }
                 ActionRow(R.drawable.ic_info, if (AppUpdates.label == null) "关于 Rble" else "关于 Rble · 更新已就绪") { sheet = "关于 Rble" }
             }

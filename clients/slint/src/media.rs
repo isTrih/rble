@@ -258,6 +258,7 @@ impl Files {
                 upload_id,
                 path,
                 video,
+                ..
             } => {
                 if self.opening != Some(upload_id) {
                     return;

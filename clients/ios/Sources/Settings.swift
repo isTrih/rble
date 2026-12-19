@@ -78,20 +78,18 @@ struct SettingsPage: View {
                 Section {
                     NavigationLink { SoundPreferences() } label: { Label("语音设置", systemImage: "waveform") }
                     NavigationLink { LocalDiagnostics() } label: { Label("本机诊断", systemImage: "stethoscope") }
-                    if model.files.enabled {
-                        Button { clearMedia = true } label: {
-                            LabeledContent {
-                                if model.files.checkingCache { ProgressView() }
-                                else if let bytes = model.files.cacheBytes {
-                                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-                                }
-                            } label: { Label("媒体缓存", systemImage: "internaldrive") }
-                        }
-                        .onAppear { model.files.mediaCache() }
-                        .disabled(model.files.checkingCache)
-                        .confirmationDialog("清理此账号在本机的头像、图片和视频缓存？", isPresented: $clearMedia, titleVisibility: .visible) {
-                            Button("清理缓存", role: .destructive) { model.files.mediaCache(clear: true) }
-                        }
+                    Button { clearMedia = true } label: {
+                        LabeledContent {
+                            if model.files.checkingCache { ProgressView() }
+                            else if let bytes = model.files.cacheBytes {
+                                Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                            }
+                        } label: { Label("媒体缓存", systemImage: "internaldrive") }
+                    }
+                    .onAppear { model.files.mediaCache() }
+                    .disabled(model.files.checkingCache)
+                    .confirmationDialog("清理此账号在本机的头像、图片和视频缓存？", isPresented: $clearMedia, titleVisibility: .visible) {
+                        Button("清理缓存", role: .destructive) { model.files.mediaCache(clear: true) }
                     }
                     if UIApplication.shared.supportsAlternateIcons {
                         Toggle("图标跟随服务器", isOn: $followIcon)

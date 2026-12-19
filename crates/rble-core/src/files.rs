@@ -89,7 +89,7 @@ impl Transfer {
         }
     }
 
-    async fn run<T>(&self, task: impl Future<Output = Result<T>>) -> Result<T> {
+    pub(crate) async fn run<T>(&self, task: impl Future<Output = Result<T>>) -> Result<T> {
         tokio::select! {biased;
             _=self.stop.cancelled()=>Err(cancelled()),
             result=task=>result

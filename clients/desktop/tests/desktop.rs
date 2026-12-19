@@ -211,6 +211,62 @@ fn file_manager_transfers_in_voice_and_cancels_on_logout() {
 }
 
 #[test]
+#[ignore = "requires a private TLS sandbox without object storage"]
+fn local_cache_remains_manageable_without_s3() {
+    use rble_desktop::{MediaAction, MediaEvent};
+    use sha2::{Digest, Sha256};
+    let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let app = Desktop::start(
+        Configuration {
+            directory: dir.path().into(),
+            loopback_ca: Some(std::fs::read(root.join("certificates/ca.pem")).unwrap()),
+        },
+        move |u| {
+            let _ = tx.send(u);
+        },
+    )
+    .unwrap();
+    assert!(app.dispatch(Command::Login {
+        host: "127.0.0.1".into(),
+        username: format!("ui_{}", &chat::nonce()[..12]),
+        password: chat::nonce(),
+        invite: Some(std::fs::read_to_string(root.join("private/member.invite")).unwrap()),
+        remember: false
+    }));
+    let Update::Account { user } = next(&rx, |u| matches!(u, Update::Account { .. })) else {
+        unreachable!()
+    };
+    next(&rx, |u| {
+        matches!(
+            u,
+            Update::Media {
+                event: MediaEvent::Ready { enabled: false, .. }
+            }
+        )
+    });
+    let key = format!("{:x}", Sha256::digest(format!("127.0.0.1:{}", user.id)));
+    let cache = dir.path().join("previews").join(key);
+    std::fs::create_dir_all(&cache).unwrap();
+    let file = cache.join(format!("{}.media", "a".repeat(64)));
+    std::fs::write(&file, b"cached").unwrap();
+    for (clear, expected) in [(false, 6), (true, 0)] {
+        assert!(app.dispatch(Command::Media {
+            action: Box::new(MediaAction::Cache { clear })
+        }));
+        next(&rx, |u| {
+            matches!(u, Update::Media {
+            event: MediaEvent::Cache { bytes: Some(bytes) }
+        } if *bytes == expected)
+        });
+        assert_eq!(file.exists(), !clear);
+    }
+    assert!(app.dispatch(Command::Logout));
+    next(&rx, |u| matches!(u, Update::SignedOut));
+}
+
+#[test]
 #[ignore = "requires private TLS sandbox"]
 fn native_state_transitions() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").expect("sandbox"));

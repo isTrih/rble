@@ -91,7 +91,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     private(set) var checkingCache = false
 
     func mediaCache(clear: Bool = false) {
-        guard enabled, !checkingCache else { return }
+        guard !checkingCache else { return }
         checkingCache = action(["kind": "cache", "clear": clear])
     }
     var canAvatar: Bool { enabled && model.account?.has(11) == true }

@@ -337,8 +337,15 @@ async fn signed_in(
         // A slow audio driver may stall device enumeration. Coalesce duplicate
         // requests, and never hold the account/management request queue behind it.
         let mut scan = tokio::task::JoinSet::new();
+        let mut media_cache = tokio::task::JoinSet::new();
         loop {
             let command = tokio::select! {
+                Some(result) = media_cache.join_next(), if !media_cache.is_empty() => {
+                    emit(Update::Media { event: media::MediaEvent::Cache {
+                        bytes: result.ok().flatten()
+                    }});
+                    continue;
+                }
                 result = scan.join_next(), if !scan.is_empty() => {
                     if let Some(Ok(items)) = result { emit(Update::AudioDevices { items }); }
                     else { emit(Update::failure(&Error::AudioDevice)); }
@@ -365,11 +372,22 @@ async fn signed_in(
                         super::files::refused(request, &e.into_inner().1, emit)
                     }
                 }
-                Command::Media { action } => {
-                    if let Err(e) = files.try_send(*action) {
-                        media::refused(e.into_inner(), emit);
+                Command::Media { action } => match *action {
+                    // The local cache remains manageable even when the
+                    // community disables uploads or storage is unreachable.
+                    media::MediaAction::Cache { clear } => {
+                        if media_cache.is_empty() {
+                            let (user, root) = (session.clone(), directory.to_owned());
+                            media_cache
+                                .spawn_blocking(move || user.media_cache_bytes(&root, clear).ok());
+                        }
                     }
-                }
+                    action => {
+                        if let Err(e) = files.try_send(action) {
+                            media::refused(e.into_inner(), emit);
+                        }
+                    }
+                },
                 Command::ListAudio => {
                     if scan.is_empty() {
                         scan.spawn_blocking(audio::devices);

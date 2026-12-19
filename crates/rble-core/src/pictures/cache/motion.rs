@@ -120,6 +120,7 @@ impl PreviewStore {
         snapshot: &crate::config::Snapshot,
         key: &str,
     ) -> Result<Motion> {
+        self.check_account(session)?;
         let meta = snapshot.resources.get(key).ok_or(Error::Protocol)?.clone();
         if !snapshot.valid()
             || meta.mime != "image/webp"
@@ -133,6 +134,7 @@ impl PreviewStore {
         let source = Origin::Public(object_url(&self.base, key, "animated")?);
         let png = self.directory.join(format!("{}-motion.png", meta.sha256));
         let timings = self.directory.join(format!("{}-motion.json", meta.sha256));
+        let guard = download_gate(&png).lock_owned().await;
         let (path, info) = (png.clone(), timings.clone());
         let hit = tokio::task::spawn_blocking(move || {
             ensure_account(path.parent().ok_or(Error::Cache)?, false)?;
@@ -145,9 +147,12 @@ impl PreviewStore {
         }
         let mut data = Vec::with_capacity(meta.bytes as usize);
         self.fetch(session, source, &meta, &mut data, None).await?;
-        tokio::task::spawn_blocking(move || compile(&png, &timings, &meta, data))
-            .await
-            .map_err(|_| Error::Cache)?
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            compile(&png, &timings, &meta, data)
+        })
+        .await
+        .map_err(|_| Error::Cache)?
     }
 }
 
