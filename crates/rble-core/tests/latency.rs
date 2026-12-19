@@ -6,6 +6,8 @@
 //! A second measurement replays actual arrival timestamps through the production
 //! mixer and a simulated device clock. It reports the first sample of each tick.
 #![cfg(feature = "audio")]
+#[path = "common/bursts.rs"]
+mod bursts;
 #[path = "common/duplex.rs"]
 mod duplex;
 #[path = "common/signal.rs"]
@@ -15,7 +17,7 @@ use rble_core::{
     Client, Device, ServerAddress,
     audio::{
         Processor,
-        mixer::{FRAME, Microphone, Mixer, RATE, TICK},
+        mixer::{FRAME, Microphone, Mixer, RATE, TICK, Totals},
         playback_target,
     },
     media::Audio,
@@ -28,6 +30,8 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 const STEP: u64 = (FRAME / TICK) as u64;
 const PERIOD: Duration = Duration::from_millis(10 * STEP);
 const COUNT: usize = RATE as usize * 8 / FRAME;
+const CALLBACKS: [usize; 5] = [128, 256, 480, 512, 960];
+const PLAYOUT_LIMIT: Duration = Duration::from_millis(110);
 async fn ready(voice: &mut Voice) {
     timeout(Duration::from_secs(6), async {
         while !voice.roster().udp || voice.roster().members.len() < 2 {
@@ -287,15 +291,16 @@ async fn measure(a: &mut Voice, b: &mut Voice, mode: Speech, base: u64) {
 // Use the received stream's exact pacing, including any local scheduling stalls.
 fn replay(trace: &[(Instant, Instant, Audio)], signal_delay: usize) -> [(f64, f64); 5] {
     // Keep all five device reports even if one period misses the deadline.
-    let results = [128, 256, 480, 512, 960].map(|n| playout(trace, n, signal_delay));
-    assert!(results.iter().all(|r| r.2 < Duration::from_millis(110)));
+    let results = CALLBACKS.map(|n| playout(trace, n, signal_delay));
+    assert!(results.iter().all(|r| r.2 < PLAYOUT_LIMIT));
     results.map(|(pct, excess, _)| (pct, excess))
 }
-fn playout(
+fn simulate(
     trace: &[(Instant, Instant, Audio)],
     callback: usize,
     signal_delay: usize,
-) -> (f64, f64, Duration) {
+    budget: Duration,
+) -> (Vec<Duration>, Totals) {
     let start = trace.iter().map(|v| v.0).min().unwrap();
     let samples = |at: Instant| ((at - start).as_secs_f64() * RATE as f64).round() as usize;
     let mut sent = [0; COUNT];
@@ -303,21 +308,36 @@ fn playout(
         sent[(packet.frame_number / STEP - 1) as usize] = samples(when);
     }
     let target = playback_target(RATE as usize, callback);
+    let budget = (budget.as_secs_f64() * RATE as f64).round() as usize;
     let mut queued = 0usize;
     let mut device = 0usize;
+    let mut wake = 0;
     let mut index = 0;
     let mut mixer = Mixer::default();
-    let mut delay = Vec::new();
+    let mut delay = Vec::with_capacity(trace.len());
     let mut played = [false; COUNT];
     while index < trace.len() || !mixer.silent() {
-        if index < trace.len() && samples(trace[index].1) < device {
+        let now;
+        if index < trace.len() && samples(trace[index].1) < wake {
+            now = samples(trace[index].1);
             mixer.push(trace[index].2.clone());
             index += 1;
         } else {
-            queued = queued.saturating_sub(callback);
-            device += callback;
+            now = wake;
+            if now == device {
+                queued = queued.saturating_sub(callback);
+                device += callback;
+            }
         }
+        wake = device;
+        // Optional stable-device comparison. Strict relay acceptance always
+        // passes zero. Real devices need eight regular callback intervals.
+        let deadline = device - callback + budget;
         while queued < target && !mixer.silent() {
+            if device >= callback * 9 && now < deadline && mixer.pending_packet() {
+                wake = deadline;
+                break;
+            }
             mixer.mix_observed(|_, frame, offset| {
                 let n = (frame / STEP - 1) as usize;
                 assert!(!std::mem::replace(&mut played[n], true), "duplicate audio");
@@ -331,6 +351,15 @@ fn playout(
     }
     let totals = mixer.totals();
     assert_eq!(totals.received as usize, delay.len());
+    (delay, totals)
+}
+
+fn playout(
+    trace: &[(Instant, Instant, Audio)],
+    callback: usize,
+    signal_delay: usize,
+) -> (f64, f64, Duration) {
+    let (mut delay, totals) = simulate(trace, callback, signal_delay, Duration::ZERO);
     let pct = delay.len() as f64 * 100.0 / trace.len() as f64;
     let window = 80.min(delay.len() / 3);
     assert!(window > 0);

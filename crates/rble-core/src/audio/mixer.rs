@@ -23,8 +23,9 @@ const CLEAN_TICKS: u8 = 100;
 const RECENT: Duration = Duration::from_secs(15);
 const MAX_DELAY: u64 = 16;
 const MAX_SPEAKERS: usize = 24;
-// Require 600 ms of continuous buffered speech after a gap. Subsequent
-// adjustments can remove at most one tick per 180 ms of uninterrupted audio.
+// Normally require 600 ms of buffered speech after a gap. When at least
+// 40 ms of extra playout delay has accumulated, a full, ordered reserve
+// can use the normal 180 ms adjustment interval right from the first cut.
 const STABLE_TICKS: u8 = 60;
 const ADJUST_INTERVAL: u8 = 18;
 
@@ -442,17 +443,24 @@ impl Speaker {
             return;
         }
         self.stable_ticks = self.stable_ticks.saturating_add(1);
-        if self.stable_ticks < STABLE_TICKS
-            || self.queue.len() < 2
+        // After a burst, use the earlier window only with 50 ms of verified
+        // speech ahead. Two ticks join this block. Three stay in reserve.
+        // A reversed packet keeps this talkspurt on the conservative path.
+        let early = self.stable_ticks == ADJUST_INTERVAL
+            && self.excess_samples >= 4 * TICK
+            && self.reordered.is_none();
+        let needed = if early { 5 } else { 2 };
+        if (!early && self.stable_ticks < STABLE_TICKS)
+            || self.queue.len() < needed as usize
             || recovery.is_none()
             || (!self.draining && self.consecutive < 2 * CLEAN_TICKS && self.queue.len() < 6)
         {
             return;
         }
-        let Some(first) = self.expected.filter(|n| *n <= u64::MAX - 2) else {
+        let Some(first) = self.expected.filter(|n| *n <= u64::MAX - needed) else {
             return;
         };
-        for n in first..first + 2 {
+        for n in first..first + needed {
             if !self.queue.get(&n).is_some_and(|packet| {
                 !packet.is_terminator
                     && relay_gain(packet) == self.gain
@@ -1049,6 +1057,118 @@ mod tests {
         assert_eq!(snapshot.received_ms, 3 * 6 * 10);
         assert_eq!(snapshot.concealed_ms, 3 * 2 * 10);
         assert_eq!(snapshot.recovered_ms, 0);
+    }
+    #[test]
+    fn early_recovery_requires_the_entire_reserve_to_be_usable() {
+        let packet = voice();
+        let mut paired = Microphone::with_bandwidth(48_000).unwrap();
+        assert!(paired.encode(&mut tone(), true).unwrap().is_none());
+        let long_packet = paired.encode(&mut tone(), true).unwrap().unwrap();
+        let check = |edit: &dyn Fn(&mut Speaker), extra: usize| {
+            let mut speaker = Speaker::new().unwrap();
+            speaker.add_delay(4);
+            speaker.stable_ticks = ADJUST_INTERVAL - 1;
+            for frame_number in 0..=6 {
+                speaker.insert(Audio {
+                    frame_number,
+                    ..packet.clone()
+                });
+            }
+            let mut stats = Totals::default();
+            assert!(speaker.decode(&mut stats, &mut |_| {}));
+            // The first two frames qualify in every case. Vary only the end
+            // of the reserve or the amount of time we have to repay.
+            edit(&mut speaker);
+            let mut algorithm = CatchUp::default();
+            let mut recovery = Some(&mut algorithm);
+            let queued = speaker.queue.len();
+            speaker.recover(&mut recovery, &mut stats, |_, _| {});
+            assert_eq!(recovery.is_none(), extra == 2);
+            assert_eq!(speaker.queue.len(), queued - extra);
+            assert_eq!(stats.received as usize, 1 + extra);
+        };
+        check(
+            &|s| {
+                s.queue.remove(&5);
+            },
+            0,
+        );
+        check(&|s| s.queue.get_mut(&5).unwrap().is_terminator = true, 0);
+        check(&|s| s.queue.get_mut(&5).unwrap().volume_adjustment = 0.5, 0);
+        check(
+            &|s| s.queue.get_mut(&5).unwrap().opus_data = long_packet.clone(),
+            0,
+        );
+        check(&|s| s.excess_samples -= 1, 0);
+        check(&|_| {}, 2);
+    }
+    #[test]
+    fn ordered_burst_recovery_keeps_a_reserve_and_preserves_the_source() {
+        // Withhold six packets. The startup reserve absorbs two ticks,
+        // leaving four PLC ticks before the burst reaches the decoder.
+        let mut encoder = Microphone::new().unwrap();
+        let frames: Vec<_> = (1..=100)
+            .map(|n| Audio {
+                sender_session: 1,
+                frame_number: n,
+                opus_data: encoder.encode(&mut tone(), true).unwrap().unwrap(),
+                is_terminator: n == 100,
+                ..Audio::default()
+            })
+            .collect();
+        for reversed in [false, true] {
+            let mut mixer = Mixer::default();
+            let mut last = 0;
+            let mut windows = Vec::new();
+            for tick in 0..120 {
+                if tick == 26 {
+                    let mut burst = frames[20..26].to_vec();
+                    if reversed {
+                        burst.swap(3, 4);
+                    }
+                    for packet in burst {
+                        mixer.push(packet);
+                    }
+                }
+                if !(20..26).contains(&tick)
+                    && let Some(packet) = frames.get(tick)
+                {
+                    mixer.push(packet.clone());
+                }
+                let previous_frame = last;
+                let before = mixer.totals().shortened;
+                mixer.mix_observed(|_, n, _| {
+                    assert_eq!(n, last + 1);
+                    last = n;
+                });
+                let removed = mixer.totals().shortened - before;
+                assert!(removed <= TICK as u64);
+                // A three-frame window gives NetEq a chance to find a safe
+                // join. It can legitimately keep the entire waveform.
+                if last - previous_frame == 3 {
+                    if let Some(previous) = windows.last() {
+                        assert!(tick - previous >= usize::from(ADJUST_INTERVAL));
+                    }
+                    if windows.is_empty() && !reversed {
+                        assert!(mixer.speakers[&1].queue.len() >= 3);
+                    }
+                    windows.push(tick);
+                } else {
+                    assert_eq!(removed, 0);
+                }
+            }
+            assert!(mixer.silent());
+            assert_eq!(
+                (last, mixer.totals().received, mixer.totals().concealed),
+                (100, 100, 4)
+            );
+            let wait = if reversed {
+                STABLE_TICKS
+            } else {
+                ADJUST_INTERVAL
+            };
+            assert_eq!(windows.first(), Some(&(25 + usize::from(wait))));
+        }
     }
     #[test]
     fn recovered_time_counts_actual_removed_samples_once_across_channel_changes() {

@@ -118,10 +118,13 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 cargo test --locked -p rble-core -p rble-desktop
 cargo test --release --locked -p rble-core --test quality -- --ignored --nocapture --test-threads=1
 cargo test --release --locked -p rble-core --test latency duplex:: -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p rble-core --test latency bursts::interrupted_playout -- --ignored --nocapture --test-threads=1
 cargo test --release --locked -p rble-core --test latency mixing_budget -- --ignored --nocapture --test-threads=1
 ```
 
 Use an idle host. `quality` uses synthetic input by default. An optional private `RBLE_TEST_SPEECH` fixture contains little-endian 48 kHz mono f32 samples. The duplex simulation checks nine input/output period combinations at three relative clock rates. The longer suite checks 81 three-minute cases, including simultaneously drifting senders. Hardware and live relay tests are opt-in and require dedicated fixtures. Never run a service-interruption test against a public server.
+
+`interrupted_playout` replays 1,728 deterministic delivery schedules with 44–104 ms stalls. Compare `slow` (originals at or above 110 ms) alongside decoded originals, skipped originals and 10 ms concealment ticks. One of the six clock settings uses the reorder grace of a stable 960-sample device. All five clocks in the live relay test remain strict. The outage simulation requires at least 98% of received originals for each reordered case and 99.5% for every other case.
 
 Run `cargo test --locked --release -p rble-core --test latency paced_opus_relay -- --ignored --nocapture --test-threads=1` in the isolated test environment with `RBLE_TEST_ROOT` set. Two temporary members stay connected over authenticated UDP during three eight-second runs. Compare raw speech, suppression with a silent far end, and simultaneous speech. The last run decodes returning UDP audio for a simulated loudspeaker with 20 ms playout and 60 ms acoustic delay. Each direction must receive at least 99% of packets with zero local queue drops and P99 under 30 ms. These checks do not require a microphone or loudspeaker.
 
