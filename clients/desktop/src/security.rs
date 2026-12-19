@@ -1,5 +1,6 @@
 #[cfg(any(windows, target_vendor = "apple"))]
 use keyring::Entry;
+#[cfg(not(target_os = "android"))]
 use rble_core::{Error, Result, ServerAddress};
 
 #[cfg(any(windows, target_vendor = "apple"))]
@@ -24,11 +25,14 @@ pub fn store(server: &ServerAddress, token: Option<&str>) -> Result<()> {
         },
     }
 }
-#[cfg(not(any(windows, target_vendor = "apple")))]
+#[cfg(not(any(windows, target_vendor = "apple", target_os = "android")))]
 pub fn store(_: &ServerAddress, _: Option<&str>) -> Result<()> {
     Err(Error::Cache)
 }
-#[cfg(not(any(windows, target_vendor = "apple")))]
+#[cfg(not(any(windows, target_vendor = "apple", target_os = "android")))]
 pub fn read(_: &ServerAddress) -> Result<String> {
     Err(Error::Cache)
 }
+
+#[cfg(target_os = "android")]
+pub use crate::android::{read, store};

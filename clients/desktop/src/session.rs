@@ -32,7 +32,7 @@ pub(super) async fn run(
     let mut cache = Cache::open(&config.directory.join("client.sqlite"))?;
     let local = config.loopback_ca.is_some();
     let (recent, auto_resume) = if local {
-        (ServerAddress::new("127.0.0.1")?, false)
+        (ServerAddress::new(super::TEST_HOST)?, false)
     } else {
         cache.recent()?.unwrap_or_default()
     };

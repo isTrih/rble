@@ -4268,7 +4268,9 @@ name = "rble-desktop"
 version = "0.1.0"
 dependencies = [
  "emojis",
+ "jni",
  "keyring",
+ "ndk-context",
  "rble-core",
  "read-fonts 0.47.0",
  "serde",

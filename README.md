@@ -2,16 +2,16 @@
 
 [中文文档](https://istrih.github.io/rble-docs/) · [English documentation](https://istrih.github.io/rble-docs/en/) · [Docker Compose](https://github.com/isTrih/rble-docker)
 
-自建低延迟团队语音和频道消息。语音中继源于 [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939)。开发分支新增独立 Rust 身份服务、共享音频内核、Slint 桌面端和 SwiftUI 移动端。生产切换、桌面签名与 TestFlight 分发分别验证。
+自建低延迟团队语音和频道消息。语音中继源于 [Mumble v1.5.939](https://github.com/mumble-voip/mumble/tree/v1.5.939)。开发分支新增独立 Rust 身份服务、共享音频内核、Slint 桌面端、SwiftUI iOS 和 Compose Android 端。生产切换、桌面签名与 TestFlight 分发分别验证。
 
-Self-hosted low-latency voice and channel messaging. This development branch adds Rust identity and audio services to the Linux relay, with native desktop and iOS clients. Building a package does not deploy it.
+Self-hosted low-latency voice and channel messaging. This development branch adds Rust identity and audio services to the Linux relay, with native desktop, iOS and Android clients. Building a package does not deploy it.
 
 | 范围 · Component | 源码与说明 · Sources |
 |---|---|
-| 托管部署 · Managed deployment | [Compose](https://github.com/isTrih/rble-docker/tree/feat/identity-compose) · [Identity setup](accounts/README.md) · [OpenAPI 3.1](accounts/openapi.json) |
+| 托管部署 · Managed deployment | [Compose](https://github.com/isTrih/rble-docker/tree/feat/media-storage) · [Identity setup](accounts/README.md) · [OpenAPI 3.1](accounts/openapi.json) |
 | 语音转发 · Linux relay | [Server](src/murmur) · [1.5 control](src/Mumble.proto) · [Encrypted media](src/MumbleUDP.proto) |
 | 共享 Rust · Rust libraries | [Protocol](crates/rble-protocol) · [Audio and transport](crates/rble-core) · [Session and vault](clients/desktop) |
-| 原生端 · Native clients | [Build and test](clients/README.md) · [Windows x64 and macOS](clients/slint) · [iOS](clients/ios) |
+| 原生端 · Native clients | [Build and test](clients/README.md) · [Windows x64 and macOS](clients/slint) · [iOS](clients/ios) · [Android](clients/android) |
 
 ## 开发验证 · Development checks
 
@@ -25,7 +25,7 @@ cargo test --release --locked -p rble-core --test quality -- --ignored --test-th
 cargo test --release --locked -p rble-core --test latency duplex:: -- --ignored --test-threads=1
 ```
 
-首版面向 Linux 服务端、Windows 10 22H2+ x64、macOS 26+ 和 iOS 26+。Web 管理台可选。没有 Web 成员端或 Android 安装包。音频回调、UDP 中继和账号服务互相独立。详见[语音测试](clients/README.md#voice-tests)。
+首版面向 Linux 服务端、Windows 10 22H2+ x64、macOS 26+ 和 iOS 26+。Web 管理台可选。Android 14+ 的 64 位 ARM 客户端进入内部验证。暂无 Web 成员端。音频回调、UDP 中继和账号服务互相独立。详见[语音测试](clients/README.md#voice-tests)。
 
 ### 上游参考源码 · Upstream source for reference
 

@@ -1,0 +1,189 @@
+package com.chaozj.rble
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+private fun ActionRow(icon: Int, label: String, action: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = action).padding(17.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Glyph(icon, color = colors.primary)
+        Text(label, Modifier.weight(1f))
+        Glyph(R.drawable.ic_chevron_right, size = 17, color = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun Option(label: String, checked: Boolean, toggle: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { toggle(!checked) }.padding(horizontal = 18.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked, toggle)
+    }
+}
+
+private fun date(seconds: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(seconds * 1000))
+
+@Composable
+private fun About(close: () -> Unit) {
+    val uri = LocalUriHandler.current
+    val context = LocalContext.current
+    var credits by remember { mutableStateOf<List<String>?>(null) }
+    AlertDialog(onDismissRequest = close, title = { Text("关于 Rble") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Brand(58)
+            Text("Rble ${BuildConfig.VERSION_NAME} · arm64")
+            TextButton(onClick = { runCatching { uri.openUri("https://github.com/isTrih/rble") } }) { Text("三氢 @istrih ↗") }
+            Small("IP 归属地数据由纯真 CZ88 提供")
+            Small("表情由 OpenMoji 设计 · CC BY-SA 4.0")
+            if (credits == null) {
+                val scope = rememberCoroutineScope()
+                TextButton(onClick = {
+                    scope.launch {
+                        credits = withContext(Dispatchers.IO) {
+                            context.assets.open("Third-Party.txt").bufferedReader().use { it.readText().chunked(1600) }
+                        }
+                    }
+                }) { Text("开源许可") }
+            } else {
+                LazyColumn(Modifier.heightIn(max = 250.dp)) {
+                    items(credits.orEmpty()) { Text(it, fontSize = 12.sp, lineHeight = 17.sp) }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
+}
+
+@Composable
+internal fun Profile(state: CallState, account: Account) {
+    var sheet by remember { mutableStateOf("") }
+    val close = { sheet = "" }
+    val audio = state.audio
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Pane {
+                Row(Modifier.fillMaxWidth().clickable { sheet = "编辑资料" }.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Monogram(account.nickname, size = 54)
+                    Column(Modifier.weight(1f)) {
+                        Text(account.nickname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                        Small("@${account.name} · Lv.${account.level}")
+                        if (account.bio.isNotEmpty()) Small(account.bio)
+                    }
+                    Glyph(R.drawable.ic_square_pen, "编辑资料", color = colors.primary)
+                }
+            }
+        }
+        item {
+            Pane {
+                Option("按住说话", audio.ptt) { Calls.audio(audio.copy(ptt = it)) }
+                Option("噪声抑制", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }
+                Option("回声消除", audio.echo) { Calls.audio(audio.copy(echo = it)) }
+                if (state.inCall) {
+                    ActionRow(R.drawable.ic_audio_lines, "通话质量") { Native.command("diagnostics") }
+                    if (state.diagnostics.isNotBlank()) Small(state.diagnostics, Modifier.padding(16.dp))
+                }
+            }
+        }
+        item {
+            Pane {
+                ActionRow(R.drawable.ic_palette, "我的装扮") { Native.command("inventory"); sheet = "我的装扮" }
+                ActionRow(R.drawable.ic_smartphone, "登录设备") { Native.command("devices"); sheet = "登录设备" }
+                ActionRow(R.drawable.ic_shield_check, "我的连接记录") { Native.command("history"); sheet = "我的连接记录" }
+                ActionRow(R.drawable.ic_info, "关于 Rble") { sheet = "关于 Rble" }
+            }
+        }
+        item {
+            TextButton(onClick = { sheet = "退出登录" }, modifier = Modifier.fillMaxWidth()) {
+                Text("退出登录", color = colors.error)
+            }
+        }
+    }
+    when (sheet) {
+        "关于 Rble" -> About(close)
+        "编辑资料" -> {
+            var nickname by remember { mutableStateOf(account.nickname) }
+            var bio by remember { mutableStateOf(account.bio) }
+            AlertDialog(onDismissRequest = close, title = { Text(sheet) }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(nickname, { nickname = it }, label = { Text("昵称") }, singleLine = true)
+                    OutlinedTextField(bio, { bio = it }, label = { Text("简介") }, maxLines = 5)
+                    SelectionContainer { Small("ID  ${account.id}") }
+                }
+            }, confirmButton = { TextButton(enabled = nickname.isNotBlank(), onClick = {
+                if (Native.command("profile", "nickname" to nickname.trim(), "bio" to bio.trim())) close()
+            }) { Text("保存") } }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+        }
+        "退出登录" -> AlertDialog(onDismissRequest = close, title = { Text("退出当前账号？") },
+            text = { Text("本机保存的登录状态会一并移除。") },
+            confirmButton = { TextButton(onClick = { Calls.leave(); Native.command("logout"); close() }) { Text("退出登录") } },
+            dismissButton = { TextButton(onClick = close) { Text("取消") } })
+        "登录设备", "我的连接记录", "我的装扮" -> {
+            val policy = if (sheet == "我的连接记录") SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
+            AlertDialog(onDismissRequest = close, properties = DialogProperties(securePolicy = policy),
+                title = { Text(sheet) }, text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (sheet) {
+                        "登录设备" -> items(state.devices, key = { it.id }) { device ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(device.name)
+                                    Small("到期 " + date(device.expires))
+                                }
+                                if (device.current) Small("此设备") else TextButton(onClick = {
+                                    Native.command("revoke", "id" to device.id)
+                                }) { Text("下线") }
+                            }
+                        }
+                        "我的连接记录" -> items(state.history) { record ->
+                            Column {
+                                Text(record.ip)
+                                Small(listOf(date(record.time), record.region, record.source).filter(String::isNotBlank).joinToString(" · "))
+                            }
+                        }
+                        else -> {
+                            if (state.grants.isEmpty()) item { Small("暂无装扮") }
+                            items(state.grants, key = { it.id }) { grant ->
+                                val wearing = grant.id in state.worn
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(grant.name, Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        val same = state.grants.filter { it.kind == grant.kind }.map { it.id }.toSet()
+                                        val updated = when {
+                                            wearing -> state.worn - grant.id
+                                            grant.kind == "badge" -> state.worn + grant.id
+                                            else -> state.worn.filterNot { it in same } + grant.id
+                                        }
+                                        Native.command("wear", "grant_ids" to JSONArray(updated))
+                                    }) { Text(if (wearing) "取下" else "佩戴") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
+        }
+    }
+}

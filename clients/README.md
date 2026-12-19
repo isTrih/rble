@@ -1,14 +1,14 @@
 # Native clients
 
-[Desktop](slint) · [iOS](ios) · [Shared session](desktop) · [Voice and DSP](../crates/rble-core) · [Protocol](../crates/rble-protocol)
+[Desktop](slint) · [iOS](ios) · [Android](android) · [Shared session](desktop) · [Voice and DSP](../crates/rble-core) · [Protocol](../crates/rble-protocol)
 
-首版使用同一套账号、频道、音频和消息逻辑。Windows 10 22H2+ 只支持 x64。macOS 与 iOS 从 26 开始。保留的 [macOS SwiftUI](macos) 仅供参考。Android、网页版成员端和完整动态资源运行时在后续阶段。
+首版使用同一套账号、频道、音频和消息逻辑。Windows 10 22H2+ 只支持 x64。macOS 与 iOS 从 26 开始。保留的 [macOS SwiftUI](macos) 仅供参考。Android 14+ 仅构建 arm64-v8a，详见[构建与实机验证](android/README.md)。
 
-The Slint and SwiftUI front ends consume state changes from one Rust session. They do not link the upstream desktop SDK. A local installation ID is scoped by server. The OS vault holds a rotating login grant. The local SQLite cache holds preferences, including per-member playback levels. Enter a hostname or IP with a valid certificate for that name. Native clients use 64739 HTTPS/WSS and 64738 TLS/UDP.
+The Slint, SwiftUI and Compose front ends consume state changes from one Rust session. They do not link the upstream desktop SDK. A local installation ID is scoped by server. The OS vault holds a rotating login grant. The local SQLite cache holds preferences, including per-member playback levels. Enter a hostname or IP with a valid certificate for that name. Native clients use 64739 HTTPS/WSS and 64738 TLS/UDP.
 
 ## Before sign-in
 
-选择登录窗的耳机图标打开“连接与声音”。“检测连接”只检查 HTTPS 就绪、语音 TLS 协议握手和一次公开 UDP 状态回显，不登录账号或占用语音连接。前两项是包含建立连接的用时。UDP 结果只说明本次探测是否有响应及其往返时间。
+桌面和 iOS 可选择登录窗的耳机图标打开“连接与声音”。“检测连接”只检查 HTTPS 就绪、语音 TLS 协议握手和一次公开 UDP 状态回显，不登录账号或占用语音连接。前两项是包含建立连接的用时。UDP 结果只说明本次探测是否有响应及其往返时间。
 
 “录 3 秒并回放”需要主动点击和系统麦克风授权。试音使用系统默认设备和独立的降噪开关，在内存中保留 300 个 10 ms Opus 包，关掉采集后才开始播放。停止或关闭页面立即切断采集和播放。声音不会写入文件、发往服务器或作为事件传给界面。试音不修改通话设置。
 

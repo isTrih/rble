@@ -1,0 +1,10 @@
+<resources>
+    <color name="icon_background">#5066DD</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#F6F7FD</item>
+        <item name="android:windowSplashScreenBackground">#F6F7FD</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/rble</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

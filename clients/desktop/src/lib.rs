@@ -1,5 +1,7 @@
 //! Shared, event-driven native desktop session. Only commands and projected UI
 //! state cross the platform boundary. Secrets and audio frames never cross back.
+#[cfg(target_os = "android")]
+mod android;
 mod checks;
 pub use checks::CheckLine;
 pub mod emoji;
@@ -251,6 +253,12 @@ pub struct Configuration {
     /// Test trust is confined to the loopback endpoint and a separate cache.
     pub loopback_ca: Option<Vec<u8>>,
 }
+// Android's AVD routes this address directly to the developer's loopback.
+// Production builds never read the private test CA.
+#[cfg(all(target_os = "android", debug_assertions))]
+const TEST_HOST: &str = "10.0.2.2";
+#[cfg(not(all(target_os = "android", debug_assertions)))]
+const TEST_HOST: &str = "127.0.0.1";
 impl Configuration {
     pub fn local(directory: PathBuf) -> Self {
         Self {
@@ -260,7 +268,7 @@ impl Configuration {
     }
     fn client(&self, host: &str) -> Result<rble_core::Client> {
         let server = ServerAddress::new(host)?;
-        if self.loopback_ca.is_some() && server.host() != "127.0.0.1" {
+        if self.loopback_ca.is_some() && server.host() != TEST_HOST {
             return Err(Error::InvalidHost);
         }
         rble_core::Client::new(server, self.loopback_ca.as_deref())

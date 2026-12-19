@@ -1,0 +1,154 @@
+//! One process-wide bridge, owned by Application. No Activity, View or audio
+//! frames are retained here. CPAL uses the same context for device discovery.
+use super::{Configuration, Desktop};
+use jni::{
+    EnvUnowned, JavaVM,
+    errors::{Result as JResult, ThrowRuntimeExAndDefault},
+    jni_sig, jni_str,
+    objects::{JByteArray, JObject, JString},
+    refs::Global,
+};
+use rble_core::{Error, Result, ServerAddress};
+use std::{path::PathBuf, sync::OnceLock};
+use zeroize::Zeroizing;
+
+struct Bridge {
+    java: JavaVM,
+    callbacks: Global<JObject<'static>>,
+    app: Global<JObject<'static>>,
+}
+
+static BRIDGE: OnceLock<Bridge> = OnceLock::new();
+static SESSION: OnceLock<Desktop> = OnceLock::new();
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_chaozj_rble_Native_start<'local>(
+    mut caller: EnvUnowned<'local>,
+    this: JObject<'local>,
+    app: JObject<'local>,
+    path: JString<'local>,
+) -> bool {
+    caller
+        .with_env(|env| -> JResult<bool> {
+            if SESSION.get().is_some() {
+                return Ok(true);
+            }
+            let directory = PathBuf::from(path.to_string());
+            let bridge = Bridge {
+                java: env.get_java_vm()?,
+                callbacks: env.new_global_ref(&this)?,
+                app: env.new_global_ref(&app)?,
+            };
+            if BRIDGE.set(bridge).is_err() {
+                return Ok(false);
+            }
+            let Some(bridge) = BRIDGE.get() else {
+                return Ok(false);
+            };
+            // SAFETY: the Application and JavaVM globals outlive all streams and
+            // remain valid for this process. OnceLock permits initialization once.
+            unsafe {
+                ndk_context::initialize_android_context(
+                    bridge.java.get_raw().cast(),
+                    bridge.app.as_obj().as_raw().cast(),
+                );
+            }
+            let config = Configuration::local(directory);
+            #[cfg(debug_assertions)]
+            let config = if let Ok(ca) = std::fs::read(config.directory.join("loopback.pem")) {
+                Configuration {
+                    directory: config.directory.join("lab"),
+                    loopback_ca: Some(ca),
+                }
+            } else {
+                config
+            };
+            let session = Desktop::start(config, move |event| {
+                let Ok(bytes) = serde_json::to_vec(&event) else {
+                    return;
+                };
+                let bytes = Zeroizing::new(bytes);
+                let _: JResult<()> = bridge.java.attach_current_thread(|env| {
+                    let payload = env.byte_array_from_slice(&bytes)?;
+                    env.call_method(
+                        bridge.callbacks.as_obj(),
+                        jni_str!("onUpdate"),
+                        jni_sig!("([B)V"),
+                        &[(&payload).into()],
+                    )?;
+                    Ok(())
+                });
+            });
+            Ok(session.is_ok_and(|s| SESSION.set(s).is_ok()))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_chaozj_rble_Native_send<'local>(
+    mut caller: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    bytes: JByteArray<'local>,
+) -> bool {
+    caller
+        .with_env(|env| -> JResult<bool> {
+            if !(1..=32 * 1024).contains(&bytes.len(env)?) {
+                return Ok(false);
+            }
+            let input = Zeroizing::new(env.convert_byte_array(&bytes)?);
+            let Ok(command) = serde_json::from_slice(&input) else {
+                return Ok(false);
+            };
+            Ok(SESSION.get().is_some_and(|s| s.dispatch(command)))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+pub fn read(server: &ServerAddress) -> Result<String> {
+    let bridge = BRIDGE.get().ok_or(Error::Cache)?;
+    let value = bridge
+        .java
+        .attach_current_thread(|env| -> JResult<Option<Vec<u8>>> {
+            let host = JString::from_str(env, server.host())?;
+            let value = env
+                .call_method(
+                    bridge.callbacks.as_obj(),
+                    jni_str!("readCredential"),
+                    jni_sig!("(Ljava/lang/String;)[B"),
+                    &[(&host).into()],
+                )?
+                .l()?;
+            if value.is_null() {
+                return Ok(None);
+            }
+            let bytes = env.cast_local::<JByteArray>(value)?;
+            let token = env.convert_byte_array(&bytes)?;
+            bytes.set_region(env, 0, &vec![0; token.len()])?;
+            Ok(Some(token))
+        })
+        .map_err(|_| Error::Cache)?
+        .ok_or(Error::Cache)?;
+    if value.is_empty() {
+        return Err(Error::Revoked);
+    }
+    String::from_utf8(value).map_err(|_| Error::Cache)
+}
+
+pub fn store(server: &ServerAddress, token: Option<&str>) -> Result<()> {
+    let bridge = BRIDGE.get().ok_or(Error::Cache)?;
+    let ok = bridge
+        .java
+        .attach_current_thread(|env| -> JResult<bool> {
+            let host = JString::from_str(env, server.host())?;
+            let value = env.byte_array_from_slice(token.unwrap_or_default().as_bytes())?;
+            env.call_method(
+                bridge.callbacks.as_obj(),
+                jni_str!("storeCredential"),
+                jni_sig!("(Ljava/lang/String;[B)Z"),
+                &[(&host).into(), (&value).into()],
+            )?
+            .z()
+        })
+        .map_err(|_| Error::Cache)?;
+    ok.then_some(()).ok_or(Error::Cache)
+}
