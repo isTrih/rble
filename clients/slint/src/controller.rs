@@ -736,9 +736,6 @@ impl Controller {
             }
             Update::Voice { phase, room } => {
                 self.files.mute(phase != "offline");
-                if phase != "offline" {
-                    self.interrupt_delivery();
-                }
                 let connected = room.is_some();
                 if !connected || self.room.as_ref().map(|r| r.udp) != room.as_ref().map(|r| r.udp) {
                     ui.set_quality("".into());

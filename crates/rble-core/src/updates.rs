@@ -10,7 +10,6 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
@@ -25,7 +24,6 @@ pub enum Issue {
     Invalid,
     Stale,
     Storage,
-    InCall,
 }
 type Result<T> = std::result::Result<T, Issue>;
 impl From<io::Error> for Issue {
@@ -206,15 +204,7 @@ impl Offer {
         }
         Ok(())
     }
-    pub async fn download(
-        &self,
-        folder: &Path,
-        cancel: &AtomicBool,
-        mut progress: impl FnMut(u8),
-    ) -> Result<PathBuf> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Issue::InCall);
-        }
+    pub async fn download(&self, folder: &Path, mut progress: impl FnMut(u8)) -> Result<PathBuf> {
         if self.expires <= clock()? {
             return Err(Issue::Stale);
         }
@@ -226,7 +216,7 @@ impl Offer {
         let http = client()?;
         let mut last = Issue::Network;
         for url in self.urls() {
-            match self.fetch(&http, &url, folder, cancel, &mut progress).await {
+            match self.fetch(&http, &url, folder, &mut progress).await {
                 Ok(file) => {
                     file.as_file().sync_all()?;
                     file.persist(&dest).map_err(|_| Issue::Storage)?;
@@ -244,12 +234,8 @@ impl Offer {
         client: &Client,
         url: &str,
         folder: &Path,
-        cancel: &AtomicBool,
         progress: &mut impl FnMut(u8),
     ) -> Result<NamedTempFile> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Issue::InCall);
-        }
         let mut response = client
             .get(url)
             .timeout(Duration::from_secs(300))
@@ -268,9 +254,6 @@ impl Offer {
         let mut previous = 0;
         let mut hash = Sha256::new();
         while let Some(chunk) = response.chunk().await? {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Issue::InCall);
-            }
             count += chunk.len() as u64;
             if count > self.asset.size {
                 return Err(Issue::Invalid);
@@ -298,8 +281,8 @@ mod tests {
         signature::{Ed25519KeyPair, KeyPair},
     };
     use serde_json::json;
-    #[test]
-    fn verifies_exact_bytes_arch_time_build_and_local_contents() {
+    #[tokio::test]
+    async fn verifies_exact_bytes_arch_time_build_and_local_contents() {
         let pair = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let signer = Ed25519KeyPair::from_pkcs8(pair.as_ref()).unwrap();
         let dummy = vec![0; 1024 * 1024];
@@ -341,8 +324,27 @@ mod tests {
         let path = dir.path().join(&offer.asset.file);
         fs::write(&path, &dummy).unwrap();
         offer.verified(&path).unwrap();
+        let saved = offer
+            .download(dir.path(), |_| panic!("already verified on disk"))
+            .await
+            .unwrap();
+        assert_eq!(saved, path);
         fs::write(&path, vec![1; dummy.len()]).unwrap();
         assert_eq!(offer.verified(&path), Err(Issue::Invalid));
         assert_eq!(B64.decode(ROOT.trim()).unwrap().len(), 32);
+    }
+
+    // Opt-in post-publication check. Only use public endpoints and disposable
+    // files. Do not invoke either installer or touch the user's update cache.
+    #[tokio::test]
+    #[ignore = "requires a published desktop preview and network access"]
+    async fn published_installers_match_trusted_index() {
+        for platform in ["windows-x64", "macos-arm64"] {
+            let offer = check(platform, "0.0.0", 0).await.unwrap().unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let path = offer.download(folder.path(), |_| {}).await.unwrap();
+            offer.verified(&path).unwrap();
+            println!("{platform} verified {}", offer.name());
+        }
     }
 }

@@ -3,13 +3,7 @@
 use super::{Controller, State, with_app};
 use rble_desktop::updates::{self, Issue, Offer};
 use slint::{ComponentHandle, Model};
-use std::{
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::path::{Path, PathBuf};
 
 const BUILD: &str = env!("RBLE_DESKTOP_BUILD");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -22,7 +16,6 @@ const TARGET: &str = "macos-arm64";
 pub(super) struct Delivery {
     available: Option<Offer>,
     ready: Option<PathBuf>,
-    cancel: Arc<AtomicBool>,
     busy: bool,
 }
 
@@ -61,11 +54,14 @@ impl Controller {
             ui.set_update_note(text.into());
         }
     }
-    pub(super) fn interrupt_delivery(&self) {
-        self.delivery.cancel.store(true, Ordering::Release);
-    }
-    fn in_call(&self) -> bool {
-        self.window.global::<State>().get_phase() != "offline"
+    // Checking and downloading never require hanging up. Only launching the
+    // installer would close the application and disconnect the current call.
+    fn install_blocker(&self) -> Option<&'static str> {
+        if self.window.global::<State>().get_phase() != "offline" {
+            return Some("请先结束通话，再安装更新。");
+        }
+        self.has_unsaved_work()
+            .then_some("请先处理各频道草稿和文件任务。")
     }
     // Recheck after hashing too. The user may start a file transfer, switch
     // channels or type another draft while verification is running.
@@ -88,18 +84,14 @@ impl Controller {
         }
         let offer = self.delivery.available.clone();
         let path = self.delivery.ready.clone();
-        if offer.is_some() && self.in_call() {
-            self.deliver_status("请先结束通话，避免影响语音。");
-            return;
-        }
-        if path.is_some() && self.has_unsaved_work() {
-            self.deliver_status("请先处理各频道草稿和文件任务。");
+        if path.is_some()
+            && let Some(reason) = self.install_blocker()
+        {
+            self.deliver_status(reason);
             return;
         }
         let folder = crate::configuration().map(|cfg| cfg.directory.join("Updates"));
         self.delivery.busy = true;
-        self.delivery.cancel = Arc::new(AtomicBool::new(false));
-        let cancel = self.delivery.cancel.clone();
         self.deliver_status(if path.is_some() {
             "正在验证安装包…"
         } else if offer.is_some() {
@@ -123,7 +115,7 @@ impl Controller {
                         offer.verified(&path)?;
                         return Ok(Reply::Verified(path));
                     }
-                    rt.block_on(offer.download(&folder?, &cancel, |p| {
+                    rt.block_on(offer.download(&folder?, |p| {
                         let _ = slint::invoke_from_event_loop(move || {
                             with_app(|c| c.deliver_status(&format!("正在下载更新 · {p}%")))
                         });
@@ -150,22 +142,21 @@ impl Controller {
                 self.delivery.ready = Some(path);
                 "安装包已验证，安装将退出 Rble。"
             }
-            Ok(Reply::Verified(_))
-                if self.in_call() || self.delivery.cancel.load(Ordering::Acquire) =>
-            {
-                "请先结束通话，再安装更新。"
-            }
-            Ok(Reply::Verified(_)) if self.has_unsaved_work() => "请先处理各频道草稿和文件任务。",
             Ok(Reply::Verified(path)) => {
+                if let Some(reason) = self.install_blocker() {
+                    return self.deliver_status(reason);
+                }
                 if launch(&path) {
                     let _ = slint::quit_event_loop();
                     return;
                 }
                 "系统未能打开安装程序。"
             }
-            Err(Issue::Storage) => "无法读写更新目录，请检查磁盘空间。",
+            Err(Issue::Storage) => {
+                self.delivery.ready = None;
+                "无法读写更新目录，请检查磁盘空间。"
+            }
             Err(Issue::Network) => "网络连接失败，请稍后重试。",
-            Err(Issue::InCall) => "为保证通话质量，下载已停止。",
             Err(e) => {
                 self.delivery = Delivery::default();
                 if e == Issue::Stale {
