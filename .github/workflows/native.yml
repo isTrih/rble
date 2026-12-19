@@ -81,6 +81,10 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked --features preview
           cargo build --locked
+      - name: Verify Win32 minimize and tray restore without a GPU
+        if: runner.os == 'Windows'
+        working-directory: clients/slint
+        run: cargo run --locked --features tray-test
       - name: Test the shared client on this operating system
         run: cargo test --locked -p rble-core -p rble-desktop --lib
       - name: Build the iOS simulator without any signing material

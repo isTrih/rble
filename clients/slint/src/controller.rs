@@ -24,12 +24,16 @@ pub fn shutdown() {
 }
 
 mod community;
+#[cfg(feature = "tray-test")]
+pub mod tray_test;
 pub struct Controller {
     inbox: community::Inbox,
     joined_at: Option<(u32, String)>,
     desktop: Desktop,
     checks: crate::checks::Panel,
     window: MainWindow,
+    main_view: std::rc::Rc<crate::presentation::Presentation>,
+    login_view: std::rc::Rc<crate::presentation::Presentation>,
     login: LoginWindow,
     overlay: VoiceWindow,
     shortcut: platform::Shortcut,
@@ -65,6 +69,8 @@ impl Controller {
             desktop,
             checks: Default::default(),
             window: window.clone_strong(),
+            main_view: crate::presentation::Presentation::attach(window.window(), true),
+            login_view: crate::presentation::Presentation::attach(login.window(), false),
             login: login.clone_strong(),
             overlay: overlay.clone_strong(),
             global_down: false,
@@ -100,7 +106,7 @@ impl Controller {
     }
     pub fn show(&mut self) {
         if self.account_id == 0 {
-            let _ = self.login.show();
+            let _ = self.login_view.show(self.login.window());
             return;
         }
         self.visible = true;
@@ -109,9 +115,9 @@ impl Controller {
         if let Some(snapshot) = &self.snapshot {
             messages::display(&ui, snapshot, self.account_id);
         }
-        self.seen();
-        self.window.window().set_minimized(false);
-        if self.window.show().is_err() {
+        if self.main_view.show(self.window.window()).is_ok() {
+            self.seen();
+        } else {
             self.visible = false;
         }
     }
@@ -552,7 +558,7 @@ impl Controller {
                 self.open(0, None);
                 self.visible = false;
                 self.login.global::<State>().set_signed_in(false);
-                let _ = self.login.show();
+                let _ = self.login_view.show(self.login.window());
                 let _ = self.window.hide();
                 view::release_images();
             }

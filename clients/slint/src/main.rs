@@ -8,6 +8,7 @@ mod controller;
 mod media;
 mod messages;
 mod platform;
+mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
 mod tray;
@@ -16,10 +17,7 @@ slint::include_modules!();
 
 use controller::{Controller, with_app};
 use rble_desktop::{Command, Configuration, Desktop};
-use slint::{
-    ComponentHandle, Image, Timer,
-    winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
-};
+use slint::{ComponentHandle, Image, Timer};
 use std::{path::PathBuf, time::Duration};
 use tray::RbleTray;
 
@@ -84,15 +82,6 @@ fn bind_login(app: &LoginWindow) {
         with_app(|c| c.dispatch(command));
     });
     state.on_action(|name| with_app(|c| c.action(&name)));
-    app.window().on_winit_window_event(|window, event| {
-        if matches!(event, WindowEvent::Occluded(true) | WindowEvent::Destroyed)
-            || (matches!(event, WindowEvent::Resized(_))
-                && window.with_winit_window(|w| w.is_minimized() == Some(true)) == Some(true))
-        {
-            Timer::single_shot(Duration::ZERO, || with_app(|c| c.check("cancel")));
-        }
-        EventResult::Propagate
-    });
     app.window().on_close_requested(|| {
         with_app(|c| c.check("close"));
         let _ = slint::quit_event_loop();
@@ -160,32 +149,28 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
         Timer::single_shot(Duration::ZERO, || with_app(|c| c.float(false)));
         slint::CloseRequestResponse::KeepWindowShown
     });
-    tray.on_restore(|| with_app(Controller::show));
+    tray.on_restore(|| {
+        // On Windows a tray click originates inside the notification area's
+        // window procedure, outside winit's normal dispatch. Wake the loop
+        // explicitly so even a fully idle tray can recreate the UI.
+        let _ = slint::invoke_from_event_loop(|| with_app(Controller::show));
+    });
     tray.on_mute(|| with_app(|c| c.action("mute")));
     tray.on_leave(|| with_app(|c| c.action("leave")));
     tray.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
-    app.window().on_close_requested(|| {
-        Timer::single_shot(Duration::ZERO, || with_app(Controller::hide));
-        slint::CloseRequestResponse::KeepWindowShown
-    });
-    app.window().on_winit_window_event(move |window, event| {
-        match event {
-            WindowEvent::Focused(false) => {
-                Timer::single_shot(Duration::ZERO, || with_app(|c| c.press(false)));
-            }
-            WindowEvent::Resized(_) | WindowEvent::Occluded(true)
-                if window.with_winit_window(|w| w.is_minimized() == Some(true)) == Some(true) =>
-            {
-                Timer::single_shot(Duration::ZERO, || with_app(Controller::hide));
-            }
-            _ => {}
-        }
-        EventResult::Propagate
-    });
 }
 fn configuration() -> std::io::Result<Configuration> {
+    if cfg!(feature = "tray-test") {
+        // No account, OS vault, network or display GPU is required in CI.
+        let directory = std::env::temp_dir().join(format!("rble-tray-{}", std::process::id()));
+        std::fs::create_dir(&directory)?;
+        return Ok(Configuration {
+            directory,
+            loopback_ca: Some(Vec::new()),
+        });
+    }
     #[cfg(feature = "preview")]
     if let Some(root) = std::env::var_os("RBLE_LOCAL_TEST") {
         let dir = PathBuf::from(root);
@@ -214,7 +199,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     slint::BackendSelector::new()
         .backend_name("winit".into())
-        .renderer_name("femtovg-wgpu".into())
+        .renderer_name(
+            if cfg!(feature = "tray-test") {
+                "software"
+            } else {
+                "femtovg-wgpu"
+            }
+            .into(),
+        )
         .select()?;
     let login = LoginWindow::new()?;
     let app = MainWindow::new()?;
@@ -245,6 +237,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     login.show()?;
     #[cfg(feature = "preview")]
     let _smoke = preview::smoke(&app, &login)?;
+    #[cfg(feature = "tray-test")]
+    let _tray_smoke = controller::tray_test::start(&app, &login, &tray);
     slint::run_event_loop_until_quit()?;
     controller::shutdown();
     tray.hide()?;
