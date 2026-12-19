@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { notices } from "../notices";
-import { checkBundle } from "./archive";
+import { checkBundle, macExecutables, setMacModes } from "./archive";
 
 const platform=process.argv[2];
 if(!["macos","windows"].includes(platform)) throw new Error("Choose macos or windows.");
@@ -63,7 +63,7 @@ const credits: [string,string][]=[
   [join(asset,"lucide/LICENSE.txt"),"Lucide-License.txt"]
 ];
 const files = mac
-  ? ["Contents/MacOS/Rble","Contents/MacOS/RbleMedia","Contents/Info.plist","Contents/Resources/AppIcon.icns","Contents/_CodeSignature/CodeResources"]
+  ? [...macExecutables,"Contents/Info.plist","Contents/Resources/AppIcon.icns","Contents/_CodeSignature/CodeResources"]
   : ["Rble.exe"];
 for(const name of [...credits.map(([,to]) => to),"Third-Party.txt"])
   files.push((mac?"Contents/Resources/":"Notices/")+name);
@@ -112,6 +112,7 @@ if(mac){
   if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME|mfplay\.)/i.test(pe))
     throw new Error("Unexpected x64 runtime dependency.");
 }
-checkBundle(product,files);
+if(mac) setMacModes(product,files);
+else checkBundle(product,files);
 if(mac) console.log("Rble.app · checked. Use the signed app to build the installer.");
 else run(process.execPath,["--no-env-file",join(dir,"windows-installer.ts"),folder]);

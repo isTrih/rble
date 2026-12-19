@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 // A repeated local build can contain old files, links or extra resource forks.
@@ -18,6 +18,22 @@ export function checkBundle(root: string, files: string[], complete = true) {
   }
   visit("");
   if (complete && missing.size) throw new Error("Incomplete desktop bundle.");
+}
+
+export const macExecutables = ["Contents/MacOS/Rble", "Contents/MacOS/RbleMedia"];
+
+// The signing workspace stays private even when a restrictive umask is in
+// effect. Normalize only the verified bundle destined for /Applications.
+export function setMacModes(root: string, files: string[]) {
+  if (!macExecutables.every(name => files.includes(name))) throw Error("Missing Mac executable.");
+  checkBundle(root, files);
+  const folders = new Set([root]);
+  for (const file of files) {
+    const path = join(root, file);
+    chmodSync(path, macExecutables.includes(file) ? 0o755 : 0o644);
+    for (let dir = dirname(file); dir !== "."; dir = dirname(dir)) folders.add(join(root, dir));
+  }
+  for (const folder of folders) chmodSync(folder, 0o755);
 }
 
 export function archiveBundle(product: string, files: string[], archive: string) {

@@ -52,8 +52,12 @@ pub fn memory() -> Option<Memory> {
                 working_kib: m.WorkingSetSize / 1024,
                 peak_kib: m.PeakWorkingSetSize / 1024,
                 private_commit_kib: m.PrivateUsage / 1024,
-                private_working_kib: (bytes == size_of::<PROCESS_MEMORY_COUNTERS_EX2>())
-                    .then_some(m.PrivateWorkingSetSize / 1024),
+                // Some Windows builds accept the larger buffer but write only
+                // the EX prefix. Do not report an untouched zero as real usage.
+                private_working_kib: (bytes == size_of::<PROCESS_MEMORY_COUNTERS_EX2>()
+                    && m.cb as usize == bytes
+                    && (1024..=m.WorkingSetSize).contains(&m.PrivateWorkingSetSize))
+                .then_some(m.PrivateWorkingSetSize / 1024),
             });
         }
     }

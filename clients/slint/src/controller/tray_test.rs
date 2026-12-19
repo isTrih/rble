@@ -41,6 +41,8 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
         }
         let main = app.window();
         if let Some(m) = rble_desktop::memory(){
+            assert!(m.working_kib > 0 && m.peak_kib >= m.working_kib);
+            assert!(m.private_working_kib.is_none_or(|n| n > 0 && n <= m.working_kib));
             println!("MEM phase={phase} cycle={cycles} working_kib={} private_kib={:?} commit_kib={} peak_kib={}",m.working_kib,m.private_working_kib,m.private_commit_kib,m.peak_kib);
         }
         match phase {

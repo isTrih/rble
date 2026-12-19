@@ -1,8 +1,8 @@
 // Package the already signed app. Keep notarization credentials out of this
 // step. --check builds, expands and checks a disposable unsigned installer.
-import {mkdtempSync, lstatSync, mkdirSync, readdirSync, chmodSync, readFileSync, rmSync, renameSync, writeFileSync} from "node:fs";
+import {mkdtempSync, lstatSync, mkdirSync, readFileSync, rmSync, renameSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
-import {checkBundle} from "./archive";
+import {checkBundle, macExecutables as executables, setMacModes} from "./archive";
 
 const here=import.meta.dir;
 const checkOnly=process.argv[2]==="--check";
@@ -15,7 +15,6 @@ if(!/^\d+\.\d+\.\d+$/.test(version)||!/^[1-9]\d*$/.test(build))throw Error("Inva
 const name="Rble-"+version+"-"+build+"-macos-arm64.pkg";
 const bundle="top.trih.rble";
 const identifier=bundle+".pkg";
-const executables=["Contents/MacOS/Rble","Contents/MacOS/RbleMedia"];
 const files=[...executables,"Contents/Info.plist","Contents/_CodeSignature/CodeResources",
     ...["AppIcon.icns","LICENSE","OpenMoji-License.txt","OpenMoji-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Contents/Resources/"+f)];
 const run=(tool:string,params:string[],stderr=false) => {
@@ -35,14 +34,6 @@ function verify(path:string){
       throw Error("Missing executable permission or wrong architecture.");
   }
   run("codesign",["--verify","--deep","--strict",path]);
-}
-function modes(path:string) {
-  const meta=lstatSync(path);
-  if(meta.isDirectory()) {
-    chmodSync(path,0o755);
-    for(const part of readdirSync(path)) modes(join(path,part));
-  } else if(meta.isFile()&&meta.nlink===1)chmodSync(path,executables.some(file=>path.endsWith("/"+file))?0o755:0o644);
-  else throw Error("Unexpected link in app.");
 }
 verify(app);
 const signing:string[]=[];
@@ -74,7 +65,7 @@ try {
   const result=join(temp,name);
   mkdirSync(root);mkdirSync(resources);
   run("ditto",["--noacl","--noextattr","--norsrc",app,copy]);
-  modes(copy);
+  setMacModes(copy,files);
   verify(copy);
   run("pkgbuild",["--analyze","--root",root,contents]);
   for(const [k,t,v] of [["BundleIsRelocatable","-bool","false"],["BundleIsVersionChecked","-bool","true"],

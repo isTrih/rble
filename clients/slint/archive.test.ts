@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { archiveBundle, checkBundle } from "./archive";
+import { archiveBundle, checkBundle, macExecutables, setMacModes } from "./archive";
 
 const files = ["Rble.exe", "Notices/LICENSE"];
 function fixture(check: (product: string, archive: string) => void) {
@@ -46,4 +46,28 @@ test("a link cannot replace a notices directory before a build", () => {
     expect(() => checkBundle(product, files, false)).toThrow("Unexpected file");
     expect(() => archiveBundle(product, files, archive)).toThrow("Unexpected file");
   });
+});
+
+test.skipIf(process.platform === "win32")("Mac executables survive a private build directory and installer staging", () => {
+  const parent = mkdtempSync(join(tmpdir(), "rble private "));
+  const app = join(parent, "Rble.app");
+  const entries = [...macExecutables, "Contents/Info.plist"];
+  const permissions = (path: string) => lstatSync(path).mode & 0o777;
+  try {
+    chmodSync(parent, 0o700);
+    mkdirSync(join(app, "Contents/MacOS"), { recursive: true, mode: 0o700 });
+    for (const file of entries) writeFileSync(join(app, file), "stub", { mode: 0o600 });
+    const extra = join(app, "extra");
+    symlinkSync(parent, extra, "dir");
+    expect(() => setMacModes(app, entries)).toThrow("Unexpected file");
+    expect(permissions(join(app, macExecutables[0]))).toBe(0o600);
+    rmSync(extra);
+    setMacModes(app, entries);
+    expect(permissions(parent)).toBe(0o700);
+    for (const file of ["", "Contents", "Contents/MacOS", ...macExecutables])
+      expect(permissions(join(app, file))).toBe(0o755);
+    expect(permissions(join(app, "Contents/Info.plist"))).toBe(0o644);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 });
