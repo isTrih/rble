@@ -1,6 +1,7 @@
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
 import AVFAudio
+import ActivityKit
 
 /// Exercise the actual protocol using an isolated, loopback-only CA. This
 /// code is excluded from both release and device builds. No mic is opened.
@@ -191,6 +192,15 @@ enum DebugChecks {
                 try await wait("udp") { model.room?.udp == true && model.timeline?.access.send == true }
                 guard let visit = model.visit, visit.count == model.room?.participants.count,
                       visit.channel == model.room?.current else { throw Failure(step: "visit") }
+                let verifyActivity = env["RBLE_LIVE_ACTIVITY"] == "1"
+                if verifyActivity {
+                    guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw Failure(step: "live activity disabled") }
+                    try await wait("live activity") {
+                        let calls = Activity<VoiceAttributes>.activities
+                        guard calls.count == 1, let state = calls.first?.content.state else { return false }
+                        return state.name == visit.name && state.members == visit.count && state.phase == .connected
+                    }
+                }
                 if switchApps { try await backgroundCall(model, base: base, expire: expire) }
                 model.send("diagnostics")
                 try await wait("network timings") { model.quality?.udpRttMs != nil }
@@ -248,10 +258,20 @@ enum DebugChecks {
                 model.join(target)
                 try await wait("switch") { model.room?.current == target && model.timeline?.channel.id == target }
                 guard model.visit?.channel == target, model.visit?.entered != visit.entered else { throw Failure(step: "visit move") }
+                if verifyActivity {
+                    try await wait("activity move") {
+                        Activity<VoiceAttributes>.activities.first?.content.state.name == model.visit?.name
+                    }
+                    model.liveEnabled = false
+                    try await wait("activity privacy") { Activity<VoiceAttributes>.activities.isEmpty }
+                    model.liveEnabled = true
+                    try await wait("activity restart") { Activity<VoiceAttributes>.activities.count == 1 }
+                }
                 guard model.audio.muted, model.audio.deaf, model.audio.pushToTalk, model.draft.text.isEmpty,
                       model.history.isEmpty else { throw Failure(step: "state") }
                 model.leave()
                 try await wait("leave") { !model.connected && model.phase == "offline" && model.visit == nil }
+                if verifyActivity { try await wait("activity close") { Activity<VoiceAttributes>.activities.isEmpty } }
                 model.send("logout")
                 try await wait("logout") { model.account == nil && model.sessions.isEmpty }
                 status = "PASS"

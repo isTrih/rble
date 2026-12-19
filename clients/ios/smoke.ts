@@ -9,6 +9,7 @@ const sandbox = resolve(path);
 const bundle = "com.chaozj.rble";
 const admin = flags.includes("--admin");
 const screenshots = flags.includes("--screenshots");
+const activity = flags.includes("--activity");
 const expire = flags.includes("--expire");
 const suspend = flags.includes("--suspend") || expire;
 const switchApps = suspend || flags.includes("--background");
@@ -37,6 +38,7 @@ try {
     SIMCTL_CHILD_RBLE_SMOKE_OWNER: admin ? "1" : "0",
     SIMCTL_CHILD_RBLE_SWITCH_APPS: switchApps ? "1" : "0",
     SIMCTL_CHILD_RBLE_EXPIRE: expire ? "1" : "0",
+    SIMCTL_CHILD_RBLE_LIVE_ACTIVITY: activity ? "1" : "0",
     SIMCTL_CHILD_RBLE_SCREENSHOT: screenshots ? "1" : "0"
   });
   const result = join(dir, "result");
@@ -61,7 +63,9 @@ try {
         finally { if (ownsProcess()) process.kill(pid, "SIGCONT"); }
         await Bun.sleep(9000);
       } else {
-        await Bun.sleep(35000);
+        await Bun.sleep(5000);
+        if (screenshots && activity) simulator(["io", device, "screenshot", join(sandbox, "ios-island.png")]);
+        await Bun.sleep(30000);
       }
       const resumed = simulator(["launch", device, bundle]);
       if (resumed !== processName) throw Error("App process was replaced during background test.");
@@ -83,6 +87,7 @@ try {
   const outcome = readFileSync(result, "utf8");
   if (outcome !== "PASS") throw Error(/^FAIL [a-z ]+$/.test(outcome) ? outcome : "Smoke test failed");
   if (switchApps && !switched) throw Error("App switch was not exercised.");
+  if (activity) console.log("PASS Live Activity creation, channel switch, privacy toggle and immediate dismissal");
   if (expire) console.log("PASS 42s suspended, real server expiry, recovered room and visit, live playback, no mic");
   else if (switched) console.log("PASS 35s app switch" + (suspend ? " (21s suspended)" : "") + ", same process / session / visit, no reconnect, live playback, no mic");
   console.log("PASS iOS " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, interruption during reconnect, headset privacy, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, card, quote, edit, withdraw, move, logout");

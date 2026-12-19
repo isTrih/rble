@@ -45,6 +45,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     @ObservationIgnored private(set) var background = false
     private(set) var reconnects = 0
     private(set) var visit: ChannelVisit?
+    @ObservationIgnored private let live = LiveCall()
+    var liveEnabled = UserDefaults.standard.object(forKey: "showLiveCall") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(liveEnabled, forKey: "showLiveCall")
+            live.sync(self)
+        }
+    }
     @ObservationIgnored private var started = false
     private(set) var interrupted = false
     @ObservationIgnored private let decoder: JSONDecoder = {
@@ -129,6 +136,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         release()
         microphone.cancel()
         window.end()
+        live.close()
         audio.muted = true
         if send("leave"), !connected {
             // Join and cancel may coalesce before Rust publishes a roster.
@@ -243,6 +251,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if !audio.deaf || !audio.muted { restoreAudio() }
         }
         if inCall { send("wake_voice") }
+        live.sync(self)
         send("refresh")
     }
 
@@ -268,6 +277,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     func interruption(began: Bool, shouldResume: Bool = false) {
         if began && checks.listening { checks.stop("试音已中断") }
         guard inCall else { return }
+        defer { live.sync(self) }
         if began {
             microphone.cancel()
             audio.muted = true
@@ -381,6 +391,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             microphone.cancel()
             window.end()
             visit = nil
+            live.close()
             reconnects = 0
             release()
             account = nil
@@ -425,6 +436,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             }
             phase = state
             room = next
+            live.sync(self)
             if state == "offline" {
                 audio.muted = true
                 interrupted = false

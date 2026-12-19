@@ -102,6 +102,9 @@ private struct SoundPreferences: View {
             Section("输出") {
                 LabeledContent("当前设备", value: model.route)
                 Toggle("通话默认外放", isOn: Binding(get: { model.speaker }, set: { model.setSpeaker($0) }))
+                Toggle("锁屏与灵动岛显示通话", isOn: Binding(
+                    get: { model.liveEnabled }, set: { model.liveEnabled = $0 }
+                ))
             }
             Section {
                 LabeledContent("语音连接", value: model.status)

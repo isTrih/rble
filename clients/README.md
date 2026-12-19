@@ -60,12 +60,15 @@ Run the following against a dedicated **Debug simulator** with the isolated loop
 
 ```sh
 bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --background
+bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --background --activity --screenshots
 bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --suspend
 bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --expire
 bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --admin
 ```
 
 On a device, repeat with the screen locked, a Bluetooth headset, an incoming phone call, background audio in another app, permission changes in Settings and Wi-Fi to cellular handover. Compare the reconnect counter and room entry time. Check the remote participant can actually hear speech in both directions. The simulator cannot validate radio handover or physical audio routing.
+
+The optional VoiceActivity WidgetKit extension requires a separate signing identifier under the app team. It shows the channel, member count and entry time on the Lock Screen and expanded Dynamic Island. Compact mode shows the number of participants and duration. The system renders the clock without per-second client updates. Disable the activity in 语音设置 or iOS Settings. The in-app banner remains available independently. The widget does not run the voice connection.
 
 ## Voice tests
 

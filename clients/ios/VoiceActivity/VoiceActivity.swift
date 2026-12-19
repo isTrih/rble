@@ -1,0 +1,107 @@
+import ActivityKit
+import SwiftUI
+import WidgetKit
+
+private typealias State = VoiceAttributes.ContentState
+
+private struct ChannelLabel: View {
+    let state: State
+    var body: some View {
+        Text(state.name).font(.headline).lineLimit(1).privacySensitive()
+    }
+}
+
+private struct DurationLabel: View {
+    let state: State
+    var body: some View {
+        Text(state.entered, style: .timer)
+            .monospacedDigit().lineLimit(1)
+            .accessibilityLabel("通话时长")
+    }
+}
+
+private struct CallStatus: View {
+    let state: State
+    let stale: Bool
+
+    var body: some View {
+        if stale {
+            Label("打开 Rble 检查连接", systemImage: "arrow.up.right")
+        } else {
+            switch state.phase {
+            case .connected: Label("\(state.members) 人", systemImage: "person.2.fill")
+            case .interrupted: Label("音频暂停", systemImage: "pause.fill")
+            case .reconnecting: Label("正在重连", systemImage: "arrow.triangle.2.circlepath")
+            }
+        }
+    }
+}
+
+private struct Symbol: View {
+    let state: State
+    var body: some View {
+        Image(systemName: state.phase == .connected ? "waveform" : "waveform.slash")
+            .foregroundStyle(state.phase == .connected ? Color.mint : .orange)
+            .accessibilityHidden(true)
+    }
+}
+
+@main struct VoiceActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: VoiceAttributes.self) { context in
+            let state = context.state
+            HStack(spacing: 12) {
+                Symbol(state: state)
+                    .font(.title2.weight(.semibold))
+                    .frame(width: 44, height: 44).background(.white.opacity(0.1), in: .circle)
+                VStack(alignment: .leading, spacing: 5) {
+                    ChannelLabel(state: state)
+                    CallStatus(state: state, stale: context.isStale)
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 5) {
+                    DurationLabel(state: state).font(.headline)
+                    Text("\(state.entered, style: .time) 加入").font(.caption).foregroundStyle(.secondary)
+                }.fixedSize()
+            }
+            .padding(16)
+            .foregroundStyle(.white)
+            .activityBackgroundTint(Color(red: 0.09, green: 0.10, blue: 0.19))
+            .activitySystemActionForegroundColor(.white)
+        } dynamicIsland: { context in
+            let state = context.state
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    Symbol(state: state).font(.title3).padding(.leading, 6)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    DurationLabel(state: state).font(.headline).fixedSize()
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    ChannelLabel(state: state)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    HStack {
+                        CallStatus(state: state, stale: context.isStale)
+                        Spacer()
+                        Text("\(state.entered, style: .time) 加入")
+                    }.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 8)
+                }
+            } compactLeading: {
+                HStack(spacing: 3) {
+                    Symbol(state: state)
+                    if state.phase == .connected {
+                        Text(state.members > 99 ? "99+" : "\(state.members)")
+                            .font(.caption2.weight(.semibold)).monospacedDigit()
+                            .accessibilityLabel("\(state.members) 人")
+                    }
+                }
+            } compactTrailing: {
+                DurationLabel(state: state).font(.caption).minimumScaleFactor(0.7).frame(maxWidth: 57)
+            } minimal: {
+                Symbol(state: state)
+            }
+            .keylineTint(.mint)
+        }
+    }
+}
