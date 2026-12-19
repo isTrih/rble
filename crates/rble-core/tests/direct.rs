@@ -91,6 +91,22 @@ async fn joined(session: &Session, voice: &mut Voice, channel: u32) -> chat::Sna
     .expect("voice-bound channel")
 }
 
+async fn report_udp_health(sender: &Voice, listener: &Voice) {
+    // The deadline has already failed. Wait for one more heartbeat so the
+    // relay's view of the uplink is included in the diagnostics.
+    sleep(Duration::from_millis(4500)).await;
+    let (tx, rx) = (sender.quality(), listener.quality());
+    eprintln!(
+        "UDP health sent_good={} sent_lost={} sent_late={} io_errors={} rejected={} fallbacks={}",
+        tx.uplink_good,
+        tx.uplink_lost,
+        tx.uplink_late,
+        tx.udp_io_errors + rx.udp_io_errors,
+        rx.udp_rejected,
+        tx.udp_fallbacks + rx.udp_fallbacks
+    );
+}
+
 async fn relay(sender: &Voice, listener: &mut Voice, start: u64) {
     let tx = sender.sender();
     let origin = sender.roster().session;
@@ -125,19 +141,8 @@ async fn relay(sender: &Voice, listener: &mut Voice, start: u64) {
         })
         .await;
         if result.is_err() {
-            // The 400 ms deadline already failed. Keep both links alive for a
-            // heartbeat to learn whether the relay observed an uplink gap.
-            sleep(Duration::from_millis(4500)).await;
+            report_udp_health(sender, listener).await;
             let (tx, rx) = (sender.quality(), listener.quality());
-            eprintln!(
-                "UDP health sent_good={} sent_lost={} sent_late={} io_errors={} rejected={} fallbacks={}",
-                tx.uplink_good,
-                tx.uplink_lost,
-                tx.uplink_late,
-                tx.udp_io_errors + rx.udp_io_errors,
-                rx.udp_rejected,
-                tx.udp_fallbacks + rx.udp_fallbacks
-            );
             panic!(
                 "UDP timeout frame={frame} send_drops={} receive_drops={} schedule_us={max_schedule} queue_us={max_queue}",
                 tx.local_send_drops, rx.local_receive_drops
@@ -325,6 +330,9 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
         sender.quality().local_send_drops,
         listener.quality().local_receive_drops
     );
+    if arrivals.len() != N {
+        report_udp_health(sender, listener).await;
+    }
     assert_eq!(arrivals.len(), N);
     assert_eq!(
         sender.quality().udp_fallbacks + listener.quality().udp_fallbacks,
@@ -369,6 +377,33 @@ async fn media_relaunch() {
     }
     assert_eq!(cache.cache(false).await.unwrap(), size);
     user.logout().await.unwrap();
+}
+
+// A blocking worker owns a separate transfer runtime. Even if an assertion
+// unwinds the voice test, cancel its download before Tokio waits for it.
+#[cfg(feature = "audio")]
+#[derive(Default)]
+struct LoadTransfer(rble_core::files::Transfer);
+
+#[cfg(feature = "audio")]
+impl Drop for LoadTransfer {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+#[cfg(feature = "audio")]
+#[tokio::test]
+async fn failed_trial_stops_its_background_download() {
+    let load = LoadTransfer::default();
+    let worker = load.0.clone();
+    let trial = tokio::spawn(async move {
+        let _load = load;
+        tokio::task::yield_now().await;
+        panic!("simulated voice assertion");
+    });
+    assert!(trial.await.unwrap_err().is_panic());
+    assert!(worker.is_cancelled());
 }
 
 // Socket tasks run outside the transfer future, as in all native clients.
@@ -685,11 +720,11 @@ async fn voice_attachments() {
         joined(&owner, &mut sending, 0).await;
         joined(&reader, &mut listening, 0).await;
         for (index, loaded) in [false, true, true, false].into_iter().enumerate() {
-            let task = Transfer::default();
+            let load = LoadTransfer::default();
             let stress = loaded.then(|| {
                 let session = spectator.clone();
                 let file = file.clone();
-                let task = task.clone();
+                let task = load.0.clone();
                 let path = root.join("overlap");
                 tokio::task::spawn_blocking(move || {
                     tokio::runtime::Builder::new_current_thread()
@@ -721,7 +756,7 @@ async fn voice_attachments() {
             fs::write(&phase, index.to_string()).unwrap();
             paced_audio(&sending, &mut listening, index as u64 * 800, loaded).await;
             fs::remove_file(phase).unwrap();
-            task.cancel();
+            drop(load);
             if let Some(worker) = stress {
                 assert!(worker.await.unwrap() > 0)
             }
