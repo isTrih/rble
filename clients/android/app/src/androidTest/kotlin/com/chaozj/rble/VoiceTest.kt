@@ -1,6 +1,8 @@
 package com.chaozj.rble
 
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.compose.ui.test.*
@@ -258,6 +260,25 @@ class VoiceTest {
         waitFor("secure voice") { it.phase == "connected" && it.room?.udp == true && it.chat?.send == true }
         val session = checkNotNull(Calls.current.room).session
         check(!Calls.current.audio.deaf && Calls.current.audio.muted)
+        val systemAudio = app.getSystemService(AudioManager::class.java)
+        val speaker = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        val receiver = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+        fun actual(kind: Int) {
+            waitFor("communication output") { state ->
+                state.route.actual?.type == kind && state.route.pending == null &&
+                    systemAudio.communicationDevice?.type == kind
+            }
+            check(Calls.current.room?.session == session && Calls.current.audio.muted && !Calls.current.audio.deaf)
+        }
+        actual(speaker)
+        if (Calls.current.route.choices.any { it.type == receiver }) {
+            compose.onNodeWithTag("call-output").performClick()
+            click("听筒")
+            actual(receiver)
+            compose.onNodeWithTag("call-output").performClick()
+            click("扬声器")
+            actual(speaker)
+        }
         screenshot("channel")
         icon("打开麦克风")
         waitFor("mic on") { !it.audio.muted }
@@ -267,13 +288,14 @@ class VoiceTest {
         check(!Calls.current.inputFailed && Calls.current.inputCallbacks > 0) { "No microphone callbacks" }
         check(!Calls.current.outputFailed && Calls.current.outputCallbacks > 0) { "No speaker callbacks" }
         icon("关闭麦克风")
-        icon("关闭扬声器")
+        icon("关闭声音")
         waitFor("private") { it.audio.muted && it.audio.deaf }
         val other = Calls.current.places.orEmpty().first { it.id != null && it.id != Calls.current.room?.channel && it.join && it.browse }
         compose.onNodeWithText(other.name).performScrollTo().performTouchInput { doubleClick() }
         waitFor("move") { it.room?.channel == other.id && it.chat?.channel == main.id }
         check(Calls.current.audio.muted && Calls.current.audio.deaf)
         check(Calls.current.room?.session == session)
+        check(Calls.current.route.actual?.speaker == true)
         val joined = Calls.current.joinedAt
         click("消息")
         compose.onNode(hasSetTextAction()).assertTextContains("草稿").performTextClearance()
@@ -327,7 +349,7 @@ class VoiceTest {
         app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         waitFor("return to app") { it.phase == "connected" && it.room?.channel == other.id && !activity.isInPictureInPictureMode }
         if (!microphoneTest) {
-            icon("打开扬声器")
+            icon("打开声音")
             icon("打开麦克风")
         }
         waitFor("resume mic") { !it.audio.deaf && !it.audio.muted }

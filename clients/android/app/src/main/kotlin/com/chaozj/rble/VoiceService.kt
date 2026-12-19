@@ -42,6 +42,7 @@ class VoiceService : Service() {
             handler.postDelayed(this, LEASE_MS - 60_000L)
         }
     }
+    internal val routing by lazy { CallRouting(audio, handler, mainExecutor, this) }
     private var recording = false
     private var activated = false
     private var hasFocus = false
@@ -58,10 +59,13 @@ class VoiceService : Service() {
                     hasFocus = false
                     Calls.ptt(false)
                     Calls.audio(Calls.current.audio.copy(muted = true, deaf = true))
-                    Calls.notice("通话被打断，已关闭麦克风和扬声器。")
+                    routing.stop()
+                    if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.mode = AudioManager.MODE_NORMAL
+                    Calls.notice("通话被打断，已闭麦并暂停收听。")
                 }
                 AudioManager.AUDIOFOCUS_GAIN -> {
                     hasFocus = true
+                    startRouting()
                     Native.command("wake_voice")
                 }
             }
@@ -70,9 +74,7 @@ class VoiceService : Service() {
     private val route = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && Calls.service === this@VoiceService) {
-                Calls.ptt(false)
-                Calls.audio(Calls.current.audio.copy(deaf = true, muted = true))
-                Calls.notice("耳机已断开，已暂时静音。")
+                Calls.headsetLost()
             }
         }
     }
@@ -96,7 +98,7 @@ class VoiceService : Service() {
                     activated = true
                     if (!ensureFocus()) {
                         Calls.audio(state.audio.copy(deaf = true, muted = true))
-                        Calls.notice("音频正在被其他应用占用，已关闭麦克风和扬声器。")
+                        Calls.notice("音频正在被其他应用占用，已闭麦并暂停收听。")
                     }
                     wake = getSystemService(PowerManager::class.java)
                         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Rble:Voice")
@@ -119,9 +121,16 @@ class VoiceService : Service() {
     internal fun ensureFocus(): Boolean {
         if (hasFocus) return true
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
-        audio.mode = AudioManager.MODE_IN_COMMUNICATION
         hasFocus = true
+        startRouting()
         return true
+    }
+
+    internal fun startRouting() {
+        if (hasFocus && Calls.service === this) {
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            routing.start()
+        }
     }
 
     internal fun enableMic(): Boolean {
@@ -195,6 +204,7 @@ class VoiceService : Service() {
         handler.removeCallbacks(keepAwake)
         wake?.let { if (it.isHeld) it.release() }
         if (activated) {
+            routing.stop()
             audio.abandonAudioFocusRequest(focus)
             if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.mode = AudioManager.MODE_NORMAL
         }

@@ -21,6 +21,17 @@ internal object Calls {
     fun hasMic() = app.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     fun notice(message: String) { state.value = current.copy(notice = message) }
 
+    fun output(route: CallRoute) {
+        if (current.inCall) state.value = current.copy(route = route)
+    }
+
+    fun headsetLost() {
+        if (!current.inCall || (current.audio.deaf && current.audio.muted)) return
+        ptt(false)
+        audio(current.audio.copy(deaf = true, muted = true))
+        notice("耳机已断开，已暂时静音。")
+    }
+
     fun apply(change: Change) {
         val before = current
         val next = change(before)
@@ -69,6 +80,7 @@ internal object Calls {
             return
         }
         service = instance
+        instance.startRouting()
         if (!Native.command("join", "channel" to channel)) failedStart()
     }
 
@@ -107,7 +119,10 @@ internal object Calls {
 
     fun foreground() {
         if (!hasMic() && !current.audio.muted) audio(current.audio.copy(muted = true))
-        if (current.inCall) Native.command("wake_voice")
+        if (current.inCall) {
+            service?.routing?.refresh()
+            Native.command("wake_voice")
+        }
     }
 
     fun ptt(down: Boolean) { Native.command("press", "down" to down) }

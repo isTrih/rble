@@ -42,7 +42,10 @@ if (release) {
   env.CXXFLAGS_aarch64_linux_android=env.CFLAGS_aarch64_linux_android;
 }
 const build=Bun.spawnSync(["rustup","run",process.env.RBLE_RUST_TOOLCHAIN??"stable","cargo","rustc",
-  "--locked","--target",target,"-p","rble-desktop","--crate-type","cdylib",...(release?["--release"]:[])],
+  "--locked","--target",target,"-p","rble-desktop","--crate-type","cdylib",...(release?["--release"]:[]),
+  // Oboe links libc++_static. Resolve its ABI at link time so missing NDK
+  // symbols fail the build instead of surfacing only on System.loadLibrary.
+  "--","-C","link-arg=-lc++abi","-C","link-arg=-Wl,-z,defs"],
   {env,cwd:root,stdout:"inherit",stderr:"inherit"});
 if(build.exitCode!==0)process.exit(1);
 const lib=join(libs,"librble_desktop.so");

@@ -490,96 +490,127 @@ pub(super) struct Output {
     meter: Arc<Meter>,
     initial_xruns: u64,
 }
-fn playback<T: SizedSample + FromSample<f32>>(
-    device: &Device,
-    config: StreamConfig,
-    mut ring: Consumer<Sample>,
-    mut reference: Producer<Sample>,
+struct Renderer {
+    channels: usize,
+    rate: usize,
+    ring: Consumer<Sample>,
+    reference: Producer<Sample>,
     schedule: Arc<Schedule>,
     gate: Arc<Gate>,
     notify: Notify,
+    cadence: Cadence,
+}
+
+impl Renderer {
+    fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], delay_us: u64) {
+        let (channels, rate) = (self.channels, self.rate);
+        let (ring, reference) = (&mut self.ring, &mut self.reference);
+        let (schedule, gate, meter) = (&self.schedule, &self.gate, &self.notify.meter);
+        meter.output_callbacks.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
+        let size = data.len() / channels;
+        self.cadence.callback(now, schedule, rate, size);
+        let at_ms = now.saturating_duration_since(schedule.start).as_millis() as u32;
+        // Respect slow Bluetooth periods. A stopped driver must not
+        // play a stale queue after it resumes.
+        let limit = MAX_AGE_MS.max((size * 1000 / rate) as u32 + 10);
+        meter.output_us.store(delay_us, Ordering::Relaxed);
+        let epoch = gate.revision();
+        let enabled = epoch & super::DEAF == 0;
+        let consumed = !ring.is_empty();
+        #[cfg(test)]
+        let (mut read, mut rendered) = (0, 0);
+        for frame in data.chunks_exact_mut(channels) {
+            let sample = ring.pop().ok();
+            #[cfg(test)]
+            {
+                read += usize::from(sample.is_some());
+            }
+            let valid = sample.filter(|item| {
+                enabled && item.epoch == super::room(epoch) && fresh(at_ms, item.at_ms, limit)
+            });
+            #[cfg(test)]
+            {
+                rendered += usize::from(valid.is_some());
+            }
+            let value = valid.map_or(0., |item| item.value);
+            frame.fill(T::from_sample(value));
+            if epoch & super::REFERENCE != 0 {
+                let _ = reference.push(Sample {
+                    epoch,
+                    value,
+                    at_ms,
+                });
+            }
+        }
+        #[cfg(test)]
+        {
+            if read < size && schedule.rendered.load(Ordering::Relaxed) > 0 {
+                schedule.short.fetch_add(size - read, Ordering::Relaxed);
+            }
+            schedule
+                .discarded
+                .fetch_add(read - rendered, Ordering::Relaxed);
+            schedule.rendered.fetch_add(rendered, Ordering::Release);
+        }
+        if consumed {
+            self.notify.worker.unpark();
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+type PlaybackStream = Stream;
+
+#[cfg(not(target_os = "android"))]
+fn playback<T: SizedSample + FromSample<f32>>(
+    device: &Device,
+    config: StreamConfig,
+    mut renderer: Renderer,
 ) -> Result<Stream> {
-    let channels = config.channels as usize;
-    let rate = config.sample_rate as usize;
-    let worker = notify.worker.clone();
-    let meter = notify.meter.clone();
-    let mut cadence = Cadence::default();
-    device
+    let error = renderer.notify.error();
+    let stream = device
         .build_output_stream(
             config,
             move |data: &mut [T], info| {
-                meter.output_callbacks.fetch_add(1, Ordering::Relaxed);
-                let now = Instant::now();
-                let size = data.len() / channels;
-                cadence.callback(now, &schedule, rate, size);
-                let at_ms = now.saturating_duration_since(schedule.start).as_millis() as u32;
-                // Respect slow Bluetooth periods. A stopped driver must not
-                // play a stale queue after it resumes.
-                let limit = MAX_AGE_MS.max((size * 1000 / rate) as u32 + 10);
                 let ts = info.timestamp();
-                meter.output_us.store(
+                renderer.fill(
+                    data,
                     ts.playback.duration_since(ts.callback).as_micros() as u64,
-                    Ordering::Relaxed,
                 );
-                let epoch = gate.revision();
-                let enabled = epoch & super::DEAF == 0;
-                let consumed = !ring.is_empty();
-                #[cfg(test)]
-                let (mut read, mut rendered) = (0, 0);
-                for frame in data.chunks_exact_mut(channels) {
-                    let sample = ring.pop().ok();
-                    #[cfg(test)]
-                    {
-                        read += usize::from(sample.is_some());
-                    }
-                    let valid = sample.filter(|item| {
-                        enabled
-                            && item.epoch == super::room(epoch)
-                            && fresh(at_ms, item.at_ms, limit)
-                    });
-                    #[cfg(test)]
-                    {
-                        rendered += usize::from(valid.is_some());
-                    }
-                    let value = valid.map_or(0., |item| item.value);
-                    frame.fill(T::from_sample(value));
-                    if epoch & super::REFERENCE != 0 {
-                        let _ = reference.push(Sample {
-                            epoch,
-                            value,
-                            at_ms,
-                        });
-                    }
-                }
-                #[cfg(test)]
-                {
-                    if read < size && schedule.rendered.load(Ordering::Relaxed) > 0 {
-                        schedule.short.fetch_add(size - read, Ordering::Relaxed);
-                    }
-                    schedule
-                        .discarded
-                        .fetch_add(read - rendered, Ordering::Relaxed);
-                    schedule.rendered.fetch_add(rendered, Ordering::Release);
-                }
-                if consumed {
-                    worker.unpark();
-                }
             },
-            notify.error(),
+            error,
             None,
         )
-        .map_err(|_| Error::AudioDevice)
+        .map_err(|_| Error::AudioDevice)?;
+    stream.play().map_err(|_| Error::AudioDevice)?;
+    Ok(stream)
 }
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+use android::PlaybackStream;
+
 impl Output {
     pub fn open(
         name: &str,
         gate: Arc<Gate>,
         worker: std::thread::Thread,
         meter: Arc<Meter>,
-    ) -> Result<(Stream, Self)> {
+    ) -> Result<(PlaybackStream, Self)> {
+        #[cfg(not(target_os = "android"))]
         let (dev, spec) = select(name, false)?;
-        let config = spec.config();
-        let rate = config.sample_rate;
+        #[cfg(not(target_os = "android"))]
+        let (channels, rate) = (spec.channels() as usize, spec.sample_rate());
+        #[cfg(target_os = "android")]
+        let (channels, rate) = {
+            // Android routes by communication device in VoiceService.
+            if !name.is_empty() {
+                return Err(Error::AudioDevice);
+            }
+            (1, RATE)
+        };
         let capacity = rate as usize / 10;
         let (samples, rx) = RingBuffer::new(capacity);
         let (tap, mut reference) = Reader::new(rate)?;
@@ -587,18 +618,26 @@ impl Output {
         let notify = Notify::new(worker, meter.clone());
         let schedule = Arc::new(Schedule::new(rate as usize));
         reference.start = schedule.start;
+        let renderer = Renderer {
+            channels,
+            rate: rate as usize,
+            ring: rx,
+            reference: tap,
+            schedule: schedule.clone(),
+            gate,
+            notify: notify.clone(),
+            cadence: Cadence::default(),
+        };
+        #[cfg(not(target_os = "android"))]
         let stream = stream!(
             spec.sample_format(),
             playback,
             &dev,
-            config,
-            rx,
-            tap,
-            schedule.clone(),
-            gate,
-            notify.clone()
+            spec.config(),
+            renderer
         )?;
-        stream.play().map_err(|_| Error::AudioDevice)?;
+        #[cfg(target_os = "android")]
+        let stream = android::playback(renderer)?;
         Ok((
             stream,
             Self {

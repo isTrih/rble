@@ -77,6 +77,7 @@ internal data class CallState(
     val resume: Boolean = false, val account: Account? = null,
     val phase: String = "offline", val room: Room? = null, val joinedAt: Long = 0,
     val speaking: Set<Long> = emptySet(), val audio: AudioOptions = AudioOptions(),
+    val route: CallRoute = CallRoute(),
     val inputFailed: Boolean = false, val outputFailed: Boolean = false, val live: Boolean = false,
     val places: List<Place>? = null, val selection: Destination? = null,
     val historyTarget: Long? = null, val moreHistory: Boolean = false, val directory: JSONObject? = null, val profile: JSONObject? = null,
@@ -99,7 +100,7 @@ internal data class CallState(
 }
 
 internal fun CallState.voice(phase: String, room: Room?, at: Long): CallState {
-    if (phase == "offline") return copy(phase = phase, room = null, joinedAt = 0,
+    if (phase == "offline") return copy(phase = phase, room = null, joinedAt = 0, route = CallRoute(),
         inputFailed = false, outputFailed = false, speaking = emptySet(), diagnostics = "")
     if (room == null) return copy(phase = phase, speaking = emptySet())
     val same = room.channel == this.room?.channel && joinedAt > 0

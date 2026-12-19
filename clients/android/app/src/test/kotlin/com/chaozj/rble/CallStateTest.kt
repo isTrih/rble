@@ -1,5 +1,6 @@
 package com.chaozj.rble
 
+import android.media.AudioDeviceInfo
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -9,6 +10,23 @@ class CallStateTest {
             Lane(id, "大厅", "", 1, true, false)),
         listOf(Member(session, 1, id, "我", "", true, 100, ""),
             Member(8, 2, id + 1, "其他", "", false, 100, "")))
+
+    @Test fun communicationOutputPrefersConnectedAccessoriesThenSpeaker() {
+        val receiver = CallDevice(1, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        val speaker = CallDevice(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val wired = CallDevice(3, AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        val wireless = CallDevice(4, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+        val phone = CallRoute(receiver, listOf(receiver, speaker))
+        assertEquals(speaker, phone.preferred())
+        assertEquals(wired, phone.copy(choices = phone.choices + wired).preferred())
+        assertEquals(wireless, CallRoute(wireless, phone.choices + wired + wireless).preferred())
+        assertEquals(speaker, phone.copy(actual = wireless).preferred())
+        assertNull(CallRoute().preferred())
+        val call = CallState(route = phone.copy(pending = speaker.id))
+        assertEquals("听筒", call.route.actual?.name)
+        assertEquals(call.route, call.voice("connected", room(9), 400).route)
+        assertEquals(CallRoute(), call.voice("offline", null, 0).route)
+    }
 
     @Test fun ordinaryRolesCannotOperateOnProtectedOrHigherRoles() {
         val basic = Account(1, "mobile", "测试", "", 0, permissions = 1L or 1024L)

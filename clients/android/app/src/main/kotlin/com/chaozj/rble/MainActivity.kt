@@ -14,11 +14,11 @@ import android.view.View
 import android.widget.FrameLayout
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +39,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
+    internal var hideInSwitcher by mutableStateOf(false)
+        private set
+
+    internal fun setPreviewHidden(hidden: Boolean) {
+        hideInSwitcher = hidden
+        setRecentsScreenshotEnabled(!hidden)
+        getPreferences(MODE_PRIVATE).edit().putBoolean("hideInSwitcher", hidden).apply()
+    }
+
     internal val picture by lazy { CallPicture(this) }
     internal val compact by lazy { CompactCall(this) }
     private val main by lazy { ComposeView(this) }
@@ -66,9 +75,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Do not expose account history or private conversations in Recents.
-        setRecentsScreenshotEnabled(false)
-        enableEdgeToEdge()
+        hideInSwitcher = getPreferences(MODE_PRIVATE).getBoolean("hideInSwitcher", false)
+        setRecentsScreenshotEnabled(!hideInSwitcher)
+        val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         main.setContent { Rble(picture) }
         setContentView(FrameLayout(this).apply {
             addView(main)
@@ -108,15 +118,6 @@ private val Light = lightColorScheme(
     surfaceVariant = Color(0xFFE9ECF6), onSurfaceVariant = Color(0xFF535E78),
     outline = Color(0xFF747E98), outlineVariant = Color(0xFFDDE1EF),
     tertiary = Color(0xFF087558), tertiaryContainer = Color(0xFFD3F6E9), onTertiaryContainer = Color(0xFF08533E),
-)
-private val Dark = darkColorScheme(
-    primary = Color(0xFFB9C2FF), onPrimary = Color(0xFF112781),
-    primaryContainer = Color(0xFF3045AB), onPrimaryContainer = Color.White,
-    background = Color(0xFF111420), surface = Color(0xFF1B2030), surfaceContainer = Color(0xFF242A3E),
-    surfaceContainerLow = Color(0xFF191F30), onSurface = Color(0xFFEFF1FC), onBackground = Color(0xFFEFF1FC),
-    secondaryContainer = Color(0xFF313E78), onSecondaryContainer = Color(0xFFDDE2FF),
-    onSurfaceVariant = Color(0xFFB9C1D8), tertiary = Color(0xFF63DFB0),
-    tertiaryContainer = Color(0xFF0E493D), onTertiaryContainer = Color(0xFFB6F7DC),
 )
 internal val colors @Composable get() = MaterialTheme.colorScheme
 internal val LocalMediaReady = compositionLocalOf { false }
@@ -202,7 +203,7 @@ private fun Rble(picture: CallPicture) {
             alerts.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
+    MaterialTheme(colorScheme = Light) {
         CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMediaReady provides state.media) {
             Scaffold(
                 containerColor = colors.background,

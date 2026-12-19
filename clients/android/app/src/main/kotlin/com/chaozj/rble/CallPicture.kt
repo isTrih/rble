@@ -67,7 +67,7 @@ internal class CompactCall(context: Context) : LinearLayout(context) {
         orientation = VERTICAL
         gravity = Gravity.CENTER
         visibility = View.GONE
-        setBackgroundColor(Color.rgb(31, 40, 69))
+        setBackgroundColor(Color.rgb(245, 246, 252))
         val inset = (14 * resources.displayMetrics.density).toInt()
         setPadding(inset, 0, inset, 0)
         for (label in listOf(title, detail)) {
@@ -76,10 +76,9 @@ internal class CompactCall(context: Context) : LinearLayout(context) {
             label.gravity = Gravity.CENTER
             addView(label, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        title.setTextColor(Color.WHITE)
+        title.setTextColor(Color.rgb(25, 33, 58))
         title.textSize = 17f
         title.setTypeface(null, Typeface.BOLD)
-        detail.setTextColor(Color.rgb(210, 220, 255))
         detail.textSize = 12f
     }
 
@@ -93,6 +92,6 @@ internal class CompactCall(context: Context) : LinearLayout(context) {
         if (title.text != name) title.text = name
         if (detail.text != text) detail.text = text
         contentDescription = "$name · $text · $mic"
-        detail.setTextColor(if (state.speaking.isEmpty()) Color.rgb(210, 220, 255) else Color.rgb(119, 237, 199))
+        detail.setTextColor(if (state.speaking.isEmpty()) Color.rgb(83, 94, 120) else Color.rgb(8, 111, 84))
     }
 }

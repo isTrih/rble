@@ -170,6 +170,41 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: () -> Unit) {
 }
 
 @Composable
+internal fun OutputMenu(state: CallState, compact: Boolean = false) {
+    val route = state.route
+    var expanded by remember { mutableStateOf(false) }
+    val title = route.actual?.name ?: "未启用"
+    Box {
+        TextButton(
+            onClick = { expanded = true },
+            enabled = route.choices.isNotEmpty() && route.pending == null,
+            modifier = Modifier.testTag(if (compact) "call-output" else "settings-output"),
+            contentPadding = PaddingValues(horizontal = if (compact) 5.dp else 16.dp),
+        ) {
+            if (!compact) {
+                Glyph(R.drawable.ic_headphones, size = 20)
+                Spacer(Modifier.width(12.dp))
+                Text("通话输出", Modifier.weight(1f), color = colors.onSurface)
+            }
+            Text(title, maxLines = 1, fontSize = 14.sp)
+            Spacer(Modifier.width(3.dp))
+            if (route.pending != null) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+            else Glyph(R.drawable.ic_chevron_right, size = 14)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            route.choices.forEach { device ->
+                DropdownMenuItem(text = { Text(device.name) }, trailingIcon = {
+                    if (route.actual == device) Glyph(R.drawable.ic_check, "当前输出", color = colors.primary)
+                }, onClick = {
+                    expanded = false
+                    Calls.service?.routing?.select(device.id)
+                })
+            }
+        }
+    }
+}
+
+@Composable
 internal fun VoiceBar(state: CallState, toggleMic: () -> Unit, channels: () -> Unit) {
     val feedback = LocalHapticFeedback.current
     val audio = state.audio
@@ -183,13 +218,14 @@ internal fun VoiceBar(state: CallState, toggleMic: () -> Unit, channels: () -> U
                     Text(room?.title ?: state.phaseText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     if (room != null) Small("${room.people.size} 人 · ${clock(state.joinedAt)} 加入 · ${state.phaseText}")
                 }
+                OutputMenu(state, compact = true)
                 FilledTonalIconButton(onClick = toggleMic) {
                     Glyph(if (audio.muted) R.drawable.ic_mic_off else R.drawable.ic_mic,
                         if (audio.muted) "打开麦克风" else "关闭麦克风")
                 }
                 FilledTonalIconButton(onClick = { Calls.audio(audio.copy(deaf = !audio.deaf)) }) {
                     Glyph(if (audio.deaf) R.drawable.ic_volume_x else R.drawable.ic_volume_2,
-                        if (audio.deaf) "打开扬声器" else "关闭扬声器")
+                        if (audio.deaf) "打开声音" else "关闭声音")
                 }
                 FilledIconButton(onClick = Calls::leave, colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)) {

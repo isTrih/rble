@@ -1,5 +1,6 @@
 package com.chaozj.rble
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -107,11 +108,15 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
         }
         item {
             Pane {
+                (LocalActivity.current as? MainActivity)?.let { activity ->
+                    Option("隐藏多任务预览", activity.hideInSwitcher, activity::setPreviewHidden)
+                }
                 if (picture.supported) Option("通话时自动画中画", picture.enabled, picture::enable)
                 Option("按住说话", audio.ptt) { Calls.audio(audio.copy(ptt = it)) }
                 Option("噪声抑制", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }
                 Option("回声消除", audio.echo) { Calls.audio(audio.copy(echo = it)) }
                 if (state.inCall) {
+                    OutputMenu(state)
                     ActionRow(R.drawable.ic_audio_lines, "通话质量") { Native.command("diagnostics") }
                     if (state.diagnostics.isNotBlank()) Small(state.diagnostics, Modifier.padding(16.dp))
                 }

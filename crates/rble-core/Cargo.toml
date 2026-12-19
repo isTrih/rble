@@ -49,12 +49,15 @@ cpal = { version = "0.18.2", features = ["realtime"], optional = true }
 [target.'cfg(any(windows, target_os = "macos", target_os = "ios"))'.dependencies]
 audio_thread_priority = { version = "0.35", default-features = false, optional = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+oboe = { version = "0.6.1", optional = true }
+
 [target.'cfg(not(windows))'.dependencies]
 cpal = { version = "0.18.2", optional = true }
 
 [features]
 default = ["audio","cache"]
-audio = ["dep:cpal","dep:audio_thread_priority","dep:rtrb","dep:rubato","dep:sonora","dep:sonora-ns","dep:neteq"]
+audio = ["dep:cpal","dep:oboe","dep:audio_thread_priority","dep:rtrb","dep:rubato","dep:sonora","dep:sonora-ns","dep:neteq"]
 cache = ["dep:rusqlite"]
 
 
