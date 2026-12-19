@@ -7,6 +7,38 @@ use rble_desktop::{
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 
+fn apply_appearance(ui: &State<'_>, theme: rble_desktop::Appearance) {
+    use rble_desktop::config::{Font, Shortcut};
+    let color = |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb);
+    ui.set_accent(color(theme.accent.unwrap_or(0x515be2)));
+    ui.set_tint(color(theme.tint.unwrap_or(0xe7e9ff)));
+    ui.set_welcome(theme.welcome.into());
+    ui.set_member_quality(theme.member_quality);
+    ui.set_theme_animations(theme.animations);
+    ui.set_theme_font(
+        match theme.font {
+            Some(Font::Mono) if cfg!(windows) => "Consolas",
+            Some(Font::Mono) => "Menlo",
+            Some(Font::Rounded) if cfg!(windows) => "Segoe UI",
+            Some(Font::Rounded) => "SF Pro Rounded",
+            _ => "",
+        }
+        .into(),
+    );
+    let shortcuts = theme
+        .shortcuts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| match v {
+            Shortcut::Files => 7,
+            Shortcut::Profile => 1,
+            Shortcut::Sound => 5,
+            Shortcut::Administration => 6,
+        })
+        .collect::<Vec<i32>>();
+    ui.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
+}
+
 thread_local! {
     static APP:RefCell<Option<Controller>>=const{RefCell::new(None)};
 }
@@ -23,6 +55,8 @@ pub fn shutdown() {
     });
 }
 
+mod artwork;
+mod cloud;
 mod community;
 mod delivery;
 mod editor;
@@ -30,6 +64,8 @@ pub mod library;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
 pub struct Controller {
+    artwork: artwork::Artwork,
+    cloud: cloud::Editor,
     inbox: community::Inbox,
     editor: editor::Editor,
     delivery: delivery::Delivery,
@@ -82,6 +118,8 @@ impl Controller {
             global_down: false,
             local_down: false,
             shortcut: Default::default(),
+            artwork: Default::default(),
+            cloud: Default::default(),
             inbox: Default::default(),
             editor: Default::default(),
             delivery: Default::default(),
@@ -123,6 +161,9 @@ impl Controller {
             let _ = self.login_view.show(self.login.window());
             return;
         }
+        if !self.visible {
+            self.artwork.restore();
+        }
         self.visible = true;
         let ui = self.window.global::<State>();
         self.render_community();
@@ -155,6 +196,7 @@ impl Controller {
         ui.set_confirm_logout(false);
         ui.set_removing("".into());
         self.editor.dismiss(&ui);
+        self.artwork.suspend(&ui);
         self.files.suspend(&self.desktop, &ui);
         view::release_images();
         let _ = self.window.hide();
@@ -348,6 +390,7 @@ impl Controller {
         ui.set_more_history(false);
         ui.set_history_title("".into());
         ui.set_reveal(false);
+        ui.set_config_confirm("".into());
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
@@ -384,6 +427,9 @@ impl Controller {
                 }
             }
             6 => self.dispatch(Command::AdminDirectory),
+            8 if ui.get_can_configure() && ui.get_config_revision().is_empty() => {
+                self.config_action("load")
+            }
             _ => {}
         }
     }
@@ -480,6 +526,7 @@ impl Controller {
         let window = self.window.clone_strong();
         let ui = window.global::<State>();
         match event {
+            Update::Appearance { theme } => self.appearance(*theme),
             Update::ConnectionCheck { .. } | Update::SoundCheck { .. } => {
                 self.checks.update(event, &self.login)
             }
@@ -536,6 +583,14 @@ impl Controller {
                 ui.set_upload_avatar(mask & (1 << 11) != 0);
                 ui.set_can_view_ip(mask & (1 << 18) != 0);
                 ui.set_can_manage(mask & (1 << 19) != 0);
+                ui.set_can_configure(mask & (1 << 14) != 0);
+                ui.set_can_preview_others(mask & 6 == 6);
+                if !ui.get_can_configure() {
+                    self.cloud.clear(&ui);
+                    if ui.get_panel() == 8 {
+                        self.open(0, None);
+                    }
+                }
                 ui.set_signed_in(true);
                 if opening {
                     ui.set_overlay(true);
@@ -552,6 +607,10 @@ impl Controller {
                 }
             }
             Update::SignedOut => {
+                self.appearance(Default::default());
+                self.cloud.clear(&ui);
+                ui.set_can_configure(false);
+                ui.set_can_preview_others(false);
                 self.global_down = false;
                 self.local_down = false;
                 self.shortcut.set(None);
@@ -833,7 +892,7 @@ impl Controller {
                 self.files.forwarded(&self.desktop, &ui, request, success)
             }
             Update::TopicGone { destination } => self.topic_gone(destination),
-            Update::Management { .. } => {}
+            Update::Management { request, data } => self.cloud.reply(&ui, request, data),
             Update::Messages { snapshot } => self.messages(snapshot),
             Update::Submission { nonce, success } => {
                 if self.pending.as_deref() == Some(nonce.as_str()) {

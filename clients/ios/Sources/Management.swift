@@ -186,6 +186,7 @@ struct ManagementHome: View {
                         NavigationLink { ChannelAdmin() } label: { Label("频道与论坛", systemImage: "square.stack.3d.up") }
                     }
                     if user.has(5) { NavigationLink { CosmeticsAdmin() } label: { Label("装扮库", systemImage: "sparkles") } }
+                    if user.has(14) { NavigationLink { RemoteConfigAdmin() } label: { Label("客户端云控", systemImage: "paintpalette") } }
                     if user.has(21) { NavigationLink { StorageAdmin() } label: { Label("媒体存储", systemImage: "externaldrive") } }
                 }
                 Section {
@@ -194,6 +195,10 @@ struct ManagementHome: View {
                 }
             }
         }.navigationTitle("管理中心").navigationBarTitleDisplayMode(.inline)
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear { DebugChecks.adminVisible = true }
+        .onDisappear { DebugChecks.adminVisible = false }
+        #endif
     }
 }
 

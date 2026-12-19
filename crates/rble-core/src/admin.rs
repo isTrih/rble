@@ -30,6 +30,17 @@ pub enum AccountAction {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Status,
+    ClientConfig,
+    PreviewConfig {
+        body: Value,
+    },
+    PublishConfig {
+        body: Value,
+    },
+    RestoreConfig {
+        expected_revision: u64,
+        revision: u64,
+    },
     List {
         resource: List,
         #[serde(default)]
@@ -88,6 +99,34 @@ impl Session {
         use Operation::*;
         let (method, path, body) = match operation {
             Status => (Method::GET, "admin/status".into(), None),
+            ClientConfig => (Method::GET, "admin/config".into(), None),
+            PreviewConfig { mut body } => {
+                // Native editors can preview a draft on this device without
+                // forwarding a session identity through the UI.
+                if body.is_object()
+                    && body.get("account").is_none()
+                    && body.get("device_id").is_none()
+                {
+                    let device = self
+                        .devices()
+                        .await?
+                        .into_iter()
+                        .find(|d| d.current)
+                        .ok_or(Error::Protocol)?;
+                    body["account"] = json!(self.user.id);
+                    body["device_id"] = json!(device.device_id);
+                }
+                (Method::POST, "admin/config/preview".into(), Some(body))
+            }
+            PublishConfig { body } => (Method::PUT, "admin/config".into(), Some(body)),
+            RestoreConfig {
+                expected_revision,
+                revision,
+            } => (
+                Method::POST,
+                "admin/config/rollback".into(),
+                Some(json!({"expected_revision":expected_revision,"revision":revision})),
+            ),
             List {
                 resource,
                 cursor,

@@ -143,7 +143,9 @@ impl Controller {
             || ui.get_composing()
             || self.inbox.has_drafts()
             || ui.get_new_chat()
-            || matches!(ui.get_panel(), 1 | 6)
+            || ui.get_config_dirty()
+            || ui.get_config_busy()
+            || matches!(ui.get_panel(), 1 | 6 | 8)
         {
             return Some("请先处理草稿并退出编辑。");
         }

@@ -9,6 +9,7 @@ import UIKit
 /// code is excluded from both release and device builds. No mic is opened.
 enum DebugChecks {
     private static var started = false
+    static var adminVisible = false
     private struct Failure: Error { let step: String }
     private static func wait(_ step: String, until condition: () -> Bool) async throws {
         for _ in 0..<150 {
@@ -253,6 +254,23 @@ enum DebugChecks {
         let state = try await request(["kind": "status"])
         guard state.flag("voice_online"), state.number("voice_members") > 0,
               state.flag("media_configured"), state.number("schema") >= 10 else { throw Failure(step: "server status") }
+        if state.number("schema") >= 14 {
+            let old = try await request(["kind": "client_config"])
+            let revision = old.number("revision")
+            guard old.items("rules").isEmpty, let session = model.room?.session else { throw Failure(step: "config fixture") }
+            let changes: [Fields] = [["id": "ios-preview", "target": ["kind": "platform", "platform": "ios"],
+                                      "settings": ["welcome": "周末联赛", "font": "rounded"]]]
+            let preview = try await request(["kind": "preview_config", "body": ["rules": changes]])
+            let snapshot = Entry(raw: preview.object("snapshot"))
+            guard Entry(raw: snapshot.object("settings")).text("welcome") == "周末联赛", model.theme.welcome.isEmpty else {
+                throw Failure(step: "config preview")
+            }
+            _ = try await request(["kind": "publish_config", "body": ["rules": changes, "expected_revision": revision] as Fields])
+            try await wait("live config") { model.theme.welcome == "周末联赛" && model.theme.font == "rounded" }
+            _ = try await request(["kind": "restore_config", "revision": revision, "expected_revision": revision + 1])
+            try await wait("rollback") { model.theme.welcome.isEmpty && model.theme.revision == Int(revision + 2) }
+            guard model.room?.session == session, model.room?.udp == true else { throw Failure(step: "voice during config") }
+        }
         let invite = try await request(["kind": "invite", "label": "设备测试", "max_uses": 1, "hours": 1])
         guard model.admin.secret != nil else { throw Failure(step: "invitation") }
         model.admin.hideSecrets()
@@ -298,9 +316,13 @@ enum DebugChecks {
         guard !after.items("grants").contains(where: { $0.id == grant.id }) else { throw Failure(step: "revoke grant") }
         if screenshot {
             model.showAdmin = true
+            try await wait("admin sheet") { adminVisible }
             try "ready".write(to: base.appending(path: "manager"), atomically: true, encoding: .utf8)
-            try await Task.sleep(for: .seconds(2))
+            try await wait("admin captured") {
+                FileManager.default.fileExists(atPath: base.appending(path: "manager-captured").path)
+            }
             model.showAdmin = false
+            try await wait("admin dismissal") { !adminVisible }
         }
         guard let source = model.selected else { throw Failure(step: "current channel") }
         let recipients = model.recipients

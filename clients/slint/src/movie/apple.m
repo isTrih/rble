@@ -3,6 +3,16 @@
 #import <AVFoundation/AVFoundation.h>
 #include <stdbool.h>
 
+// Called on the AppKit thread. NSData copies the caller's temporary PNG.
+void rble_dock_icon(const void *bytes, size_t length) {
+    if (!bytes || !length) {
+        NSApp.applicationIconImage = nil;
+        return;
+    }
+    NSImage *icon = [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes length:length]];
+    if (icon) NSApp.applicationIconImage = icon;
+}
+
 bool rble_has_image(void) {
     return [NSPasteboard.generalPasteboard availableTypeFromArray:@[
         NSPasteboardTypeTIFF, NSPasteboardTypePNG

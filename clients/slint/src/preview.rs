@@ -308,6 +308,8 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let invite = std::fs::read_to_string(dir.join("member.invite"))?;
     let owner = std::env::var("RBLE_SMOKE_OWNER").as_deref() == Ok("1");
     let media = std::env::var("RBLE_SMOKE_MEDIA").as_deref() == Ok("1");
+    let check_config = owner && media && std::env::var("RBLE_SMOKE_CONFIG").as_deref() == Ok("1");
+    let mut revision = 0_u64;
     let mut tested_files = false;
     let mut folder = slint::SharedString::new();
     let upload = dir.join("任意格式.rble-test");
@@ -575,7 +577,48 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert_ne!(ui.get_current(),ui.get_browsing());
                 assert!(ui.get_posts().iter().any(|p|p.key==original));
                 ui.set_ptt(false);ui.invoke_audio();assert!(!ui.get_hotkey_ready());
-                if owner {ui.invoke_open(6);}
+                if check_config {
+                    assert!(ui.get_can_configure());
+                    ui.invoke_open(8);
+                    step = 79;
+                } else if owner {ui.invoke_open(6);}
+            }
+            80 if !ui.get_config_busy() && !ui.get_config_revision().is_empty() => {
+                revision = ui.get_config_revision().parse().unwrap();
+                assert_eq!(ui.get_config_text(), "[]");
+                ui.set_config_id("desktop-preview".into());
+                ui.set_config_welcome("联赛集合".into());
+                ui.set_config_color("#03624C".into());
+                ui.set_config_preset(2);
+                ui.invoke_config_action("add".into());
+                assert!(ui.get_config_dirty());
+                ui.invoke_config_action("preview".into());
+            }
+            81 if !ui.get_config_busy() && ui.get_config_result().contains("联赛集合") => {
+                assert!(ui.get_config_result().contains("mint") && ui.get_welcome().is_empty());
+                capture("config");
+                ui.invoke_config_action("publish".into());
+                assert_eq!(ui.get_config_confirm(), "publish");
+                ui.invoke_config_action("confirm".into());
+            }
+            82 if !ui.get_config_busy() && ui.get_welcome() == "联赛集合" => {
+                assert_eq!(ui.get_config_revision().parse::<u64>().unwrap(),revision+1);
+                assert!(!ui.get_config_dirty() && ui.get_connected() && ui.get_udp());
+                ui.invoke_open(0);
+            }
+            83 => {
+                capture("theme");
+                ui.invoke_open(8);
+                ui.invoke_config_action(revision.to_string().into());
+                assert!(!ui.get_config_confirm().is_empty());
+                ui.invoke_config_action("confirm".into());
+            }
+            84 if !ui.get_config_busy() && ui.get_welcome().is_empty() => {
+                assert_eq!(ui.get_config_revision().parse::<u64>().unwrap(),revision+2);
+                assert!(ui.get_connected() && ui.get_udp() && ui.get_muted() && ui.get_deaf());
+                assert_eq!(ui.get_draft(), "临时草稿");
+                ui.invoke_open(6);
+                step = 14;
             }
             15 if !owner || ui.get_admin_rows().row_count()>0=>{
                 if owner {

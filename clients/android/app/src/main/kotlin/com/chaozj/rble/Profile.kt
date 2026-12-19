@@ -158,6 +158,7 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                 (LocalActivity.current as? MainActivity)?.let { activity ->
                     Option("隐藏多任务预览", activity.hideInSwitcher, activity::setPreviewHidden)
                 }
+                ServerIconOption()
                 if (picture.supported) Option("通话时自动画中画", picture.enabled, picture::enable)
                 Option("按住说话", audio.ptt) { Calls.audio(audio.copy(ptt = it)) }
                 Option("噪声抑制", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }

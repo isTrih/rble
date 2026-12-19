@@ -1,5 +1,25 @@
 import Foundation
 
+struct ThemeMotion: Decodable, Equatable {
+    let path: String
+    let width, height, columns: Int
+    let delays: [Int]
+}
+
+struct ServerTheme: Decodable, Equatable {
+    var revision = -1
+    var accent, tint: UInt32?
+    var font: String?
+    var welcome = ""
+    var animations = true
+    var memberQuality = true
+    var shortcuts: [String]?
+    var presetIconId = "default"
+    var iconUpdateRequired = false
+    var background, splash: String?
+    var motion: ThemeMotion?
+}
+
 struct Account: Decodable, Identifiable {
     let id: Int64
     let avatarAssetId: Int64?
@@ -7,7 +27,7 @@ struct Account: Decodable, Identifiable {
     let level, xp: Int64
     let roles: [Int64]
     func has(_ bit: Int) -> Bool { ((UInt64(permissions) ?? 0) & (1 << bit)) != 0 }
-    var manages: Bool { [1, 2, 3, 4, 5, 6, 7, 19, 21, 22].contains(where: has) }
+    var manages: Bool { [1, 2, 3, 4, 5, 6, 7, 14, 19, 21, 22].contains(where: has) }
     var canReadConnections: Bool { ((UInt64(permissions) ?? 0) & (1 << 18)) != 0 }
     var canManageChannels: Bool { ((UInt64(permissions) ?? 0) & (1 << 19)) != 0 }
 }
@@ -329,6 +349,7 @@ struct Draft {
 // kinds are forward-compatible. Any malformed known event fails the entire read.
 enum NativeEvent: Decodable {
     case ready(String, Bool), busy(Bool), account(Account), signedOut
+    case appearance(ServerTheme)
     case connectionCheck(ConnectionReport), soundCheck(UInt32, SoundProgress)
     case quality(VoiceQuality)
     case debug(String, Bool, String?)
@@ -343,7 +364,7 @@ enum NativeEvent: Decodable {
     case connectivity(Bool), notice(String, Bool), unknown
 
     enum Key: String, CodingKey {
-        case path, enabled, action
+        case path, enabled, action, theme
         case type, active, host, resumable, user, items, userId, cursor, more, equipped, phase, room, state, options
         case directory, channel, destination, snapshot, sessions, success, nonce, online, message, request, event
     }
@@ -356,6 +377,7 @@ enum NativeEvent: Decodable {
         case "ready": try .ready(value(.host), value(.resumable))
         case "busy": try .busy(value(.active))
         case "account": try .account(value(.user))
+        case "appearance": try .appearance(value(.theme))
         case "signed_out": .signedOut
         case "connection_check": try .connectionCheck(ConnectionReport(from: decoder))
         case "sound_check": try .soundCheck(value(.request), value(.state))

@@ -1,6 +1,7 @@
 //! Shared wire data only. Parsing, authorization and storage belong to the server.
 #![forbid(unsafe_code)]
 pub mod chat;
+pub mod config;
 pub mod media;
 
 /// Public appearance is a list per slot, in the wearer's chosen order.

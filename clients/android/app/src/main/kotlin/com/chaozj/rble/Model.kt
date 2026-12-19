@@ -14,7 +14,7 @@ internal data class Account(val id: Long, val name: String, val nickname: String
     val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(),
 ) {
     fun has(bit: Int) = permissions and (1L shl bit) != 0L
-    val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 18, 19, 21, 22).any(::has)
+    val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 14, 18, 19, 21, 22).any(::has)
 }
 internal data class Destination(val channel: Long, val instance: String, val topic: Long? = null) {
     fun json() = obj("channel" to channel, "instance" to instance, "topic" to topic)
@@ -92,7 +92,15 @@ internal data class Device(val id: String, val name: String, val current: Boolea
 internal data class Grant(val id: Long, val kind: String, val name: String)
 internal data class Connection(val id: Long, val time: Long, val source: String, val ip: String, val region: String)
 
+internal data class ThemeMotion(val path: String, val width: Int, val height: Int, val columns: Int, val delays: List<Long>)
+internal data class ServerTheme(
+    val accent: Int? = null, val tint: Int? = null, val font: String = "",
+    val welcome: String = "", val memberQuality: Boolean = true, val animations: Boolean = true,
+    val shortcuts: List<String> = emptyList(), val preset: String = "default", val iconUpdate: Boolean = false, val received: Boolean = false,
+    val background: String = "", val splash: String = "", val motion: ThemeMotion? = null,
+)
 internal data class CallState(
+    val theme: ServerTheme = ServerTheme(),
     val host: String = "chat.trih.top", val ready: Boolean = false, val busy: Boolean = false,
     val resume: Boolean = false, val account: Account? = null,
     val phase: String = "offline", val room: Room? = null, val joinedAt: Long = 0,
@@ -189,6 +197,18 @@ private fun change(block: Change) = block
 internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("type")) {
     "ready" -> change { it.copy(host = event.getString("host"), ready = true, resume = event.getBoolean("resumable")) }
     "busy" -> change { it.copy(busy = event.getBoolean("active")) }
+    "appearance" -> {
+        val p = event.getJSONObject("theme")
+        val theme = ServerTheme(
+            p.number("accent")?.toInt(), p.number("tint")?.toInt(), p.text("font"),
+            p.text("welcome"), p.getBoolean("member_quality"), p.getBoolean("animations"),
+            p.strings("shortcuts"), p.getString("preset_icon_id"), p.getBoolean("icon_update_required"), received = true,
+            background = p.text("background"), splash = p.text("splash"),
+            motion = p.optJSONObject("motion")?.let { sheet -> ThemeMotion(sheet.text("path"), sheet.getInt("width"),
+                sheet.getInt("height"), sheet.getInt("columns"), sheet.ids("delays")) },
+        )
+        change { if (it.account == null) it else it.copy(theme = theme) }
+    }
     "account" -> {
         val u = event.getJSONObject("user")
         val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"), u.number("avatar_asset_id"),

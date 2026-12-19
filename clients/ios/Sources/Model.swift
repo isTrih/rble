@@ -15,6 +15,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var busy = false
     var resumable = false
     var account: Account?
+    var theme = ServerTheme()
     var online = false
     var phase = "offline"
     var room: Room?
@@ -495,6 +496,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if value { checks.stop(); checks.presented = false }
         case .connectionCheck(let report): checks.receive(report)
         case .soundCheck(let id, let state): checks.receive(id, state)
+        case .appearance(let value):
+            if account != nil && theme != value { theme = value }
         case .account(let user):
             if let old = account, old.permissions != user.permissions || old.roles != user.roles || old.id != user.id {
                 admin.reset()
@@ -509,6 +512,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .files(let event): library.receive(event)
         case .media(let event): files.receive(event)
         case .signedOut:
+            theme = ServerTheme()
             library.reset()
             recipients.clear()
             files.signOut()

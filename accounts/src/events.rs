@@ -83,7 +83,9 @@ pub fn visible(
             {
                 continue;
             }
-        } else if kind != "directory.changed" && r.get::<_, Option<i64>>(10)? != Some(actor.id) {
+        } else if !matches!(kind.as_str(), "directory.changed" | "config.changed")
+            && r.get::<_, Option<i64>>(10)? != Some(actor.id)
+        {
             continue;
         }
         let raw: String = r.get(8)?;

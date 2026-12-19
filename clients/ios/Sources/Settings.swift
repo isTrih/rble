@@ -39,6 +39,7 @@ struct SettingsPage: View {
     @State private var clearMedia = false
     @State private var about = false
     @AppStorage("hideInSwitcher") private var hideInSwitcher = false
+    @AppStorage("followServerIcon") private var followIcon = false
 
     var body: some View {
         NavigationStack {
@@ -91,6 +92,9 @@ struct SettingsPage: View {
                         .confirmationDialog("清理此账号在本机的头像、图片和视频缓存？", isPresented: $clearMedia, titleVisibility: .visible) {
                             Button("清理缓存", role: .destructive) { model.files.mediaCache(clear: true) }
                         }
+                    }
+                    if UIApplication.shared.supportsAlternateIcons {
+                        Toggle("图标跟随服务器", isOn: $followIcon)
                     }
                     Toggle("隐藏多任务预览", isOn: $hideInSwitcher)
                     NavigationLink { DevicesPage() } label: { Label("登录设备", systemImage: "desktopcomputer") }
@@ -151,7 +155,7 @@ private struct EditProfile: View {
     }
 }
 
-private struct SoundPreferences: View {
+struct SoundPreferences: View {
     @Environment(Model.self) private var model
 
     private func preference(_ key: WritableKeyPath<AudioOptions, Bool>) -> Binding<Bool> {

@@ -35,6 +35,7 @@ async fn file(Path(name): Path<String>) -> Result<Response, Error> {
             include_str!("../admin/admin.css"),
         ),
         "app.js" => (js, include_str!("../admin/app.js")),
+        "config.js" => (js, include_str!("../admin/config.js")),
         "ui.js" => (js, include_str!("../admin/ui.js")),
         "people.js" => (js, include_str!("../admin/people.js")),
         "access.js" => (js, include_str!("../admin/access.js")),

@@ -1,9 +1,70 @@
 import SwiftUI
+import ImageIO
+
+/// The shared Rust layer supplies bounded local PNGs only. A sheet has a
+/// single decoded buffer. No display link runs while the scene is inactive.
+private struct ThemeArtwork: View {
+    let path: String
+    var animation: ThemeMotion?
+    @State private var still: CGImage?
+    @State private var frame: CGImage?
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var motion: ThemeMotion? { phase == .active && !reduced ? animation : nil }
+
+    nonisolated private static func load(_ file: String) async -> CGImage? {
+        await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithURL(URL(filePath: file) as CFURL, nil),
+                  let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = info[kCGImagePropertyPixelWidth] as? Int, (1...2048).contains(width),
+                  let height = info[kCGImagePropertyPixelHeight] as? Int, (1...2048).contains(height)
+            else { return nil }
+            return CGImageSourceCreateImageAtIndex(source, 0,
+                [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }.value
+    }
+
+    var body: some View {
+        GeometryReader { box in
+            if let image = frame ?? still {
+                Image(decorative: image, scale: 1).resizable().scaledToFill()
+                    .frame(width: box.size.width, height: box.size.height).clipped()
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: path) {
+            still = nil
+            let image = await Self.load(path)
+            if !Task.isCancelled { still = image }
+        }
+        .task(id: motion) {
+            frame = nil
+            guard let motion, let sheet = await Self.load(motion.path),
+                  motion.columns > 0, !motion.delays.isEmpty else { return }
+            while !Task.isCancelled {
+                for (n, delay) in motion.delays.enumerated() {
+                    guard !Task.isCancelled else { return }
+                    let area = CGRect(x: n % motion.columns * motion.width,
+                                      y: n / motion.columns * motion.height,
+                                      width: motion.width, height: motion.height)
+                    guard let next = sheet.cropping(to: area) else { return }
+                    frame = next
+                    do { try await Task.sleep(for: .milliseconds(max(100, delay))) }
+                    catch { return }
+                }
+            }
+        }
+    }
+}
+
 
 /// Render names and announcements directly from the permission-filtered
 /// directory. Viewing another channel never changes the active call.
 struct CommunityList: View {
     @Environment(Model.self) private var model
+    var openSettings: () -> Void = {}
     @State private var query = ""
     @State private var preview: String?
 
@@ -42,6 +103,35 @@ struct CommunityList: View {
                 .padding(.vertical, 4)
             }.listRowBackground(Color.clear).listRowInsets(.init(top: 2, leading: 1, bottom: 0, trailing: 1))
 
+            if let banner = model.theme.splash {
+                ThemeArtwork(path: banner).id(banner)
+                    .frame(height: 112).listRowInsets(EdgeInsets())
+            }
+            if !model.theme.welcome.isEmpty {
+                Text(verbatim: model.theme.welcome)
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .listRowBackground(model.theme.surface)
+            }
+            if model.theme.iconUpdateRequired {
+                Label("当前图标库较旧，请在 TestFlight 检查更新。", systemImage: "arrow.down.app")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let shortcuts = model.theme.shortcuts {
+                ForEach(shortcuts, id: \.self) { shortcut in
+                    switch shortcut {
+                    case "files" where model.files.enabled:
+                        Button("服务器文件", systemImage: "folder") { model.library.show() }
+                    case "administration" where model.account?.manages == true:
+                        Button("管理中心", systemImage: "shield") { model.showAdmin = true }
+                    case "sound":
+                        NavigationLink { SoundPreferences() } label: { Label("语音设置", systemImage: "waveform") }
+                    case "profile":
+                        Button("个人资料", systemImage: "person.circle", action: openSettings)
+                    default: EmptyView()
+                    }
+                }
+            }
             if model.places == nil {
                 HStack { Spacer(); ProgressView("正在同步频道"); Spacer() }.listRowBackground(Color.clear)
             } else if results.isEmpty {
@@ -58,10 +148,17 @@ struct CommunityList: View {
                             .listRowInsets(.init(top: 14, leading: 4, bottom: 0, trailing: 4))
                     } else {
                         ChannelRow(place: place) { preview = place.instance }
-                            .listRowBackground(model.room?.current == place.id ? Color.softIris : Color(uiColor: .secondarySystemGroupedBackground))
+                            .listRowBackground(model.room?.current == place.id ? model.theme.surface : Color(uiColor: .secondarySystemGroupedBackground))
                             .listRowInsets(.init(top: 13, leading: 14, bottom: 13, trailing: 8))
                     }
                 }
+            }
+        }
+        .scrollContentBackground(model.theme.background == nil ? .automatic : .hidden)
+        .background {
+            if let path = model.theme.background {
+                ThemeArtwork(path: path, animation: model.theme.animations ? model.theme.motion : nil)
+                    .id(path).opacity(0.13)
             }
         }
         .listSectionSpacing(10)

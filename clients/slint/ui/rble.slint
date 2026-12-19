@@ -11,10 +11,11 @@ export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, Labels
 
 export component MainWindow inherits Window {
     title:"Rble";
-    icon:@image-url("../../assets/rble.svg");
+    icon:State.brand;
     min-width:964px; min-height:626px; preferred-width:1160px; preferred-height:744px;
     background:white;
     default-font-size:14px;
+    default-font-family:State.theme-font;
     init=>{Palette.color-scheme=ColorScheme.light;}
     if State.signed-in: Lounge {}
     if State.new-chat: NewChat {}

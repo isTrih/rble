@@ -569,6 +569,7 @@ pub(crate) fn remove(db: &Connection, now: i64, actor: &Actor, id: i64) -> Resul
         |r| r.get(0),
     )?;
     assets::withdraw(db, now, actor, id)?;
+    crate::config::withdrawn(db, now, id)?;
     chat::remove_upload(db, now, actor, id)?;
     events::record(
         db,

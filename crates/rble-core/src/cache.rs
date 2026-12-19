@@ -18,6 +18,11 @@ impl Cache {
                 host TEXT PRIMARY KEY, device_id TEXT NOT NULL, recent INTEGER NOT NULL DEFAULT 0,
                 auto_resume INTEGER NOT NULL DEFAULT 0
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS client_config(
+                host TEXT NOT NULL,listener INTEGER NOT NULL,device_id TEXT NOT NULL,platform TEXT NOT NULL,
+                app_version TEXT NOT NULL,icon_pack INTEGER NOT NULL,snapshot TEXT NOT NULL,
+                PRIMARY KEY(host,listener)
+            ) STRICT, WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS playback_levels(
                 host TEXT NOT NULL, listener INTEGER NOT NULL, member INTEGER NOT NULL,
                 percent INTEGER NOT NULL CHECK(percent BETWEEN 0 AND 200),
@@ -48,6 +53,57 @@ impl Cache {
             )
             .map_err(|_| Error::Cache)?;
         Ok(Device::native(id))
+    }
+    /// Remote settings are presentation preferences only. A device or icon
+    /// library change must be evaluated by the service before reuse.
+    pub fn client_config(
+        &self,
+        server: &ServerAddress,
+        user: i64,
+        device: &Device,
+        now: i64,
+    ) -> Result<Option<crate::config::Snapshot>> {
+        let raw: Option<String> = self
+            .0
+            .query_row(
+                "SELECT snapshot FROM client_config WHERE host=? AND listener=? AND device_id=?
+             AND platform=? AND app_version=? AND icon_pack=? AND length(snapshot)<=16384",
+                params![
+                    server.host(),
+                    user,
+                    device.device_id,
+                    device.platform,
+                    device.app_version,
+                    device.icon_pack_version
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::Cache)?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str::<crate::config::Snapshot>(&s).ok())
+            .filter(|v| v.valid() && v.next_change.is_none_or(|at| at > now)))
+    }
+    pub fn save_client_config(
+        &self,
+        server: &ServerAddress,
+        user: i64,
+        device: &Device,
+        value: &crate::config::Snapshot,
+    ) -> Result<()> {
+        if !value.valid() {
+            return Err(Error::Protocol);
+        }
+        let raw = serde_json::to_string(value).map_err(|_| Error::Cache)?;
+        if raw.len() > 16384 {
+            return Err(Error::Protocol);
+        }
+        self.0.execute(
+            "INSERT OR REPLACE INTO client_config(host,listener,device_id,platform,app_version,icon_pack,snapshot)
+              VALUES(?,?,?,?,?,?,?)",
+            params![server.host(),user,device.device_id,device.platform,device.app_version,device.icon_pack_version,raw])
+            .map_err(|_|Error::Cache)?;
+        Ok(())
     }
     pub fn levels(&self, server: &ServerAddress, listener: i64) -> Result<BTreeMap<u32, u16>> {
         let mut q = self
@@ -158,6 +214,35 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn config_cache_rejects_cross_account_stale_and_corrupt_data() {
+        use crate::config::{Settings, Snapshot};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("local.sqlite");
+        let host = ServerAddress::default();
+        let other = ServerAddress::new("other.invalid").unwrap();
+        let db = Cache::open(&file).unwrap();
+        let mut d = db.device(&host).unwrap();
+        let mut config = Snapshot::new(12, Some(50), Settings::default(), false);
+        db.save_client_config(&host, 1, &d, &config).unwrap();
+        drop(db);
+        let db = Cache::open(&file).unwrap();
+        assert_eq!(
+            db.client_config(&host, 1, &d, 49).unwrap(),
+            Some(config.clone())
+        );
+        assert!(db.client_config(&other, 1, &d, 49).unwrap().is_none());
+        assert!(db.client_config(&host, 2, &d, 49).unwrap().is_none());
+        assert!(db.client_config(&host, 1, &d, 50).unwrap().is_none());
+        d.icon_pack_version += 1;
+        assert!(db.client_config(&host, 1, &d, 49).unwrap().is_none());
+        d.icon_pack_version -= 1;
+        config.revision = 13;
+        assert!(db.save_client_config(&host, 1, &d, &config).is_err());
+        db.0.execute("UPDATE client_config SET snapshot='{}'", [])
+            .unwrap();
+        assert!(db.client_config(&host, 1, &d, 49).unwrap().is_none());
+    }
     #[test]
     fn levels_are_isolated_by_server_listener_and_stable_member_id() {
         let dir = tempfile::tempdir().unwrap();

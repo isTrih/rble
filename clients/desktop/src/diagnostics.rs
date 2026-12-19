@@ -211,6 +211,7 @@ impl Trace {
     }
     pub fn update(&self, update: &Update) {
         self.state(match update {
+            Update::Appearance { .. } => "appearance",
             Update::Ready { .. } => "ready",
             Update::Account { .. } => "account_ready",
             Update::SignedOut => "signed_out",

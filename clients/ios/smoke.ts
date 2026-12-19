@@ -1,5 +1,5 @@
 // Run after installing a Debug build on a dedicated iOS 26 simulator.
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -53,6 +53,7 @@ try {
       if(!saved.has(stage)&&existsSync(join(dir,stage))){
         await Bun.sleep(600);
         simulator(["io",device,"screenshot",join(sandbox,"ios-"+stage+".png")]);
+        if(stage==="manager") writeFileSync(join(dir,"manager-captured"),"done",{mode:0o600});
         saved.add(stage);
       }
     }

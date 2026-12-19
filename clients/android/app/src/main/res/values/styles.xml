@@ -1,4 +1,6 @@
 <resources>
+    <color name="icon_mint">#41C9AC</color>
+    <color name="icon_sunset">#F58E72</color>
     <color name="icon_background">#5066DD</color>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:forceDarkAllowed">false</item>

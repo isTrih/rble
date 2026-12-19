@@ -94,6 +94,8 @@ export function errorText(code) {
     invalid_input:t("请检查各字段的内容和格式。","Check the fields and their formats."),
     invalid_owner:t("请输入数字成员 ID。","Enter a numeric member ID."),
     invalid_metadata:t("请填写有效的 JSON 对象，最多 4096 字节。","Enter a JSON object up to 4096 bytes."),
+    invalid_config:t("请核对规则标识、目标、时间、颜色和素材。","Check rule IDs, targets, time ranges, colors and visual assets."),
+    config_changed:t("线上配置已变化，请保留草稿内容并刷新后再发布。","This revision has changed. Copy your draft and refresh before publishing."),
     role_exists:t("角色名称已存在。","That role name is already taken."),
     invalid_override:t("请选择有效的作用域和权限。","Check the scope and permissions."),
     invalid_cosmetic:t("请检查资产键、尺寸、颜色和样式约束。","Check the object keys, dimensions, colors and styling."),

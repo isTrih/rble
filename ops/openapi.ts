@@ -59,7 +59,42 @@ const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. Mention s
 const directory={layout:ref("Layout"),channels:list(object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode}))};
 const listing=object({id:channelNumber,instance,name:text(128),nickname:text(48),avatar:emoji,mode:enumeration(...mode.enum,"direct")});
 const digest={...text(64,64),pattern:"^[0-9a-f]{64}$"};
+const configColor={...text(7,7),pattern:"^#[0-9a-fA-F]{6}$"};
+const configAccount=integer(1000000000,1999999999);
+const configId={...text(48,1),pattern:"^[a-zA-Z0-9_.-]+$"};
+const configRules=list(ref("ConfigRule"),128);
 const schemas:Record<string,Schema>={
+  ConfigVisual:object({static_key:key,animated_key:optional(key)},["static_key"]),
+  ConfigSettings:{...object({
+    colors:optional(object({accent:optional(configColor),tint:optional(configColor)},[])),
+    font:optional(enumeration("system","rounded","mono")),
+    welcome:optional(text(120)),
+    background:optional(ref("ConfigVisual")),splash:optional(ref("ConfigVisual")),
+    features:optional(object({animations:optional(flag),member_quality:optional(flag),welcome:optional(flag)},[])),
+    shortcuts:optional({...list(enumeration("files","profile","sound","administration"),4),uniqueItems:true}),
+    icon:optional(object({preset_icon_id:optional({...text(48,1),pattern:"^[a-z0-9_-]+$"}),
+      min_icon_pack_version:optional(device.icon_pack_version),custom_icon_key:optional(key)},[]))
+  },[]),description:"Presentation only. Omit to inherit, null to reset. Arrays, icon and each visual replace atomically. Only confirmed cosmetic or icon objects."},
+  ConfigTarget:{oneOf:[
+    object({kind:enumeration("global")}),
+    object({kind:enumeration("level"),min:integer(0,4294967295),max:integer(0,4294967295)}),
+    object({kind:enumeration("role"),role:id}),
+    object({kind:enumeration("group"),members:{...list(configAccount,256,1),uniqueItems:true}}),
+    object({kind:enumeration("platform"),platform:enumeration("windows","macos","android","ios"),version:optional({...text(96),description:"SemVer version requirement"})},["kind","platform"]),
+    object({kind:enumeration("user"),account:configAccount}),
+    object({kind:enumeration("device"),account:configAccount,device_id:{...device.device_id,minLength:1}})]},
+  ConfigRule:{...object({id:configId,priority:integer(-32768,32767),target:ref("ConfigTarget"),
+    rollout:{...integer(0,10000),default:10000,description:"Stable per-account basis points"},
+    starts_at:optional(stamp),ends_at:optional(stamp),settings:ref("ConfigSettings")},fields("id target settings")),
+    description:"Global, level, role/group, platform, account, then device. Higher priority and lexically later IDs apply last. End time is exclusive."},
+  ConfigSnapshot:object({schema_version:{const:1},revision:integer(),next_change:optional(stamp),settings:ref("ConfigSettings"),
+    icon_update_required:flag,resources:{type:"object",additionalProperties:ref("FileMeta"),maxProperties:5,
+        description:"Only confirmed public files needed by this device. Compare digests against local cache before downloading."},checksum:{...digest,description:"SHA-256 of the UTF-8 compact, key-sorted JSON tuple [schema_version, revision, next_change, settings, icon_update_required, resources]."}}),
+  ConfigDocument:object({revision:integer(),rules:configRules,history:list(object({revision:id,actor:configAccount,published_at:stamp,restored_from:optional(integer())}),30)}),
+  ConfigDraft:object({expected_revision:integer(),rules:configRules}),
+  ConfigRestore:object({expected_revision:integer(),revision:integer()}),
+  ConfigPreview:object({account:configAccount,device_id:device.device_id,at:optional(stamp),rules:optional(configRules)},["account","device_id"]),
+  ConfigResult:object({at:stamp,matched:list(configId,128),snapshot:ref("ConfigSnapshot")}),
   Folder:object({instance,channel:channelNumber,name:text(128),count:integer(),can_upload:flag}),
   ChannelFile:object({id,name:text(180,1),uploader:text(48),created_at:stamp,bytes:integer(1,268435456),sha256:digest,can_delete:flag}),
   FilePage:object({folders:list(ref("Folder")),current:optional(ref("Folder")),files:list(ref("ChannelFile"),64),before:optional(id)}),
@@ -213,6 +248,7 @@ function operation(method:string,route:string,summary:string,response:string,bod
     if(response==="Users") parameters.push({name:"q",in:"query",schema:text(64)});
     if(response==="MediaList") parameters.push({name:"q",in:"query",description:"Exact owner account ID",schema:text(20)});
   }
+  if(route==="client-config") parameters.push({name:"If-None-Match",in:"header",schema:text(),description:"Quoted checksum of the last validated snapshot for this account and device."});
   if(route==="community") parameters.push({name:"inbox",in:"query",schema:flag,description:"Include the authenticated member’s direct conversations."});
   if(response==="Targets") parameters.push({name:"instance",in:"query",schema:instance,description:"Omit for direct member search."},{name:"q",in:"query",schema:text(64)});
   if(response==="FilePage") parameters.push({name:"instance",in:"query",schema:instance,description:"Omit for the list of visible channel folders."},{name:"before",in:"query",schema:id});
@@ -236,7 +272,7 @@ function operation(method:string,route:string,summary:string,response:string,bod
     operationId,summary,tags:[section],parameters,security:publicRoute?[]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
     ...(body?{requestBody:{required:true,content:json(ref(body))}}:{}),
     ...(privilege?{"x-rble-permission":privilege}:{}),
-    responses:{[websocket?101:created?201:response==="ChannelJob"&&method==="post"?202:200]:success,default:{$ref:"#/components/responses/Error"}}
+    responses:{[websocket?101:created?201:response==="ChannelJob"&&method==="post"?202:200]:success,...(route==="client-config"?{304:{description:"Authenticated snapshot unchanged. Reuse local settings."}}:{}),default:{$ref:"#/components/responses/Error"}}
   };
 }
 operation("get","/healthz","Process liveness","Ok");
@@ -248,6 +284,11 @@ operation("post","session/resume","Use the single-use device grant as Bearer. Ro
 operation("post","logout","Revoke this session, including voice and WebSocket","Ok");
 operation("post","password","Change password, revoke existing sessions and issue a fresh one","Session","Change");
 operation("post","reset","Redeem an administrator-issued single-use password reset code","Ok","Reset");
+operation("get","client-config","Resolve this session's presentation settings. ETag equals the quoted checksum.","ConfigSnapshot");
+operation("get","admin/config","Read active rules and recent revisions","ConfigDocument",undefined,"CONFIG_PUBLISH");
+operation("put","admin/config","Publish rules atomically. Stale expected_revision returns 409.","ConfigDocument","ConfigDraft","CONFIG_PUBLISH");
+operation("post","admin/config/preview","Preview saved or draft rules against a registered device without publishing","ConfigResult","ConfigPreview","CONFIG_PUBLISH. Other accounts also require MEMBERS_VIEW and USERS_MANAGE");
+operation("post","admin/config/rollback","Republish an earlier configuration as a new revision. Revision zero resets all rules.","ConfigDocument","ConfigRestore","CONFIG_PUBLISH");
 operation("get","me","Read the current account and effective appearance","Me");
 operation("patch","me","Edit nickname or bio","Me","EditProfile");
 operation("put","me/avatar","Select a confirmed personal avatar and unequip the gifted avatar","Me","Avatar","MEDIA_UPLOAD");

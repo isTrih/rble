@@ -146,7 +146,7 @@ struct Login {
     proof: Option<Renewal>,
     saved: bool,
 }
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -317,6 +317,7 @@ async fn signed_in(
     let (active, in_voice) = watch::channel(None);
     let (selected, current) = watch::channel(None);
     let (published, cards) = watch::channel(Default::default());
+    let (theme, appearance) = watch::channel(());
     let (notify, notifications) = watch::channel(timeline::Invalidation::default());
     let (chat, commands) = mpsc::channel(16);
     let (files, media_actions) = mpsc::channel(64);
@@ -451,7 +452,8 @@ async fn signed_in(
     let result = tokio::select! {
         result=actions=>result,
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
-        result=stream(session,emit,&tx,&notify,voice,&selected)=>result,
+        result=stream(session,emit,&tx,&notify,voice,&selected,&theme)=>result,
+        result=super::appearance::follow(session,&login.device,cache,directory,emit,appearance)=>result,
         result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone(),direct)=>result,
         result=super::community::search(session,emit,search)=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
@@ -500,6 +502,7 @@ async fn stream(
     changes: &watch::Sender<timeline::Invalidation>,
     voice: &watch::Sender<Intent>,
     selected: &watch::Sender<Option<rble_core::chat::Destination>>,
+    theme: &watch::Sender<()>,
 ) -> Result<()> {
     let mut cursor = None;
     let mut delay = 1;
@@ -514,6 +517,7 @@ async fn stream(
                 };
                 if online != Some(true) {
                     if online == Some(false) {
+                        theme.send_replace(());
                         let _ = tx.try_send(Command::Refresh);
                     }
                     changes.send_modify(|v| {
@@ -526,6 +530,11 @@ async fn stream(
                 delay = 1;
                 cursor = event["cursor"].as_u64().or(cursor);
                 let kind = event["type"].as_str().unwrap_or("");
+                if matches!(kind, "config.changed" | "profile.level_changed")
+                    || kind.starts_with("role.")
+                {
+                    theme.send_replace(());
+                }
                 if kind == "directory.changed"
                     || kind.starts_with("role.")
                     || kind.starts_with("permission.")

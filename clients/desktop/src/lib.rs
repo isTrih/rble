@@ -2,6 +2,8 @@
 //! state cross the platform boundary. Secrets and audio frames never cross back.
 #[cfg(target_os = "android")]
 mod android;
+mod appearance;
+pub use appearance::Appearance;
 mod checks;
 mod community;
 mod diagnostics;
@@ -15,7 +17,8 @@ mod files;
 pub use files::{FileAction, FileEvent};
 mod media;
 pub use media::{MediaAction, MediaEvent};
-pub use rble_core::pictures::Preview;
+pub use rble_core::admin::Operation;
+pub use rble_core::pictures::{Motion, Preview};
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
 mod room;
@@ -26,7 +29,7 @@ mod timeline;
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
     audio::{Devices, Options, Playback, SoundPhase, SoundProgress, Status},
-    chat, files as storage, render,
+    chat, config, files as storage, render,
     voice::Quality,
 };
 use rble_core::{Error, Result, ServerAddress};
@@ -177,6 +180,9 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    Appearance {
+        theme: Box<Appearance>,
+    },
     Debug {
         action: DebugAction,
         enabled: bool,
@@ -323,6 +329,12 @@ impl Update {
             Error::Api(_, s) if s == "voice_only" => "这是纯语音频道。",
             Error::Api(_, s) if s == "voice_required" || s == "channel_changed" => {
                 "请先进入对应语音频道。"
+            }
+            Error::Api(_, s) if s == "invalid_config" => {
+                "请检查生效范围、时间、配色及素材是否可用。"
+            }
+            Error::Api(409, s) if s == "config_changed" => {
+                "其他管理员已发布新版本。请保留修改并重新载入。"
             }
             Error::Api(409, _) => "当前内容有冲突，请刷新后重试。",
             Error::Api(_, s) if s == "invalid_picture" => {

@@ -1,5 +1,5 @@
 use crate::{
-    Error, Result, Service, auth, chat, cosmetics as gear, directory,
+    Error, Result, Service, auth, chat, config, cosmetics as gear, directory,
     policy::{self, Actor},
     security::{Limits, digest, valid_key},
     users::{self, Page},
@@ -251,6 +251,34 @@ async fn me(State(s): State<Service>, k: Bearer) -> DbResult {
     s.view(k, |db, t, a| Ok(json!({"user":users::profile(db,t,a)?})))
         .await
 }
+async fn client_config(
+    State(s): State<Service>,
+    key: Bearer,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let unmetered = s.unmetered_members;
+    let snapshot = s
+        .read(move |db, t| config::snapshot(db, t, &auth::member(db, t, &key.0, unmetered)?))
+        .await?;
+    let tag = format!(r#""{}""#, snapshot.checksum);
+    let matches = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .any(|v| v.strip_prefix("W/").unwrap_or(v) == tag);
+    let mut response = if matches {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(snapshot).into_response()
+    };
+    response.headers_mut().insert(
+        header::ETAG,
+        HeaderValue::from_str(&tag).map_err(|_| Error::INTERNAL)?,
+    );
+    Ok(response)
+}
 async fn list_users(State(s): State<Service>, k: Bearer, Query(page): Query<Page>) -> DbResult {
     let online = s.online.clone();
     let voice = s.voice_heartbeat.clone();
@@ -342,7 +370,12 @@ pub fn router_with_admin(
             Method::PUT,
             Method::DELETE,
         ])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::IF_NONE_MATCH,
+        ])
+        .expose_headers([header::ETAG]);
     let routes=Router::new()
         .route("/register",post(register))
         .route("/media",get(|State(s):App,k:Bearer|async move{
@@ -449,6 +482,15 @@ pub fn router_with_admin(
         .route("/ws",get(ws::upgrade))
         .route("/ws/tickets",post(ws::ticket))
         .route("/admin",get(admin))
+        .route("/client-config",get(client_config))
+        .route("/admin/config",get(|State(s):App,k:Bearer|async move{
+            s.view(k,|d,_,a|config::read(d,a)).await})
+            .put(|State(s):App,k:Bearer,Input(i):Input<config::Publish>|async move{
+            s.edit(k,move|d,t,a|config::publish(d,t,a,i)).await}))
+        .route("/admin/config/preview",post(|State(s):App,k:Bearer,Input(i):Input<config::Preview>|async move{
+            s.view(k,move|d,t,a|config::preview(d,t,a,i)).await}))
+        .route("/admin/config/rollback",post(|State(s):App,k:Bearer,Input(i):Input<config::Rollback>|async move{
+            s.edit(k,move|d,t,a|config::rollback(d,t,a,i)).await}))
         .route("/admin/status",get(status))
         .route("/admin/users",get(list_users))
         .route("/admin/users/{id}",patch(|State(s):App,k:Bearer,Path(id):Path<i64>,Input(i):Input<users::AdminProfile>|async move{

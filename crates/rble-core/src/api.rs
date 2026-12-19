@@ -30,7 +30,7 @@ impl Device {
             }
             .into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
-            icon_pack_version: 1,
+            icon_pack_version: crate::config::ICON_PACK_VERSION,
         }
     }
 }
@@ -385,6 +385,53 @@ impl Session {
         self.client
             .request(method, path, Some(self.credential()), data)
             .await
+    }
+    /// The caller supplies only a previously validated snapshot for this
+    /// device. All targeting data is selected by the authenticated server.
+    pub async fn client_config(
+        &self,
+        previous: Option<&crate::config::Snapshot>,
+    ) -> Result<Option<crate::config::Snapshot>> {
+        use reqwest::{StatusCode, header};
+        let mut request = self
+            .client
+            .http
+            .get(format!("{}/client-config", self.server().api_root()))
+            .bearer_auth(self.credential());
+        let etag = previous
+            .filter(|v| v.valid())
+            .map(|v| format!("\"{}\"", v.checksum));
+        if let Some(tag) = &etag {
+            request = request.header(header::IF_NONE_MATCH, tag);
+        }
+        let mut response = request.send().await?;
+        let tag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|h| h.to_str().ok())
+            .map(str::to_owned);
+        match response.status() {
+            StatusCode::UNAUTHORIZED => return Err(Error::Revoked),
+            StatusCode::NOT_MODIFIED if etag.is_some() && tag == etag => return Ok(None),
+            StatusCode::OK => {}
+            _ => return Err(Error::Protocol),
+        }
+        let mut raw = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if raw.len() + chunk.len() > 16 * 1024 {
+                return Err(Error::Protocol);
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        let value: crate::config::Snapshot =
+            serde_json::from_slice(&raw).map_err(|_| Error::Protocol)?;
+        if !value.valid()
+            || tag != Some(format!("\"{}\"", value.checksum))
+            || previous.is_some_and(|last| value.revision < last.revision)
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(Some(value))
     }
     /// Extend a live connection without invalidating voice leases or event streams.
     pub async fn renew(&self, proof: &Renewal, device: &Device) -> Result<Renewal> {

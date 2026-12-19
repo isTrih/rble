@@ -97,7 +97,7 @@ internal enum class Tool(val label: String, val bit: Int = -1, val resource: Str
     Home("管理中心"), Users("成员管理", 1, "users"), Invites("邀请码", 3, "invites"),
     Roles("角色与权限", 4, "roles"), Rules("权限覆写", 4, "overrides"),
     Channels("频道与论坛", 19), Assets("装扮库", 5, "cosmetics"), Media("媒体存储", 21, "media"),
-    Status("运行状态", 22), Audit("操作审计", 7, "audit"), Member("成员详情"), Level("等级与经验"), Assign("分配角色", resource = "roles"),
+    Config("客户端云控", 14), Status("运行状态", 22), Audit("操作审计", 7, "audit"), Member("成员详情"), Level("等级与经验"), Assign("分配角色", resource = "roles"),
     Grants("发放与回收", resource = "grants"), History("连接记录"), Invite("新建邀请"),
     Role("角色设置"), Rule("访问规则"), Asset("装扮设置"), Layout("频道排版"), Channel("频道设置")
 }
@@ -117,8 +117,13 @@ internal class AdminHub(val actor: Account, private val scope: CoroutineScope, v
     var secret by mutableStateOf<JSONObject?>(null)
     var busy by mutableStateOf(false)
     fun open(tool: Tool, item: JSONObject = JSONObject()) { stack.add(Panel(tool, item)) }
+    var interceptBack: (() -> Unit)? = null
     fun back() {
         if (busy) return
+        interceptBack?.let { it(); return }
+        pop()
+    }
+    fun pop() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex) else close()
     }
     fun ask(title: String, yes: () -> Unit) { confirm = title to yes }
@@ -255,6 +260,7 @@ internal fun Management(state: CallState, account: Account, close: () -> Unit) {
                         when (tool) {
                             Tool.Home -> AdminHome(hub)
                             Tool.Status -> ServerStatus(hub)
+                            Tool.Config -> RemoteConfigAdmin(hub)
                             Tool.Member -> MemberTools(hub)
                             Tool.History -> HistoryRecords(state, hub.row.rowId)
                             Tool.Level -> EditLevel(hub)
@@ -329,7 +335,7 @@ private fun AdminHome(hub: AdminHub) {
     AdminForm {
         fun allowed(tool: Tool) = tool.bit >= 0 && user.has(tool.bit)
         val groups = listOf(listOf(Tool.Users, Tool.Invites, Tool.Roles, Tool.Rules),
-            listOf(Tool.Channels, Tool.Assets, Tool.Media), listOf(Tool.Status, Tool.Audit))
+            listOf(Tool.Channels, Tool.Assets, Tool.Config, Tool.Media), listOf(Tool.Status, Tool.Audit))
         groups.forEach { group ->
             if (group.any(::allowed)) Pane {
                 group.filter(::allowed).forEach { item -> AdminLine(item.label) { hub.open(item) } }

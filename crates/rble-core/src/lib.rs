@@ -24,7 +24,7 @@ pub use api::{
     LoginDevice, MemberCard, Renewal, Session,
 };
 pub use endpoint::ServerAddress;
-pub use rble_protocol::{CosmeticRef, Equipment};
+pub use rble_protocol::{CosmeticRef, Equipment, config};
 
 #[allow(clippy::all)]
 pub mod control {

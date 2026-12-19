@@ -1,5 +1,6 @@
 //! Per-account disk cache. Ask the service for authorized metadata before a
 //! read, including on a cache hit. No user-supplied URL is fetched implicitly.
+mod motion;
 use super::{MIB, decode, fit, invalid};
 use crate::files::{Private, Transfer};
 use crate::{
@@ -7,6 +8,7 @@ use crate::{
     upload::{FileMeta, Purpose},
 };
 use image::{GenericImageView, ImageFormat};
+pub use motion::Motion;
 use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -130,10 +132,18 @@ fn cache_bytes(directory: &Path, clear: bool) -> Result<u64> {
         let Some((hash, suffix)) = name.to_str().and_then(|s| s.split_at_checked(64)) else {
             continue;
         };
-        if !matches!(suffix, "-160.png" | "-640.png" | ".media")
-            || !hash
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        if !matches!(
+            suffix,
+            "-160.png"
+                | "-640.png"
+                | "-256.png"
+                | "-1280.png"
+                | "-motion.png"
+                | "-motion.json"
+                | ".media"
+        ) || !hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             || !e.file_type()?.is_file()
         {
             continue;
@@ -348,15 +358,51 @@ impl PreviewStore {
         } else {
             640
         };
+        self.picture(session, source, meta, edge).await
+    }
+
+    /// Presentation files are selected by a verified snapshot, never a URL
+    /// embedded in an admin field. Bounded stills share the account cache.
+    pub async fn theme_image(
+        &self,
+        session: &Session,
+        snapshot: &crate::config::Snapshot,
+        key: &str,
+        icon: bool,
+    ) -> Result<PathBuf> {
+        let meta = snapshot.resources.get(key).ok_or(Error::Protocol)?;
+        let edge = if icon { 256 } else { 1280 };
+        if !snapshot.valid()
+            || !matches!(
+                meta.mime.as_str(),
+                "image/webp" | "image/jpeg" | "image/png"
+            )
+            || meta.duration_ms != 0
+            || meta.bytes > 12 * MIB
+            || (icon && (meta.width != meta.height || meta.bytes > 4 * MIB || meta.width > 2048))
+        {
+            return Err(invalid());
+        }
+        let source = Origin::Public(object_url(&self.base, key, "primary")?);
+        self.picture(session, source, meta.clone(), edge).await
+    }
+
+    async fn picture(
+        &self,
+        session: &Session,
+        source: Origin,
+        meta: FileMeta,
+        edge: u32,
+    ) -> Result<PathBuf> {
         let file = self.directory.join(format!("{}-{edge}.png", meta.sha256));
         let check = file.clone();
         let hit = tokio::task::spawn_blocking(move || {
             ensure_account(check.parent().ok_or(Error::Cache)?, false)?;
             Ok::<_, Error>(
-                fs::symlink_metadata(&check)
-                    .is_ok_and(|m| m.is_file() && (1..=2 * MIB).contains(&m.len()))
-                    && image::image_dimensions(check)
-                        .is_ok_and(|(w, h)| (1..=edge).contains(&w) && (1..=edge).contains(&h)),
+                fs::symlink_metadata(&check).is_ok_and(|m| {
+                    m.is_file() && (1..=(if edge > 640 { 8 } else { 2 }) * MIB).contains(&m.len())
+                }) && image::image_dimensions(check)
+                    .is_ok_and(|(w, h)| (1..=edge).contains(&w) && (1..=edge).contains(&h)),
             )
         })
         .await

@@ -1082,7 +1082,7 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
     let result = f.app.clone().oneshot(request).await.unwrap();
     assert_eq!(result.status(), 200);
     let doc: Value =
-        serde_json::from_slice(&to_bytes(result.into_body(), 256 * 1024).await.unwrap()).unwrap();
+        serde_json::from_slice(&to_bytes(result.into_body(), 512 * 1024).await.unwrap()).unwrap();
     assert_eq!(doc["openapi"], "3.1.0");
     let router_source = include_str!("../src/api.rs");
     let paths = doc["paths"].as_object().unwrap();
@@ -1130,6 +1130,8 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
 
 #[path = "support/channels.rs"]
 mod channels;
+#[path = "support/config.rs"]
+mod config;
 #[path = "support/media.rs"]
 mod media;
 

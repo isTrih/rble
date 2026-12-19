@@ -77,13 +77,31 @@ component AudioControls inherits Rectangle {
     }
 }
 
+component RailMotion inherits Image {
+    private property <int> idx: 0;
+    source:State.theme-sheet;
+    image-fit:cover;
+    source-clip-x:mod(idx, State.theme-columns) * State.theme-frame-width;
+    source-clip-y:floor(idx / State.theme-columns) * State.theme-frame-height;
+    source-clip-width:State.theme-frame-width;
+    source-clip-height:State.theme-frame-height;
+    Timer {
+        interval: max(100, State.theme-times[root.idx]) * 1ms;
+        running: State.theme-times.length > 1 && !State.playing;
+        triggered=>{root.idx = mod(root.idx + 1, max(State.theme-times.length,1));}
+    }
+}
+
 component Rail inherits Rectangle {
     background:#f6f7fc; width:232px;
+    private property <bool> motion: State.theme-animations && !State.playing && State.theme-times.length>1 && !State.viewer;
+    if State.theme-static.width>0 && !motion: Image {source:State.theme-static;image-fit:cover;opacity:0.13;}
+    if motion: RailMotion {opacity:0.13;}
     VerticalLayout {
         padding-left:15px;padding-right:15px;padding-top:14px;padding-bottom:15px;spacing:9px;
         HorizontalLayout {
             height:50px; spacing:7px;padding-top:3px;padding-bottom:2px;
-            Image {source:@image-url("../../assets/rble.svg");width:45px;height:45px;}
+            Image {source:State.brand;width:45px;height:45px;}
             Text {text:"Rble";font-size:25px;font-weight:800;color:Colors.ink;vertical-alignment:center;horizontal-stretch:1;}
             Tool {label:"发起私聊";icon:@image-url("../../assets/lucide/message-circle-plus.svg");size:18px;clicked=>{State.contact("new");}}
             Rectangle {width:34px;Tool {label:"关于 Rble";icon:@image-url("../../assets/lucide/info.svg");size:17px;clicked=>{State.about=true;}}}
@@ -93,9 +111,31 @@ component Rail inherits Rectangle {
             Rectangle {width:8px;Rectangle {height:8px;border-radius:4px;background:State.online?Colors.leaf:#e1a348;}}
             Caption {text:State.host;horizontal-stretch:1;}
             if State.media-ready: Tool {label:"服务器文件";icon:@image-url("../../assets/lucide/folder.svg");size:17px;selected:State.panel==7;clicked=>{State.library("root","");}}
+            if State.can-configure: Tool {label:"客户端云控";icon:@image-url("../../assets/lucide/settings-2.svg");size:16px;selected:State.panel==8;clicked=>{State.open(8);}}
             if State.can-manage: Tool {label:"管理频道";icon:@image-url("../../assets/lucide/layout-list.svg");size:16px;selected:State.panel==6;clicked=>{State.open(6);}}
         }
         Rectangle {height:1px;background:#e5e8f3;}
+        if State.theme-banner.width>0 && root.height>660px: Rectangle {
+            height:72px;clip:true;border-radius:10px;
+            Image {source:State.theme-banner;image-fit:cover;}
+        }
+        if State.welcome!="": Rectangle {
+            height:50px; background:Colors.lilac;border-radius:10px;
+            Caption { x:10px; width:parent.width - 20px; text:State.welcome;wrap:word-wrap;max-lines:2;color:Colors.ink;
+                Tooltip {text:@markdown("\{State.welcome}");} }
+        }
+        if State.shortcuts.length>0: HorizontalLayout {
+            alignment:start;spacing:9px;
+            for target in State.shortcuts: Rectangle {
+                visible:(target!=6 || State.can-manage || State.can-configure) && (target!=7 || State.media-ready);
+                height:self.visible?34px:0px; width:self.visible?34px:0px;
+                Tool {
+                    label:target==7?"服务器文件":target==6?(State.can-manage?"管理频道":"客户端云控"):target==1?"个人资料":"音频与显示";
+                    icon:target==7?@image-url("../../assets/lucide/folder.svg"):target==6?@image-url("../../assets/lucide/layout-list.svg"):target==1?@image-url("../../assets/lucide/user-round.svg"):@image-url("../../assets/lucide/settings-2.svg");
+                    size:16px;clicked=>{if target==7 {State.library("root","");}else{State.open(target==6 && !State.can-manage?8:target);}}
+                }
+            }
+        }
         ListView {for c in State.lanes: LaneItem {lane:c;}}
         if State.update-ready: Action {
             label:"更新已就绪";size:13px;clicked=>{State.about=true;}
@@ -147,7 +187,7 @@ component Person inherits Rectangle {
             if root.decorated: Nameplate {labels:root.member.labels;compact:true;}
             HorizontalLayout {height:18px;spacing:4px;
                 Rich {horizontal-stretch:1;value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;}
-                if root.member.connection.grade>0: Text {
+                if State.member-quality && root.member.connection.grade>0: Text {
                     text:root.member.connection.delay;font-size:11px;font-weight:600;
                     color:root.member.connection.grade==1?#147354:root.member.connection.grade==2?#965607:#bb324a;
                     vertical-alignment:center;
@@ -162,7 +202,7 @@ component Person inherits Rectangle {
     }
     touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:root.member.id>0?pointer:default;
         clicked=>{if root.member.id>0 {root.expanded=!root.expanded;}}
-        Tooltip {text:@markdown("\{root.member.connection.details}");}
+        Tooltip {text:State.member-quality?@markdown("\{root.member.connection.details}"):@markdown("");}
     }
     if root.expanded: VerticalLayout {
         y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;

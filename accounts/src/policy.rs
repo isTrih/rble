@@ -74,6 +74,7 @@ impl Actor {
                 | P::COSMETICS_GRANT
                 | P::AUDIT_READ
                 | P::MEDIA_MANAGE
+                | P::CONFIG_PUBLISH
                 | P::STATUS_VIEW
                 | P::CHANNELS_MANAGE,
         )

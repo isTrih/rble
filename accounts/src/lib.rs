@@ -4,6 +4,7 @@ mod api;
 mod auth;
 mod channel_jobs;
 mod chat;
+mod config;
 mod console;
 mod cosmetics;
 mod db;

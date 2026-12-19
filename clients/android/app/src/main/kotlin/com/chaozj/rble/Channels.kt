@@ -30,7 +30,7 @@ internal fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).
 
 @Composable
 private fun LinkBadge(quality: VoiceLink?) {
-    if (quality == null) return
+    if (quality == null || !LocalMemberQuality.current) return
     var detail by remember { mutableStateOf(false) }
     Box {
         Text("${quality.delay} ms", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
@@ -48,7 +48,7 @@ private fun LinkBadge(quality: VoiceLink?) {
 }
 
 @Composable
-internal fun ChannelList(state: CallState, chat: () -> Unit) {
+internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () -> Unit) {
     val room = state.room
     var composing by remember { mutableStateOf(false) }
     if (composing) NewConversation({ composing = false }, chat)
@@ -70,6 +70,10 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
             }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } })
     }
+    if (state.theme.background.isNotBlank()) {
+        ThemeArtwork(state.theme.background, Modifier.fillMaxSize(),
+            state.theme.motion.takeIf { state.theme.animations }, alpha = 0.13f)
+    }
     LazyColumn(Modifier.fillMaxSize().testTag("channel-directory"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -82,6 +86,34 @@ internal fun ChannelList(state: CallState, chat: () -> Unit) {
                     Glyph(R.drawable.ic_headphones, size = 18)
                     Spacer(Modifier.width(6.dp))
                     Text("连接语音")
+                }
+            }
+        }
+        if (state.theme.splash.isNotBlank()) item {
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                ThemeArtwork(state.theme.splash, Modifier.fillMaxWidth().height(112.dp))
+            }
+        }
+        if (state.theme.welcome.isNotBlank()) item {
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+                Text(state.theme.welcome, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+            }
+        }
+        if (state.theme.iconUpdate) item {
+            TextButton(onClick = { shortcut("profile") }) { Text("图标库有新版本，前往「我的」检查更新") }
+        }
+        if (state.theme.shortcuts.isNotEmpty()) item {
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.theme.shortcuts, key = { it }) { name ->
+                    val label = when (name) {
+                        "sound" -> "声音设置"
+                        "profile" -> "个人资料"
+                        "files" -> if (state.media) "服务器文件" else null
+                        "administration" -> if (state.account?.manages == true) "管理中心" else null
+                        else -> null
+                    }
+                    if (label != null) AssistChip(onClick = { shortcut(name) }, label = { Text(label) })
                 }
             }
         }

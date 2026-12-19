@@ -445,6 +445,86 @@ fn participant(
     (app, rx, user.id as u32, view.channel.instance, dir)
 }
 #[test]
+#[ignore = "needs the disposable voice, storage and account fixture"]
+fn live_client_config_follows_ws_and_keeps_udp() {
+    use rble_core::{Client, Device, ServerAddress, admin::Operation};
+    use serde_json::json;
+    let root = PathBuf::from(std::env::var_os("RBLE_MEDIA_TEST_ROOT").unwrap());
+    let (app, rx, member, _, _dir) = participant(&root);
+    let Update::Voice {
+        room: Some(initial),
+        ..
+    } = next(&rx, |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp))
+    else {
+        unreachable!()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async{
+        let client=Client::new(ServerAddress::new("127.0.0.1").unwrap(),Some(&std::fs::read(root.join("certificates/ca.pem")).unwrap())).unwrap();
+        let key=std::fs::read_to_string(root.join("private/test-owner.local")).unwrap();
+        let owner=client.login("local_test_owner",key.trim(),&Device::native("config-live".into())).await.unwrap();
+        let previous=owner.administer(Operation::ClientConfig).await.unwrap();
+        let revision=previous["revision"].as_u64().unwrap();
+        let current=owner.client_config(None).await.unwrap().unwrap();
+        assert!(owner.client_config(Some(&current)).await.unwrap().is_none());
+        let body=json!({"expected_revision":revision,"rules":[{"id":"live",
+            "target":{"kind":"user","account":member},
+            "settings":{"welcome":"频道活动","features":{"member_quality":false},"colors":{"accent":"#003366"}}}]});
+        let preview=owner.administer(Operation::PreviewConfig{body:json!({"rules":[{"id":"my-device",
+            "target":{"kind":"device","account":owner.user.id,"device_id":"config-live"},
+            "settings":{"welcome":"仅预览"}}]})}).await.unwrap();
+        assert_eq!(preview["snapshot"]["settings"]["welcome"],"仅预览");
+        owner.administer(Operation::PublishConfig{body}).await.unwrap();
+        next(&rx,|u|matches!(u,Update::Appearance{theme} if theme.welcome=="频道活动"&&theme.accent==Some(0x003366)&& !theme.member_quality));
+        assert!(owner.client_config(None).await.unwrap().unwrap().settings.welcome.is_none());
+        use rble_core::upload::{Encoded,Purpose};
+        use webp::{AnimEncoder,AnimFrame,WebPConfig};
+        let settings=WebPConfig::new().unwrap();
+        let mut animation=AnimEncoder::new(32,16,&settings);
+        let red=[255,0,0,255].repeat(512);
+        let blue=[0,0,255,255].repeat(512);
+        animation.add_frame(AnimFrame::from_rgba(&blue,32,16,0));
+        animation.add_frame(AnimFrame::from_rgba(&red,32,16,150));
+        let path=root.join("motion.webp");
+        std::fs::write(&path,animation.encode().to_vec()).unwrap();
+        let base=root.join("cloud.webp");
+        std::fs::write(&base,webp::Encoder::from_rgba(&blue,32,16).encode_lossless().to_vec()).unwrap();
+        let file=|path,duration_ms| Encoded{path,mime:"image/webp".into(),width:32,height:16,duration_ms};
+        let art=owner.upload(Purpose::Cosmetic,None,file(base,0),Some(file(path,300))).await.unwrap();
+        let icon=owner.upload(Purpose::Icon,None,Encoded{path:root.join("tiny.png"),mime:"image/png".into(),
+            width:1,height:1,duration_ms:0},None).await.unwrap();
+        let rules=json!([{"id":"art","target":{"kind":"user","account":member},"settings":{
+            "splash":{"static_key":art.objects[0].key},
+            "background":{"static_key":art.objects[0].key,"animated_key":art.objects[1].key},
+            "icon":{"preset_icon_id":"mint","custom_icon_key":icon.objects[0].key}}}]);
+        for expected in [revision+1,revision+2] {
+            owner.administer(Operation::PublishConfig{body:json!({"expected_revision":expected,"rules":rules})}).await.unwrap();
+            let Update::Appearance{theme}=next(&rx,|u|matches!(u,Update::Appearance{theme} if theme.revision as u64==expected+1&&theme.motion.is_some())) else {unreachable!()};
+            assert!(theme.splash.is_some() && theme.splash==theme.background);
+            assert!(theme.custom_icon.as_ref().unwrap().is_file());
+            assert!(theme.motion.as_ref().unwrap().path.is_file());
+            assert_eq!(theme.preset_icon_id,"mint");
+        }
+        owner.administer(Operation::RemoveMedia{id:art.id as u64}).await.unwrap();
+        next(&rx, |u|matches!(u,Update::Appearance{theme} if theme.revision as u64==revision+3 &&
+            theme.custom_icon.is_some()&&theme.motion.is_none()&&theme.splash.is_none()&&theme.background.is_none()));
+        owner.administer(Operation::RestoreConfig{expected_revision:revision+3,revision}).await.unwrap();
+        next(&rx,|u|matches!(u,Update::Appearance{theme} if theme.revision as u64==revision+4&&theme.member_quality&&theme.welcome.is_empty()));
+        owner.administer(Operation::RemoveMedia{id:icon.id as u64}).await.unwrap();
+        owner.logout().await.unwrap();
+    });
+    assert!(app.dispatch(Command::Join { channel: Some(101) }));
+    next(&rx, |u| {
+        matches!(u,Update::Voice{room:Some(r),..} if r.udp && r.session==initial.session&&r.current==101
+        && r.members.iter().any(|m|m.member.session==r.session&&m.member.self_muted&&m.member.self_deafened))
+    });
+    assert!(app.dispatch(Command::Logout));
+    next(&rx, |u| matches!(u, Update::SignedOut));
+}
+#[test]
 #[ignore = "restarts both containers in the dedicated loopback TLS sandbox"]
 fn reconnect_after_pair_restart_keeps_voice_and_chat_separate() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());

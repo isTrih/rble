@@ -17,7 +17,7 @@ const labels=()=>[
   t("公共置顶","Pin channel messages"),t("管理媒体","Manage media"),t("查看运行状态","View service status"),
   t("上传频道文件","Upload channel files"),
 ]
-const reserved = new Set([12,14,15,16,17])
+const reserved = new Set([12,15,16,17])
 const scoped = [0,8,9,10,11,12,13,20,23]
 const bit = n=>1n<<BigInt(n)
 const on = (mask,n)=>Boolean(BigInt(mask ?? 0)&bit(n))

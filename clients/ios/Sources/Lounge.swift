@@ -9,7 +9,7 @@ struct Lounge: View {
         @Bindable var state = model
         @Bindable var library = model.library
         NavigationStack(path: $state.path) {
-            CommunityList()
+            CommunityList { settings = true }
                 .navigationTitle("频道")
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -154,9 +154,10 @@ private struct ChannelScreen: View {
 }
 
 struct LinkBadge: View {
+    @Environment(Model.self) private var model
     let quality: VoiceLink?
     var body: some View {
-        if let quality {
+        if model.theme.memberQuality, let quality {
             Text("\(quality.rttMs) ms").font(.caption.weight(.semibold)).monospacedDigit()
                 .foregroundStyle(quality.grade == "good" ? Color.leaf :
                                  quality.grade == "fair" ? Color(red: 0.56, green: 0.32, blue: 0.04) : Color.red)

@@ -127,6 +127,7 @@ private val Light = lightColorScheme(
     tertiary = Color(0xFF087558), tertiaryContainer = Color(0xFFD3F6E9), onTertiaryContainer = Color(0xFF08533E),
 )
 internal val colors @Composable get() = MaterialTheme.colorScheme
+internal val LocalMemberQuality = compositionLocalOf { true }
 internal val LocalMediaReady = compositionLocalOf { false }
 internal val LocalEmojiFont = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
 
@@ -210,8 +211,25 @@ private fun Rble(picture: CallPicture) {
             alerts.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    MaterialTheme(colorScheme = Light) {
-        CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMediaReady provides state.media) {
+    val theme = state.theme
+    FollowServerIcon(state)
+    val palette = remember(theme.accent, theme.tint) {
+        val accent = theme.accent?.let { Color(it or 0xFF000000.toInt()) } ?: Light.primary
+        val tint = theme.tint?.let { Color(it or 0xFF000000.toInt()) } ?: Light.primaryContainer
+        Light.copy(primary = accent, primaryContainer = tint, secondaryContainer = tint)
+    }
+    val typography = remember(theme.font) {
+        val family = when (theme.font) {
+            "mono" -> FontFamily.Monospace
+            "rounded" -> FontFamily(android.graphics.Typeface.create("sans-serif-rounded", android.graphics.Typeface.NORMAL))
+            else -> FontFamily.Default
+        }
+        val base = Typography()
+        base.copy(bodyMedium = base.bodyMedium.copy(fontFamily = family), bodyLarge = base.bodyLarge.copy(fontFamily = family),
+            titleMedium = base.titleMedium.copy(fontFamily = family), titleLarge = base.titleLarge.copy(fontFamily = family))
+    }
+    MaterialTheme(colorScheme = palette, typography = typography) {
+        CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMemberQuality provides theme.memberQuality, LocalMediaReady provides state.media) {
             Scaffold(
                 containerColor = colors.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
@@ -252,7 +270,13 @@ private fun Rble(picture: CallPicture) {
                             }
                             Box(Modifier.fillMaxWidth().weight(1f)) {
                                 if (ChannelFiles.shown) FileBrowser() else when (tab) {
-                                    Tab.Channels -> ChannelList(state) { tab = Tab.Chat }
+                                    Tab.Channels -> ChannelList(state, shortcut = { item ->
+                                        when (item) {
+                                            "files" -> if (state.media) ChannelFiles.show(null)
+                                            "profile", "sound" -> tab = Tab.Profile
+                                            "administration" -> if (account.manages) manage = true
+                                        }
+                                    }) { tab = Tab.Chat }
                                     Tab.Chat -> Conversation(state) { tab = Tab.Channels }
                                     Tab.Profile -> Profile(state, account, picture)
                                 }

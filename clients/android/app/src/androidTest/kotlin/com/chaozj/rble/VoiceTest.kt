@@ -195,6 +195,39 @@ class VoiceTest {
         } finally { resolver.delete(source, null, null) }
     }
 
+    private fun configureClients() {
+        fun tap(label: String) {
+            compose.waitUntilExactlyOneExists(hasText(label), 5000)
+            compose.onNodeWithText(label).performScrollTo().assertIsEnabled().performClick()
+        }
+        val before = manage(obj("kind" to "client_config"))
+        check(before.getJSONArray("rules").length() == 0)
+        val version = before.getLong("revision")
+        tap("客户端云控")
+        tap("添加规则")
+        icon("返回")
+        tap("添加规则")
+        compose.onNodeWithText("规则标识，如 weekend").performTextInput("android-preview")
+        compose.onNodeWithText("欢迎语").performScrollTo().performTextInput("联赛集合")
+        settleKeyboard()
+        tap("存入草稿")
+        icon("返回")
+        compose.waitUntilExactlyOneExists(hasText("放弃未发布的草稿？"), 4000)
+        click("取消")
+        tap("在本机预览")
+        compose.waitUntilExactlyOneExists(hasText("命中规则"), 5000)
+        compose.onNodeWithText("联赛集合").assertExists()
+        check(Calls.current.theme.welcome.isEmpty())
+        tap("发布配置")
+        click("确认")
+        waitFor("config publish") { it.theme.welcome == "联赛集合" }
+        tap("恢复内置默认")
+        click("确认")
+        waitFor("config rollback") { it.theme.welcome.isEmpty() }
+        compose.waitUntilExactlyOneExists(hasText("当前版本 " + (version + 2)), 5000)
+        icon("返回")
+    }
+
     private fun management(user: Long) {
         check(Calls.current.host == "10.0.2.2" && File(root, "loopback.pem").isFile)
         click("频道")
@@ -220,6 +253,7 @@ class VoiceTest {
         compose.onNodeWithText("运行状态").performScrollTo().performClick()
         compose.waitUntilExactlyOneExists(hasText("通话成员"), 5000)
         icon("返回")
+        if (manage(obj("kind" to "status")).optInt("schema") >= 14) configureClients()
         compose.onNodeWithText("邀请码").performScrollTo().performClick()
         click("新建邀请")
         click("生成邀请码")

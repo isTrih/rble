@@ -2,6 +2,22 @@ import AVFAudio
 import Combine
 import SwiftUI
 
+extension ServerTheme {
+    private func color(_ rgb: UInt32) -> Color {
+        Color(.sRGB, red: Double(rgb >> 16 & 255) / 255,
+              green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+    var activeColor: Color { accent.map(color) ?? .iris }
+    var surface: Color { tint.map(color) ?? .softIris }
+    var design: Font.Design {
+        switch font {
+        case "rounded": .rounded
+        case "mono": .monospaced
+        default: .default
+        }
+    }
+}
+
 // A sheet has its own presentation layer above the root notices.
 extension View {
     func withNotices() -> some View { overlay(alignment: .top) { NoticeLayer() } }
@@ -35,6 +51,32 @@ final class SwitcherPreview {
     @State private var preview = SwitcherPreview()
     @AppStorage("hideInSwitcher") private var hideInSwitcher = false
     @Environment(\.scenePhase) private var phase
+    @AppStorage("followServerIcon") private var followIcon = false
+    @AppStorage("usingServerIcon") private var managedIcon = false
+
+    private var iconTarget: String? {
+        guard phase == .active, !model.inCall, !model.busy else { return nil }
+        if !followIcon { return managedIcon ? "default" : nil }
+        if model.account == nil { return managedIcon && !model.resumable ? "default" : nil }
+        return model.theme.revision < 0 ? nil : model.theme.presetIconId
+    }
+
+    private func syncIcon() async {
+        let app = UIApplication.shared
+        guard let target = iconTarget, app.supportsAlternateIcons else { return }
+        let name = ["mint": "Mint", "sunset": "Sunset"][target]
+        guard app.alternateIconName != name else { managedIcon = name != nil; return }
+        do {
+            try await Task.sleep(for: .milliseconds(650))
+            guard iconTarget == target else { return }
+            try await app.setAlternateIconName(name)
+            managedIcon = name != nil
+        } catch is CancellationError {
+            return
+        } catch {
+            model.error("系统未能更换图标，已保留原图标。")
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -44,8 +86,10 @@ final class SwitcherPreview {
             }
             .overlay(alignment: .top) { NoticeLayer() }
             .environment(model)
-            .tint(.iris)
+            .tint(model.theme.activeColor)
+            .fontDesign(model.theme.design)
             .preferredColorScheme(.light)
+            .task(id: iconTarget) { await syncIcon() }
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { note in
                 guard let scene = note.object as? UIWindowScene else { return }
                 preview.hide(in: scene.keyWindow, enabled: hideInSwitcher)

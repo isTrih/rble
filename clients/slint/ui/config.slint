@@ -1,0 +1,75 @@
+import { ComboBox, LineEdit, TextEdit, ListView } from "std-widgets.slint";
+import { State } from "state.slint";
+import { Action, Caption, Colors, Hint } from "controls.slint";
+
+export component ConfigAdmin inherits VerticalLayout {
+    spacing:10px;
+    private property <bool> editable: !State.config-busy && State.config-confirm=="" && State.config-revision!="";
+    HorizontalLayout {
+        height:36px;spacing:8px;
+        Caption {text:State.config-busy?"正在同步…":State.config-revision==""?"等待载入":"版本 "+State.config-revision+(State.config-dirty?" · 未发布":"");color:Colors.iris;}
+        Rectangle {horizontal-stretch:1;}
+        if State.config-confirm=="": Action {label:"预览草稿";enabled:root.editable;clicked=>{State.config-action("preview");}}
+        if State.config-confirm=="": Action {label:"发布配置";primary:true;enabled:root.editable && State.config-dirty;clicked=>{State.config-action("publish");}}
+        if State.config-confirm!="": Caption {text:State.config-confirm=="publish"?"确认立即发布？":State.config-confirm=="load"?"放弃草稿，重新载入？":"恢复版本 "+State.config-confirm+" 并重新发布？";}
+        if State.config-confirm!="": Action {label:"取消";light:true;clicked=>{State.config-confirm="";}}
+        if State.config-confirm!="": Action {label:"确认";danger:true;clicked=>{State.config-action("confirm");}}
+    }
+    HorizontalLayout {
+        spacing:18px;
+        VerticalLayout {
+            spacing:9px; horizontal-stretch:1;
+            HorizontalLayout { height:32px; spacing:8px;
+                LineEdit {text<=>State.config-id;placeholder-text:"新规则标识";enabled:root.editable;horizontal-stretch:1;}
+                ComboBox {model:["全员","Windows","macOS","Android","iOS","单个成员","单个设备"];current-index<=>State.config-scope;enabled:root.editable;}
+                ComboBox {model:["继承图标","经典","薄荷","落日"];current-index<=>State.config-preset;enabled:root.editable;}
+            }
+            HorizontalLayout {height:32px; spacing:8px;
+                LineEdit {text<=>State.config-welcome;placeholder-text:"欢迎语";enabled:root.editable;horizontal-stretch:1;}
+                LineEdit {width:112px;text<=>State.config-color;placeholder-text:"#4050C0";enabled:root.editable;}
+                Action {label:"添加";enabled:root.editable && State.config-id!="";clicked=>{State.config-action("add");}}
+            }
+            HorizontalLayout {height:24px;alignment:start;spacing:6px;
+                Caption {text:"规则列表 · JSON";}
+                Hint {help:"在此编辑或移除规则。支持等级、角色、成员组、平台版本、成员和设备。rollout 的 10000 表示全量。";}
+                Action {label:"整理格式";light:true;enabled:root.editable;clicked=>{State.config-action("format");}}
+            }
+            TextEdit {text<=>State.config-text;wrap:word-wrap;read-only:!root.editable;vertical-stretch:1;
+                edited=>{State.config-result="";}}
+        }
+        VerticalLayout {
+            width:238px;spacing:8px;
+            if State.can-preview-others || State.config-scope>=5: LineEdit {
+                placeholder-text:"成员 ID · 留空预览本机";text<=>State.config-user;enabled:root.editable;
+                edited=>{State.config-result="";}
+            }
+            if State.can-preview-others || State.config-scope==6: LineEdit {
+                placeholder-text:"设备 ID";text<=>State.config-device;enabled:root.editable;
+                edited=>{State.config-result="";}
+            }
+            Caption {text:"设备预览";}
+            if State.config-result!="": Rectangle {
+                height:60px; border-radius:10px; background:State.config-tint;
+                HorizontalLayout {
+                    padding:9px; spacing:9px;
+                    Image {source:State.config-icon; image-fit:contain; width:42px;}
+                    Text {
+                        text:State.config-sample; color:State.config-accent; font-weight:600;
+                        font-size:14px; wrap:word-wrap; overflow:elide; vertical-alignment:center;
+                        horizontal-stretch:1;
+                    }
+                }
+            }
+            TextEdit {text:State.config-result;read-only:true;wrap:word-wrap;vertical-stretch:2;}
+            Caption {text:"发布历史";}
+            ListView {
+                vertical-stretch:1;
+                for item in State.config-history: HorizontalLayout {
+                    height:34px; spacing:5px;
+                    Caption {text:item.title;horizontal-stretch:1;}
+                    Action {label:"恢复";light:true;enabled:root.editable;clicked=>{State.config-action(item.key);}}
+                }
+            }
+        }
+    }
+}
