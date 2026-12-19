@@ -309,6 +309,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let owner = std::env::var("RBLE_SMOKE_OWNER").as_deref() == Ok("1");
     let media = std::env::var("RBLE_SMOKE_MEDIA").as_deref() == Ok("1");
     let check_config = owner && media && std::env::var("RBLE_SMOKE_CONFIG").as_deref() == Ok("1");
+    let check_extensions =
+        check_config && std::env::var("RBLE_SMOKE_EXTENSIONS").as_deref() == Ok("1");
+    let mut voice_session = None;
     let mut revision = 0_u64;
     let mut tested_files = false;
     let mut folder = slint::SharedString::new();
@@ -349,6 +352,17 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
         };
         let tester=login.global::<crate::Tester>();
+        let extension=|op:&str, key:&str| ui.invoke_extension(op.into(), key.into());
+        let confirm=|op:&str|{
+            extension(op, "");
+            assert!(!ui.get_ext_confirm().is_empty());
+            extension("confirm", "");
+        };
+        let entry=|name:&str|ui.get_ext_items().iter().find(|v|v.title==name);
+        if (90..=103).contains(&step) {
+            assert!(ui.get_connected() && ui.get_udp() && ui.get_muted() && ui.get_deaf());
+            with_app(|c| assert_eq!(c.test_session(), voice_session));
+        }
         match step {
             -2 if auth.get_host() == "127.0.0.1" => {
                 tester.invoke_action("open".into());
@@ -616,6 +630,65 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             84 if !ui.get_config_busy() && ui.get_welcome().is_empty() => {
                 assert_eq!(ui.get_config_revision().parse::<u64>().unwrap(),revision+2);
                 assert!(ui.get_connected() && ui.get_udp() && ui.get_muted() && ui.get_deaf());
+                assert_eq!(ui.get_draft(), "临时草稿");
+                if check_extensions {
+                    assert!(ui.get_can_plugins() && ui.get_can_bots());
+                    with_app(|c| voice_session = c.test_session());
+                    assert!(voice_session.is_some());
+                    ui.invoke_open(9);
+                    step = 89;
+                } else {
+                    ui.invoke_open(6);
+                    step = 14;
+                }
+            }
+            90 if !ui.get_ext_busy() && ui.get_ext_plugins() => extension("bots",""),
+            91 if !ui.get_ext_busy() && !ui.get_ext_plugins() => {
+                extension("new","");
+                ui.set_ext_name("桌面通知助手".into());
+                extension("toggle","events/account.registered");
+                confirm("save");
+            }
+            92 | 94 if ui.get_ext_ticket() => extension("forget",""),
+            93 | 95 if !ui.get_ext_busy() => {
+                let item=entry("桌面通知助手").unwrap();
+                assert!(item.subtitle.contains(if step==93 {"r1"} else {"r2"}));
+                extension("edit", &item.key);
+                confirm(if step==93 {"save"} else {"remove"});
+            }
+            96 if !ui.get_ext_busy() => {
+                assert!(entry("桌面通知助手").is_none());
+                extension("plugins","");
+            }
+            97 if !ui.get_ext_busy() && ui.get_ext_plugins() => {
+                extension("new","");
+                ui.set_ext_name("欢迎新成员".into());
+                let bytes=std::fs::read(dir.parent().unwrap().join("welcome.wasm")).unwrap();
+                with_app(|c|c.test_module(&bytes));
+                for key in ["events/account.registered","capabilities/profile","capabilities/key_value"] {
+                    extension("toggle",key);
+                }
+                confirm("save");
+            }
+            98..=102 if !ui.get_ext_busy() => {
+                let item=entry("欢迎新成员").unwrap();
+                assert!(item.subtitle.ends_with(&format!("r{}",step-97)));
+                extension("edit",&item.key);
+                assert_eq!(ui.get_ext_enabled(),step!=101);
+                if step==98 {
+                    assert_eq!(ui.get_ext_choices().iter().filter(|c| c.active).count(),3);
+                    ui.set_ext_settings(r#"{"xp":20}"#.into());
+                    capture("extensions");
+                    app.window().set_size(slint::LogicalSize::new(964.,626.));
+                } else {
+                    assert!(ui.get_ext_settings().contains("20"));
+                }
+                if step==99 {capture("extensions-small");}
+                if step==100 {app.window().set_size(slint::LogicalSize::new(1160.,744.));}
+                confirm(["save","reload","disable","enable","remove"][(step-98) as usize]);
+            }
+            103 if !ui.get_ext_busy() => {
+                assert!(entry("欢迎新成员").is_none());
                 assert_eq!(ui.get_draft(), "临时草稿");
                 ui.invoke_open(6);
                 step = 14;

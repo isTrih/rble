@@ -11,6 +11,7 @@ mod db;
 mod directory;
 mod error;
 mod events;
+mod extensions;
 mod geo;
 mod media;
 mod policy;

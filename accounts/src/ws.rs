@@ -150,12 +150,15 @@ pub async fn upgrade(
     Ok(ws
         .max_frame_size(4096)
         .max_message_size(4096)
-        .on_upgrade(move |sock| stream(s, sock, id, key, cursor)))
+        .on_upgrade(move |sock| stream(s, sock, id, key, cursor, false)))
 }
-struct Presence(Service, i64);
+struct Presence(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<i64, usize>>>,
+    i64,
+);
 impl Drop for Presence {
     fn drop(&mut self) {
-        if let Ok(mut all) = self.0.online.lock()
+        if let Ok(mut all) = self.0.lock()
             && let Some(n) = all.get_mut(&self.1)
         {
             *n -= 1;
@@ -165,23 +168,35 @@ impl Drop for Presence {
         }
     }
 }
-async fn send(sock: &mut WebSocket, msg: Message) -> bool {
+pub(crate) async fn send(sock: &mut WebSocket, msg: Message) -> bool {
     matches!(
         timeout(Duration::from_secs(2), sock.send(msg)).await,
         Ok(Ok(()))
     )
 }
-async fn stream(s: Service, mut sock: WebSocket, id: i64, key: String, mut cursor: i64) {
-    if let Ok(mut all) = s.online.lock() {
+pub(crate) async fn stream(
+    s: Service,
+    mut sock: WebSocket,
+    id: i64,
+    key: String,
+    mut cursor: i64,
+    bot: bool,
+) {
+    let online = if bot {
+        s.extensions.streams.clone()
+    } else {
+        s.online.clone()
+    };
+    if let Ok(mut all) = online.lock() {
         let count = all.entry(id).or_default();
-        if *count >= 16 {
+        if *count >= if bot { 2 } else { 16 } {
             return;
         }
         *count += 1;
     } else {
         return;
     }
-    let _presence = Presence(s.clone(), id);
+    let _presence = Presence(online, id);
     let mut changes = s.changes.subscribe();
     if !send(
         &mut sock,
@@ -212,8 +227,17 @@ async fn stream(s: Service, mut sock: WebSocket, id: i64, key: String, mut curso
             let hash = key.clone();
             let page = s
                 .read(move |db, now| {
-                    let actor = auth::authenticate(db, now, &hash)?;
                     let latest = events::latest(db)?;
+                    if bot {
+                        let bot = crate::extensions::authorize(db, now, &hash)?;
+                        let (items, after) = if latest > cursor {
+                            crate::extensions::batch(db, &bot, cursor, 16)?
+                        } else {
+                            (Vec::new(), cursor)
+                        };
+                        return Ok((items, after, latest));
+                    }
+                    let actor = auth::authenticate(db, now, &hash)?;
                     let (batch, after) = if latest > cursor {
                         events::visible(db, &actor, now, cursor)?
                     } else {

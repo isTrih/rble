@@ -63,11 +63,11 @@ pub unsafe extern "C" fn rble_start(directory: *const c_char, callback: Option<C
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rble_send(bytes: *const u8, len: usize) -> bool {
-    if bytes.is_null() || !(1..=32 * 1024).contains(&len) {
+    if bytes.is_null() || !(1..=super::MAX_COMMAND).contains(&len) {
         return false;
     }
     // SAFETY: the Swift Data.withUnsafeBytes closure owns the buffer.
-    let Ok(command) = serde_json::from_slice(unsafe { slice::from_raw_parts(bytes, len) }) else {
+    let Some(command) = super::decode_command(unsafe { slice::from_raw_parts(bytes, len) }) else {
         return false;
     };
     APPLICATION.lock().is_ok_and(|slot| {

@@ -134,7 +134,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     func send(_ op: String, _ payload: [String: Any] = [:]) -> Bool {
         var body = payload
         body["op"] = op
-        guard JSONSerialization.isValidJSONObject(body), var data = try? JSONSerialization.data(withJSONObject: body) else {
+        guard JSONSerialization.isValidJSONObject(body), var data = try? JSONSerialization.data(withJSONObject: body, options: [.withoutEscapingSlashes]) else {
             error("提交内容有误。")
             return false
         }

@@ -1235,3 +1235,57 @@ async fn thread_keeps_its_opener_and_numbers_after_withdrawal_and_pagination() {
         0
     );
 }
+
+#[tokio::test]
+async fn bot_only_sees_time_spent_in_its_authorized_channel_instance() {
+    let f = Fixture::new();
+    f.bridge().await;
+    f.public_catalog().await;
+    let admin = f.admin().await;
+    let alice = f.register("VoiceMember", SEED, 201).await;
+    let bot=f.post("admin/bots", token(&admin),json!({"name":"Voice stats","valid_days":30,
+        "scope":{"channels":[LOUNGE],"events":["voice.joined","voice.channel_changed","voice.duration_recorded","voice.left"]}}),200).await;
+    f.admit(&alice, ALICE, ROOT).await;
+    let db = f.db();
+    db.execute(
+        "UPDATE voice_sessions SET joined_at=joined_at-150,instance_since=instance_since-150",
+        [],
+    )
+    .unwrap();
+    assert!(f.presence(ALICE, 2, LOUNGE, true).await);
+    // Do not reset the channel clock on an ACL refresh or an old heartbeat.
+    db.execute(
+        "UPDATE voice_sessions SET instance_since=instance_since-20",
+        [],
+    )
+    .unwrap();
+    assert!(f.presence(ALICE, 3, LOUNGE, false).await);
+    assert!(f.presence(ALICE, 2, ROOT, true).await);
+    assert_eq!(
+        f.voice_request(json!({"op":"leave","server":1,"connection":ALICE}))
+            .await["ok"],
+        true
+    );
+    let page = f.get("bot/events", token(&bot), 200).await;
+    let rows = page["items"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| r["payload"]["instance"] == LOUNGE && r["payload"]["member"] == id(&alice))
+    );
+    let seconds = rows
+        .iter()
+        .filter(|r| r["type"] == "voice.duration_recorded")
+        .map(|r| r["payload"]["seconds"].as_i64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(seconds.len(), 1);
+    assert!((20..=25).contains(&seconds[0]));
+    assert_eq!(db.query_row("SELECT count(*) FROM outbox WHERE type='voice.duration_recorded' AND json_extract(payload,'$.seconds')>=150",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    f.voice_request(json!({"op":"catalog","server":1,"removed":false,
+        "channels":[{"id":1,"instance":REUSED,"name":"New","native_guard":false}]}))
+        .await;
+    assert_eq!(
+        f.get("bot/events", token(&bot), 200).await["items"],
+        json!([])
+    );
+}

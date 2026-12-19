@@ -30,6 +30,7 @@ const dir = mkdtempSync(join(data, "Library/Caches/RbleTest-"));
 try {
   mkdirSync(join(dir, "certificates"));
   copyFileSync(join(sandbox, "certificates/ca.pem"), join(dir, "certificates/ca.pem"));
+  if(media&&existsSync(join(sandbox,"welcome.wasm"))) copyFileSync(join(sandbox,"welcome.wasm"),join(dir,"welcome.wasm"));
   if(media) for(const name of ["photo.png","sample.mp4"]) copyFileSync(join(sandbox,name),join(dir,name));
   const input = join(sandbox, "private", admin ? "test-owner.local" : "member.invite");
   copyFileSync(input, join(dir, "login.local"));

@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Rble Identity, Channels and Media API",
-    "version": "0.4.0",
-    "description": "HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."
+    "title": "Rble Community API",
+    "version": "0.5.0",
+    "description": "HTTPS, UTF-8 JSON, 32 KiB request bodies except for plugin installation and replacement. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."
   },
   "servers": [
     {
@@ -342,6 +342,535 @@
           },
           "304": {
             "description": "Authenticated snapshot unchanged. Reuse local settings."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/extensions": {
+      "get": {
+        "operationId": "getAdminExtensions",
+        "summary": "List eligible channels and permitted event kinds",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "PLUGINS_MANAGE or BOTS_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtensionOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/bots": {
+      "get": {
+        "operationId": "getAdminBots",
+        "summary": "List managed bots without tokens or digests",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "BOTS_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postAdminBots",
+        "summary": "Issue one limited bot credential",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotCreate"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "BOTS_MANAGE and delegated permissions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotSecret"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/bots/{id}/rotate": {
+      "post": {
+        "operationId": "postAdminBotsIdRotate",
+        "summary": "Invalidate old token and connections, then restart the event boundary",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotRotate"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "BOTS_MANAGE and sponsor or owner",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotSecret"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/bots/{id}": {
+      "delete": {
+        "operationId": "deleteAdminBotsId",
+        "summary": "Permanently revoke a bot",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "BOTS_MANAGE and sponsor or owner",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/bot/me": {
+      "get": {
+        "operationId": "getBotMe",
+        "summary": "Inspect the current bot identity and latest cursor",
+        "tags": [
+          "Bots"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "botBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotIdentity"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/bot/events": {
+      "get": {
+        "operationId": "getBotEvents",
+        "summary": "Read up to 32 scoped events. Advance cursor even on an empty page.",
+        "tags": [
+          "Bots"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Resume after this event cursor. Defaults to the last credential grant.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "botBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEventPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/bot/ws": {
+      "get": {
+        "operationId": "getBotWs",
+        "summary": "Subscribe to the same authorized feed over WSS",
+        "tags": [
+          "Bots"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Resume after this event cursor. Omit for live only.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "botBearer": []
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Bot WebSocket. Receive ready, then authorized event projections. Persist the last processed cursor and deduplicate by event_id. Close 4001 requires a new credential."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/bot/messages": {
+      "post": {
+        "operationId": "postBotMessages",
+        "summary": "Send a channel message or a noninteractive notification card",
+        "tags": [
+          "Bots"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "botBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotMessage"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "send_messages and send_cards for cards",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/plugins": {
+      "get": {
+        "operationId": "getAdminPlugins",
+        "summary": "List plugin revisions, manifests, counters and recent error codes",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "PLUGINS_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postAdminPlugins",
+        "summary": "Validate, compile, initialize and activate an ABI 1 module. JSON limit 1440 KiB.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginInstall"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "PLUGINS_MANAGE and delegated permissions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/plugins/{id}": {
+      "put": {
+        "operationId": "putAdminPluginsId",
+        "summary": "Replace an owned plugin or reconfigure its installed binary. JSON limit 1440 KiB.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginReplace"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "PLUGINS_MANAGE and sponsor",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/plugins/{id}/{action}": {
+      "post": {
+        "operationId": "postAdminPluginsIdAction",
+        "summary": "Change the lifecycle using its current revision",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "disable",
+                "enable",
+                "reload",
+                "uninstall"
+              ]
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginRevision"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "PLUGINS_MANAGE and sponsor or owner",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginChange"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -3942,6 +4471,12 @@
   },
   "components": {
     "securitySchemes": {
+      "botBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "dedicated Rble bot credential",
+        "description": "Bot requests only. Authorization header required even on WSS. No query credentials."
+      },
       "bearer": {
         "type": "http",
         "scheme": "bearer",
@@ -3955,6 +4490,916 @@
       }
     },
     "schemas": {
+      "ExtensionOptions": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "instance": {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "pattern": "^[a-fA-F0-9]{32}$"
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "mixed",
+                    "voice_only",
+                    "forum"
+                  ]
+                },
+                "send": {
+                  "type": "boolean"
+                },
+                "moderate": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "instance",
+                "name",
+                "mode",
+                "send",
+                "moderate"
+              ]
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "account.registered",
+                "profile.level_changed",
+                "cosmetics.granted",
+                "cosmetics.revoked",
+                "cosmetics.expired",
+                "cosmetics.equipped",
+                "voice.joined",
+                "voice.left",
+                "voice.channel_changed",
+                "voice.duration_recorded",
+                "message.sent",
+                "message.replied",
+                "message.edited",
+                "message.withdrawn",
+                "message.pinned",
+                "message.unpinned",
+                "topic.created",
+                "topic.updated",
+                "file.added",
+                "file.removed",
+                "config.changed",
+                "release.changed"
+              ]
+            },
+            "maxItems": 32
+          }
+        },
+        "required": [
+          "channels",
+          "events"
+        ]
+      },
+      "BotScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            },
+            "maxItems": 32,
+            "uniqueItems": true,
+            "description": "Allowed immutable public channel instances only."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "account.registered",
+                "profile.level_changed",
+                "cosmetics.granted",
+                "cosmetics.revoked",
+                "cosmetics.expired",
+                "cosmetics.equipped",
+                "voice.joined",
+                "voice.left",
+                "voice.channel_changed",
+                "voice.duration_recorded",
+                "message.sent",
+                "message.replied",
+                "message.edited",
+                "message.withdrawn",
+                "message.pinned",
+                "message.unpinned",
+                "topic.created",
+                "topic.updated",
+                "file.added",
+                "file.removed",
+                "config.changed",
+                "release.changed"
+              ]
+            },
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read_text",
+                "send_messages",
+                "send_cards"
+              ]
+            },
+            "maxItems": 8,
+            "uniqueItems": true
+          }
+        },
+        "required": []
+      },
+      "PluginScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[a-fA-F0-9]{32}$"
+            },
+            "maxItems": 32,
+            "uniqueItems": true,
+            "description": "Allowed immutable public channel instances only."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "account.registered",
+                "profile.level_changed",
+                "cosmetics.granted",
+                "cosmetics.revoked",
+                "cosmetics.expired",
+                "cosmetics.equipped",
+                "voice.joined",
+                "voice.left",
+                "voice.channel_changed",
+                "voice.duration_recorded",
+                "message.sent",
+                "message.replied",
+                "message.edited",
+                "message.withdrawn",
+                "message.pinned",
+                "message.unpinned",
+                "topic.created",
+                "topic.updated",
+                "file.added",
+                "file.removed",
+                "config.changed",
+                "release.changed"
+              ]
+            },
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read_text",
+                "send_messages",
+                "send_cards",
+                "profile",
+                "metadata",
+                "key_value",
+                "cosmetics",
+                "roles"
+              ]
+            },
+            "maxItems": 8,
+            "uniqueItems": true
+          }
+        },
+        "required": []
+      },
+      "BotCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "scope": {
+            "$ref": "#/components/schemas/BotScope"
+          },
+          "valid_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          }
+        },
+        "required": [
+          "name",
+          "scope",
+          "valid_days"
+        ]
+      },
+      "BotRotate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "valid_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          }
+        },
+        "required": [
+          "revision",
+          "valid_days"
+        ]
+      },
+      "BotSecret": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "token": {
+            "type": "string",
+            "format": "password",
+            "readOnly": true,
+            "description": "Displayed once. Never store in logs, URLs, screenshots or diagnostics."
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "expires_at",
+          "token"
+        ]
+      },
+      "BotList": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "sponsor": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "created_at": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Unix time in seconds (UTC)"
+                },
+                "last_used": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "Unix time in seconds (UTC)"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "expires_at": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "Unix time in seconds (UTC)"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scope": {
+                  "$ref": "#/components/schemas/BotScope"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "sponsor",
+                "revision",
+                "created_at",
+                "last_used",
+                "enabled",
+                "expires_at",
+                "scope"
+              ]
+            },
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "BotIdentity": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "scope": {
+            "$ref": "#/components/schemas/BotScope"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "scope",
+          "cursor"
+        ]
+      },
+      "BotEventPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "maxItems": 32
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "cursor",
+          "more"
+        ]
+      },
+      "BotMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32,
+            "pattern": "^[a-fA-F0-9]{32}$"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "nonce": {
+                "type": "string",
+                "minLength": 16,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "reply_to": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "body": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "maxLength": 4000
+                  },
+                  "card": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Card"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "nonce",
+              "body"
+            ]
+          }
+        },
+        "required": [
+          "channel",
+          "instance",
+          "message"
+        ]
+      },
+      "PluginManifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "abi": {
+            "const": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 48
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/PluginScope"
+          },
+          "hooks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "before_message_send",
+                "check_custom_permission",
+                "resolve_client_config"
+              ]
+            },
+            "maxItems": 3,
+            "uniqueItems": true
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "maxItems": 16,
+            "uniqueItems": true
+          },
+          "cosmetics": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "maxItems": 64,
+            "uniqueItems": true
+          },
+          "config": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "UTF-8 JSON object, at most 4096 encoded bytes."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "abi",
+          "version",
+          "sha256",
+          "scope"
+        ]
+      },
+      "PluginInstall": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "revision": {
+            "const": 0
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/PluginManifest"
+          },
+          "module": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 1398104,
+            "contentEncoding": "base64",
+            "contentMediaType": "application/wasm",
+            "writeOnly": true,
+            "description": "Up to 1 MiB raw. Standard Base64. Omit on replacement to reconfigure the installed module with the same digest."
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "manifest",
+          "module"
+        ]
+      },
+      "PluginReplace": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/PluginManifest"
+          },
+          "module": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 1398104,
+            "contentEncoding": "base64",
+            "contentMediaType": "application/wasm",
+            "writeOnly": true,
+            "description": "Up to 1 MiB raw. Standard Base64. Omit on replacement to reconfigure the installed module with the same digest."
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "manifest"
+        ]
+      },
+      "PluginRevision": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "PluginChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "enabled"
+        ]
+      },
+      "PluginStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "failures": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tripped": {
+            "type": "boolean"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Unix time in seconds (UTC)"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "last_us": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_fuel": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 1048576
+          }
+        },
+        "required": [
+          "failures",
+          "tripped",
+          "last_error",
+          "error_at",
+          "calls",
+          "last_us",
+          "last_fuel",
+          "bytes"
+        ]
+      },
+      "PluginList": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "sponsor": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "created_at": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Unix time in seconds (UTC)"
+                },
+                "last_used": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "Unix time in seconds (UTC)"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "expires_at": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "Unix time in seconds (UTC)"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scope": {
+                  "$ref": "#/components/schemas/PluginScope"
+                },
+                "manifest": {
+                  "$ref": "#/components/schemas/PluginManifest"
+                },
+                "status": {
+                  "$ref": "#/components/schemas/PluginStatus"
+                },
+                "errors": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "at": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991,
+                        "description": "Unix time in seconds (UTC)"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "code": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "revision",
+                      "code"
+                    ]
+                  },
+                  "maxItems": 16
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "sponsor",
+                "revision",
+                "created_at",
+                "last_used",
+                "enabled",
+                "expires_at",
+                "scope",
+                "manifest",
+                "status",
+                "errors"
+              ]
+            },
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
       "ConfigVisual": {
         "type": "object",
         "additionalProperties": false,
@@ -6210,10 +7655,11 @@
                 "label": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 32
+                  "maxLength": 48
                 },
                 "value": {
                   "type": "string",
+                  "minLength": 1,
                   "maxLength": 256
                 }
               },

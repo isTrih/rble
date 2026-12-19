@@ -97,6 +97,7 @@ internal enum class Tool(val label: String, val bit: Int = -1, val resource: Str
     Home("管理中心"), Users("成员管理", 1, "users"), Invites("邀请码", 3, "invites"),
     Roles("角色与权限", 4, "roles"), Rules("权限覆写", 4, "overrides"),
     Channels("频道与论坛", 19), Assets("装扮库", 5, "cosmetics"), Media("媒体存储", 21, "media"),
+    Plugins("插件", 16), Bots("机器人", 17),
     Config("客户端云控", 14), Status("运行状态", 22), Audit("操作审计", 7, "audit"), Member("成员详情"), Level("等级与经验"), Assign("分配角色", resource = "roles"),
     Grants("发放与回收", resource = "grants"), History("连接记录"), Invite("新建邀请"),
     Role("角色设置"), Rule("访问规则"), Asset("装扮设置"), Layout("频道排版"), Channel("频道设置")
@@ -115,6 +116,7 @@ internal class AdminHub(val actor: Account, private val scope: CoroutineScope, v
     val row get() = view.row
     var confirm by mutableStateOf<Pair<String, () -> Unit>?>(null)
     var secret by mutableStateOf<JSONObject?>(null)
+    var foreground = false
     var busy by mutableStateOf(false)
     fun open(tool: Tool, item: JSONObject = JSONObject()) { stack.add(Panel(tool, item)) }
     var interceptBack: (() -> Unit)? = null
@@ -133,7 +135,9 @@ internal class AdminHub(val actor: Account, private val scope: CoroutineScope, v
         scope.launch {
             try {
                 val data = AdminRequests.send(action) ?: return@launch
-                if (data.has("code") || data.has("resetCode")) secret = data
+                if (foreground && (data.has("code") || data.has("resetCode") || data.has("token"))) {
+                    secret = if (data.has("token")) obj("token" to data.remove("token"), "expires_at" to data.optLong("expires_at")) else data
+                } else data.remove("token")
                 if (pop && stack.size > 1) stack.removeAt(stack.lastIndex)
                 success(data)
                 page.revision++
@@ -204,14 +208,17 @@ private val secure = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 @Composable
 private fun OneTimeCode(data: JSONObject, close: () -> Unit) {
     val app = LocalContext.current.applicationContext
-    val code = data.text("code").ifEmpty { data.text("resetCode") }
+    val bot = data.has("token")
+    val code = data.text("code").ifEmpty { data.text("resetCode") }.ifEmpty { data.text("token") }
+    var revealed by remember { mutableStateOf(!bot) }
     var copied by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = close, properties = secure,
-        title = { Text(if (data.has("code")) "邀请码" else "密码重置码") },
+        title = { Text(if (bot) "机器人令牌" else if (data.has("code")) "邀请码" else "密码重置码") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(code, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                Small(data.dateOf("expiresAt") + " 失效 · 关闭后不再显示")
+                if (revealed) Text(code, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                if (bot) TextButton(onClick = { revealed = !revealed }) { Text(if (revealed) "隐藏" else "显示") }
+                Small(data.dateOf(if (bot) "expires_at" else "expiresAt") + " 失效 · 关闭后不再显示")
             }
         },
         dismissButton = { TextButton(onClick = close) { Text("完成") } },
@@ -233,9 +240,15 @@ private fun OneTimeCode(data: JSONObject, close: () -> Unit) {
 @Composable
 internal fun Management(state: CallState, account: Account, close: () -> Unit) {
     val life by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    if (life != Lifecycle.State.RESUMED) return
     val scope = rememberCoroutineScope()
     val hub = remember(account.id, account.permissions, account.roles) { AdminHub(account, scope, close) }
+    // Keep the secure dialog in composition across the system document picker.
+    // Ephemeral credentials must be discarded on any loss of foreground.
+    val foreground = life == Lifecycle.State.RESUMED
+    SideEffect {
+        hub.foreground = foreground
+        if (!foreground) hub.secret = null
+    }
     val panel = hub.view
     val page = panel.page
     val tool = panel.tool
@@ -261,6 +274,7 @@ internal fun Management(state: CallState, account: Account, close: () -> Unit) {
                             Tool.Home -> AdminHome(hub)
                             Tool.Status -> ServerStatus(hub)
                             Tool.Config -> RemoteConfigAdmin(hub)
+                            Tool.Plugins, Tool.Bots -> ExtensionsAdmin(hub, tool == Tool.Plugins)
                             Tool.Member -> MemberTools(hub)
                             Tool.History -> HistoryRecords(state, hub.row.rowId)
                             Tool.Level -> EditLevel(hub)
@@ -284,7 +298,7 @@ internal fun Management(state: CallState, account: Account, close: () -> Unit) {
                 }) { Text("确认", color = colors.error) } },
                 dismissButton = { TextButton(onClick = { hub.confirm = null }) { Text("取消") } })
         }
-        hub.secret?.let { OneTimeCode(it) { hub.secret = null } }
+        if (foreground) hub.secret?.let { OneTimeCode(it) { hub.secret = null } }
     }
 }
 
@@ -335,7 +349,7 @@ private fun AdminHome(hub: AdminHub) {
     AdminForm {
         fun allowed(tool: Tool) = tool.bit >= 0 && user.has(tool.bit)
         val groups = listOf(listOf(Tool.Users, Tool.Invites, Tool.Roles, Tool.Rules),
-            listOf(Tool.Channels, Tool.Assets, Tool.Config, Tool.Media), listOf(Tool.Status, Tool.Audit))
+            listOf(Tool.Channels, Tool.Assets, Tool.Config, Tool.Media), listOf(Tool.Plugins, Tool.Bots), listOf(Tool.Status, Tool.Audit))
         groups.forEach { group ->
             if (group.any(::allowed)) Pane {
                 group.filter(::allowed).forEach { item -> AdminLine(item.label) { hub.open(item) } }

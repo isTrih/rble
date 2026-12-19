@@ -254,6 +254,30 @@ enum DebugChecks {
         let state = try await request(["kind": "status"])
         guard state.flag("voice_online"), state.number("voice_members") > 0,
               state.flag("media_configured"), state.number("schema") >= 10 else { throw Failure(step: "server status") }
+        if state.number("schema") >= 15, FileManager.default.fileExists(atPath: base.appending(path: "welcome.wasm").path) {
+            let session = model.room?.session
+            let catalogue = try await request(["kind": "extensions", "plugins": false])
+            guard !Entry(raw: catalogue.object("options")).items("events").isEmpty else { throw Failure(step: "bot options") }
+            let bot: Fields = ["name": "iOS bot", "valid_days": 1, "scope": ["events": ["account.registered"]]]
+            let created = try await request(["kind": "create_bot", "body": bot])
+            guard model.admin.secret != nil, created.raw["token"] == nil else { throw Failure(step: "bot isolation") }
+            model.admin.hideSecrets()
+            _ = try await request(["kind": "rotate_bot", "id": created.id, "revision": 1, "valid_days": 2])
+            guard model.admin.secret != nil else { throw Failure(step: "bot rotation") }
+            model.admin.hideSecrets()
+            _ = try await request(["kind": "revoke_bot", "id": created.id])
+            let file = try await ModuleFile.read(base.appending(path: "welcome.wasm"))
+            let scope = ["events": ["account.registered"], "capabilities": ["profile", "key_value"]]
+            let manifest: Fields = ["abi": 1, "version": "1.0.0", "scope": scope, "sha256": file.digest]
+            let module: Fields = ["manifest": manifest, "name": "iOS guest", "revision": 0, "module": file.encoded]
+            let plugin = try await request(["kind": "save_plugin", "body": module])
+            let items = try await request(["kind": "extensions", "plugins": true])
+            guard items.items("items").contains(where: { $0.id == plugin.id && $0.flag("enabled") }) else { throw Failure(step: "guest list") }
+            for (index, action) in ["reload", "disable", "enable", "uninstall"].enumerated() {
+                _ = try await request(["kind": "plugin", "id": plugin.id, "revision": index + 1, "action": action])
+            }
+            guard model.room?.session == session, model.room?.udp == true else { throw Failure(step: "voice during plugin changes") }
+        }
         if state.number("schema") >= 14 {
             let old = try await request(["kind": "client_config"])
             let revision = old.number("revision")

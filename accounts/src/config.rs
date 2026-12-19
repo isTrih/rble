@@ -123,8 +123,9 @@ impl Target {
     }
 }
 
-struct Audience {
-    id: i64,
+#[derive(Clone)]
+pub(crate) struct Audience {
+    pub(crate) id: i64,
     level: i64,
     roles: HashSet<i64>,
     device: String,
@@ -317,8 +318,18 @@ fn resolve(
         merge(&mut merged, &r.settings);
         matched.push(r.id.clone());
     }
+    Ok((finish(db, revision, next, who, merged, false)?, matched))
+}
+
+fn finish(
+    db: &Connection,
+    revision: i64,
+    next: Option<i64>,
+    who: &Audience,
+    merged: Value,
+    mut upgrade: bool,
+) -> Result<Snapshot> {
     let mut settings = decode(merged)?;
-    let mut upgrade = false;
     if matches!(who.platform.as_str(), "ios" | "android")
         && let Some(icon) = &mut settings.icon
     {
@@ -335,13 +346,32 @@ fn resolve(
         }
     }
     let files = visuals(db, &mut settings, false)?;
-    Ok((
-        Snapshot::with_resources(revision, next, settings, upgrade, files),
-        matched,
+    Ok(Snapshot::with_resources(
+        revision, next, settings, upgrade, files,
     ))
 }
 
-fn current(db: &Connection) -> Result<i64> {
+/// A hook can adjust the same visual properties as a normal published rule.
+/// Device compatibility and confirmed public media checks still run last.
+pub(crate) fn overlay(
+    db: &Connection,
+    who: &Audience,
+    base: &Snapshot,
+    patch: &Value,
+) -> Result<Snapshot> {
+    if !patch.is_object() {
+        return Err(BAD);
+    }
+    // Validate before applying mobile icon fallback, including keys that
+    // this particular device cannot use.
+    visuals(db, &mut decode(patch.clone())?, true)?;
+    let mut value = serde_json::to_value(&base.settings)?;
+    merge(&mut value, patch);
+    let previous = patch.get("icon").is_none() && base.icon_update_required;
+    finish(db, base.revision, base.next_change, who, value, previous)
+}
+
+pub(crate) fn current(db: &Connection) -> Result<i64> {
     Ok(db.query_row(
         "SELECT coalesce(max(revision),0) FROM config_revisions",
         [],
@@ -360,7 +390,15 @@ fn load(db: &Connection, revision: i64) -> Result<Vec<Rule>> {
     serde_json::from_str(&s).map_err(|_| Error::STORAGE)
 }
 
-pub fn snapshot(db: &Connection, t: i64, a: &Actor) -> Result<Snapshot> {
+#[derive(Serialize)]
+pub(crate) struct Resolved {
+    pub snapshot: Snapshot,
+    #[serde(skip)]
+    pub who: Audience,
+    matched: Vec<String>,
+    at: i64,
+}
+pub(crate) fn snapshot(db: &Connection, t: i64, a: &Actor) -> Result<Resolved> {
     let device = db.query_row(
         "SELECT device_id FROM sessions WHERE account=? AND id=?",
         params![a.id, a.session],
@@ -369,7 +407,13 @@ pub fn snapshot(db: &Connection, t: i64, a: &Actor) -> Result<Snapshot> {
     let who = audience(db, a.id, &device)?;
     let revision = current(db)?;
     let rules = load(db, revision)?;
-    Ok(resolve(db, revision, &rules, &who, t)?.0)
+    let (snapshot, matched) = resolve(db, revision, &rules, &who, t)?;
+    Ok(Resolved {
+        snapshot,
+        who,
+        matched,
+        at: t,
+    })
 }
 
 #[derive(Deserialize)]
@@ -380,7 +424,7 @@ pub struct Preview {
     at: Option<i64>,
     rules: Option<Vec<Rule>>,
 }
-pub fn preview(db: &Connection, t: i64, a: &Actor, input: Preview) -> Result<Value> {
+pub(crate) fn preview(db: &Connection, t: i64, a: &Actor, input: Preview) -> Result<Resolved> {
     a.require(Permissions::CONFIG_PUBLISH)?;
     if input.account != a.id {
         a.require(Permissions::MEMBERS_VIEW | Permissions::USERS_MANAGE)?;
@@ -399,7 +443,12 @@ pub fn preview(db: &Connection, t: i64, a: &Actor, input: Preview) -> Result<Val
         None => load(db, rev)?,
     };
     let (config, matched) = resolve(db, rev, &rules, &who, at)?;
-    Ok(json!({"at":at,"matched":matched,"snapshot":config}))
+    Ok(Resolved {
+        snapshot: config,
+        who,
+        matched,
+        at,
+    })
 }
 
 pub fn read(db: &Connection, a: &Actor) -> Result<Value> {
@@ -486,7 +535,7 @@ fn save(
 }
 
 // Public invalidations carry no policy, actor, group or device information.
-fn invalidate(db: &Connection, now: i64, revision: i64) -> Result<()> {
+pub(crate) fn invalidate(db: &Connection, now: i64, revision: i64) -> Result<()> {
     db.execute(
         "INSERT INTO outbox(event_id,type,occurred_at,aggregate_type,aggregate_id,
         aggregate_revision,request_id,payload) VALUES (?,'config.changed',?,'config',1,?,?,'{}')",

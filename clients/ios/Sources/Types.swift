@@ -27,7 +27,7 @@ struct Account: Decodable, Identifiable {
     let level, xp: Int64
     let roles: [Int64]
     func has(_ bit: Int) -> Bool { ((UInt64(permissions) ?? 0) & (1 << bit)) != 0 }
-    var manages: Bool { [1, 2, 3, 4, 5, 6, 7, 14, 19, 21, 22].contains(where: has) }
+    var manages: Bool { [1, 2, 3, 4, 5, 6, 7, 14, 16, 17, 19, 21, 22].contains(where: has) }
     var canReadConnections: Bool { ((UInt64(permissions) ?? 0) & (1 << 18)) != 0 }
     var canManageChannels: Bool { ((UInt64(permissions) ?? 0) & (1 << 19)) != 0 }
 }

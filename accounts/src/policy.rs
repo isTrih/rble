@@ -75,6 +75,8 @@ impl Actor {
                 | P::AUDIT_READ
                 | P::MEDIA_MANAGE
                 | P::CONFIG_PUBLISH
+                | P::BOTS_MANAGE
+                | P::PLUGINS_MANAGE
                 | P::STATUS_VIEW
                 | P::CHANNELS_MANAGE,
         )
@@ -91,7 +93,7 @@ impl Actor {
             return Err(Error::conflict("self_lockout"));
         }
         if !db
-            .prepare("SELECT 1 FROM accounts WHERE id=?")?
+            .prepare("SELECT 1 FROM accounts a WHERE id=? AND NOT EXISTS(SELECT 1 FROM extensions WHERE id=a.id)")?
             .exists([target])?
         {
             return Err(Error::NOT_FOUND);
@@ -274,6 +276,12 @@ pub fn set_role(
     if grant {
         db.execute(
             "INSERT OR IGNORE INTO user_roles(account,role) VALUES(?,?)",
+            params![user, role],
+        )?;
+        // An explicit administrative grant takes precedence over an earlier
+        // automatic reward. A later plugin command cannot revoke this grant.
+        db.execute(
+            "DELETE FROM plugin_roles WHERE account=? AND role=?",
             params![user, role],
         )?;
     } else {

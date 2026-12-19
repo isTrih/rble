@@ -63,7 +63,42 @@ const configColor={...text(7,7),pattern:"^#[0-9a-fA-F]{6}$"};
 const configAccount=integer(1000000000,1999999999);
 const configId={...text(48,1),pattern:"^[a-zA-Z0-9_.-]+$"};
 const configRules=list(ref("ConfigRule"),128);
+const extensionEvent=enumeration("account.registered","profile.level_changed","cosmetics.granted","cosmetics.revoked",
+  "cosmetics.expired","cosmetics.equipped","voice.joined","voice.left","voice.channel_changed","voice.duration_recorded",
+  "message.sent","message.replied","message.edited","message.withdrawn","message.pinned","message.unpinned",
+  "topic.created","topic.updated","file.added","file.removed","config.changed","release.changed");
+const scopes=(plugin:boolean)=>object({
+  channels:{...list(instance,32),uniqueItems:true,description:"Allowed immutable public channel instances only."},
+  events:{...list(extensionEvent,32),uniqueItems:true},
+  capabilities:{...list(enumeration("read_text","send_messages","send_cards",...(plugin?["profile","metadata","key_value","cosmetics","roles"]:[])),8),uniqueItems:true},
+},[]);
+const extension={id,name:text(32,1),sponsor:id,revision:id,created_at:stamp,last_used:optional(stamp),enabled:flag,expires_at:optional(stamp)};
+const pluginInput={name:text(32,1),revision:integer(),manifest:ref("PluginManifest"),
+  module:{...text(1398104,12),contentEncoding:"base64",contentMediaType:"application/wasm",writeOnly:true,
+    description:"Up to 1 MiB raw. Standard Base64. Omit on replacement to reconfigure the installed module with the same digest."}};
 const schemas:Record<string,Schema>={
+  ExtensionOptions:object({channels:list(object({id:channelNumber,instance,name:text(128),mode,send:flag,moderate:flag})),events:list(extensionEvent,32)}),
+  BotScope:scopes(false), PluginScope:scopes(true),
+  BotCreate:object({name:text(32,1),scope:ref("BotScope"),valid_days:integer(1,365)}),
+  BotRotate:object({revision:id,valid_days:integer(1,365)}),
+  BotSecret:object({id,revision:id,expires_at:stamp,token:{...text(),format:"password",readOnly:true,description:"Displayed once. Never store in logs, URLs, screenshots or diagnostics."}}),
+  BotList:object({items:list(object({...extension,scope:ref("BotScope")}),64)}),
+  BotIdentity:object({id,revision:id,scope:ref("BotScope"),cursor:integer()}),
+  BotEventPage:object({items:list(ref("Event"),32),cursor:integer(),more:flag}),
+  BotMessage:object({channel:channelNumber,instance,topic:optional(id),message:object({
+    nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),
+    body:object({text:text(4000),card:optional(ref("Card"))},["text"])},["nonce","body"])},["channel","instance","message"]),
+  PluginManifest:object({abi:{const:1},version:text(48,5),sha256:digest,scope:ref("PluginScope"),
+    hooks:{...list(enumeration("before_message_send","check_custom_permission","resolve_client_config"),3),uniqueItems:true},
+    roles:{...list(id,16),uniqueItems:true},cosmetics:{...list(id,64),uniqueItems:true},config:optional(meta)},fields("abi version sha256 scope")),
+  PluginInstall:object({...pluginInput,revision:{const:0}}),
+  PluginReplace:object({...pluginInput,revision:id},fields("name revision manifest")),
+  PluginRevision:object({revision:id}),
+  PluginChange:object({id,revision:id,enabled:flag}),
+  PluginStatus:object({failures:integer(),tripped:flag,last_error:optional(text()),error_at:optional(stamp),
+    calls:integer(),last_us:optional(integer()),last_fuel:optional(integer()),bytes:integer(8,1048576)}),
+  PluginList:object({items:list(object({...extension,scope:ref("PluginScope"),manifest:ref("PluginManifest"),
+    status:ref("PluginStatus"),errors:list(object({at:stamp,revision:id,code:text()}),16)}),12)}),
   ConfigVisual:object({static_key:key,animated_key:optional(key)},["static_key"]),
   ConfigSettings:{...object({
     colors:optional(object({accent:optional(configColor),tint:optional(configColor)},[])),
@@ -139,7 +174,7 @@ const schemas:Record<string,Schema>={
   NewTopic:{...object({title:text(96,1),tags:list(text(24,1),6),post:optional(ref("SendMessage")),source:optional(id)},["title"]),
     description:"A new forum post requires post. A thread on an existing channel message requires source. Supply exactly one."},
   TopicSettings:{...object({pinned:flag,locked:flag,archived:flag},[]),minProperties:1},
-  Card:object({title:text(96,1),icon:emoji,fields:list(object({label:text(32,1),value:text(256)}),8),url:optional(httpLink)},["title"]),
+  Card:object({title:text(96,1),icon:emoji,fields:list(object({label:text(48,1),value:text(256,1)}),8),url:optional(httpLink)},["title"]),
   InteractiveCardV1:{...object({app_id:text(),card:ref("Card"),actions:list(object({action_id:text(),label:text()}))}),
     description:"Reserved extension type. Rejected by member message endpoints."},
   JukeboxCommandV1:{oneOf:[object({op:{const:"enqueue"},track_id:text()}),object({op:enumeration("remove","vote_skip"),queue_id:text()}),
@@ -233,11 +268,12 @@ const failure={description:"Request rejected. Only a fixed code is returned.",co
 function operation(method:string,route:string,summary:string,response:string,body?:string,privilege?:string) {
   const path=route.startsWith("/")?route:"/api/v1/"+route;
   const publicRoute=["register","login","reset","/healthz","/readyz","/openapi.json"].includes(route);
-  const websocket=route==="ws";
+  const bot=route.startsWith("bot/");
+  const websocket=route==="ws"||route==="bot/ws";
   const created=method==="post"&&["register","admin/invites","media/uploads"].includes(route);
   const parameters:Schema[]=[];
   for(const [,name] of route.matchAll(/\{(\w+)\}/g)){
-    const schema=name==="action"?enumeration("disable","enable","signout","reset","promote","demote"):
+    const schema=name==="action"&&route.startsWith("admin/plugins")?enumeration("disable","enable","reload","uninstall"):name==="action"?enumeration("disable","enable","signout","reset","promote","demote"):
       name==="kind"?part:name==="channel"?channelNumber:name==="instance"?instance:route==="me/sessions/{id}"?token:id;
     parameters.push({name,in:"path",required:true,schema});
   }
@@ -255,21 +291,22 @@ function operation(method:string,route:string,summary:string,response:string,bod
   if(response==="Download") parameters.push({name:"offset",in:"query",required:true,schema:{...integer(),multipleOf:1048576}});
   if(route.startsWith("channels/{channel}"))parameters.push(
     {name:"instance",in:"query",description:"Bind the action to the selected immutable instance. A recycled channel ID fails with 409.",schema:instance});
-  if(response==="ChannelState"||route.includes("/messages")||route.includes("/read/"))parameters.push(
+  if(response==="ChannelState"||route.startsWith("channels/")&&route.includes("/messages")||route.includes("/read/"))parameters.push(
     {name:"topic",in:"query",description:"Read or reply inside a thread. Omit to read the list of forum posts.",schema:id});
   if(response==="ChannelState") parameters.push(
     {name:"topics_before",in:"query",description:"Continue the activity-ordered topic listing.",schema:id},
     {name:"before",in:"query",description:"Read messages older than this ID. Cannot be combined with since.",schema:id},
     {name:"since",in:"query",description:"Read changes since this channel revision. Replace state when delta is false.",schema:integer()});
+  if(route==="bot/events")parameters.push({name:"cursor",in:"query",description:"Resume after this event cursor. Defaults to the last credential grant.",schema:integer()});
   if(websocket)parameters.push({name:"cursor",in:"query",description:"Resume after this event cursor. Omit for live only.",schema:integer()});
   if(route==="ws/tickets")parameters.push({name:"Origin",in:"header",required:true,schema:{type:"string",format:"uri"}});
-  const success=websocket?{description:"Rble WebSocket. Receive ready, then account events and authorized channel invalidations. Refetch content over HTTPS. Reply to ping. Close 4001 revokes credentials, 1013 is transient."}:
+  const success=websocket?{description:bot?"Bot WebSocket. Receive ready, then authorized event projections. Persist the last processed cursor and deduplicate by event_id. Close 4001 requires a new credential.":"Rble WebSocket. Receive ready, then account events and authorized channel invalidations. Refetch content over HTTPS. Reply to ping. Close 4001 revokes credentials, 1013 is transient."}:
     {description:"Success",content:json(response==="OpenAPI"?{type:"object"}:ref(response))};
-  const section=route.startsWith("admin")?"Administration":route.startsWith("ws")?"Events":
+  const section=bot?"Bots":route.startsWith("admin")?"Administration":route.startsWith("ws")?"Events":
     (route.startsWith("media")||route.startsWith("files"))?"Media":(route.startsWith("channels")||route.startsWith("community")||route.startsWith("direct/"))?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
   const operationId=method+route.split(/[/.{}-]/).filter(Boolean).map(word=>word[0].toUpperCase()+word.slice(1)).join("");
   (paths[path]??={})[method]={
-    operationId,summary,tags:[section],parameters,security:publicRoute?[]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
+    operationId,summary,tags:[section],parameters,security:publicRoute?[]:bot?[{botBearer:[]}]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
     ...(body?{requestBody:{required:true,content:json(ref(body))}}:{}),
     ...(privilege?{"x-rble-permission":privilege}:{}),
     responses:{[websocket?101:created?201:response==="ChannelJob"&&method==="post"?202:200]:success,...(route==="client-config"?{304:{description:"Authenticated snapshot unchanged. Reuse local settings."}}:{}),default:{$ref:"#/components/responses/Error"}}
@@ -285,6 +322,19 @@ operation("post","logout","Revoke this session, including voice and WebSocket","
 operation("post","password","Change password, revoke existing sessions and issue a fresh one","Session","Change");
 operation("post","reset","Redeem an administrator-issued single-use password reset code","Ok","Reset");
 operation("get","client-config","Resolve this session's presentation settings. ETag equals the quoted checksum.","ConfigSnapshot");
+operation("get","admin/extensions","List eligible channels and permitted event kinds","ExtensionOptions",undefined,"PLUGINS_MANAGE or BOTS_MANAGE");
+operation("get","admin/bots","List managed bots without tokens or digests","BotList",undefined,"BOTS_MANAGE");
+operation("post","admin/bots","Issue one limited bot credential","BotSecret","BotCreate","BOTS_MANAGE and delegated permissions");
+operation("post","admin/bots/{id}/rotate","Invalidate old token and connections, then restart the event boundary","BotSecret","BotRotate","BOTS_MANAGE and sponsor or owner");
+operation("delete","admin/bots/{id}","Permanently revoke a bot","Ok",undefined,"BOTS_MANAGE and sponsor or owner");
+operation("get","bot/me","Inspect the current bot identity and latest cursor","BotIdentity");
+operation("get","bot/events","Read up to 32 scoped events. Advance cursor even on an empty page.","BotEventPage");
+operation("get","bot/ws","Subscribe to the same authorized feed over WSS","Event");
+operation("post","bot/messages","Send a channel message or a noninteractive notification card","Id","BotMessage","send_messages and send_cards for cards");
+operation("get","admin/plugins","List plugin revisions, manifests, counters and recent error codes","PluginList",undefined,"PLUGINS_MANAGE");
+operation("post","admin/plugins","Validate, compile, initialize and activate an ABI 1 module. JSON limit 1440 KiB.","PluginChange","PluginInstall","PLUGINS_MANAGE and delegated permissions");
+operation("put","admin/plugins/{id}","Replace an owned plugin or reconfigure its installed binary. JSON limit 1440 KiB.","PluginChange","PluginReplace","PLUGINS_MANAGE and sponsor");
+operation("post","admin/plugins/{id}/{action}","Change the lifecycle using its current revision","PluginChange","PluginRevision","PLUGINS_MANAGE and sponsor or owner");
 operation("get","admin/config","Read active rules and recent revisions","ConfigDocument",undefined,"CONFIG_PUBLISH");
 operation("put","admin/config","Publish rules atomically. Stale expected_revision returns 409.","ConfigDocument","ConfigDraft","CONFIG_PUBLISH");
 operation("post","admin/config/preview","Preview saved or draft rules against a registered device without publishing","ConfigResult","ConfigPreview","CONFIG_PUBLISH. Other accounts also require MEMBERS_VIEW and USERS_MANAGE");
@@ -363,10 +413,11 @@ operation("post","admin/users/{id}/grants","Grant a cosmetic, optionally until a
 operation("delete","admin/grants/{id}","Revoke the grant and unequip the associated item","Ok",undefined,"COSMETICS_GRANT");
 
 const doc={
-  openapi:"3.1.0",info:{title:"Rble Identity, Channels and Media API",version:"0.4.0",
-    description:"HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."},
+  openapi:"3.1.0",info:{title:"Rble Community API",version:"0.5.0",
+    description:"HTTPS, UTF-8 JSON, 32 KiB request bodies except for plugin installation and replacement. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."},
   servers:[{url:"/"}],paths,
   components:{securitySchemes:{
+    botBearer:{type:"http",scheme:"bearer",bearerFormat:"dedicated Rble bot credential",description:"Bot requests only. Authorization header required even on WSS. No query credentials."},
     bearer:{type:"http",scheme:"bearer",bearerFormat:"opaque"},
     webTicket:{type:"apiKey",in:"header",name:"Sec-WebSocket-Protocol",description:"rble.v1, rble.ticket.<one-time ticket>. Only rble.v1 is echoed."}
   },schemas,responses:{Error:failure}}

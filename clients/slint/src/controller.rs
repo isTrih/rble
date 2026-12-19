@@ -60,12 +60,15 @@ mod cloud;
 mod community;
 mod delivery;
 mod editor;
+mod extensions;
 pub mod library;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
 pub struct Controller {
     artwork: artwork::Artwork,
     cloud: cloud::Editor,
+    extensions: extensions::Manager,
+    admin_serial: u32,
     inbox: community::Inbox,
     editor: editor::Editor,
     delivery: delivery::Delivery,
@@ -120,6 +123,8 @@ impl Controller {
             shortcut: Default::default(),
             artwork: Default::default(),
             cloud: Default::default(),
+            extensions: Default::default(),
+            admin_serial: 0,
             inbox: Default::default(),
             editor: Default::default(),
             delivery: Default::default(),
@@ -391,6 +396,9 @@ impl Controller {
         ui.set_history_title("".into());
         ui.set_reveal(false);
         ui.set_config_confirm("".into());
+        if ui.get_panel() == 9 {
+            self.extensions.clear(&ui);
+        }
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
@@ -427,6 +435,10 @@ impl Controller {
                 }
             }
             6 => self.dispatch(Command::AdminDirectory),
+            9 if ui.get_can_plugins() || ui.get_can_bots() => {
+                ui.set_ext_plugins(ui.get_can_plugins());
+                self.extension_action("load", "");
+            }
             8 if ui.get_can_configure() && ui.get_config_revision().is_empty() => {
                 self.config_action("load")
             }
@@ -583,6 +595,17 @@ impl Controller {
                 ui.set_upload_avatar(mask & (1 << 11) != 0);
                 ui.set_can_view_ip(mask & (1 << 18) != 0);
                 ui.set_can_manage(mask & (1 << 19) != 0);
+                ui.set_can_plugins(mask & (1 << 16) != 0);
+                ui.set_can_bots(mask & (1 << 17) != 0);
+                if ui.get_panel() == 9
+                    && !(if ui.get_ext_plugins() {
+                        ui.get_can_plugins()
+                    } else {
+                        ui.get_can_bots()
+                    })
+                {
+                    self.open(0, None)
+                }
                 ui.set_can_configure(mask & (1 << 14) != 0);
                 ui.set_can_preview_others(mask & 6 == 6);
                 if !ui.get_can_configure() {
@@ -609,6 +632,9 @@ impl Controller {
             Update::SignedOut => {
                 self.appearance(Default::default());
                 self.cloud.clear(&ui);
+                self.extensions.clear(&ui);
+                ui.set_can_plugins(false);
+                ui.set_can_bots(false);
                 ui.set_can_configure(false);
                 ui.set_can_preview_others(false);
                 self.global_down = false;
@@ -892,7 +918,13 @@ impl Controller {
                 self.files.forwarded(&self.desktop, &ui, request, success)
             }
             Update::TopicGone { destination } => self.topic_gone(destination),
-            Update::Management { request, data } => self.cloud.reply(&ui, request, data),
+            Update::Management { request, data } => {
+                if self.extensions.accepts(request) {
+                    self.extension_reply(request, data);
+                } else {
+                    self.cloud.reply(&ui, request, data);
+                }
+            }
             Update::Messages { snapshot } => self.messages(snapshot),
             Update::Submission { nonce, success } => {
                 if self.pending.as_deref() == Some(nonce.as_str()) {
@@ -958,6 +990,11 @@ impl Controller {
 }
 
 impl Controller {
+    #[cfg(feature = "preview")]
+    pub(crate) fn test_session(&self) -> Option<u32> {
+        self.room.as_ref().map(|r| r.session)
+    }
+
     pub fn preview(&mut self, target: rble_desktop::Preview) {
         if self.visible && self.window.global::<State>().get_media_ready() {
             self.files.preview(&self.desktop, target);

@@ -13,7 +13,7 @@ pub fn multiline(s: &str, limit: usize) -> bool {
     s.chars().count() <= limit && s.split('\n').all(|line| valid_text(line, limit))
 }
 
-fn address(raw: &str) -> Result<String> {
+pub(crate) fn address(raw: &str) -> Result<String> {
     let url = url::Url::parse(raw).map_err(|_| INVALID)?;
     if !valid_text(raw, 1024)
         || raw.contains('\\')
@@ -87,6 +87,7 @@ fn parse(source: &str) -> Result<Vec<Run>> {
 
 pub fn normalize_with(
     input: Draft,
+    card: Option<rble_protocol::chat::Card>,
     transform: impl FnOnce(&mut Vec<Run>) -> Result<()>,
 ) -> Result<(String, String)> {
     let text = input.text.replace("\r\n", "\n").replace('\t', "    ");
@@ -122,7 +123,13 @@ pub fn normalize_with(
     {
         return Err(Error::bad("duplicate_attachment"));
     }
-    let mut summary = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut summary = card
+        .as_ref()
+        .map(|v| v.title.as_str())
+        .unwrap_or(&preview)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if summary.is_empty()
         && let Some(first) = attachments.first()
     {
@@ -144,7 +151,7 @@ pub fn normalize_with(
     let content = serde_json::to_string(&Content {
         text,
         runs,
-        card: None,
+        card,
         attachments,
     })?;
     if content.len() > 24 * 1024 {
@@ -163,6 +170,7 @@ mod tests {
                 card: None,
                 attachments: None,
             },
+            None,
             |_| Ok(()),
         )
     }

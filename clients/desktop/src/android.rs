@@ -92,11 +92,11 @@ pub extern "system" fn Java_com_chaozj_rble_Native_send<'local>(
 ) -> bool {
     caller
         .with_env(|env| -> JResult<bool> {
-            if !(1..=32 * 1024).contains(&bytes.len(env)?) {
+            if !(1..=super::MAX_COMMAND).contains(&bytes.len(env)?) {
                 return Ok(false);
             }
             let input = Zeroizing::new(env.convert_byte_array(&bytes)?);
-            let Ok(command) = serde_json::from_slice(&input) else {
+            let Some(command) = super::decode_command(&input) else {
                 return Ok(false);
             };
             Ok(SESSION.get().is_some_and(|s| s.dispatch(command)))

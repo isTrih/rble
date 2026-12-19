@@ -36,8 +36,12 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 tempfile.workspace = true
 rusty-s3 = { version = "0.12.0", default-features = false, features = ["rustcrypto"] }
 quick-xml = "0.41"
+# LTS runtime only. No WASI, component model, guest threads, or filesystem cache.
+wasmparser = { version = "0.236", default-features = false, features = ["std"] }
+wasmtime = { version = "36.0.25", default-features = false, features = ["runtime", "std", "cranelift"] }
 
 [dev-dependencies]
+wat = "1"
 tower = {version="0.5",features=["util"]}
 tokio-tungstenite = "0.28"
 futures-util = "0.3"

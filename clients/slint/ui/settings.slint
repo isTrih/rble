@@ -1,4 +1,5 @@
 import { ComboBox, CheckBox, ListView, ScrollView } from "std-widgets.slint";
+import { ExtensionsAdmin } from "extensions.slint";
 import { ConfigAdmin } from "config.slint";
 import { ChannelAdmin } from "admin.slint";
 import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool, Avatar } from "controls.slint";
@@ -149,13 +150,13 @@ export component Settings inherits Rectangle {
         HorizontalLayout {
             height: 46px;
             Tool {label:"返回频道";icon:@image-url("../../assets/lucide/arrow-left.svg");clicked=>{State.open(0);}}
-            H1 { text: State.panel == 1 ? "个人资料" : State.panel == 2 ? "装扮" : State.panel == 3 ? "登录设备" : State.panel == 4 ? "连接记录" : State.panel==6?"频道管理":State.panel==8?"客户端云控":"音频与显示"; }
+            H1 { text: State.panel == 1 ? "个人资料" : State.panel == 2 ? "装扮" : State.panel == 3 ? "登录设备" : State.panel == 4 ? "连接记录" : State.panel==6?"频道管理":State.panel==8?"客户端云控":State.panel==9?"插件与机器人":"音频与显示"; }
             Rectangle { horizontal-stretch: 1; }
             if State.panel == 4: Action {
                 label: State.reveal ? "隐藏 IP" : "显示 IP";
                 clicked => { State.action("reveal"); }
             }
-            Action { label: "刷新"; light: true; enabled:State.panel!=8 || !State.config-busy;clicked => { if State.panel==8 {State.config-action("load");} else {State.action("reload");} } }
+            Action { label: "刷新"; light: true; enabled:(State.panel!=8 || !State.config-busy) && (State.panel!=9 || (!State.ext-busy && !State.ext-ticket));clicked => { if State.panel==9 {State.extension("load","");} else if State.panel==8 {State.config-action("load");} else {State.action("reload");} } }
         }
         if State.panel == 1: Profile {}
         if State.panel == 2 && State.wardrobe.length == 0: Caption { text: "暂时没有装扮，管理员发放的装扮会出现在这里。"; }
@@ -166,6 +167,7 @@ export component Settings inherits Rectangle {
         if State.panel == 4: ListView { for row in State.history: Item { data: row; } }
         if State.panel == 4 && State.more-history: Action { label:"加载更早记录";clicked=>{State.action("more-history");} }
         if State.panel==6 && State.can-manage: ChannelAdmin {}
+        if State.panel==9 && (State.can-plugins || State.can-bots): ExtensionsAdmin {}
         if State.panel==8 && State.can-configure: ConfigAdmin {}
         if State.panel == 5: AudioSettings {}
     }

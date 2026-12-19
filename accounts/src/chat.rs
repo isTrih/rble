@@ -322,6 +322,25 @@ fn writable(db: &Connection, now: i64, actor: &Actor, id: u32, target: &Target) 
     Ok(r)
 }
 
+/// Do not expose any draft to a plugin before the member and room are checked.
+pub(crate) fn review_instance(
+    db: &Connection,
+    t: i64,
+    a: &Actor,
+    id: u32,
+    target: &Target,
+    topic: bool,
+) -> Result<Option<String>> {
+    if id >= direct::FIRST_DIRECT {
+        return Ok(None);
+    }
+    let room = current(db, t, a, id, target.instance.as_deref())?;
+    if !room.access.send || (topic && !room.access.create_topic) {
+        return Err(Error::FORBIDDEN);
+    }
+    Ok((!room.guarded).then_some(room.channel.instance))
+}
+
 pub fn post(
     db: &Connection,
     now: i64,
@@ -331,7 +350,52 @@ pub fn post(
     input: Send,
 ) -> Result<Value> {
     let r = writable(db, now, actor, id, &target)?;
-    insert(db, now, actor, &r, target.topic, input)
+    insert(db, now, actor, &r, target.topic, input, None)
+}
+
+/// Extension traffic uses the member history, revision, idempotency, quote,
+/// forum and pin paths. This is the only entry allowed to attach a card.
+pub(crate) fn announce(
+    db: &Connection,
+    now: i64,
+    author: i64,
+    post: crate::extensions::Post,
+) -> Result<Value> {
+    let actor = crate::policy::resolve(db, author, String::new(), &[])?;
+    let target = Target {
+        instance: Some(post.instance),
+        topic: post.topic,
+    };
+    let room = writable(db, now, &actor, post.channel, &target)?;
+    if room.guarded || room.channel.profile.mode == Mode::Direct {
+        return Err(Error::FORBIDDEN);
+    }
+    let mut input = post.message;
+    if !input.body.attachments.as_ref().is_none_or(Vec::is_empty) || input.body.text.contains("@{")
+    {
+        return Err(Error::bad("unsupported_bot_message"));
+    }
+    let mut card = input.body.card.take();
+    if let Some(card) = &mut card {
+        if card.title.trim().is_empty()
+            || !crate::security::valid_text(&card.title, 96)
+            || !crate::rich::emoji(&card.icon)
+            || card.fields.len() > 8
+            || card.fields.iter().any(|v| {
+                v.label.trim().is_empty()
+                    || !crate::security::valid_text(&v.label, 48)
+                    || v.value.trim().is_empty()
+                    || !crate::rich::multiline(&v.value, 256)
+            })
+        {
+            return Err(Error::bad("invalid_card"));
+        }
+        card.url = card.url.as_deref().map(crate::rich::address).transpose()?;
+        if input.body.text.trim().is_empty() {
+            input.body.text = "[通知]".into();
+        }
+    }
+    insert(db, now, &actor, &room, post.topic, input, card)
 }
 
 fn insert(
@@ -341,6 +405,7 @@ fn insert(
     r: &Room,
     topic: Option<i64>,
     input: Send,
+    card: Option<rble_protocol::chat::Card>,
 ) -> Result<Value> {
     if !r.access.send {
         return Err(Error::FORBIDDEN);
@@ -387,7 +452,7 @@ fn insert(
         return Err(Error::NOT_FOUND);
     }
     let parts = input.body.attachments.clone().unwrap_or_default();
-    let (content, summary, targets) = mentions::normalize(db, now, r, input.body)?;
+    let (content, summary, targets) = mentions::normalize(db, now, r, input.body, card)?;
     let revision = next(db, key)?;
     db.execute(
         "INSERT INTO messages(instance,author,nonce,created_at,content,summary,reply_to,revision,topic,floor)
@@ -508,7 +573,7 @@ pub fn update(
             if replacements.is_none() {
                 body.attachments = Some(attachments::existing(db, id)?);
             }
-            let (content, summary, targets) = mentions::normalize(db, now, &r, body)?;
+            let (content, summary, targets) = mentions::normalize(db, now, &r, body, None)?;
             mentions::index(db, now, &r, id, parent, actor.id, targets)?;
             if let Some(parts) = replacements {
                 attachments::link(db, now, &r, actor, id, &parts, true)?;

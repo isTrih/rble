@@ -104,6 +104,18 @@ fn invite(db: &Connection, now: i64, hash: &str) -> Result<(i64, bool)> {
         AND (expires_at IS NULL OR expires_at>?)",params![hash,now],|r|Ok((r.get(0)?,r.get(1)?)))
         .optional()?.ok_or(Error::bad("invalid_invite"))
 }
+pub(crate) fn new_account_id(db: &Connection) -> Result<i64> {
+    let mut rng = rand::thread_rng();
+    let mut taken = db.prepare_cached("SELECT 1 FROM accounts WHERE id=?")?;
+    for _ in 0..16 {
+        let candidate: i64 = rng.gen_range(1_000_000_000..2_000_000_000);
+        if !taken.exists([candidate])? {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::BUSY)
+}
+
 fn access_lifetime(actor: &Actor) -> i64 {
     if actor.owner || actor.priority > 0 {
         3600
@@ -302,21 +314,7 @@ impl Service {
                 {
                     return Err(Error::conflict("name_taken"));
                 }
-                let mut rng = rand::thread_rng();
-                let mut id = 0;
-                for _ in 0..16 {
-                    let candidate: i64 = rng.gen_range(1_000_000_000..2_000_000_000);
-                    if !db
-                        .prepare("SELECT 1 FROM accounts WHERE id=?")?
-                        .exists([candidate])?
-                    {
-                        id = candidate;
-                        break;
-                    }
-                }
-                if id == 0 {
-                    return Err(Error::BUSY);
-                }
+                let id = new_account_id(db)?;
                 db.execute(
                     "INSERT INTO accounts(id,username,login,nickname,created_at) VALUES(?,?,?,?,?)",
                     params![id, input.username, login, input.username, now],

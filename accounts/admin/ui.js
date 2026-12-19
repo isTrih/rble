@@ -94,6 +94,19 @@ export function errorText(code) {
     invalid_input:t("请检查各字段的内容和格式。","Check the fields and their formats."),
     invalid_owner:t("请输入数字成员 ID。","Enter a numeric member ID."),
     invalid_metadata:t("请填写有效的 JSON 对象，最多 4096 字节。","Enter a JSON object up to 4096 bytes."),
+    invalid_extension_scope:t("请核对频道、订阅和能力。发送卡片还需允许发送消息。","Check channels, events and capabilities. Cards require message sending."),
+    stale_extension:t("版本已变化，请刷新后重试。","The revision changed. Refresh and try again."),
+    invalid_manifest:t("请核对模块版本、事件、能力和授权的 ID。","Check the version, events, capabilities and allowed IDs."),
+    extension_exists:t("该名称已被使用。","This name is already taken."),
+    extension_limit:t("已达到该类扩展的数量上限。","The extension limit was reached."),
+    plugin_invalid:t("需要有效的 ABI 1 模块，最大 1 MiB。","Choose a valid ABI 1 module up to 1 MiB."),
+    plugin_import:t("模块申请了未开放的宿主接口。","The module imports an unsupported function."),
+    plugin_initialization:t("模块初始化未通过，原版本保持不变。","Initialization failed. The previous version is unchanged."),
+    plugin_digest:t("模块摘要不匹配，请重新选择文件。","Module digest mismatch. Select the file again."),
+    plugin_fuel:t("模块超出指令预算。","The module exceeded its fuel budget."),
+    plugin_timeout:t("模块初始化超时。","Module initialization timed out."),
+    plugin_output:t("模块返回了无效结果。","The module returned an invalid result."),
+    plugin_trap:t("模块初始化中断。","Module initialization stopped unexpectedly."),
     invalid_config:t("请核对规则标识、目标、时间、颜色和素材。","Check rule IDs, targets, time ranges, colors and visual assets."),
     config_changed:t("线上配置已变化，请保留草稿内容并刷新后再发布。","This revision has changed. Copy your draft and refresh before publishing."),
     role_exists:t("角色名称已存在。","That role name is already taken."),
@@ -168,7 +181,7 @@ export function modal(label,content,kind="") {
 export function edit(label,fields,apply,caption=t("保存","Save"),kind="primary") {
   const dialog = modal(label,form(async(values,formNode)=>{
     const after = await apply(values,formNode)
-    if (!dialog.open) return
+    if (!dialog.open || after===false) return
     dialog.close()
     // A follow-up (e.g. a channel job) outlives the form. Its errors
     // must reach the operator, not the disconnected dialog's alert.

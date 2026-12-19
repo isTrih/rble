@@ -14,7 +14,7 @@ internal data class Account(val id: Long, val name: String, val nickname: String
     val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(),
 ) {
     fun has(bit: Int) = permissions and (1L shl bit) != 0L
-    val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 14, 18, 19, 21, 22).any(::has)
+    val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 14, 16, 17, 18, 19, 21, 22).any(::has)
 }
 internal data class Destination(val channel: Long, val instance: String, val topic: Long? = null) {
     fun json() = obj("channel" to channel, "instance" to instance, "topic" to topic)

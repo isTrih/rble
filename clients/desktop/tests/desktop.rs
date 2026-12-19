@@ -9,10 +9,14 @@ use std::{
 #[track_caller]
 fn next(rx: &mpsc::Receiver<Update>, mut until: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + Duration::from_secs(12);
+    let mut voice = ("unchanged", false);
     loop {
         let event = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("UI event timeout");
+            .unwrap_or_else(|_| panic!("UI event timeout voice={} udp={}", voice.0, voice.1));
+        if let Update::Voice { phase, room } = &event {
+            voice = (*phase, room.as_ref().is_some_and(|r| r.udp));
+        }
         if let Update::Failure { message } = event {
             let cause = match message {
                 "操作太频繁，请稍后再试。" => "rate",

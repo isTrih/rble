@@ -11,6 +11,7 @@
 		616D812CB1BF99F392F3F28A /* AccessEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D39027D1B9C307724A654BE /* AccessEditor.swift */; };
 		9B0A51DDBAA762CFA735D830 /* Management.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FECC2E000397A66B2AC68CB /* Management.swift */; };
 		CB0A51DDBAA762CFA735D831 /* RemoteConfigAdmin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFECC2E000397A66B2AC68CC /* RemoteConfigAdmin.swift */; };
+		A64FA16CE60F6F72DA9A771A /* ExtensionsAdmin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A64FA16CE60F6F72DA9A771B /* ExtensionsAdmin.swift */; };
 		BBEA5BAA21D85C0EE9207312 /* CallPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF877B20B6ACEB09BE594103 /* CallPicture.swift */; };
 		AC10F384EE2495195427B131 /* CallOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0932367D9EAA3752851AD55 /* CallOverlay.swift */; };
 		1DDCFE455D88ADBD156AC655 /* Forum.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C42E6CBF01E3163C2EC552 /* Forum.swift */; };
@@ -76,6 +77,7 @@
 		1D39027D1B9C307724A654BE /* AccessEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AccessEditor.swift; sourceTree = "<group>"; };
 		9FECC2E000397A66B2AC68CB /* Management.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Management.swift; sourceTree = "<group>"; };
 		CFECC2E000397A66B2AC68CC /* RemoteConfigAdmin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RemoteConfigAdmin.swift; sourceTree = "<group>"; };
+		A64FA16CE60F6F72DA9A771B /* ExtensionsAdmin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExtensionsAdmin.swift; sourceTree = "<group>"; };
 		FF877B20B6ACEB09BE594103 /* CallPicture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallPicture.swift; sourceTree = "<group>"; };
 		E0932367D9EAA3752851AD55 /* CallOverlay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallOverlay.swift; sourceTree = "<group>"; };
 		66C42E6CBF01E3163C2EC552 /* Forum.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Forum.swift; sourceTree = "<group>"; };
@@ -181,6 +183,7 @@
 				1D39027D1B9C307724A654BE /* AccessEditor.swift */,
 				9FECC2E000397A66B2AC68CB /* Management.swift */,
 				CFECC2E000397A66B2AC68CC /* RemoteConfigAdmin.swift */,
+				A64FA16CE60F6F72DA9A771B /* ExtensionsAdmin.swift */,
 				FF877B20B6ACEB09BE594103 /* CallPicture.swift */,
 				E0932367D9EAA3752851AD55 /* CallOverlay.swift */,
 				66C42E6CBF01E3163C2EC552 /* Forum.swift */,
@@ -360,6 +363,7 @@
 				616D812CB1BF99F392F3F28A /* AccessEditor.swift in Sources */,
 				9B0A51DDBAA762CFA735D830 /* Management.swift in Sources */,
 				CB0A51DDBAA762CFA735D831 /* RemoteConfigAdmin.swift in Sources */,
+				A64FA16CE60F6F72DA9A771A /* ExtensionsAdmin.swift in Sources */,
 				BBEA5BAA21D85C0EE9207312 /* CallPicture.swift in Sources */,
 				AC10F384EE2495195427B131 /* CallOverlay.swift in Sources */,
 				1DDCFE455D88ADBD156AC655 /* Forum.swift in Sources */,

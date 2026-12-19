@@ -1,0 +1,29 @@
+[package]
+name = "rble-plugin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "BSD-3-Clause"
+publish = false
+
+# Independent guest build: no server or native dependencies.
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[example]]
+name = "welcome"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "moderation"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true
+codegen-units = 1

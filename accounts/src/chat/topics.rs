@@ -93,7 +93,7 @@ pub fn create(
     }
     let id = match (r.channel.profile.mode, input.post, input.source) {
         (Mode::Forum, Some(post), None) if post.reply_to.is_none() => {
-            let id = insert(db, now, actor, &r, None, post)?["id"]
+            let id = insert(db, now, actor, &r, None, post, None)?["id"]
                 .as_i64()
                 .ok_or(Error::STORAGE)?;
             if db

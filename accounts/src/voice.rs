@@ -110,15 +110,33 @@ pub(crate) fn finish_device(db: &Connection, now: i64, sid: &str) -> Result<()> 
     }
     Ok(())
 }
+fn duration(
+    db: &Connection,
+    now: i64,
+    server: u32,
+    id: i64,
+    instance: Option<&str>,
+    seconds: i64,
+) -> Result<()> {
+    events::record(
+        db,
+        now,
+        Some(id),
+        "voice.duration_recorded",
+        id,
+        None,
+        json!({"server":server,"seconds":seconds.max(0),"instance":instance}),
+    )
+}
 fn finish(db: &Connection, now: i64, server: u32, key: &str) -> Result<()> {
-    let row:Option<(i64,Option<i64>,i64,Option<String>)>=db.query_row("DELETE FROM voice_sessions WHERE connection=? AND server=? RETURNING account,joined_at,last_seen,instance",
+    let row:Option<(i64,Option<i64>,i64,Option<String>)>=db.query_row("DELETE FROM voice_sessions WHERE connection=? AND server=? RETURNING account,CASE WHEN instance IS NULL THEN joined_at ELSE instance_since END,last_seen,instance",
         params![key,server],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     if let Some((id, Some(joined), last, instance)) = row {
         let seconds = (now.min(last + 5) - joined).max(0);
         if server == 1
-            && let Some(key) = instance
+            && let Some(key) = instance.as_deref()
         {
-            crate::directory::presence_changed(db, now, &key)?;
+            crate::directory::presence_changed(db, now, key)?;
         }
         events::record(
             db,
@@ -127,17 +145,9 @@ fn finish(db: &Connection, now: i64, server: u32, key: &str) -> Result<()> {
             "voice.left",
             id,
             Some(id),
-            json!({"server":server}),
+            json!({"server":server,"instance":instance}),
         )?;
-        events::record(
-            db,
-            now,
-            Some(id),
-            "voice.duration_recorded",
-            id,
-            None,
-            json!({"server":server,"seconds":seconds}),
-        )?;
+        duration(db, now, server, id, instance.as_deref(), seconds)?;
     }
     Ok(())
 }
@@ -151,7 +161,7 @@ fn renew(
     presence: Option<&Presence>,
 ) -> Result<bool> {
     let mut q = db.prepare_cached(
-        "SELECT v.account,v.joined_at IS NULL,v.rowid,v.sequence,v.instance,v.can_text
+        "SELECT v.account,v.joined_at IS NULL,v.rowid,v.sequence,v.instance,v.can_text,v.instance_since
         FROM voice_sessions v JOIN accounts a ON a.id=v.account
         LEFT JOIN sessions s ON v.parent_session=s.id WHERE v.connection=? AND v.server=?
         AND NOT a.disabled AND a.auth_revision=v.revision AND v.last_seen>?
@@ -166,6 +176,7 @@ fn renew(
     let sequence: i64 = row.get(3)?;
     let previous: Option<String> = row.get(4)?;
     let can_text: bool = row.get(5)?;
+    let since: Option<i64> = row.get(6)?;
     drop(rows);
     let mut scopes = vec![("server", i64::from(server))];
     if let Some(p) = presence {
@@ -218,6 +229,11 @@ fn renew(
                 return Ok(false);
             }
         }
+        if let (Some(old), Some(start)) = (previous.as_deref(), since)
+            && old != p.instance
+        {
+            duration(db, now, server, id, Some(old), now - start)?;
+        }
         if !first && (previous.as_ref() != Some(&p.instance) || can_text != p.text) {
             events::record(
                 db,
@@ -226,7 +242,7 @@ fn renew(
                 "voice.channel_changed",
                 id,
                 Some(id),
-                json!({"server":server,"channel":channel}),
+                json!({"server":server,"channel":channel,"instance":p.instance}),
             )?;
         }
         let quality = p
@@ -235,8 +251,12 @@ fn renew(
             .and_then(|v| rble_protocol::chat::Measurements::deserialize(v).ok())
             .and_then(|m| m.assess())
             .and_then(|q| serde_json::to_string(&q).ok());
-        db.execute("UPDATE voice_sessions SET last_seen=?,joined_at=coalesce(joined_at,?),instance=?,sequence=?,can_text=?,link_quality=? WHERE connection=?",
-            params![now,now,p.instance,p.sequence,p.text,quality,key])?;
+        db.execute(
+            "UPDATE voice_sessions SET last_seen=?,joined_at=coalesce(joined_at,?1),
+           instance_since=CASE WHEN instance IS ?2 THEN coalesce(instance_since,?1) ELSE ?1 END,
+           instance=?2,sequence=?3,can_text=?4,link_quality=?5 WHERE connection=?6",
+            params![now, p.instance, p.sequence, p.text, quality, key],
+        )?;
     } else if previous.is_none() {
         db.execute("UPDATE voice_sessions SET last_seen=?,joined_at=coalesce(joined_at,?) WHERE connection=?",params![now,now,key])?;
     } else {
@@ -250,7 +270,7 @@ fn renew(
             "voice.joined",
             id,
             Some(id),
-            json!({"server":server,"channel":channel}),
+            json!({"server":server,"channel":channel,"instance":presence.map(|p|&p.instance)}),
         )?;
     }
     if server == 1

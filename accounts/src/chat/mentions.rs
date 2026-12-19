@@ -142,9 +142,10 @@ pub(super) fn normalize(
     now: i64,
     room: &Room,
     body: Draft,
+    card: Option<rble_protocol::chat::Card>,
 ) -> Result<(String, String, BTreeSet<Mention>)> {
     let mut recipients = BTreeSet::new();
-    let (content, summary) = rich::normalize_with(body, |runs| {
+    let (content, summary) = rich::normalize_with(body, card, |runs| {
         let mut count = 0;
         for run in std::mem::take(runs) {
             if run.code || run.url.is_some() || !run.text.contains("@{") {

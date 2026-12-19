@@ -73,9 +73,9 @@ pub fn edit_profile(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminProfile {
-    level: Option<i64>,
-    xp: Option<i64>,
-    metadata: Option<Value>,
+    pub(crate) level: Option<i64>,
+    pub(crate) xp: Option<i64>,
+    pub(crate) metadata: Option<Value>,
 }
 pub fn update_account(
     db: &Connection,
@@ -105,7 +105,11 @@ pub fn update_account(
         db,
         now,
         Some(actor.id),
-        "profile.level_changed",
+        if changed {
+            "profile.level_changed"
+        } else {
+            "profile.updated"
+        },
         id,
         Some(id),
         json!({"level":input.level,"xp":input.xp}),
@@ -264,7 +268,7 @@ pub fn list_users(
     actor.require(P::MEMBERS_VIEW)?;
     let mut stmt=db.prepare("SELECT a.id,a.username,a.nickname,a.disabled,a.level,a.xp,a.created_at,a.last_login,a.metadata,
         EXISTS(SELECT 1 FROM voice_sessions v WHERE v.account=a.id AND v.joined_at IS NOT NULL AND v.last_seen>?),a.bio
-        FROM accounts a WHERE id>? AND (instr(login,?) OR instr(lower(nickname),?) OR CAST(id AS TEXT)=?)
+        FROM accounts a WHERE id>? AND NOT EXISTS(SELECT 1 FROM extensions WHERE id=a.id) AND (instr(login,?) OR instr(lower(nickname),?) OR CAST(id AS TEXT)=?)
         ORDER BY id LIMIT ?")?;
     let search = page.q.to_ascii_lowercase();
     let mut rows = stmt.query(params![

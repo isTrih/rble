@@ -1,5 +1,6 @@
 //! Shared, event-driven native desktop session. Only commands and projected UI
-//! state cross the platform boundary. Secrets and audio frames never cross back.
+//! state cross the platform boundary. One-time administrative codes are delivered
+//! only to the matching request. Session credentials and audio stay in Rust.
 #[cfg(target_os = "android")]
 mod android;
 mod appearance;
@@ -17,7 +18,7 @@ mod files;
 pub use files::{FileAction, FileEvent};
 mod media;
 pub use media::{MediaAction, MediaEvent};
-pub use rble_core::admin::Operation;
+pub use rble_core::admin::{Operation, PluginAction, plugin_file};
 pub use rble_core::pictures::{Motion, Preview};
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
@@ -44,6 +45,25 @@ pub struct Diagnostics {
     #[serde(flatten)]
     pub network: Quality,
     pub playback: Playback,
+}
+
+// A module is at most 1 MiB before Base64. Keep normal mobile commands
+// small and only admit larger payloads for this explicit admin operation.
+#[cfg(any(target_vendor = "apple", target_os = "android", test))]
+const MAX_COMMAND: usize = 1536 * 1024;
+#[cfg(any(target_vendor = "apple", target_os = "android", test))]
+fn decode_command(bytes: &[u8]) -> Option<Command> {
+    if bytes.len() > MAX_COMMAND {
+        return None;
+    }
+    let command: Command = serde_json::from_slice(bytes).ok()?;
+    if bytes.len() <= 32 * 1024
+        || matches!(&command, Command::Manage{action,..} if matches!(**action,Operation::SavePlugin{..}))
+    {
+        Some(command)
+    } else {
+        None
+    }
 }
 
 fn remember_default() -> bool {
@@ -634,5 +654,20 @@ mod tests {
         assert!(app.dispatch(Command::Leave));
         assert!(app.dispatch(Command::WakeVoice));
         assert!(!state.borrow().enabled && state.borrow().channel.is_none());
+    }
+}
+
+#[cfg(test)]
+mod admin_input_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn larger_bridge_commands_are_exclusive_to_wasm_installation() {
+        let mut body = json!({"op":"manage","request":12,"action":{"kind":"save_plugin","body":{"module":"A".repeat(1400000)}}});
+        assert!(decode_command(body.to_string().as_bytes()).is_some());
+        body["action"]["kind"] = json!("create_bot");
+        assert!(decode_command(body.to_string().as_bytes()).is_none());
+        assert!(decode_command(&vec![0; MAX_COMMAND + 1]).is_none());
+        assert!(decode_command(br#"{"op":"manage","request":14,"action":{"kind":"plugin","action":"../../me","id":1,"revision":1}}"#).is_none());
     }
 }

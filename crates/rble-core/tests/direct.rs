@@ -148,6 +148,11 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
     assert_eq!(microphone.packet_ticks(), 1);
     let mut mixer = Mixer::default();
     let mut sent = vec![None::<Instant>; N];
+    let mut socket_at = vec![None::<Instant>; N];
+    let mut gaps = Vec::new();
+    let mut delivered = Vec::with_capacity(N);
+    let mut deadlines = Vec::with_capacity(N + 18);
+    let mut next = 0;
     let mut arrivals = Vec::with_capacity(N);
     let mut queue = Vec::with_capacity(N);
     let mut late = Vec::with_capacity(N);
@@ -163,6 +168,8 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
                 if let Event::Audio{packet,via_udp}=event && packet.sender_session==origin{
                     assert!(via_udp);
                     let slot=(packet.frame_number-start-1) as usize;
+                    socket_at[slot]=Some(at);
+                    delivered.push((Instant::now(),packet.clone()));
                     arrivals.push(at.duration_since(sent[slot].unwrap()).as_micros());
                     queue.push(at.elapsed().as_micros());
                     mixer.push(packet);
@@ -181,9 +188,19 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
                     sent[i]=Some(Instant::now());
                     assert!(tx.send_opus(start+i as u64+1,data,i==N-1).unwrap());
                 }
+                // Keep the synthetic 10 ms deadline strict. The real device
+                // driver may have up to 2.5 ms of hardware headroom.
+                let before=mixer.totals().concealed;
+                let due=Instant::now();
+                deadlines.push((due,delivered.len()));
+                let expected=next;
                 let samples=mixer.mix_observed(|_,seq,_|{
-                    delay.push(sent[(seq-start-1)as usize].unwrap().elapsed().as_micros())
+                    next=(seq-start) as usize;
+                    delay.push(sent[next-1].unwrap().elapsed().as_micros())
                 });
+                if mixer.totals().concealed>before && expected<N {
+                    gaps.push((expected,due));
+                }
                 assert!(samples.iter().all(|v|v.is_finite()));
                 i+=1;
             }
@@ -194,6 +211,86 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
         list[(list.len() * p).div_ceil(100) - 1]
     };
     let totals = mixer.totals();
+    // Replay exactly the same synthetic packets and mixer ticks. Only a
+    // missing frame may borrow time already available before a hypothetical
+    // stable 48 kHz / 480 sample device callback. No audio leaves memory.
+    let replay = |grace: Duration| {
+        let mut mixer = Mixer::default();
+        let mut seen = 0;
+        for (due, count) in &deadlines {
+            while seen < *count {
+                mixer.push(delivered[seen].1.clone());
+                seen += 1;
+            }
+            if !grace.is_zero() && mixer.pending_packet() {
+                while let Some((at, packet)) = delivered.get(seen) {
+                    if *at > *due + grace {
+                        break;
+                    }
+                    mixer.push(packet.clone());
+                    seen += 1;
+                    if !mixer.pending_packet() {
+                        break;
+                    }
+                }
+            }
+            let _ = mixer.mix();
+        }
+        mixer.totals()
+    };
+    let strict = replay(Duration::ZERO);
+    assert_eq!(
+        (strict.received, strict.concealed),
+        (totals.received, totals.concealed)
+    );
+    let margin = rble_core::audio::reorder_budget(48000, 480);
+    let grace = replay(margin);
+    println!(
+        "PLAYOUT load={} margin_us={} strict={} grace={} received={}",
+        u8::from(loaded),
+        margin.as_micros(),
+        strict.concealed,
+        grace.concealed,
+        grace.received
+    );
+    // Only timing aggregates. Never log sample data, addresses or IDs.
+    let mut queued = 0;
+    let mut near = 0;
+    let mut later = 0;
+    let mut missing = 0;
+    let mut peak = 0;
+    let mut shortest = u128::MAX;
+    for (n, due) in gaps {
+        if let Some(out) = sent[n] {
+            shortest = shortest.min(due.saturating_duration_since(out).as_micros());
+        }
+        if let Some(at) = socket_at[n] {
+            let diff = at.saturating_duration_since(due).as_micros();
+            if at <= due {
+                queued += 1
+            } else if diff <= 2500 {
+                near += 1
+            } else {
+                later += 1
+            }
+            peak = peak.max(diff);
+        } else {
+            missing += 1;
+        }
+    }
+    println!(
+        "GAPS load={} in_queue={} near={} later={} missing={} max_late_us={} min_age_us={} relay_max_us={} schedule_max_us={} queue_max_us={}",
+        u8::from(loaded),
+        queued,
+        near,
+        later,
+        missing,
+        peak,
+        if shortest == u128::MAX { 0 } else { shortest },
+        arrivals.iter().max().unwrap_or(&0),
+        late.iter().max().unwrap_or(&0),
+        queue.iter().max().unwrap_or(&0)
+    );
     println!(
         "VOICE load={} frames={} relay_p50_us={} relay_p95_us={} relay_p99_us={} queue_p99_us={} schedule_p99_us={} encode_p99_us={} mix_p95_us={} received={} concealed={} fallbacks={} send_drops={} receive_drops={}",
         u8::from(loaded),

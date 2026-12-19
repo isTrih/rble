@@ -4,6 +4,8 @@ use crate::{Error, Result, Session};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
+mod extensions;
+pub use extensions::{PluginAction, plugin_file};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +32,29 @@ pub enum AccountAction {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Status,
+    Extensions {
+        plugins: bool,
+    },
+    CreateBot {
+        body: Value,
+    },
+    RotateBot {
+        id: u64,
+        revision: u64,
+        valid_days: u16,
+    },
+    RevokeBot {
+        id: u64,
+    },
+    SavePlugin {
+        id: Option<u64>,
+        body: Value,
+    },
+    Plugin {
+        id: u64,
+        revision: u64,
+        action: PluginAction,
+    },
     ClientConfig,
     PreviewConfig {
         body: Value,
@@ -99,6 +124,28 @@ impl Session {
         use Operation::*;
         let (method, path, body) = match operation {
             Status => (Method::GET, "admin/status".into(), None),
+            Extensions { plugins } => return self.extension_inventory(plugins).await,
+            CreateBot { body } => (Method::POST, "admin/bots".into(), Some(body)),
+            RotateBot {
+                id,
+                revision,
+                valid_days,
+            } => (
+                Method::POST,
+                format!("admin/bots/{id}/rotate"),
+                Some(json!({"revision":revision,"valid_days":valid_days})),
+            ),
+            RevokeBot { id } => (Method::DELETE, format!("admin/bots/{id}"), None),
+            SavePlugin { id, body } => save("plugins", id, body),
+            Plugin {
+                id,
+                revision,
+                action,
+            } => (
+                Method::POST,
+                format!("admin/plugins/{id}/{}", action.path()),
+                Some(json!({"revision":revision})),
+            ),
             ClientConfig => (Method::GET, "admin/config".into(), None),
             PreviewConfig { mut body } => {
                 // Native editors can preview a draft on this device without

@@ -189,6 +189,7 @@ async fn run() -> Result<()> {
     let socket = dir("RBLE_AUTH_SOCKET", "/run/rble/auth.sock");
     private_dir(socket.parent().ok_or(Error::bad("invalid_socket"))?)?;
     let listener = voice::bind(&socket).await?;
+    tokio::spawn(service.clone().run_extensions());
     let handle = Handle::new();
     let stop = handle.clone();
     let mut terminate = signal(SignalKind::terminate())?;

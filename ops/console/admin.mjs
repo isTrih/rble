@@ -10,7 +10,9 @@ if (!root) throw new Error("Set RBLE_TEST_ROOT to the isolated test directory.")
 const vault=join(resolve(root),"private")+"/"
 const cert = new X509Certificate(readFileSync(vault+"cert.pem"))
 const pin=createHash("sha256").update(cert.publicKey.export({format:"der",type:"spki"})).digest("base64")
-const origin="https://127.0.0.1:64739"
+const port=Number(process.env.RBLE_ACCOUNT_PORT??64739)
+assert.ok(Number.isInteger(port)&&port>0&&port<=65535)
+const origin="https://127.0.0.1:"+port
 const executablePath=process.env.CHROME_PATH ?? (process.platform==="darwin"
   ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : undefined)
 const browser=await chromium.launch({headless:true,executablePath,args:["--ignore-certificate-errors-spki-list="+pin]})
@@ -57,9 +59,13 @@ try {
    await details.click()
  }
  await page.setViewportSize({width:1320,height:860})
- for(const label of ["邀请码","角色","权限覆写","语音频道","装扮库","媒体存储","客户端云控","运行状态","操作审计","我的会话"]) {
+ for(const label of ["邀请码","角色","权限覆写","语音频道","装扮库","媒体存储","客户端云控","插件","机器人","运行状态","操作审计","我的会话"]) {
    await go(label); await width()
    assert.ok(await page.locator(".content table,.content .empty").count())
+ }
+ if(process.argv.includes("--extensions")) {
+   const {exercise}=await import("./extensions.mjs")
+   await exercise({click,fill,wait,dialog,page,go,close,mark:s=>step=s,axe,width})
  }
  if(process.argv.includes("--config")) {
    await go("客户端云控")

@@ -5,7 +5,6 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 #[derive(Default)]
 pub(super) struct Editor {
-    serial: u32,
     pending: Option<u32>,
 }
 fn omit_nulls(value: &mut Value) {
@@ -277,8 +276,8 @@ impl Controller {
             }
             _ => return,
         };
-        self.cloud.serial = self.cloud.serial.wrapping_add(1);
-        let request = self.cloud.serial;
+        self.admin_serial = self.admin_serial.wrapping_add(1);
+        let request = self.admin_serial;
         if self.desktop.dispatch(Command::Manage {
             request,
             action: Box::new(command),

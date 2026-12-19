@@ -60,7 +60,7 @@ impl Bearer {
         Ok(Self(digest(raw)))
     }
 }
-struct Input<T>(T);
+pub(crate) struct Input<T>(pub T);
 impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Input<T> {
     type Rejection = Error;
     async fn from_request(req: Request, state: &S) -> Result<Self> {
@@ -77,7 +77,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Input<T> {
 
 type DbResult = Result<Json<Value>>;
 impl Service {
-    async fn view(
+    pub(crate) async fn view(
         &self,
         key: Bearer,
         f: impl FnOnce(&Connection, i64, &Actor) -> Result<Value> + Send + 'static,
@@ -87,7 +87,7 @@ impl Service {
             .await
             .map(Json)
     }
-    async fn edit(
+    pub(crate) async fn edit(
         &self,
         key: Bearer,
         f: impl FnOnce(&Connection, i64, &Actor) -> Result<Value> + Send + 'static,
@@ -256,10 +256,7 @@ async fn client_config(
     key: Bearer,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let unmetered = s.unmetered_members;
-    let snapshot = s
-        .read(move |db, t| config::snapshot(db, t, &auth::member(db, t, &key.0, unmetered)?))
-        .await?;
+    let snapshot = s.configured_snapshot(key, None).await?.snapshot;
     let tag = format!(r#""{}""#, snapshot.checksum);
     let matches = headers
         .get_all(header::IF_NONE_MATCH)
@@ -377,6 +374,7 @@ pub fn router_with_admin(
         ])
         .expose_headers([header::ETAG]);
     let routes=Router::new()
+        .merge(crate::extensions::routes())
         .route("/register",post(register))
         .route("/media",get(|State(s):App,k:Bearer|async move{
             let service=s.clone();
@@ -450,9 +448,9 @@ pub fn router_with_admin(
         .route("/channels/{channel}",get(|State(s):App,k:Bearer,Path(id):Path<u32>,Query(q):Query<chat::Query>|async move{
             s.view(k,move|d,t,a|chat::read(d,t,a,id,q)).await}))
         .route("/channels/{channel}/messages",post(|State(s):App,k:Bearer,Path(id):Path<u32>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::Send>|async move{
-            s.edit(k,move|d,t,a|chat::post(d,t,a,id,q,i)).await}))
+            s.submit(k,id,q,crate::extensions::Submission::Send(i)).await}))
         .route("/channels/{channel}/messages/{id}",patch(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::Draft>|async move{
-            s.edit(k,move|d,t,a|chat::update(d,t,a,path,q,chat::Action::Edit(i))).await})
+            s.submit(k,path.0,q,crate::extensions::Submission::Edit(path.1,i)).await})
             .delete(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
             s.edit(k,move|d,t,a|chat::update(d,t,a,path,q,chat::Action::Withdraw)).await}))
         .route("/channels/{channel}/messages/{id}/pin",put(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
@@ -460,7 +458,7 @@ pub fn router_with_admin(
             .delete(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
             s.edit(k,move|d,t,a|chat::update(d,t,a,path,q,chat::Action::Pin(false))).await}))
         .route("/channels/{channel}/topics",post(|State(s):App,k:Bearer,Path(id):Path<u32>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::NewTopic>|async move{
-            s.edit(k,move|d,t,a|chat::topics::create(d,t,a,id,q,i)).await}))
+            s.submit(k,id,q,crate::extensions::Submission::Topic(i)).await}))
         .route("/channels/{channel}/topics/{id}",patch(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>,Input(i):Input<rble_protocol::chat::TopicSettings>|async move{
             s.edit(k,move|d,t,a|chat::topics::configure(d,t,a,path,q,i)).await}))
         .route("/channels/{channel}/read/{id}",put(|State(s):App,k:Bearer,Path(path):Path<(u32,i64)>,Query(q):Query<chat::Target>|async move{
@@ -488,7 +486,7 @@ pub fn router_with_admin(
             .put(|State(s):App,k:Bearer,Input(i):Input<config::Publish>|async move{
             s.edit(k,move|d,t,a|config::publish(d,t,a,i)).await}))
         .route("/admin/config/preview",post(|State(s):App,k:Bearer,Input(i):Input<config::Preview>|async move{
-            s.view(k,move|d,t,a|config::preview(d,t,a,i)).await}))
+            s.configured_snapshot(k,Some(i)).await.map(Json)}))
         .route("/admin/config/rollback",post(|State(s):App,k:Bearer,Input(i):Input<config::Rollback>|async move{
             s.edit(k,move|d,t,a|config::rollback(d,t,a,i)).await}))
         .route("/admin/status",get(status))

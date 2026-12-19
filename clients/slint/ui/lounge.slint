@@ -107,10 +107,15 @@ component Rail inherits Rectangle {
             Rectangle {width:34px;Tool {label:"关于 Rble";icon:@image-url("../../assets/lucide/info.svg");size:17px;clicked=>{State.about=true;}}}
         }
         HorizontalLayout {
-            padding-left:10px;spacing:9px;height:30px;
+            padding-left:10px;spacing:9px;height:34px;
             Rectangle {width:8px;Rectangle {height:8px;border-radius:4px;background:State.online?Colors.leaf:#e1a348;}}
-            Caption {text:State.host;horizontal-stretch:1;}
+            Caption {text:State.host;horizontal-stretch:1;Tooltip {text:@markdown("\{State.host}");}}
             if State.media-ready: Tool {label:"服务器文件";icon:@image-url("../../assets/lucide/folder.svg");size:17px;selected:State.panel==7;clicked=>{State.library("root","");}}
+        }
+        if State.can-plugins || State.can-bots || State.can-configure || State.can-manage: HorizontalLayout {
+            height:34px;spacing:7px;padding-left:10px;
+            Caption {text:"管理";horizontal-stretch:1;font-weight:600;font-size:12px;}
+            if State.can-plugins || State.can-bots: Tool {label:"插件与机器人";icon:@image-url("../../assets/lucide/shield-check.svg");size:17px;selected:State.panel==9;clicked=>{State.open(9);}}
             if State.can-configure: Tool {label:"客户端云控";icon:@image-url("../../assets/lucide/settings-2.svg");size:16px;selected:State.panel==8;clicked=>{State.open(8);}}
             if State.can-manage: Tool {label:"管理频道";icon:@image-url("../../assets/lucide/layout-list.svg");size:16px;selected:State.panel==6;clicked=>{State.open(6);}}
         }
@@ -127,12 +132,12 @@ component Rail inherits Rectangle {
         if State.shortcuts.length>0: HorizontalLayout {
             alignment:start;spacing:9px;
             for target in State.shortcuts: Rectangle {
-                visible:(target!=6 || State.can-manage || State.can-configure) && (target!=7 || State.media-ready);
+                visible:(target!=6 || State.can-manage || State.can-configure || State.can-plugins || State.can-bots) && (target!=7 || State.media-ready);
                 height:self.visible?34px:0px; width:self.visible?34px:0px;
                 Tool {
-                    label:target==7?"服务器文件":target==6?(State.can-manage?"管理频道":"客户端云控"):target==1?"个人资料":"音频与显示";
+                    label:target==7?"服务器文件":target==6?(State.can-manage?"管理频道":State.can-configure?"客户端云控":"插件与机器人"):target==1?"个人资料":"音频与显示";
                     icon:target==7?@image-url("../../assets/lucide/folder.svg"):target==6?@image-url("../../assets/lucide/layout-list.svg"):target==1?@image-url("../../assets/lucide/user-round.svg"):@image-url("../../assets/lucide/settings-2.svg");
-                    size:16px;clicked=>{if target==7 {State.library("root","");}else{State.open(target==6 && !State.can-manage?8:target);}}
+                    size:16px;clicked=>{if target==7 {State.library("root","");}else{State.open(target==6 && !State.can-manage?(State.can-configure?8:9):target);}}
                 }
             }
         }

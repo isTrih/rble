@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/012_files.sql"),
     include_str!("../migrations/013_voice_quality.sql"),
     include_str!("../migrations/014_client_config.sql"),
+    include_str!("../migrations/015_extensions.sql"),
 ];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Startup {
@@ -208,6 +209,7 @@ fn import_legacy(db: &Connection, stamp: i64) -> Result<()> {
 pub struct Service {
     pub(crate) started: std::time::Instant,
     pub(crate) unmetered_members: bool,
+    pub(crate) extensions: Arc<crate::extensions::Runtime>,
     pub(crate) media: Option<Arc<crate::Storage>>,
     pub(crate) regions: Arc<std::sync::RwLock<Option<Arc<crate::RegionDb>>>>,
     pub(crate) voice_heartbeat: Arc<std::sync::atomic::AtomicI64>,
@@ -293,6 +295,7 @@ impl Service {
         Ok(Self {
             started: std::time::Instant::now(),
             unmetered_members: false,
+            extensions: Default::default(),
             media: None,
             regions: Default::default(),
             voice_heartbeat: Default::default(),

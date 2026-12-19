@@ -228,6 +228,33 @@ class VoiceTest {
         icon("返回")
     }
 
+    private fun extensionCheck(file: File) {
+        check(Calls.current.host == "10.0.2.2" && file.isFile)
+        val session = checkNotNull(Calls.current.room).session
+        val events = org.json.JSONArray(listOf("account.registered"))
+        val body = obj("name" to "Android QA", "valid_days" to 1, "scope" to obj("events" to events))
+        val created = manage(obj("kind" to "create_bot", "body" to body))
+        check(created.remove("token") is String)
+        val id = created.rowId
+        val list = manage(obj("kind" to "extensions", "plugins" to false))
+        check(list.entries("items").any { it.rowId == id && !it.has("token") })
+        check(manage(obj("kind" to "rotate_bot", "id" to id, "revision" to 1, "valid_days" to 3)).remove("token") is String)
+        manage(obj("kind" to "revoke_bot", "id" to id))
+        val bytes = file.readBytes()
+        check(file.delete())
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val scope = obj("events" to events, "capabilities" to org.json.JSONArray(listOf("profile","key_value")))
+        val manifest = obj("abi" to 1, "scope" to scope, "version" to "1.0.0", "sha256" to hash)
+        val module = obj("name" to "Android guest", "revision" to 0, "manifest" to manifest,
+            "module" to android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+        val guest = manage(obj("kind" to "save_plugin", "body" to module)).rowId
+        check(manage(obj("kind" to "extensions", "plugins" to true)).entries("items").any { it.rowId == guest })
+        for ((index, op) in listOf("reload","disable","enable","uninstall").withIndex()) {
+            manage(obj("kind" to "plugin", "id" to guest, "action" to op, "revision" to index+1))
+        }
+        check(Calls.current.room?.session == session && Calls.current.room?.udp == true)
+    }
+
     private fun management(user: Long) {
         check(Calls.current.host == "10.0.2.2" && File(root, "loopback.pem").isFile)
         click("频道")
@@ -253,7 +280,19 @@ class VoiceTest {
         compose.onNodeWithText("运行状态").performScrollTo().performClick()
         compose.waitUntilExactlyOneExists(hasText("通话成员"), 5000)
         icon("返回")
-        if (manage(obj("kind" to "status")).optInt("schema") >= 14) configureClients()
+        val schema = manage(obj("kind" to "status")).optInt("schema")
+        if (schema >= 14) configureClients()
+        if (schema >= 15) {
+            for ((tab, action) in listOf("插件" to "安装插件", "机器人" to "新建机器人")) {
+                compose.onNodeWithText(tab).performScrollTo().performClick()
+                compose.waitUntilExactlyOneExists(hasText(action), 8000)
+                click(action)
+                compose.onNodeWithText("名称").assertExists()
+                icon("返回")
+                compose.waitUntilExactlyOneExists(hasText(action), 8000)
+                icon("返回")
+            }
+        }
         compose.onNodeWithText("邀请码").performScrollTo().performClick()
         click("新建邀请")
         click("生成邀请码")
@@ -294,6 +333,8 @@ class VoiceTest {
         if (Calls.current.media) {
             onMain { Calls.join(0L) }
             waitFor("file call") { it.room?.udp == true }
+            val module = File(root,"qa-media-wasm")
+            if (module.isFile) extensionCheck(module)
         }
         onMain { Native.command("create_forum", "name" to "训练室") }
         waitFor("new forum") { s -> s.places.orEmpty().any { it.forum && it.name == "训练室" } }

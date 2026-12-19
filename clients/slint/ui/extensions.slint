@@ -1,0 +1,93 @@
+import { CheckBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { State, ListRow } from "state.slint";
+import { Action, Caption, Colors, Hint } from "controls.slint";
+
+component Entry inherits Rectangle {
+    in property <ListRow> entry;
+    height:62px;
+    accessible-role: button;
+    accessible-label: root.entry.title + " · " + root.entry.subtitle;
+    accessible-enabled: !State.ext-busy && !State.ext-ticket && State.ext-confirm=="";
+    accessible-action-default => { if root.accessible-enabled { State.extension("edit",root.entry.key); } }
+    background: State.ext-id==entry.key?Colors.lilac:transparent;
+    border-radius:10px;
+    VerticalLayout {
+        padding-left:10px;padding-right:6px;alignment:center;spacing:4px;
+        Caption {text:root.entry.title;color:Colors.ink;font-weight:600;}
+        Caption {text:root.entry.subtitle;font-size:12px;}
+    }
+    TouchArea {enabled:root.accessible-enabled;mouse-cursor:pointer;clicked=>{State.extension("edit",root.entry.key);}}
+}
+
+export component ExtensionsAdmin inherits VerticalLayout {
+    private property <bool> enabled: !State.ext-busy && State.ext-confirm=="" && !State.ext-ticket;
+    private property <bool> editing: enabled && State.ext-editable;
+    spacing:14px;
+    HorizontalLayout {
+        height:36px;spacing:8px;
+        if State.can-plugins: Action {label:"插件";primary:State.ext-plugins;enabled:root.enabled;clicked=>{State.extension("plugins","");}}
+        if State.can-bots: Action {label:"机器人";primary:!State.ext-plugins;enabled:root.enabled;clicked=>{State.extension("bots","");}}
+        if State.ext-busy: Caption {text:"正在处理…";}
+        Rectangle {horizontal-stretch:1;}
+        Action {label:State.ext-plugins?"安装插件":"新建机器人";enabled:root.enabled;clicked=>{State.extension("new","");}}
+    }
+    HorizontalLayout {
+        spacing:16px;
+        VerticalLayout {
+            min-width:144px;max-width:185px;preferred-width:178px;spacing:8px;
+            if State.ext-items.length==0: Caption {text:"暂无记录";horizontal-alignment:center;}
+            ListView {for r in State.ext-items: Entry {entry:r;}}
+        }
+        Rectangle {width:1px;background:#e9edf7;}
+        if State.ext-ticket: VerticalLayout {
+            alignment:center;spacing:16px;
+            Caption {text:"新令牌已生成，仅可复制一次。";horizontal-alignment:center;color:Colors.ink;}
+            HorizontalLayout {
+                height:38px;alignment:center;spacing:10px;
+                Action {label:"放弃";light:true;clicked=>{State.extension("forget","");}}
+                Action {label:"复制令牌";primary:true;clicked=>{State.extension("copy","");}}
+            }
+        }
+        if !State.ext-ticket && !State.ext-editing: Caption {
+            text:State.ext-plugins?"选择插件或安装新模块":"选择机器人或创建新授权";
+            horizontal-alignment:center; horizontal-stretch:1;
+        }
+        if State.ext-editing && !State.ext-ticket: VerticalLayout {
+            spacing:10px;horizontal-stretch:1;
+            HorizontalLayout {height:34px;spacing:8px;
+                LineEdit {text<=>State.ext-name;enabled:root.editing && State.ext-id=="";horizontal-stretch:1;placeholder-text:"名称";}
+                if !State.ext-plugins: Caption {text:"有效天数";}
+                if !State.ext-plugins: LineEdit {text<=>State.ext-days;enabled:root.enabled;width:65px;}
+                if State.ext-plugins: LineEdit {text<=>State.ext-version;enabled:root.editing;placeholder-text:"版本号";width:95px;}
+                if State.ext-plugins && State.ext-editable: Action {label:State.ext-hash==""?"选择 WASM":"替换模块";enabled:root.editing;clicked=>{State.extension("choose","");}}
+            }
+            if State.ext-status!="": TextEdit {min-height:48px;max-height:64px;preferred-height:60px;text:State.ext-status;read-only:true;wrap:word-wrap;}
+            if State.ext-hash!="": Text {text:"SHA-256  "+State.ext-hash;wrap:char-wrap;font-size:11px;color:Colors.subtle;}
+            if State.ext-plugins: HorizontalLayout {height:32px;spacing:6px;
+                LineEdit {text<=>State.ext-roles;enabled:root.editing;placeholder-text:"角色 ID，逗号分隔";horizontal-stretch:1;}
+                LineEdit {text<=>State.ext-cosmetics;enabled:root.editing;placeholder-text:"装扮 ID，逗号分隔";horizontal-stretch:1;}
+            }
+            if State.ext-plugins: TextEdit {min-height:56px;max-height:80px;preferred-height:68px;text<=>State.ext-settings;read-only:!root.editing;wrap:word-wrap;placeholder-text:"配置 JSON · 勿填密钥";}
+            ListView {for r in State.ext-choices: HorizontalLayout {
+                height:34px;
+                if r.badge: Caption {text:r.title;color:Colors.iris;font-weight:600;}
+                if !r.badge: CheckBox {text:r.title;checked:r.active;enabled:root.editing;toggled=>{State.extension("toggle",r.key);}}
+            }}
+            if State.ext-confirm=="": HorizontalLayout {height:38px;spacing:6px;
+                if State.ext-id!="": Action {label:State.ext-plugins?"卸载":"撤销";light:true;danger:true;enabled:root.enabled;clicked=>{State.extension("remove","");}}
+                if State.ext-id!="" && State.ext-plugins && State.ext-enabled: Action {label:"重载";light:true;enabled:root.enabled;clicked=>{State.extension("reload","");}}
+                if State.ext-id!="" && State.ext-plugins: Action {label:State.ext-enabled?"停用":"启用";enabled:root.enabled;clicked=>{State.extension(State.ext-enabled?"disable":"enable","");}}
+                Rectangle {horizontal-stretch:1;}
+                if !State.ext-plugins || State.ext-editable: Action {
+                    label:State.ext-plugins?"保存并启用":State.ext-id==""?"生成令牌":"轮换令牌";
+                    primary:true;enabled:root.enabled;clicked=>{State.extension("save","");}
+                }
+            }
+            if State.ext-confirm!="": HorizontalLayout {height:46px;spacing:6px;
+                Caption {text:State.ext-confirm;wrap:word-wrap;horizontal-stretch:1;}
+                Action {label:"取消";light:true;clicked=>{State.extension("cancel","");}}
+                Action {label:"确认";danger:true;clicked=>{State.extension("confirm","");}}
+            }
+        }
+    }
+}

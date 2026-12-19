@@ -59,22 +59,31 @@ struct Entry: Identifiable {
     }
     func received(_ key: UInt32, data: Fields?) {
         guard let callback = pending.removeValue(forKey: key) else { return }
-        if let data, let value = (data["code"] ?? data["resetCode"]) as? String,
+        var reply = data
+        let issued = reply?.removeValue(forKey: "token") as? String
+        if let data, let value = issued ?? ((data["code"] ?? data["resetCode"]) as? String),
            !model.protected, model.account?.manages == true {
-            secret = (data["code"] != nil ? "邀请码" : "密码重置码", value, Entry(raw: data).date("expiresAt"))
+            let title = issued != nil ? "机器人令牌" : (data["code"] != nil ? "邀请码" : "密码重置码")
+            secret = (title, value, Entry(raw: data).date(issued != nil ? "expires_at" : "expiresAt"))
         }
-        callback(data)
+        callback(reply)
     }
 }
 
 struct OneTimeValue: View {
     @Environment(Model.self) private var model
     @State private var copied = false
+    @State private var revealed = false
     var body: some View {
         NavigationStack {
             if let item = model.admin.secret {
                 VStack(spacing: 18) {
-                    Text(item.value).font(.body.monospaced()).privacySensitive()
+                    if item.title != "机器人令牌" || revealed {
+                        Text(verbatim: item.value).font(.body.monospaced()).privacySensitive()
+                    }
+                    if item.title == "机器人令牌" {
+                        Button(revealed ? "隐藏" : "显示", systemImage: revealed ? "eye.slash" : "eye") { revealed.toggle() }
+                    }
                     Text("\(item.expiry) 失效 · 关闭后不再显示").font(.footnote).foregroundStyle(.secondary)
                     Button(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc") {
                         UIPasteboard.general.setItems([["public.utf8-plain-text": item.value]],
@@ -187,6 +196,8 @@ struct ManagementHome: View {
                     }
                     if user.has(5) { NavigationLink { CosmeticsAdmin() } label: { Label("装扮库", systemImage: "sparkles") } }
                     if user.has(14) { NavigationLink { RemoteConfigAdmin() } label: { Label("客户端云控", systemImage: "paintpalette") } }
+                    if user.has(16) { NavigationLink { ExtensionsAdmin(plugins: true) } label: { Label("插件", systemImage: "puzzlepiece.extension") } }
+                    if user.has(17) { NavigationLink { ExtensionsAdmin(plugins: false) } label: { Label("机器人", systemImage: "cpu") } }
                     if user.has(21) { NavigationLink { StorageAdmin() } label: { Label("媒体存储", systemImage: "externaldrive") } }
                 }
                 Section {

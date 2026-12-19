@@ -1084,9 +1084,24 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
     let doc: Value =
         serde_json::from_slice(&to_bytes(result.into_body(), 512 * 1024).await.unwrap()).unwrap();
     assert_eq!(doc["openapi"], "3.1.0");
-    let router_source = include_str!("../src/api.rs");
+    let routes = [
+        include_str!("../src/api.rs"),
+        include_str!("../src/extensions/mod.rs"),
+        include_str!("../src/extensions/bots.rs"),
+        include_str!("../src/extensions/plugins.rs"),
+    ]
+    .into_iter()
+    .flat_map(|source| source.split(".route(").skip(1))
+    .filter_map(|call| call.split('"').nth(1))
+    .collect::<std::collections::HashSet<_>>();
     let paths = doc["paths"].as_object().unwrap();
-    assert_eq!(paths.len(), router_source.matches(".route(").count());
+    assert_eq!(paths.len(), routes.len());
+    for route in routes {
+        assert!(
+            paths.contains_key(route) || paths.contains_key(&format!("/api/v1{route}")),
+            "Undocumented route {route}"
+        );
+    }
     for (path, operations) in paths {
         let uri = path
             .replace("{id}", "1234567890")
@@ -1111,7 +1126,14 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
             };
             assert_eq!(response.status().as_u16(), status, "{method} {path}");
             if status == 401 {
-                assert_eq!(op["security"], json!([{"bearer":[]}]))
+                assert_eq!(
+                    op["security"],
+                    if path.starts_with("/api/v1/bot/") {
+                        json!([{"botBearer":[]}])
+                    } else {
+                        json!([{"bearer":[]}])
+                    }
+                )
             }
             if let Some(schema) =
                 op["requestBody"]["content"]["application/json"]["schema"]["$ref"].as_str()
@@ -1132,6 +1154,8 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
 mod channels;
 #[path = "support/config.rs"]
 mod config;
+#[path = "support/extensions.rs"]
+mod extensions;
 #[path = "support/media.rs"]
 mod media;
 
@@ -1246,6 +1270,8 @@ async fn console_is_opt_in_origin_bound_and_ephemeral() {
         "/admin/",
         "/admin/app.js",
         "/admin/people.js",
+        "/admin/config.js",
+        "/admin/extensions.js",
         "/admin/admin.css",
         "/admin/rble.svg",
     ] {

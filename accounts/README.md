@@ -66,6 +66,10 @@ With the default metered policy, range grant GETs share a separate limit of 2,04
 
 Migration 013 keeps optional connection measurements on the short-lived voice lease. Reported round-trip time uses existing Mumble pings. Uplink loss and late arrival come from server observations of at least 32 packets. Missing measurements remain unknown. The directory exposes no address or device details.
 
+## 插件与机器人
+
+数据库迁移 015 增加独立的扩展身份、权限范围、消费进度与错误记录，默认没有启用的扩展。管理权限位为 16 和 17。见 [Rust SDK、Bun 示例与 ABI](../sdk/README.md)。模块由管理员通过管理 API 加载。不要将机器人凭据、密钥等写入插件配置。Wasmtime 许可见 [Apache 2.0 with LLVM exceptions](../3rdPartyLicenses/wasmtime_license.txt)。
+
 ## Verification
 
 ```sh

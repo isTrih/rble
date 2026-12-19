@@ -34,6 +34,14 @@ jobs:
           cargo fmt --all --check
           bun ops/openapi.ts --check
           bun test clients/slint/archive.test.ts
+      - name: Compile the guest SDK and exercise both modules in the server
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo fmt --manifest-path sdk/wasm/Cargo.toml --all --check
+          cargo clippy --manifest-path sdk/wasm/Cargo.toml --locked --target wasm32-unknown-unknown --examples -- -D warnings
+          cargo build --manifest-path sdk/wasm/Cargo.toml --locked --target wasm32-unknown-unknown --release --examples
+          cargo test --locked -p rble-accounts --test identity sdk_examples_run -- --ignored
+          bun build sdk/bot/ping.ts --target=bun --outfile=/tmp/rble-bot.js
       - name: Check services and the shared clients
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings

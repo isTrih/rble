@@ -122,6 +122,8 @@ dialog [role=alert]:not(:empty) {margin-top:16px}
 .field {display:grid;gap:6px;align-content:start;font-size:.92rem;min-width:0}
 .field > span {font-weight:560}
 .choice {min-height:36px;font-size:.93rem}
+.options {gap:3px 14px;max-height:245px;overflow:auto;padding:4px}
+.options .choice {min-width:0;overflow-wrap:anywhere;flex-wrap:nowrap}
 .choice:has(:disabled) {color:var(--muted)}
 .tip {position:relative;display:inline-grid;place-items:center;vertical-align:2px;width:17px;height:17px;margin-left:6px;color:var(--muted);border:1px solid currentColor;border-radius:50%;font-size:12px;cursor:help}
 .tip:is(:hover,:focus)::after {content:attr(data-tip);position:absolute;width:185px;left:-90px;bottom:24px;background:var(--ink);color:white;border-radius:8px;font-size:.86rem;font-weight:400;padding:12px;z-index:1}
