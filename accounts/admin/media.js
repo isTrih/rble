@@ -10,7 +10,7 @@ export async function media(panel) {
   const purpose={
     avatar:t("头像","Avatar"),image:t("图片","Image"),video:t("视频","Video"),
     cosmetic:t("装扮","Cosmetic"),icon:t("图标","Icon"),theme:t("主题","Theme"),
-    release:t("安装包","Release"),patch:t("补丁","Patch"),
+    release:t("安装包","Release"),patch:t("补丁","Patch"),file:t("频道文件","Channel file"),
   }
   const state={
     pending:t("待上传","Pending"),publishing:t("确认中","Confirming"),confirmed:t("已发布","Published"),
@@ -39,7 +39,7 @@ export async function media(panel) {
   },{search:t("按成员 ID 搜索","Filter by member ID")})
   panel.append(box("stack",
     group(info.enabled ? badge(t("直传已启用","Direct uploads enabled")) : badge(t("直传未启用","Direct uploads disabled")),
-      info.enabled && hint(t("每人配额 ","Per member ")+size(info.quota_bytes))),
+      info.enabled && hint(info.quota_bytes ? t("每人配额 ","Per member ")+size(info.quota_bytes) : t("不设个人配额","No personal quota"))),
     info.enabled && expand(t("媒体访问地址","Public media base"),info.public_base_url),
     usage,page.view))
   await page.load()

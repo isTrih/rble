@@ -9,7 +9,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
 internal data class FileFolder(val key: String, val channel: Long, val name: String, val count: Int, val upload: Boolean)
@@ -105,22 +104,13 @@ internal object ChannelFiles {
     }
 
     private fun temporary() = File(home, UUID.randomUUID().toString()).also { staging = it }
-    private suspend fun waitForAudio() {
-        currentCoroutineContext().ensureActive()
-        if (Calls.current.inCall) {
-            withContext(Dispatchers.Main) { status = "语音中，已暂停" }
-            Calls.flow.first { !it.inCall }
-            withContext(Dispatchers.Main) { status = "准备文件" }
-        }
-    }
-
-    // Keep document provider I/O off the UI thread. A provider may itself be
-    // remote, so check call state before opening it and between bounded reads.
+    // Providers can be remote. Keep bounded, cancellable I/O on Dispatchers.IO
+    // regardless of the current voice channel.
     private suspend fun stream(input: InputStream, output: OutputStream) {
         val buffer = ByteArray(64 * 1024)
         var total = 0L
         while (true) {
-            waitForAudio()
+            currentCoroutineContext().ensureActive()
             val length = input.read(buffer)
             if (length < 0) break
             total += length
@@ -137,7 +127,7 @@ internal object ChannelFiles {
         copy = scope.launch {
             try {
                 val name = withContext(Dispatchers.IO) {
-                    waitForAudio()
+                    currentCoroutineContext().ensureActive()
                     val resolver = app.contentResolver
                     val display = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
                         check(it.moveToFirst())
@@ -183,7 +173,7 @@ internal object ChannelFiles {
         copy = scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    waitForAudio()
+                    currentCoroutineContext().ensureActive()
                     file.inputStream().use { input ->
                         app.contentResolver.openOutputStream(uri, "wt")!!.use { stream(input, it) }
                     }
@@ -206,7 +196,6 @@ internal object ChannelFiles {
             "progress" -> if (working == request) {
                 progress = (event.optLong("done").toFloat() / event.optLong("total").coerceAtLeast(1)).coerceIn(0f, 1f)
                 status = when (event.text("phase")) {
-                    "paused" -> "语音中，已暂停"
                     "transferring" -> "传输中 ${(progress * 100).toInt()}%"
                     "confirming" -> "正在确认"
                     else -> "准备文件"

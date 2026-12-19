@@ -370,11 +370,12 @@ fn insert(
         }
         return Ok(json!({"id":id}));
     }
-    if db.query_row(
-        "SELECT count(*) FROM messages WHERE author=? AND created_at>?",
-        params![actor.id, now - 60],
-        |row| row.get::<_, i64>(0),
-    )? >= 60
+    if !actor.unmetered
+        && db.query_row(
+            "SELECT count(*) FROM messages WHERE author=? AND created_at>?",
+            params![actor.id, now - 60],
+            |row| row.get::<_, i64>(0),
+        )? >= 60
     {
         return Err(Error::RATE);
     }

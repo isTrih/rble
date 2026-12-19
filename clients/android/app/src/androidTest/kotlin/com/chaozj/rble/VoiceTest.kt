@@ -247,6 +247,10 @@ class VoiceTest {
         check(list("media", "items").isNotEmpty())
         click("频道")
         compose.onNodeWithTag("channel-directory").assertIsDisplayed()
+        if (Calls.current.media) {
+            onMain { Calls.join(0L) }
+            waitFor("file call") { it.room?.udp == true }
+        }
         onMain { Native.command("create_forum", "name" to "训练室") }
         waitFor("new forum") { s -> s.places.orEmpty().any { it.forum && it.name == "训练室" } }
         val forum = Calls.current.places.orEmpty().first { it.forum && it.name == "训练室" }
@@ -257,7 +261,13 @@ class VoiceTest {
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
         waitFor("forum") { it.chat?.createTopic == true && !it.chat.send }
-        if (Calls.current.media) fileManager()
+        if (Calls.current.media) {
+            val call = checkNotNull(Calls.current.room).session
+            fileManager()
+            check(Calls.current.room?.session == call && Calls.current.room?.udp == true)
+            onMain { Calls.leave() }
+            waitFor("file call end") { !it.inCall }
+        }
         click("发布帖子")
         val fields = compose.onAllNodes(hasSetTextAction())
         fields[0].performTextInput("周六训练")

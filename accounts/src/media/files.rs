@@ -92,17 +92,19 @@ pub(super) fn add(
     if changed == 0 {
         return Ok(());
     }
-    // Count logical links too. A tiny file reused under thousands of names
-    // must not bypass the metadata and notification budget.
-    let (total, recent): (u32, u32) = db
-        .prepare_cached(
-            "SELECT count(*),count(*) FILTER (WHERE f.created_at>?2)
+    if !a.unmetered {
+        // Count logical links too. A tiny file reused under thousands of names
+        // must not bypass the metadata and notification budget.
+        let (total, recent): (u32, u32) = db
+            .prepare_cached(
+                "SELECT count(*),count(*) FILTER (WHERE f.created_at>?2)
         FROM upload_intents u JOIN channel_files f ON f.upload_id=u.id
         WHERE u.owner=?1 AND u.state IN ('pending','publishing','confirmed')",
-        )?
-        .query_row(params![a.id, now - 60], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    if total > 4096 || recent > 20 {
-        return Err(Error::RATE);
+            )?
+            .query_row(params![a.id, now - 60], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if total > 4096 || recent > 20 {
+            return Err(Error::RATE);
+        }
     }
     if reused {
         notify(db, now, a, key, upload, "file.added")?

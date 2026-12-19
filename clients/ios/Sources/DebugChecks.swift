@@ -529,15 +529,9 @@ enum DebugChecks {
                     try await wait("server folders") { library.page?.folders.contains { $0.instance == firstPlace.instance } == true }
                     library.browse(firstPlace.instance)
                     try await wait("channel folder") { library.page?.current?.canUpload == true }
+                    let session = model.room?.session
                     library.upload(document, in: firstPlace.instance)
-                    try await wait("pause for voice") { library.busy && library.status.contains("暂停") }
-                }
-                model.leave()
-                try await wait("leave") { !model.connected && model.phase == "offline" && model.visit == nil }
-                if verifyActivity { try await wait("activity close") { Activity<VoiceAttributes>.activities.isEmpty } }
-                if transfer {
-                    let library = model.library
-                    try await wait("resume after call") { !library.busy }
+                    try await wait("upload during call") { !library.busy }
                     library.refresh()
                     try await wait("uploaded file") { library.page?.files.contains { $0.name == document.lastPathComponent } == true }
                     guard let file = library.page?.files.first(where: { $0.name == document.lastPathComponent }) else { throw Failure(step: "file") }
@@ -546,7 +540,13 @@ enum DebugChecks {
                     guard let path = library.export?.url, try Data(contentsOf: path) == documentData else { throw Failure(step: "download integrity") }
                     library.remove(file)
                     try await wait("file removed") { !library.busy }
+                    guard let session, model.room?.session == session, model.room?.udp == true else {
+                        throw Failure(step: "file transfer interrupted call")
+                    }
                 }
+                model.leave()
+                try await wait("leave") { !model.connected && model.phase == "offline" && model.visit == nil }
+                if verifyActivity { try await wait("activity close") { Activity<VoiceAttributes>.activities.isEmpty } }
                 model.send("logout")
                 try await wait("logout") { model.account == nil && model.sessions.isEmpty }
                 status = "PASS"

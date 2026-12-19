@@ -51,7 +51,7 @@ pub enum MediaAction {
 pub enum MediaEvent {
     Ready {
         enabled: bool,
-        remaining: u64,
+        remaining: Option<u64>,
     },
     Preview {
         target: Preview,
@@ -159,9 +159,11 @@ async fn availability(session: &Session, directory: &Path, emit: &Emit) -> Optio
         emit,
         MediaEvent::Ready {
             enabled: store.is_some(),
-            remaining: usage
-                .quota_bytes
-                .saturating_sub(usage.used_bytes.saturating_add(usage.reserved_bytes)),
+            remaining: (usage.quota_bytes > 0).then(|| {
+                usage
+                    .quota_bytes
+                    .saturating_sub(usage.used_bytes.saturating_add(usage.reserved_bytes))
+            }),
         },
     );
     store

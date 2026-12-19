@@ -61,7 +61,8 @@ internal fun AdminRows(hub: AdminHub) {
             Pane {
                 val limit = totals.number("user_quota_bytes")
                 if (limit != null) {
-                    AdminLine("每人配额 " + size(limit), totals.number("total_quota_bytes")?.let { "全站配额 " + size(it) }.orEmpty())
+                    AdminLine(if (limit == 0L) "不设个人配额" else "每人配额 " + size(limit),
+                        totals.number("total_quota_bytes")?.let { "全站配额 " + size(it) }.orEmpty())
                 } else AdminLine("未启用直传")
                 AdminLine("已确认 " + size(totals.optLong("used_bytes")),
                     "预留 " + size(totals.optLong("reserved_bytes")) + " · 待清理 " + totals.optLong("awaiting_cleanup"))

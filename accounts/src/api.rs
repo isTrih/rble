@@ -82,7 +82,8 @@ impl Service {
         key: Bearer,
         f: impl FnOnce(&Connection, i64, &Actor) -> Result<Value> + Send + 'static,
     ) -> DbResult {
-        self.read(move |db, t| f(db, t, &auth::authenticate(db, t, &key.0)?))
+        let unmetered = self.unmetered_members;
+        self.read(move |db, t| f(db, t, &auth::member(db, t, &key.0, unmetered)?))
             .await
             .map(Json)
     }
@@ -91,24 +92,59 @@ impl Service {
         key: Bearer,
         f: impl FnOnce(&Connection, i64, &Actor) -> Result<Value> + Send + 'static,
     ) -> DbResult {
-        self.write(move |db, t| f(db, t, &auth::authenticate(db, t, &key.0)?))
+        let unmetered = self.unmetered_members;
+        self.write(move |db, t| f(db, t, &auth::member(db, t, &key.0, unmetered)?))
             .await
             .map(Json)
     }
 }
 
-async fn protect(
-    State((origins, limits)): State<(Arc<Vec<HeaderValue>>, Arc<Limits>)>,
-    req: Request<Body>,
-    next: Next,
-) -> Response {
-    let result = (|| {
-        let mut origin = req.headers().get_all(header::ORIGIN).iter();
-        if origin.next().is_some_and(|v| !origins.contains(v)) || origin.next().is_some() {
+struct Gate {
+    origins: Vec<HeaderValue>,
+    limits: Limits,
+    private: Option<Service>,
+}
+impl Gate {
+    async fn admit(&self, req: &Parts) -> Result<()> {
+        let mut origin = req.headers.get_all(header::ORIGIN).iter();
+        if origin.next().is_some_and(|v| !self.origins.contains(v)) || origin.next().is_some() {
             return Err(Error::FORBIDDEN);
         }
+        let route = req
+            .extensions
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str)
+            .unwrap_or("");
+        // Public and password operations are always protected. A forged,
+        // expired, revoked, or disabled account never earns an exemption.
+        let sensitive = matches!(
+            route,
+            "/api/v1/login" | "/api/v1/register" | "/api/v1/reset" | "/api/v1/password"
+        );
+        if let Some(service) = &self.private
+            && !sensitive
+            && route.starts_with("/api/v1/")
+            && route != "/api/v1/session/resume"
+            && let Ok(credential) = if route == "/api/v1/ws" {
+                ws::credential(&req.headers)
+            } else {
+                Bearer::parse(&req.headers).map(|k| ws::Credential::Native(k.0))
+            }
+        {
+            let valid = service
+                .read(move |db, now| {
+                    let digest = credential.resolve(db, now, false)?;
+                    auth::session(db, now, &digest).map(|_| ())
+                })
+                .await;
+            match valid {
+                Ok(()) => return Ok(()),
+                Err(e) if e.status == StatusCode::UNAUTHORIZED => {}
+                Err(e) => return Err(e),
+            }
+        }
         let ip = req
-            .extensions()
+            .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|v| v.0.ip().to_canonical().to_string())
             .unwrap_or_default();
@@ -116,30 +152,27 @@ async fn protect(
         // grants. Never charge these to the same bucket as a voice ticket,
         // sign-in, or chat. Match the router's exact templates, not a prefix
         // or any caller-controlled ID. Every range still goes through auth.
-        let route = req
-            .extensions()
-            .get::<MatchedPath>()
-            .map(MatchedPath::as_str);
-        if req.method() == Method::GET
+        if req.method == Method::GET
             && matches!(
                 route,
-                Some("/api/v1/files/{id}/download" | "/api/v1/media/{id}/parts/{kind}")
+                "/api/v1/files/{id}/download" | "/api/v1/media/{id}/parts/{kind}"
             )
         {
-            limits.take(format!("parts:{ip}"), 2048)?;
+            self.limits.take(format!("parts:{ip}"), 2048)?;
         } else {
-            limits.take(ip.clone(), 240)?;
+            self.limits.take(ip.clone(), 240)?;
         }
-        match req.uri().path() {
-            "/api/v1/login" | "/api/v1/register" | "/api/v1/reset" | "/api/v1/password" => {
-                limits.take(format!("{ip}{}", req.uri().path()), 15)?
-            }
-            _ => {}
+        if sensitive {
+            self.limits.take(format!("{ip}{route}"), 15)?;
         }
         Ok(())
-    })();
-    let mut response = match result {
-        Ok(()) => next.run(req).await,
+    }
+}
+
+async fn protect(State(gate): State<Arc<Gate>>, req: Request<Body>, next: Next) -> Response {
+    let (parts, body) = req.into_parts();
+    let mut response = match gate.admit(&parts).await {
+        Ok(()) => next.run(Request::from_parts(parts, body)).await,
         Err(e) => e.into_response(),
     };
     // Axum extractor failures can include request data in plain text.
@@ -478,7 +511,11 @@ pub fn router_with_admin(
     ))
     .layer(cors)
     .layer(middleware::from_fn_with_state(
-        (Arc::new(origins), Arc::new(Limits::default())),
+        Arc::new(Gate {
+            origins,
+            limits: Limits::default(),
+            private: service.unmetered_members.then(|| service.clone()),
+        }),
         protect,
     ))
     .with_state(service)

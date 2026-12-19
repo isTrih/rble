@@ -310,7 +310,6 @@ impl Controller {
                 ui.set_file_cancellable(state.phase != Phase::Confirming);
                 ui.set_file_status(match state.phase {
                     Phase::Preparing => "准备文件".into(),
-                    Phase::Paused => "语音中，已暂停".into(),
                     Phase::Transferring => format!("传输中 {percent}%").into(),
                     Phase::Confirming => "正在确认".into(),
                 });

@@ -147,7 +147,6 @@ struct FileUpdate: Decodable {
             progress = total > 0 ? min(1, Double(done) / Double(total)) : 0
             cancellable = value.phase != "confirming"
             status = switch value.phase {
-            case "paused": "语音中，已暂停"
             case "transferring": "传输中 \(Int(progress * 100))%"
             case "confirming": "正在确认"
             default: "准备文件"

@@ -131,7 +131,14 @@ async fn run() -> Result<()> {
         println!("Registry verified. Use the private bootstrap file if created.");
         return Ok(());
     }
-    let service = service.with_media(rble_accounts::Storage::from_env()?);
+    let unmetered = match env::var("RBLE_UNMETERED_MEMBERS").as_deref() {
+        Err(env::VarError::NotPresent) | Ok("0" | "") => false,
+        Ok("1") => true,
+        _ => return Err(Error::bad("invalid_member_policy")),
+    };
+    let service = service
+        .with_unmetered_members(unmetered)
+        .with_media(rble_accounts::Storage::from_env()?);
     if service.media_enabled() {
         let media = service.clone();
         tokio::spawn(async move { media.clean_media().await });

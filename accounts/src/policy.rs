@@ -55,6 +55,8 @@ pub fn seed(db: &Connection) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Actor {
+    // Set from a trusted service option only after verifying a member session.
+    pub unmetered: bool,
     pub id: i64,
     pub session: String,
     pub permissions: P,
@@ -148,6 +150,7 @@ pub fn resolve(db: &Connection, id: i64, session: String, scopes: &[(&str, i64)]
         bits = (bits | allow) & !deny;
     }
     Ok(Actor {
+        unmetered: false,
         id,
         session,
         permissions: P::from_bits(bits).ok_or(Error::STORAGE)?,

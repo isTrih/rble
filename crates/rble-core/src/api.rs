@@ -111,7 +111,6 @@ pub struct Client {
 }
 #[derive(Clone)]
 pub struct Session {
-    pub(crate) traffic: crate::traffic::Traffic,
     client: Client,
     token: Arc<Zeroizing<String>>,
     pub user: Identity,
@@ -166,7 +165,6 @@ impl Authenticated {
         }
         Ok((
             Session {
-                traffic: Default::default(),
                 client: client.clone(),
                 token: Arc::new(access),
                 user,
@@ -564,13 +562,9 @@ impl Session {
         struct Ticket {
             ticket: String,
         }
-        let priority = self.prioritize_voice();
         let reply: Ticket = self
             .call(Method::POST, "voice/tickets", Some(json!({"server":1})))
             .await?;
-        let mut voice = Voice::connect(&self.client, &self.user.username, &reply.ticket).await?;
-        self.traffic.observe(voice.quality.clone());
-        voice.priority = Some(priority);
-        Ok(voice)
+        Voice::connect(&self.client, &self.user.username, &reply.ticket).await
     }
 }

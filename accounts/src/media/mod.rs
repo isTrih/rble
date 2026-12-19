@@ -74,9 +74,20 @@ impl Pending {
         storage: &Storage,
         bytes: u64,
     ) -> Result<Ticket> {
-        let (used, reserved, count) = usage(db, now, a.id)?;
-        if bytes > storage.quota.saturating_sub(used.saturating_add(reserved)) {
-            return Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"));
+        if !a.unmetered {
+            let (used, reserved, count) = usage(db, now, a.id)?;
+            if bytes > storage.quota.saturating_sub(used.saturating_add(reserved)) {
+                return Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"));
+            }
+            if count >= 8
+                || db.query_row(
+                    "SELECT count(*) FROM upload_intents WHERE owner=? AND created_at>?",
+                    params![a.id, now - 60],
+                    |r| r.get::<_, u32>(0),
+                )? >= 20
+            {
+                return Err(Error::RATE);
+            }
         }
         // Inside the same immediate transaction as the reservation. Do not
         // free space promised to an outstanding upload or a pending deletion.
@@ -91,15 +102,6 @@ impl Pending {
             if bytes > limit.saturating_sub(allocated as u64) {
                 return Err(Error::new(StatusCode::PAYLOAD_TOO_LARGE, "storage_full"));
             }
-        }
-        if count >= 8
-            || db.query_row(
-                "SELECT count(*) FROM upload_intents WHERE owner=? AND created_at>?",
-                params![a.id, now - 60],
-                |r| r.get::<_, u32>(0),
-            )? >= 20
-        {
-            return Err(Error::RATE);
         }
         let confirm_until = now + CONFIRM_WINDOW;
         db.execute("INSERT INTO upload_intents(owner,request,bytes,staged,destination,created_at,expires_at)
@@ -341,8 +343,9 @@ impl Service {
         reuse: bool,
     ) -> Result<Reservation> {
         let storage = self.media.clone().ok_or(OFF)?;
+        let unmetered = self.unmetered_members;
         self.write(move |db, now| {
-            let actor = auth::authenticate(db, now, &token)?;
+            let actor = auth::member(db, now, &token, unmetered)?;
             let bytes = validation::validate(&input)?;
             authorize(db, now, &actor, &input)?;
             if name.is_some() != (input.purpose == Purpose::File)
@@ -466,7 +469,7 @@ impl Service {
     pub(crate) fn media_status(&self, db: &Connection, now: i64, actor: &Actor) -> Result<Value> {
         let (used, reserved, count) = usage(db, now, actor.id)?;
         Ok(
-            json!({"enabled":self.media_enabled(),"quota_bytes":self.media.as_ref().map_or(0,|s|s.quota),
+            json!({"enabled":self.media_enabled(),"quota_bytes":self.media.as_ref().map_or(0,|s|s.member_quota(actor)),
             "used_bytes":used,"reserved_bytes":reserved,"pending":count,
             "public_base_url":self.media.as_ref().map(|s|s.public_base.as_str())}),
         )
@@ -543,7 +546,7 @@ pub(crate) fn list(
             "used_bytes": r.get::<_,i64>(0)?,
             "reserved_bytes": r.get::<_,i64>(1)?,
             "awaiting_cleanup": r.get::<_,i64>(2)?,
-            "user_quota_bytes":storage.map(|s|s.quota),
+            "user_quota_bytes":storage.map(|s|s.member_quota(actor)),
             "total_quota_bytes":storage.and_then(|s|s.total_quota)
         })),
     )?;

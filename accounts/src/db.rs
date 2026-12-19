@@ -206,6 +206,7 @@ fn import_legacy(db: &Connection, stamp: i64) -> Result<()> {
 #[derive(Clone)]
 pub struct Service {
     pub(crate) started: std::time::Instant,
+    pub(crate) unmetered_members: bool,
     pub(crate) media: Option<Arc<crate::Storage>>,
     pub(crate) regions: Arc<std::sync::RwLock<Option<Arc<crate::RegionDb>>>>,
     pub(crate) voice_heartbeat: Arc<std::sync::atomic::AtomicI64>,
@@ -290,6 +291,7 @@ impl Service {
         let (changes, _) = watch::channel(events::latest(&db)?);
         Ok(Self {
             started: std::time::Instant::now(),
+            unmetered_members: false,
             media: None,
             regions: Default::default(),
             voice_heartbeat: Default::default(),
@@ -300,6 +302,13 @@ impl Service {
             bootstrap: Arc::new(bootstrap),
             online: Default::default(),
         })
+    }
+
+    /// Private communities can opt out of member metering. This never
+    /// changes authentication, permissions, or shared storage capacity.
+    pub fn with_unmetered_members(mut self, enabled: bool) -> Self {
+        self.unmetered_members = enabled;
+        self
     }
 
     async fn execute<T: Send + 'static>(

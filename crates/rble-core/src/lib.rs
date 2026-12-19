@@ -11,8 +11,6 @@ pub mod chat;
 mod check;
 pub mod files;
 pub mod pictures;
-mod traffic;
-pub use traffic::CallPriority;
 pub mod updates;
 pub mod upload;
 pub use check::ConnectionCheck;

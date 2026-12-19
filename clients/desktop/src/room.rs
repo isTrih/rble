@@ -659,11 +659,9 @@ pub(super) async fn run(
     let mut rx = controls.subscribe();
     let mut wait = 1;
     let mut last_channel = None;
-    let mut call = None;
     loop {
         let intent = rx.borrow_and_update().clone();
         if !intent.enabled {
-            call.take();
             last_channel = None;
             wait = 1;
             if rx.changed().await.is_err() {
@@ -671,7 +669,6 @@ pub(super) async fn run(
             }
             continue;
         }
-        call.get_or_insert_with(|| session.prioritize_voice());
         emit(Update::Voice {
             phase: if wait == 1 {
                 "connecting"

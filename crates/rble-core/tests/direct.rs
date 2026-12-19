@@ -271,21 +271,21 @@ async fn voice_attachments() {
     let task = Transfer::new(move |p| {
         let _ = updates.send(p);
     });
-    let paused = owner.prioritize_voice();
+    let mut sending = owner.voice().await.unwrap();
+    let channel = joined(&owner, &mut sending, 0).await.channel;
+    let session = sending.roster().session;
+    let mut listening = reader.voice().await.unwrap();
+    joined(&reader, &mut listening, 0).await;
     let (media, _) = tokio::join!(
         owner.upload_file(key, "任意文件.exe", &original, &task),
-        async {
-            assert_eq!(rx.recv().await.unwrap().phase, Phase::Paused);
-            assert_eq!(owner.media_usage().await.unwrap().reserved_bytes, 0);
-            drop(paused);
-            while rx.recv().await.unwrap().done == 0 {}
-            let call = owner.prioritize_voice();
-            while rx.recv().await.unwrap().phase != Phase::Paused {}
-            assert_eq!(owner.media_usage().await.unwrap().reserved_bytes, 0);
-            drop(call);
-        }
+        relay(&sending, &mut listening, 0)
     );
     let media = media.unwrap();
+    let mut phases = std::iter::from_fn(|| rx.try_recv().ok()).map(|p| p.phase);
+    assert_eq!(phases.next(), Some(Phase::Preparing));
+    assert!(phases.any(|p| p == Phase::Transferring));
+    assert!(phases.any(|p| p == Phase::Confirming));
+    assert_eq!(owner.media_usage().await.unwrap().reserved_bytes, 0);
     assert!(media.objects[0].key.starts_with("private/"));
     let reuse = owner
         .upload_file(key, "任意文件.exe", &original, &task)
@@ -303,42 +303,23 @@ async fn voice_attachments() {
     let t = Transfer::new(move |p| {
         let _ = updates.send(p);
     });
-    let reader_copy = reader.clone();
-    let download = tokio::spawn({
-        let (file, path) = (file.clone(), out.clone());
-        async move { reader_copy.download_file(&file, path, &t).await }
-    });
-    while rx.recv().await.unwrap().done < 1 << 20 {}
-    let mut listening = reader.voice().await.unwrap();
-    let first = timeout(Duration::from_secs(2), async {
-        loop {
-            let p = rx.recv().await.unwrap();
-            if p.phase == Phase::Paused {
-                break p.done;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(first, 1 << 20);
-    assert!(!out.exists());
-    let mut sending = owner.voice().await.unwrap();
-    let channel = joined(&owner, &mut sending, 0).await.channel;
-    joined(&reader, &mut listening, 0).await;
-    let session = sending.roster().session;
+    let (downloaded, _) = tokio::join!(
+        reader.download_file(&file, out.clone(), &t),
+        relay(&sending, &mut listening, 100)
+    );
+    downloaded.unwrap();
+    assert!(fs::read(&out).unwrap() == bytes);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|p| p.done == file.bytes));
     let base = reader.media_usage().await.unwrap().public_base_url.unwrap();
     let cache = PreviewStore::new(&root, &reader, &base).unwrap();
-    relay(&sending, &mut listening, 0).await;
-    assert!(rx.try_recv().is_err());
     let other = root.join("another");
     let external = Transfer::default();
     let (_, ok) = tokio::join!(
-        relay(&sending, &mut listening, 100),
+        relay(&sending, &mut listening, 200),
         spectator.download_file(&file, other.clone(), &external)
     );
     ok.unwrap();
     assert!(fs::read(&other).unwrap() == bytes);
-    assert!(!out.exists() && rx.try_recv().is_err());
     let transfer = async {
         let avatar = owner
             .upload_picture(root.join("photo.png"), None)
@@ -446,7 +427,7 @@ async fn voice_attachments() {
         assert_eq!(image::image_dimensions(&picture.path).unwrap(), (800, 450));
         (id, photo.id, video.id)
     };
-    let (_, (id, photo, video)) = tokio::join!(relay(&sending, &mut listening, 200), transfer);
+    let (_, (id, photo, video)) = tokio::join!(relay(&sending, &mut listening, 300), transfer);
     assert_eq!(sending.roster().session, session);
     assert_eq!(sending.quality().local_send_drops, 0);
     assert_eq!(sending.quality().udp_fallbacks, 0);
@@ -467,15 +448,8 @@ async fn voice_attachments() {
     );
     drop(sending);
     drop(listening);
-    download.await.unwrap().unwrap();
-    assert!(fs::read(&out).unwrap() == bytes);
-    assert!(
-        rx.try_recv()
-            .is_ok_and(|p| p.done == first && p.phase == Phase::Transferring)
-    );
     // No auto-open, partial file or replacement even on an existing path.
     let cancelled = Transfer::default();
-    let guard = reader.prioritize_voice();
     let (result, _) = tokio::join!(
         reader.download_file(&file, root.join("cancelled"), &cancelled),
         async {
@@ -483,7 +457,6 @@ async fn voice_attachments() {
             cancelled.cancel()
         }
     );
-    drop(guard);
     assert!(result.is_err() && !root.join("cancelled").exists());
     #[cfg(feature = "audio")]
     if std::env::var_os("RBLE_MEDIA_STRESS").is_some() {

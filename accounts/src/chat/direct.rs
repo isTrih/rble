@@ -131,11 +131,12 @@ pub(crate) fn open(db: &Connection, now: i64, actor: &Actor, peer: i64) -> Resul
     } else {
         policy::resolve(db, actor.id, String::new(), &[("server", 1)])?
             .require(P::MESSAGES_SEND)?;
-        if db.query_row(
-            "SELECT count(*) FROM direct_pairs WHERE opened_by=? AND created_at>?",
-            params![actor.id, now - 60],
-            |r| r.get::<_, i64>(0),
-        )? >= 20
+        if !actor.unmetered
+            && db.query_row(
+                "SELECT count(*) FROM direct_pairs WHERE opened_by=? AND created_at>?",
+                params![actor.id, now - 60],
+                |r| r.get::<_, i64>(0),
+            )? >= 20
         {
             return Err(Error::RATE);
         }

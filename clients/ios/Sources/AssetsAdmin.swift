@@ -231,8 +231,8 @@ struct StorageAdmin: View {
         List {
             if let totals = page.totals {
                 Section("用量") {
-                    if totals.number("user_quota_bytes") > 0 {
-                        LabeledContent("每人配额", value: size(totals.number("user_quota_bytes")))
+                    if let limit = totals.raw["user_quota_bytes"] as? NSNumber {
+                        LabeledContent("每人配额", value: limit.int64Value == 0 ? "不限" : size(limit.int64Value))
                         if totals.number("total_quota_bytes") > 0 {
                             LabeledContent("全站配额", value: size(totals.number("total_quota_bytes")))
                         }

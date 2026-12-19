@@ -642,26 +642,26 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 std::fs::write(&upload,vec![0x37; (1<<20)+17]).unwrap();
                 with_app(|c|c.library_action("upload","",Some(upload.clone())));
             }
-            63 if ui.get_file_status()=="语音中，已暂停" => {
-                assert!(ui.get_connected() && ui.get_udp() && !download.exists());
-                capture("paused");
-                ui.invoke_action("leave".into());
-            }
-            64 if !ui.get_connected() && ui.get_file_status().is_empty() && !ui.get_folder_busy() &&
+            63 if ui.get_file_status().is_empty() && !ui.get_folder_busy() &&
                 ui.get_library_rows().iter().any(|r|r.title=="任意格式.rble-test") => {
                 let row = ui.get_library_rows().iter().find(|r| r.title=="任意格式.rble-test").unwrap();
-                assert!(row.badge && !row.active);
+                assert!(row.badge && !row.active && ui.get_connected() && ui.get_udp());
                 capture("files");
                 with_app(|c|c.library_action("save",&row.key,Some(download.clone())));
             }
-            65 if !ui.get_folder_busy() && ui.get_file_status().is_empty() && download.is_file() => {
+            64 if !ui.get_folder_busy() && ui.get_file_status().is_empty() && download.is_file() => {
+                assert!(ui.get_connected() && ui.get_udp());
                 assert!(std::fs::read(&download).unwrap()==std::fs::read(&upload).unwrap());
                 let row = ui.get_library_rows().iter().find(|r| r.title=="任意格式.rble-test").unwrap();
                 ui.set_file_delete(row.key.clone());
                 ui.invoke_library("remove".into(),row.key);
             }
-            66 if !ui.get_folder_busy() && ui.get_file_status().is_empty() && ui.get_folder_upload()
+            65 if !ui.get_folder_busy() && ui.get_file_status().is_empty() && ui.get_folder_upload()
                 && !ui.get_library_rows().iter().any(|r|r.title=="任意格式.rble-test") => {
+                assert!(ui.get_connected() && ui.get_udp());
+                ui.invoke_action("leave".into());
+            }
+            66 if !ui.get_connected() => {
                 ui.invoke_open(3);
                 step=16;
             }

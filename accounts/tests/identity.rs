@@ -671,6 +671,33 @@ async fn cors_body_size_content_type_and_rate_limits() {
 }
 
 #[tokio::test]
+async fn unmetered_requires_a_live_session_and_never_exempts_public_credentials() {
+    let mut f = Fixture::new();
+    f.service = f.service.with_unmetered_members(true);
+    f.app = router(f.service.clone(), vec![]);
+    let account = f.register("member", SEED, 201).await;
+    let a = token(&account);
+    for _ in 0..300 {
+        f.get("me", a, 200).await;
+    }
+    for _ in 0..15 {
+        f.post("login", a, json!({}), 400).await;
+    }
+    f.post("login", a, json!({}), 429).await;
+    let fake = "x".repeat(43);
+    for _ in 17..240 {
+        f.get("me", &fake, 401).await;
+    }
+    f.get("me", &fake, 429).await;
+    f.get("me", "", 429).await;
+    f.get("me", a, 200).await;
+    f.get("admin/media", a, 403).await;
+    f.post("voice/tickets", a, json!({}), 200).await;
+    f.post("logout", a, json!({}), 200).await;
+    f.get("me", a, 429).await;
+}
+
+#[tokio::test]
 async fn address_is_private_and_member_cards_are_coarse() {
     let f = Fixture::new();
     let admin = f.admin().await;

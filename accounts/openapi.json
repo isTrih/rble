@@ -4036,7 +4036,8 @@
           "quota_bytes": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740991,
+            "description": "Zero means no personal quota when storage is enabled. Shared capacity still applies."
           },
           "used_bytes": {
             "type": "integer",
@@ -4422,7 +4423,8 @@
                   {
                     "type": "null"
                   }
-                ]
+                ],
+                "description": "Null when disabled. Zero means no personal quota."
               },
               "total_quota_bytes": {
                 "anyOf": [

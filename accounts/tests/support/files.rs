@@ -55,6 +55,62 @@ async fn download_grants_cannot_starve_voice_or_bypass_their_own_rate_limit() {
 }
 
 #[tokio::test]
+async fn unmetered_members_have_no_personal_budgets_but_share_one_hard_total() {
+    let mut cfg = super::super::media::config(1);
+    cfg.total_quota_bytes = Some(3 * 256 * 1024 * 1024 + 25);
+    let mut f = super::super::media::setup(cfg);
+    f.service = f.service.with_unmetered_members(true);
+    f.app = router(f.service.clone(), vec![]);
+    f.bridge().await;
+    f.public_catalog().await;
+    let admin = f.admin().await;
+    let user = f.register("member", SEED, 201).await;
+    let (a, u) = (token(&admin), token(&user));
+    f.post("files/uploads", u, file_request(ROOT, "read-only"), 403)
+        .await;
+    for n in 0..65 {
+        f.post(
+            &format!("channels/0/messages?instance={ROOT}"),
+            u,
+            draft(n, "hello"),
+            200,
+        )
+        .await;
+    }
+    for n in 0..28 {
+        let mut data = file_request(ROOT, &format!("item{n}"));
+        data["primary"]["sha256"] = json!(format!("{:064x}", n + 1));
+        data["primary"]["bytes"] = if n < 3 { json!(256 << 20) } else { json!(1) };
+        let plan = f.post("files/uploads", a, data, 200).await;
+        if n == 0 {
+            confirm_for_policy_tests(&f, &plan);
+        }
+    }
+    let folder = f.get(&format!("files?instance={ROOT}"), u, 200).await;
+    let id = folder["files"][0]["id"].as_i64().unwrap();
+    for i in 0..2050 {
+        let offset = (i % 256) << 20;
+        f.get(&format!("files/{id}/download?offset={offset}"), u, 200)
+            .await;
+    }
+    let usage = f.get("media", a, 200).await;
+    assert_eq!(usage["quota_bytes"], 0);
+    assert_eq!(usage["pending"], 27);
+    let totals = &f.get("admin/media", a, 200).await["totals"];
+    assert_eq!(totals["user_quota_bytes"], 0);
+    assert_eq!(totals["total_quota_bytes"], 3 * 256 * 1024 * 1024 + 25);
+    assert_eq!(
+        f.post("files/uploads", a, file_request(ROOT, "over"), 413)
+            .await["error"],
+        "storage_full"
+    );
+    f.post("voice/tickets", u, json!({}), 200).await;
+    f.post("logout", u, json!({}), 200).await;
+    f.get(&format!("files/{id}/download?offset=0"), u, 401)
+        .await;
+}
+
+#[tokio::test]
 async fn folders_are_scoped_upload_is_independent_and_each_range_rechecks_access() {
     let f = super::super::media::setup(super::super::media::config(4 << 20));
     f.bridge().await;

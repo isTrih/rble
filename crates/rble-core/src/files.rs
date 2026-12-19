@@ -1,6 +1,6 @@
 //! Files are private binary objects. The application receives metadata only.
-//! Voice intent cancels storage I/O before obtaining a voice ticket. Restart
-//! downloads at the last verified range boundary; a PUT always gets a new key.
+//! Cancellation is explicit or tied to the session lifetime. Joining voice,
+//! switching channels and reconnecting never suspend a file transfer.
 use crate::{
     Error, Result, Session,
     upload::{self, Encoded, Media, Purpose},
@@ -25,7 +25,6 @@ pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Preparing,
-    Paused,
     Transferring,
     Confirming,
 }
@@ -82,29 +81,18 @@ impl Transfer {
         drop(last);
         self.signal(Phase::Transferring, done, total)
     }
-    async fn wait(&self, session: &Session, done: u64, total: u64) -> Result<()> {
+    fn check(&self) -> Result<()> {
         if self.is_cancelled() {
-            return Err(cancelled());
+            Err(cancelled())
+        } else {
+            Ok(())
         }
-        if session.voice_active() {
-            self.signal(Phase::Paused, done, total);
-            tokio::select! {biased;
-                _=self.stop.cancelled()=>return Err(cancelled()),
-                _=session.wait_for_voice(false)=>{}
-            }
-        }
-        Ok(())
     }
-    /// None means the current uncommitted block should be retried after the call.
-    async fn run<T>(
-        &self,
-        session: &Session,
-        task: impl Future<Output = Result<T>>,
-    ) -> Result<Option<T>> {
+
+    async fn run<T>(&self, task: impl Future<Output = Result<T>>) -> Result<T> {
         tokio::select! {biased;
             _=self.stop.cancelled()=>Err(cancelled()),
-            _=session.wait_for_voice(true)=>Ok(None),
-            result=task=>result.map(Some)
+            result=task=>result
         }
     }
 }
@@ -176,86 +164,64 @@ impl Session {
         if !instance(key) || !safe_file_name(name) {
             return Err(Error::Protocol);
         }
-        let _slot = self
-            .traffic
-            .bulk
-            .try_acquire()
-            .map_err(|_| Error::Api(409, "transfer_busy".into()))?;
+        t.check()?;
+        t.signal(Phase::Preparing, 0, 0);
         let http = upload::client()?;
-        loop {
-            t.wait(self, 0, 0).await?;
-            t.signal(Phase::Preparing, 0, 0);
-            let binary = Encoded {
-                path: path.into(),
-                mime: "application/octet-stream".into(),
-                width: 0,
-                height: 0,
-                duration_ms: 0,
-            };
-            let Some(prepared) = t.run(self, binary.prepare(MAX_FILE_BYTES)).await? else {
-                continue;
-            };
-            let meta = prepared.metadata.clone();
-            let input = Upload {
-                purpose: Purpose::File,
-                channel: Some(key.into()),
-                primary: meta.clone(),
-                variant: None,
-            };
-            let body = FileRequest {
-                instance: key.into(),
-                name: name.into(),
-                primary: meta.clone(),
-            };
-            // Let this small metadata exchange finish so a cancelled reservation
-            // can be released even if the user joins a call during the request.
-            let plan: Reservation = self
-                .call(Method::POST, "files/uploads", Some(json!(body)))
-                .await?;
-            let ticket = match plan {
-                Reservation::Reused { media } => return upload::validate(media, &input),
-                Reservation::Upload { ticket } => ticket,
-            };
-            if ticket.id <= 0 || ticket.uploads.len() != 1 {
-                return Err(Error::Protocol);
-            }
-            let grant = &ticket.uploads[0];
-            let url = upload::destination(grant, "primary", &meta, self.storage_loopback())?;
-            t.signal(Phase::Transferring, 0, meta.bytes);
-            let result = t
-                .run(
-                    self,
-                    upload::send(&self.traffic, &http, url, prepared, Some(t.clone())),
+        let binary = Encoded {
+            path: path.into(),
+            mime: "application/octet-stream".into(),
+            width: 0,
+            height: 0,
+            duration_ms: 0,
+        };
+        let prepared = t.run(binary.prepare(MAX_FILE_BYTES)).await?;
+        t.check()?;
+        let meta = prepared.metadata.clone();
+        let input = Upload {
+            purpose: Purpose::File,
+            channel: Some(key.into()),
+            primary: meta.clone(),
+            variant: None,
+        };
+        let body = FileRequest {
+            instance: key.into(),
+            name: name.into(),
+            primary: meta.clone(),
+        };
+        // Finish this small exchange so cancellation can release the slot.
+        let plan: Reservation = self
+            .call(Method::POST, "files/uploads", Some(json!(body)))
+            .await?;
+        let ticket = match plan {
+            Reservation::Reused { media } => return upload::validate(media, &input),
+            Reservation::Upload { ticket } => ticket,
+        };
+        if ticket.id <= 0 || ticket.uploads.len() != 1 {
+            return Err(Error::Protocol);
+        }
+        let grant = &ticket.uploads[0];
+        let url = upload::destination(grant, "primary", &meta, self.storage_loopback())?;
+        t.signal(Phase::Transferring, 0, meta.bytes);
+        let result = t
+            .run(upload::send(&http, url, prepared, Some(t.clone())))
+            .await
+            .and_then(|_| t.check());
+        if let Err(error) = result {
+            let _ = self
+                .call::<Value>(
+                    Method::DELETE,
+                    &format!("files/uploads/{}", ticket.id),
+                    None,
                 )
                 .await;
-            if !matches!(result, Ok(Some(()))) {
-                let _ = self
-                    .call::<Value>(
-                        Method::DELETE,
-                        &format!("files/uploads/{}", ticket.id),
-                        None,
-                    )
-                    .await;
-                result?;
-                continue;
-            }
-            if self.voice_active() || t.is_cancelled() {
-                let _ = self
-                    .call::<Value>(
-                        Method::DELETE,
-                        &format!("files/uploads/{}", ticket.id),
-                        None,
-                    )
-                    .await;
-                continue;
-            }
-            t.signal(Phase::Confirming, meta.bytes, meta.bytes);
-            let response = match self.confirm_upload(ticket.id).await {
-                Err(Error::Timeout | Error::Transport) => self.confirm_upload(ticket.id).await?,
-                other => other?,
-            };
-            return upload::validate(response, &input);
+            return Err(error);
         }
+        t.signal(Phase::Confirming, meta.bytes, meta.bytes);
+        let response = match self.confirm_upload(ticket.id).await {
+            Err(Error::Timeout | Error::Transport) => self.confirm_upload(ticket.id).await?,
+            other => other?,
+        };
+        upload::validate(response, &input)
     }
 
     /// Caller chooses a local destination. Neither server labels nor MIME values
@@ -269,12 +235,7 @@ impl Session {
         if !valid_file(file) || !target.is_absolute() || target.file_name().is_none() {
             return Err(Error::Protocol);
         }
-        let _slot = self
-            .traffic
-            .bulk
-            .try_acquire()
-            .map_err(|_| Error::Api(409, "transfer_busy".into()))?;
-        t.wait(self, 0, file.bytes).await?;
+        t.check()?;
         let parent = target.parent().ok_or(Error::Cache)?.to_owned();
         let temp = tokio::task::spawn_blocking(move || NamedTempFile::new_in(parent))
             .await
@@ -293,14 +254,9 @@ impl Session {
         let mut offset = 0;
         let mut hash = Sha256::new();
         while offset < file.bytes {
-            t.wait(self, offset, file.bytes).await?;
+            t.check()?;
             t.signal(Phase::Transferring, offset, file.bytes);
-            let Some(chunk) = t
-                .run(self, object.read(self, &http, offset, Some(t)))
-                .await?
-            else {
-                continue;
-            };
+            let chunk = t.run(object.read(self, &http, offset, Some(t))).await?;
             out.write_all(&chunk).await.map_err(|_| Error::Cache)?;
             hash.update(&chunk);
             offset += chunk.len() as u64;
@@ -308,11 +264,11 @@ impl Session {
         if format!("{:x}", hash.finalize()) != file.sha256 {
             return Err(Error::Protocol);
         }
-        t.wait(self, offset, file.bytes).await?;
+        t.check()?;
         out.flush().await.map_err(|_| Error::Cache)?;
         out.sync_all().await.map_err(|_| Error::Cache)?;
         drop(out);
-        t.wait(self, offset, file.bytes).await?;
+        t.check()?;
         tokio::task::spawn_blocking(move || {
             temp.persist_noclobber(target).map_err(|_| Error::Cache)
         })
@@ -330,7 +286,7 @@ pub(crate) struct Private<'a> {
 }
 
 // The account service returns Retry-After: 60. Retry only the idempotent
-// grant request, never an object PUT. Dropping the future (join/cancel)
+// grant request, never an object PUT. Dropping the future (cancel/logout)
 // also drops the timer and leaves the last verified range intact.
 async fn request_part<T, F: Future<Output = Result<T>>>(mut get: impl FnMut() -> F) -> Result<T> {
     match get().await {
@@ -397,10 +353,7 @@ impl Private<'_> {
             if buf.len() + chunk.len() > bytes as usize {
                 return Err(Error::Protocol);
             }
-            for part in chunk.chunks(8192) {
-                session.traffic.pace(part.len()).await;
-                buf.extend_from_slice(part);
-            }
+            buf.extend_from_slice(&chunk);
             if let Some(t) = progress {
                 t.progress(offset + buf.len() as u64, self.bytes)
             }

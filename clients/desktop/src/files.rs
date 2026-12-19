@@ -1,4 +1,4 @@
-//! A single low-priority transfer per sign-in. Only list responses and small,
+//! File work runs separately from the voice runtime. Only list responses and small,
 //! coalesced progress updates return to the UI. No byte streams cross the FFI.
 use super::{Emit, Update};
 use rble_core::{

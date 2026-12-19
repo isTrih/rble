@@ -352,12 +352,9 @@ impl PreviewStore {
                     if received + chunk.len() as u64 > meta.bytes {
                         return Err(invalid());
                     }
-                    for part in chunk.chunks(8192) {
-                        session.traffic.pace(part.len()).await;
-                        out.write_all(part).await?;
-                        hash.update(part);
-                        received += part.len() as u64;
-                    }
+                    out.write_all(&chunk).await?;
+                    hash.update(&chunk);
+                    received += chunk.len() as u64;
                     if let Some(t) = progress {
                         t.progress(received, meta.bytes);
                     }

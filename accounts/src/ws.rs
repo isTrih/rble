@@ -51,11 +51,11 @@ pub async fn ticket(
     }).await
 }
 
-enum Credential {
+pub(crate) enum Credential {
     Native(String),
     Web { hash: String, origin: String },
 }
-fn credential(headers: &HeaderMap) -> Result<Credential> {
+pub(crate) fn credential(headers: &HeaderMap) -> Result<Credential> {
     let mut protocols = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter();
     let Some(offered) = protocols.next() else {
         return Ok(Credential::Native(Bearer::parse(headers)?.0));
@@ -85,6 +85,36 @@ fn credential(headers: &HeaderMap) -> Result<Credential> {
     })
 }
 
+impl Credential {
+    /// A metering check may inspect a ticket, but only the upgrade transaction
+    /// consumes it and authorizes the socket.
+    pub(crate) fn resolve(
+        self,
+        db: &rusqlite::Connection,
+        now: i64,
+        consume: bool,
+    ) -> Result<String> {
+        match self {
+            Self::Native(hash) => Ok(hash),
+            Self::Web { hash, origin } => {
+                let sql = if consume {
+                    "DELETE FROM ws_tickets WHERE digest=? AND origin=? AND expires_at>? RETURNING session_id"
+                } else {
+                    "SELECT session_id FROM ws_tickets WHERE digest=? AND origin=? AND expires_at>?"
+                };
+                let sid: String = db
+                    .prepare_cached(sql)?
+                    .query_row(params![hash, origin, now], |r| r.get(0))
+                    .optional()?
+                    .ok_or(Error::UNAUTHORIZED)?;
+                Ok(db
+                    .prepare_cached("SELECT digest FROM sessions WHERE id=?")?
+                    .query_row([sid], |r| r.get(0))?)
+            }
+        }
+    }
+}
+
 pub async fn upgrade(
     State(s): State<Service>,
     crate::api::Peer(ip): crate::api::Peer,
@@ -101,18 +131,13 @@ pub async fn upgrade(
     let access = s.locate(ip, "ws");
     let (id, key, cursor) = s
         .write(move |db, now| {
-            let hash=match credential {
-                Credential::Native(hash)=>hash,
-                Credential::Web{hash,origin}=>{
-                    let sid:String=db.query_row("DELETE FROM ws_tickets WHERE digest=? AND origin=? AND expires_at>? RETURNING session_id",
-                        params![hash,origin,now],|r|r.get(0)).optional()?.ok_or(Error::UNAUTHORIZED)?;
-                    db.query_row("SELECT digest FROM sessions WHERE id=?",[sid],|r|r.get(0))?
-                }
-            };
+            let hash = credential.resolve(db, now, true)?;
             let actor = auth::authenticate(db, now, &hash)?;
-            let latest=events::latest(db)?;
-            let cursor=resume.cursor.unwrap_or(latest);
-            if !(0..=latest).contains(&cursor) {return Err(Error::bad("invalid_cursor"));}
+            let latest = events::latest(db)?;
+            let cursor = resume.cursor.unwrap_or(latest);
+            if !(0..=latest).contains(&cursor) {
+                return Err(Error::bad("invalid_cursor"));
+            }
             let device: String = db.query_row(
                 "SELECT device_id FROM sessions WHERE id=?",
                 [actor.session],

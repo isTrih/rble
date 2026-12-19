@@ -79,11 +79,25 @@ pub struct Reset {
     new_password: String,
 }
 
+pub(crate) fn session(db: &Connection, now: i64, hash: &str) -> Result<(i64, String)> {
+    db.prepare_cached(
+        "SELECT a.id,s.id FROM sessions s JOIN accounts a ON s.account=a.id WHERE s.digest=? AND
+        s.revoked_at IS NULL AND s.expires_at>? AND s.revision=a.auth_revision AND NOT a.disabled",
+    )?
+    .query_row(params![hash, now], |r| Ok((r.get(0)?, r.get(1)?)))
+    .optional()?
+    .ok_or(Error::UNAUTHORIZED)
+}
+
 pub fn authenticate(db: &Connection, now: i64, hash: &str) -> Result<Actor> {
-    let (id,sid)=db.query_row("SELECT a.id,s.id FROM sessions s JOIN accounts a ON s.account=a.id WHERE s.digest=? AND
-        s.revoked_at IS NULL AND s.expires_at>? AND s.revision=a.auth_revision AND NOT a.disabled",params![hash,now],
-        |r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Error::UNAUTHORIZED)?;
+    let (id, sid) = session(db, now, hash)?;
     policy::resolve(db, id, sid, &[])
+}
+
+pub(crate) fn member(db: &Connection, now: i64, hash: &str, unmetered: bool) -> Result<Actor> {
+    let mut actor = authenticate(db, now, hash)?;
+    actor.unmetered = unmetered;
+    Ok(actor)
 }
 fn invite(db: &Connection, now: i64, hash: &str) -> Result<(i64, bool)> {
     db.query_row("SELECT id,source='bootstrap' FROM invites WHERE digest=? AND used<max_uses AND revoked_at IS NULL

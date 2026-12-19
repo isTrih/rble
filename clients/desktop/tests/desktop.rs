@@ -35,7 +35,7 @@ fn next(rx: &mpsc::Receiver<Update>, mut until: impl FnMut(&Update) -> bool) -> 
 }
 #[test]
 #[ignore = "requires deploy/verify-media.ts --voice with a fresh TLS registry and RustFS"]
-fn file_manager_yields_to_voice_and_cancels_on_logout() {
+fn file_manager_transfers_in_voice_and_cancels_on_logout() {
     use rble_desktop::{FileAction, FileEvent, storage::Phase};
     let root = PathBuf::from(std::env::var_os("RBLE_MEDIA_TEST_ROOT").unwrap());
     let dir = tempfile::tempdir().unwrap();
@@ -117,20 +117,24 @@ fn file_manager_yields_to_voice_and_cancels_on_logout() {
         path: original.clone(),
     };
     send(Command::Join { channel: Some(0) });
-    next(&rx, |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp));
+    let Update::Voice {
+        room: Some(first), ..
+    } = next(&rx, |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp))
+    else {
+        unreachable!()
+    };
     command(3, upload());
     next(
         &rx,
-        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:3,state}} if state.phase==Phase::Paused),
+        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:3,state}} if state.phase==Phase::Preparing),
     );
     command(3, FileAction::Cancel);
     finished(3, false);
     command(4, upload());
     next(
         &rx,
-        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:4,state}} if state.phase==Phase::Paused),
+        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:4,state}} if state.phase==Phase::Preparing),
     );
-    send(Command::Leave);
     finished(4, true);
     let page = list(5, Some(key.clone()));
     let id = page
@@ -148,7 +152,31 @@ fn file_manager_yields_to_voice_and_cancels_on_logout() {
             path: path.clone(),
         },
     );
-    finished(6, true);
+    // The transfer and channel move can finish in either order. Neither
+    // waits for hangup, and an unchanged voice state emits no extra event.
+    send(Command::Join { channel: Some(101) });
+    let (mut moved, mut saved) = (false, false);
+    next(&rx, |u| {
+        match u {
+            Update::Voice { room: Some(r), .. } if r.current == 101 && r.udp => {
+                assert_eq!(r.session, first.session);
+                moved = true;
+            }
+            Update::Files {
+                event:
+                    FileEvent::Finished {
+                        request: 6,
+                        success,
+                        cancelled,
+                    },
+            } => {
+                assert!(*success && !*cancelled);
+                saved = true;
+            }
+            _ => {}
+        }
+        moved && saved
+    });
     assert!(std::fs::read(path).unwrap() == body);
     command(
         7,
@@ -159,12 +187,10 @@ fn file_manager_yields_to_voice_and_cancels_on_logout() {
     );
     finished(7, true);
     assert!(!list(8, Some(key.clone())).files.iter().any(|f| f.id == id));
-    send(Command::Join { channel: Some(0) });
-    next(&rx, |u| matches!(u,Update::Voice{room:Some(r),..} if r.udp));
     command(9, upload());
     next(
         &rx,
-        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:9,state}} if state.phase==Phase::Paused),
+        |u| matches!(u,Update::Files{event:FileEvent::Progress{request:9,state}} if state.phase==Phase::Preparing),
     );
     send(Command::Logout);
     next(&rx, |u| matches!(u, Update::SignedOut));

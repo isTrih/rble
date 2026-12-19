@@ -215,6 +215,11 @@ impl Storage {
         })
     }
 
+    // Zero on an enabled store means only the shared capacity applies.
+    pub(super) fn member_quota(&self, actor: &crate::policy::Actor) -> u64 {
+        if actor.unmetered { 0 } else { self.quota }
+    }
+
     pub(super) fn grant(&self, key: &str, kind: &str, file: &FileMeta) -> Result<PutGrant> {
         let mut put = self.bucket.put_object(Some(&self.credentials), key);
         let headers = file.put_headers().ok_or(super::validation::BAD)?;

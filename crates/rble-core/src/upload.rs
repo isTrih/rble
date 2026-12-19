@@ -189,7 +189,6 @@ pub(crate) fn client() -> Result<Client> {
 }
 
 pub(crate) async fn send(
-    traffic: &crate::traffic::Traffic,
     http: &Client,
     url: Url,
     part: Prepared,
@@ -199,27 +198,18 @@ pub(crate) async fn send(
     for (name, value) in part.metadata.put_headers().ok_or(Error::Protocol)? {
         request = request.header(name, value);
     }
-    let traffic = traffic.clone();
     let mut sent = 0;
     let total = part.metadata.bytes;
-    let reader =
-        ReaderStream::with_capacity(part.file.take(part.metadata.bytes), 8192).then(move |chunk| {
-            let traffic = traffic.clone();
-            let progress = progress.clone();
-            sent += chunk.as_ref().map_or(0, |b| b.len() as u64);
-            async move {
-                if let Ok(bytes) = &chunk {
-                    traffic.pace(bytes.len()).await;
-                    if let Some(task) = progress {
-                        if traffic.active() || task.is_cancelled() {
-                            return Err(std::io::ErrorKind::Interrupted.into());
-                        }
-                        task.progress(sent, total);
-                    }
-                }
-                chunk
+    let reader = ReaderStream::with_capacity(part.file.take(total), 64 * 1024).map(move |chunk| {
+        if let (Ok(bytes), Some(task)) = (&chunk, &progress) {
+            if task.is_cancelled() {
+                return Err(std::io::ErrorKind::Interrupted.into());
             }
-        });
+            sent += bytes.len() as u64;
+            task.progress(sent, total);
+        }
+        chunk
+    });
     let response = request.body(Body::wrap_stream(reader)).send().await?;
     if response.status().is_success() {
         Ok(())
@@ -332,23 +322,11 @@ impl Session {
             .collect::<Result<Vec<_>>>()?;
         let http = client()?;
         let mut targets = destinations.into_iter();
-        let first = send(
-            &self.traffic,
-            &http,
-            targets.next().ok_or(Error::Protocol)?,
-            first,
-            None,
-        );
+        let first = send(&http, targets.next().ok_or(Error::Protocol)?, first, None);
         if let Some(second) = second {
             tokio::try_join!(
                 first,
-                send(
-                    &self.traffic,
-                    &http,
-                    targets.next().ok_or(Error::Protocol)?,
-                    second,
-                    None
-                )
+                send(&http, targets.next().ok_or(Error::Protocol)?, second, None)
             )?;
         } else {
             first.await?;

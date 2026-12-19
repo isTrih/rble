@@ -227,9 +227,6 @@ impl Trace {
                 });
             }
             Update::Files {
-                event: super::FileEvent::Progress { state, .. },
-            } if state.phase == rble_core::files::Phase::Paused => "file_paused_for_voice",
-            Update::Files {
                 event:
                     super::FileEvent::Finished {
                         cancelled: true, ..
