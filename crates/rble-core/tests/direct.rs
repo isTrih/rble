@@ -109,7 +109,7 @@ async fn relay(sender: &Voice, listener: &mut Voice, start: u64) {
             tx.send_opus(frame, vec![0xf0, 0xff, 0xfe], frame == start + 100)
                 .unwrap()
         );
-        timeout(Duration::from_millis(400), async {
+        let result = timeout(Duration::from_millis(400), async {
             loop {
                 let (received, event) = listener.next_timed().await.unwrap();
                 if let Event::Audio { packet, via_udp } = event
@@ -123,9 +123,26 @@ async fn relay(sender: &Voice, listener: &mut Voice, start: u64) {
                 }
             }
         })
-        .await
-        .unwrap_or_else(|_| panic!("UDP timeout frame={frame} send_drops={} receive_drops={} schedule_us={max_schedule} queue_us={max_queue}",
-            sender.quality().local_send_drops,listener.quality().local_receive_drops));
+        .await;
+        if result.is_err() {
+            // The 400 ms deadline already failed. Keep both links alive for a
+            // heartbeat to learn whether the relay observed an uplink gap.
+            sleep(Duration::from_millis(4500)).await;
+            let (tx, rx) = (sender.quality(), listener.quality());
+            eprintln!(
+                "UDP health sent_good={} sent_lost={} sent_late={} io_errors={} rejected={} fallbacks={}",
+                tx.uplink_good,
+                tx.uplink_lost,
+                tx.uplink_late,
+                tx.udp_io_errors + rx.udp_io_errors,
+                rx.udp_rejected,
+                tx.udp_fallbacks + rx.udp_fallbacks
+            );
+            panic!(
+                "UDP timeout frame={frame} send_drops={} receive_drops={} schedule_us={max_schedule} queue_us={max_queue}",
+                tx.local_send_drops, rx.local_receive_drops
+            );
+        }
     }
     relay_us.sort_unstable();
     println!(
@@ -315,7 +332,8 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
     );
 }
 
-#[tokio::test]
+// Socket tasks run outside the transfer future, as in all native clients.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 #[ignore = "requires deploy/verify-media.ts --voice with a private loopback bucket"]
 async fn voice_attachments() {
     let root = PathBuf::from(std::env::var_os("RBLE_MEDIA_TEST_ROOT").expect("test root"));

@@ -159,6 +159,7 @@ async fn nat_port_change_and_tunnel_recovery() {
     let drop_count = Arc::new(AtomicU32::new(0));
     let down_delay = delay.clone();
     let skip = drop_count.clone();
+    let local_endpoint = router.clone();
     let network = tokio::spawn(async move {
         let mut uplink = connect_udp(destination).await.unwrap();
         let mut upstream = [0; MAX_MEDIA + 4];
@@ -217,7 +218,14 @@ async fn nat_port_change_and_tunnel_recovery() {
     route(&mut listener, true).await;
     let session = listener.roster().session;
     let channel = listener.roster().current().unwrap().channel;
+    // An incomplete datagram is counted without falling back or touching
+    // media queues. The router never inspects individual voice packets.
+    let rejected = listener.quality().udp_rejected;
+    local_endpoint.send(&[0; 3]).await.unwrap();
     audible(&source, &mut listener, true, 1).await;
+    assert_eq!(listener.quality().udp_rejected, rejected + 1);
+    assert_eq!(listener.quality().udp_io_errors, 0);
+    assert_eq!(listener.quality().local_receive_drops, 0);
     sleep(Duration::from_millis(1100)).await;
     let rtt = listener.quality().udp_rtt_ms.unwrap();
     assert!(rtt >= 180);

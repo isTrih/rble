@@ -47,6 +47,10 @@ pub struct Quality {
     pub uplink_lost: u32,
     pub uplink_late: u32,
     pub udp_fallbacks: u32,
+    /// Failed socket operations and unusable incoming datagrams are distinct
+    /// from congestion in the local speech queues. No payloads are retained.
+    pub udp_io_errors: u32,
+    pub udp_rejected: u32,
     /// Local queue overload or expiry only. Mute and channel changes do not count.
     pub local_send_drops: u64,
     pub local_receive_drops: u64,
@@ -591,6 +595,8 @@ impl Link {
     // A transient ICMP error must not permanently disable UDP. Keep the
     // socket (and NAT binding), then try again on the next probe tick.
     fn pause_udp(&mut self) {
+        self.quality
+            .send_modify(|q| q.udp_io_errors = q.udp_io_errors.saturating_add(1));
         self.read_paused = true;
         self.last_udp = None;
         self.probe = Probe::default();
@@ -878,6 +884,7 @@ impl Link {
                                     decode_audio(plain,true)
                                 } else { None }
                             }else{
+                                self.quality.send_modify(|q| q.udp_rejected = q.udp_rejected.saturating_add(1));
                                 // A long receive gap may put the server outside the
                                 // 8-bit packet window. Ask only via verified TLS.
                                 if !self.force_tunnel && self.last_udp.is_none() {self.request_sync().await?;}
@@ -885,7 +892,10 @@ impl Link {
                             }
                         }
                         Err(_)=>{self.pause_udp();None}
-                        _=>None,
+                        Ok(_)=>{
+                            self.quality.send_modify(|q| q.udp_rejected = q.udp_rejected.saturating_add(1));
+                            None
+                        },
                     }
                 }
                 command=commands.recv()=>{
