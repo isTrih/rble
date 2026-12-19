@@ -131,6 +131,11 @@ async fn run() -> Result<()> {
         println!("Registry verified. Use the private bootstrap file if created.");
         return Ok(());
     }
+    let service = service.with_media(rble_accounts::Storage::from_env()?);
+    if service.media_enabled() {
+        let media = service.clone();
+        tokio::spawn(async move { media.clean_media().await });
+    }
     if env::var_os("CZDB_DIR").is_some_and(|s| !s.is_empty()) {
         match tokio::task::spawn_blocking(czdb::open).await {
             Ok(Ok(db)) => service.set_region_db(db)?,

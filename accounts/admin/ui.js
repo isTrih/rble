@@ -92,6 +92,7 @@ export function errorText(code) {
     forbidden:t("此账号没有执行该操作的权限。","Your account cannot perform this action."),
     rate_limit:t("请求过于频繁，请稍后重试。","Too many requests. Try again shortly."),
     invalid_input:t("请检查各字段的内容和格式。","Check the fields and their formats."),
+    invalid_owner:t("请输入数字成员 ID。","Enter a numeric member ID."),
     invalid_metadata:t("请填写有效的 JSON 对象，最多 4096 字节。","Enter a JSON object up to 4096 bytes."),
     role_exists:t("角色名称已存在。","That role name is already taken."),
     invalid_override:t("请选择有效的作用域和权限。","Check the scope and permissions."),
@@ -229,7 +230,7 @@ export function list(path,key,render,{search=false,cursor="id",limit=25}={}) {
     }
   }
   if (search) {
-    const label=t("搜索昵称、用户名或 ID","Search by name, username or ID")
+    const label=typeof search==="string" ? search : t("搜索昵称、用户名或 ID","Search by name, username or ID")
     const searchBox=input("q","",{type:"search",placeholder:label,"aria-label":label,maxlength:64})
     view.append(form(async v=>{query=v.q.trim();history.length=1; await load()},
       group(searchBox,submit(t("搜索","Search"),""))))

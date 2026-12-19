@@ -9,3 +9,4 @@ publish = false
 
 [dependencies]
 serde.workspace = true
+base64.workspace = true

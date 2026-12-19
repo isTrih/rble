@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_directory.sql"),
     include_str!("../migrations/006_remember.sql"),
     include_str!("../migrations/007_channel_jobs.sql"),
+    include_str!("../migrations/008_media.sql"),
 ];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Startup {
@@ -199,6 +200,7 @@ fn import_legacy(db: &Connection, stamp: i64) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Service {
+    pub(crate) media: Option<Arc<crate::Storage>>,
     pub(crate) regions: Arc<std::sync::RwLock<Option<Arc<crate::RegionDb>>>>,
     pub(crate) voice_heartbeat: Arc<std::sync::atomic::AtomicI64>,
     conn: Arc<tokio::sync::Mutex<Connection>>,
@@ -281,6 +283,7 @@ impl Service {
         }
         let (changes, _) = watch::channel(events::latest(&db)?);
         Ok(Self {
+            media: None,
             regions: Default::default(),
             voice_heartbeat: Default::default(),
             conn: Arc::new(tokio::sync::Mutex::new(db)),

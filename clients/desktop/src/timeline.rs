@@ -122,6 +122,7 @@ fn refresh_authors(snapshot: &mut Snapshot, cards: &BTreeMap<i64, MemberCard>) -
             message.profile_revision = card.profile_revision;
             message.nickname.clone_from(&card.nickname);
             message.equipment.clone_from(&card.equipment);
+            message.avatar_asset_id = card.avatar_asset_id;
             changed = true;
         }
     }
@@ -322,6 +323,7 @@ mod tests {
             profile_revision: 1,
             nickname: "成员".into(),
             equipment: Default::default(),
+            avatar_asset_id: None,
             created_at: 1,
             edited_at: None,
             content: None,
@@ -363,10 +365,12 @@ mod tests {
                 profile_revision: 3,
                 location: None,
                 equipment: equipment.clone(),
+                avatar_asset_id: Some(23),
             },
         )]);
         assert!(refresh_authors(&mut loaded, &cards));
         assert_eq!(loaded.messages[0].equipment, equipment);
+        assert_eq!(loaded.pins[0].avatar_asset_id, Some(23));
         assert_eq!(loaded.pins[0].nickname, "新昵称");
         assert_eq!(loaded.messages[1].nickname, "成员");
         assert_eq!(loaded.messages[2].profile_revision, 4);

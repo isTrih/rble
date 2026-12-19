@@ -6,6 +6,7 @@ import { audit, invites, members, sessions } from "./people.js"
 import { roles, overrides } from "./access.js"
 import { rooms } from "./rooms.js"
 import { wardrobe } from "./wardrobe.js"
+import { media } from "./media.js"
 
 const app = document.getElementById("app")
 const name = () => t("管理台","Administration")
@@ -83,6 +84,7 @@ function dashboard() {
     ["roles",t("角色","Roles"),roles,has(4)],
     ["overrides",t("权限覆写","Overrides"),overrides,has(4)],
     ["cosmetics",t("装扮库","Cosmetics"),wardrobe,has(5)],
+    ["media",t("媒体存储","Media storage"),media,has(21)],
     ["audit",t("操作审计","Audit log"),audit,has(7)],
     ["sessions",t("我的会话","My sessions"),sessions,true],
   ].filter(item=>item[3])

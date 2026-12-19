@@ -52,9 +52,26 @@ const instance={...text(32,32),pattern:"^[a-fA-F0-9]{32}$"};
 const channelNumber=integer(0,4294967295);
 const mode=enumeration("mixed","voice_only");
 const httpLink={...text(1024),pattern:"^https?://",format:"uri"};
+const mediaPurpose=enumeration("avatar","cosmetic","image","video","icon","theme","release","patch");
+const part=enumeration("primary","thumbnail","poster","animated");
 const emoji={...text(64),description:"Empty or one supported emoji sequence."};
 const draft={text:{...text(4000),description:"Up to 8 KiB of Markdown. No HTML, images or scripts."},card:optional(ref("Card"))};
 const schemas:Record<string,Schema>={
+  MediaUsage:object({enabled:flag,quota_bytes:integer(),used_bytes:integer(),reserved_bytes:integer(),pending:integer(),public_base_url:optional(httpLink)}),
+  FileMeta:object({mime:text(80,1),bytes:integer(1,1073741824),sha256:{...text(64,64),pattern:"^[0-9a-f]{64}$"},
+    width:integer(0,8192),height:integer(0,8192),duration_ms:integer(0,3600000)},["mime","bytes","sha256"]),
+  Upload:{...object({purpose:mediaPurpose,channel:optional(instance),primary:ref("FileMeta"),variant:optional(ref("FileMeta"))},["purpose","primary"]),
+    description:"One reservation covers all parts. For channel images and videos include the current channel instance. Image requires a thumbnail, video a poster. Avatar and cosmetic require a static primary and accept one matching animation. No file bytes, keys or URLs."},
+  PutGrant:object({kind:part,url:{type:"string",format:"uri",description:"Sensitive one-use destination. Never log it. PUT directly without Authorization or redirects."},
+    headers:object({"content-length":text(),"content-type":text(),"if-none-match":enumeration("*"),"x-amz-checksum-sha256":text(44,44)})}),
+  UploadTicket:object({id,expires_at:stamp,confirm_until:stamp,uploads:list(ref("PutGrant"),2,1)}),
+  MediaObject:object({kind:part,key,metadata:ref("FileMeta")}),
+  Media:object({id,purpose:mediaPurpose,objects:list(ref("MediaObject"),2,1),public_base_url:httpLink,confirmed_at:stamp}),
+  Avatar:object({upload_id:id}),
+  Asset:object({id,revision:id,asset:ref("AssetDescriptor")}),
+  MediaList:object({totals:object({used_bytes:integer(),reserved_bytes:integer(),awaiting_cleanup:integer()}),
+    items:list(object({id,owner:id,state:enumeration("pending","publishing","confirmed","expired","removed"),
+    bytes:id,purpose:mediaPurpose,created_at:stamp,confirmed_at:optional(stamp),cleanup_pending:flag}),100)}),
   CreateChannel:object({name:text(48,1)}),
   ChannelJob:object({id,action:enumeration("create","archive"),instance,state:enumeration("pending","applied","rejected","expired")}),
   ChannelProfile:object({revision:id,nickname:text(48),avatar:emoji,announcement:text(512),description:text(1024),mode}),
@@ -73,7 +90,7 @@ const schemas:Record<string,Schema>={
   SendMessage:object({nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),body:ref("Draft")},["nonce","body"]),
   Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink},["text"]),
   Content:object({...draft,runs:list(ref("Run"),192)}),
-  Message:object({id,author:id,profile_revision:id,nickname:text(48),equipment:equip(false),created_at:stamp,edited_at:optional(stamp),
+  Message:object({id,author:id,profile_revision:id,nickname:text(48),equipment:equip(false),avatar_asset_id:optional(id),created_at:stamp,edited_at:optional(stamp),
     content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag}),
   ChannelState:object({channel:ref("Channel"),access:object({send:flag,pin:flag,moderate:flag,configure:flag}),
     revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag}),
@@ -95,7 +112,7 @@ const schemas:Record<string,Schema>={
   Connections:object({connections:list(ref("Connection"),100),attribution:text(),source_url:text()}),
   Members:object({ids:list(id,100,1)}),
   MemberCards:object({members:list(object({id,nickname:text(48),level:integer(),profile_revision:id,
-    location:optional(object({country_code:text(2,2),flag:text(),area:text(),label:text()})),equipment:equip(false)}),100),attribution:text(),source_url:text()}),
+    location:optional(object({country_code:text(2,2),flag:text(),area:text(),label:text()})),equipment:equip(false),avatar_asset_id:optional(id)}),100),attribution:text(),source_url:text()}),
   IssueVoice:object({server:integer(1,4294967295)},[]),
   VoiceTicket:object({ticket:{...text(),pattern:"^rble-v1:[A-Za-z0-9_-]{43}$"},server:id,expires_at:stamp}),
   WebTicket:object({ticket:token,expires_at:stamp}),
@@ -153,18 +170,19 @@ function operation(method:string,route:string,summary:string,response:string,bod
   const path=route.startsWith("/")?route:"/api/v1/"+route;
   const publicRoute=["register","login","reset","/healthz","/readyz","/openapi.json"].includes(route);
   const websocket=route==="ws";
-  const created=method==="post"&&["register","admin/invites"].includes(route);
+  const created=method==="post"&&["register","admin/invites","media/uploads"].includes(route);
   const parameters:Schema[]=[];
   for(const [,name] of route.matchAll(/\{(\w+)\}/g)){
     const schema=name==="action"?enumeration("disable","enable","signout","reset","promote","demote"):
       name==="channel"?channelNumber:name==="instance"?instance:route==="me/sessions/{id}"?token:id;
     parameters.push({name,in:"path",required:true,schema});
   }
-  if(method==="get"&&["Users","Audits","Inventory","Catalog","Invites","Connections","Overrides"].includes(response)){
-    const order=["Users","Inventory","Catalog","Overrides"].includes(response)?"greater than":"less than";
+  if(method==="get"&&["Users","Audits","Inventory","Catalog","Invites","Connections","Overrides","MediaList"].includes(response)){
+    const order=["Users","Inventory","Catalog","Overrides","MediaList"].includes(response)?"greater than":"less than";
     parameters.push({name:"cursor",in:"query",description:"IDs "+order+" the last ID. Omit on first page.",schema:integer()},
       {name:"limit",in:"query",schema:{...integer(1,100),default:50}});
     if(response==="Users") parameters.push({name:"q",in:"query",schema:text(64)});
+    if(response==="MediaList") parameters.push({name:"q",in:"query",description:"Exact owner account ID",schema:text(20)});
   }
   if(response==="ChannelState") parameters.push(
     {name:"before",in:"query",description:"Read messages older than this ID. Cannot be combined with since.",schema:id},
@@ -174,7 +192,7 @@ function operation(method:string,route:string,summary:string,response:string,bod
   const success=websocket?{description:"Rble WebSocket. Receive ready, then account events and authorized channel invalidations. Refetch content over HTTPS. Reply to ping. Close 4001 revokes credentials, 1013 is transient."}:
     {description:"Success",content:json(response==="OpenAPI"?{type:"object"}:ref(response))};
   const section=route.startsWith("admin")?"Administration":route.startsWith("ws")?"Events":
-    route.startsWith("channels")?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
+    route.startsWith("media")?"Media":route.startsWith("channels")?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
   const operationId=method+route.split(/[/.{}-]/).filter(Boolean).map(word=>word[0].toUpperCase()+word.slice(1)).join("");
   (paths[path]??={})[method]={
     operationId,summary,tags:[section],parameters,security:publicRoute?[]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
@@ -194,6 +212,9 @@ operation("post","password","Change password, revoke existing sessions and issue
 operation("post","reset","Redeem an administrator-issued single-use password reset code","Ok","Reset");
 operation("get","me","Read the current account and effective appearance","Me");
 operation("patch","me","Edit nickname or bio","Me","EditProfile");
+operation("put","me/avatar","Select a confirmed personal avatar and unequip the gifted avatar","Me","Avatar","MEDIA_UPLOAD");
+operation("delete","me/avatar","Clear the selected avatar without revoking ownership","Me");
+operation("get","assets/{id}","Read the descriptor of a selected personal avatar or active cosmetic","Asset");
 operation("get","me/sessions","List active device sessions","Sessions");
 operation("delete","me/sessions","Sign out all devices","Ok");
 operation("delete","me/sessions/{id}","Sign out one of your devices","Ok");
@@ -202,6 +223,12 @@ operation("post","members/cards","Member cards with coarse location and public a
 operation("get","me/cosmetics","List valid cosmetic grants and selected items","Inventory");
 operation("put","me/equipment","Atomically replace the ordered loadout. Up to 16 badges and one item per other slot.","Equipped","Loadout");
 operation("get","cosmetics","Read the active appearance catalog","Catalog");
+operation("get","media","Read media availability, quota and current CDN base","MediaUsage");
+operation("post","media/uploads","Reserve a media group and sign 180-second direct S3 PUTs","UploadTicket","Upload","MEDIA_UPLOAD or purpose-specific publishing permission");
+operation("post","media/uploads/{id}/confirm","Check all parts with HEAD and promote them inside the bucket. Safe to repeat.","Media");
+operation("get","media/{id}","Fetch confirmed metadata as the owner or a media moderator","Media");
+operation("get","admin/media","List media records and cleanup status","MediaList",undefined,"MEDIA_MANAGE");
+operation("delete","admin/media/{id}","Immediately withdraw media and queue storage cleanup","Id",undefined,"MEDIA_MANAGE");
 operation("post","voice/tickets","Issue one 30-second, server-bound voice ticket","VoiceTicket","IssueVoice","VOICE_CONNECT");
 operation("get","channels","Read labels and visual sections for the current voice server","Directory",undefined,"VOICE_CONNECT");
 operation("get","channels/{channel}","Read the joined channel, latest messages and public pins. Voice-only returns empty lists.","ChannelState",undefined,"VOICE_CONNECT + CHANNEL_VIEW");
@@ -243,7 +270,7 @@ operation("post","admin/users/{id}/grants","Grant a cosmetic, optionally until a
 operation("delete","admin/grants/{id}","Revoke the grant and unequip the associated item","Ok",undefined,"COSMETICS_GRANT");
 
 const doc={
-  openapi:"3.1.0",info:{title:"Rble Identity and Channels API",version:"0.1.0",
+  openapi:"3.1.0",info:{title:"Rble Identity, Channels and Media API",version:"0.2.0",
     description:"HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."},
   servers:[{url:"/"}],paths,
   components:{securitySchemes:{

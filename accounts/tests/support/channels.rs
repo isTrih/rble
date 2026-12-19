@@ -482,3 +482,52 @@ async fn history_pagination_recovery_and_public_pin_cap() {
     f.get("channels/0?before=0", a, 400).await;
     f.get("channels/0?since=1&before=2", a, 400).await;
 }
+
+#[tokio::test]
+async fn media_grants_follow_active_voice_and_effective_upload_policy() {
+    let f = super::media::setup(super::media::config(1024));
+    f.bridge().await;
+    let owner = f.admin().await;
+    let member = f.register("uploader", SEED, 201).await;
+    let (a, m) = (token(&owner), token(&member));
+    let image = super::media::file(b"small");
+    let input = json!({"purpose":"image","channel":ROOT,"primary":image,"variant":image});
+    f.post("media/uploads", m, input.clone(), 409).await;
+    f.admit(&member, ALICE, ROOT).await;
+    f.post("media/uploads", m, input.clone(), 403).await;
+    let policy = |allow: &str, deny: &str| json!({"scope":"channel","resource":0,"subject":"user","subject_id":id(&member),"allow":allow,"deny":deny});
+    f.call("PUT", "admin/overrides", a, policy("2048", "0"), 200)
+        .await;
+    let ticket = f.post("media/uploads", m, input.clone(), 201).await;
+    let confirm = format!("media/uploads/{}/confirm", ticket["id"]);
+    f.post(
+        "media/uploads",
+        m,
+        json!({"purpose":"avatar","primary":image}),
+        403,
+    )
+    .await;
+    f.call("PUT", "admin/overrides", a, policy("0", "2048"), 200)
+        .await;
+    f.post(&confirm, m, json!({}), 403).await;
+    f.call("PUT", "admin/overrides", a, policy("2048", "0"), 200)
+        .await;
+    assert!(f.presence(ALICE, 2, LOUNGE, true).await);
+    f.post(&confirm, m, json!({}), 409).await;
+    f.post("media/uploads", m, input, 409).await;
+    f.post(
+        &format!("admin/users/{}/disable", id(&member)),
+        a,
+        json!({}),
+        200,
+    )
+    .await;
+    f.post(&confirm, m, json!({}), 401).await;
+    assert_eq!(
+        f.db()
+            .query_row("SELECT max(attempt) FROM upload_intents", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

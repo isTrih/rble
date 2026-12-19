@@ -215,10 +215,19 @@ pub fn member_cards(db: &Connection, now: i64, query: Members) -> Result<Value> 
                 .get::<_, Option<String>>(4)?
                 .as_deref()
                 .and_then(public_region);
+            let equipment = crate::cosmetics::public_equipment(db, id, now)?;
+            let avatar = crate::media::avatar_id(
+                db,
+                id,
+                equipment
+                    .get("avatar")
+                    .and_then(|v| v.first())
+                    .map(|a| a.asset_id),
+            )?;
             members.push(
                 json!({"id":id,"nickname":row.get::<_,String>(1)?,"level":row.get::<_,i64>(2)?,
                 "profile_revision":row.get::<_,i64>(3)?,"location":region,
-                "equipment":crate::cosmetics::public_equipment(db,id,now)?}),
+                "equipment":equipment, "avatar_asset_id":avatar}),
             );
         }
     }

@@ -21,7 +21,11 @@ pub fn profile(db: &Connection, now: i64, actor: &Actor) -> Result<Value> {
         .query_map([actor.id],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     value["roles"] = json!(roles);
     value["equipment"] = cosmetics::equipment(db, actor.id, now)?;
-    value["avatar_asset_id"] = value["equipment"]["avatar"][0]["asset_id"].clone();
+    value["avatar_asset_id"] = json!(crate::media::avatar_id(
+        db,
+        actor.id,
+        value["equipment"]["avatar"][0]["asset_id"].as_i64()
+    )?);
     Ok(value)
 }
 #[derive(Deserialize)]

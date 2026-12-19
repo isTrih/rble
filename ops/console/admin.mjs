@@ -57,10 +57,23 @@ try {
    await details.click()
  }
  await page.setViewportSize({width:1320,height:860})
- for(const label of ["邀请码","角色","权限覆写","语音频道","装扮库","操作审计","我的会话"]) {
+ for(const label of ["邀请码","角色","权限覆写","语音频道","装扮库","媒体存储","操作审计","我的会话"]) {
    await go(label); await width()
    assert.ok(await page.locator(".content table,.content .empty").count())
  }
+ await go("媒体存储")
+ await axe("media")
+ if(process.argv.includes("--media")) {
+   await wait("直传已启用")
+   assert.equal(await btn("撤下").count(),2)
+   await btn("撤下").first().click()
+   await click("确认",dialog())
+   await wait("已撤下")
+   assert.equal(await btn("撤下").count(),1)
+ }
+ await fill("q","1234")
+ await click("搜索")
+ await wait("暂无记录")
  await go("装扮库");await click("新建装扮")
  await choose("kind","chat_bubble")
  await axe("wardrobe")

@@ -79,6 +79,8 @@ pub struct MemberCard {
     pub profile_revision: i64,
     pub location: Option<Location>,
     pub equipment: crate::Equipment,
+    #[serde(default)]
+    pub avatar_asset_id: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Location {

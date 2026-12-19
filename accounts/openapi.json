@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Rble Identity and Channels API",
-    "version": "0.1.0",
+    "title": "Rble Identity, Channels and Media API",
+    "version": "0.2.0",
     "description": "HTTPS, UTF-8 JSON, 32 KiB request bodies. Times are UTC Unix seconds. Supply Authorization on each request. Never place secrets in URLs. Native voice uses TCP and UDP on 64738."
   },
   "servers": [
@@ -375,6 +375,116 @@
         }
       }
     },
+    "/api/v1/me/avatar": {
+      "put": {
+        "operationId": "putMeAvatar",
+        "summary": "Select a confirmed personal avatar and unequip the gifted avatar",
+        "tags": [
+          "Identity"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Avatar"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "MEDIA_UPLOAD",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMeAvatar",
+        "summary": "Clear the selected avatar without revoking ownership",
+        "tags": [
+          "Identity"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{id}": {
+      "get": {
+        "operationId": "getAssetsId",
+        "summary": "Read the descriptor of a selected personal avatar or active cosmetic",
+        "tags": [
+          "Identity"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/me/sessions": {
       "get": {
         "operationId": "getMeSessions",
@@ -698,6 +808,262 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/media": {
+      "get": {
+        "operationId": "getMedia",
+        "summary": "Read media availability, quota and current CDN base",
+        "tags": [
+          "Media"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/media/uploads": {
+      "post": {
+        "operationId": "postMediaUploads",
+        "summary": "Reserve a media group and sign 180-second direct S3 PUTs",
+        "tags": [
+          "Media"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Upload"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "MEDIA_UPLOAD or purpose-specific publishing permission",
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadTicket"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/media/uploads/{id}/confirm": {
+      "post": {
+        "operationId": "postMediaUploadsIdConfirm",
+        "summary": "Check all parts with HEAD and promote them inside the bucket. Safe to repeat.",
+        "tags": [
+          "Media"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Media"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/media/{id}": {
+      "get": {
+        "operationId": "getMediaId",
+        "summary": "Fetch confirmed metadata as the owner or a media moderator",
+        "tags": [
+          "Media"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Media"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/media": {
+      "get": {
+        "operationId": "getAdminMedia",
+        "summary": "List media records and cleanup status",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "IDs greater than the last ID. Omit on first page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Exact owner account ID",
+            "schema": {
+              "type": "string",
+              "maxLength": 20
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "MEDIA_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/media/{id}": {
+      "delete": {
+        "operationId": "deleteAdminMediaId",
+        "summary": "Immediately withdraw media and queue storage cleanup",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "MEDIA_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Id"
                 }
               }
             }
@@ -2551,6 +2917,473 @@
       }
     },
     "schemas": {
+      "MediaUsage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "quota_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "used_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reserved_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "public_base_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024,
+                "pattern": "^https?://",
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "quota_bytes",
+          "used_bytes",
+          "reserved_bytes",
+          "pending",
+          "public_base_url"
+        ]
+      },
+      "FileMeta": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mime": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1073741824
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8192
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8192
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600000
+          }
+        },
+        "required": [
+          "mime",
+          "bytes",
+          "sha256"
+        ]
+      },
+      "Upload": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "avatar",
+              "cosmetic",
+              "image",
+              "video",
+              "icon",
+              "theme",
+              "release",
+              "patch"
+            ]
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 32,
+                "maxLength": 32,
+                "pattern": "^[a-fA-F0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "primary": {
+            "$ref": "#/components/schemas/FileMeta"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "purpose",
+          "primary"
+        ],
+        "description": "One reservation covers all parts. For channel images and videos include the current channel instance. Image requires a thumbnail, video a poster. Avatar and cosmetic require a static primary and accept one matching animation. No file bytes, keys or URLs."
+      },
+      "PutGrant": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "thumbnail",
+              "poster",
+              "animated"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Sensitive one-use destination. Never log it. PUT directly without Authorization or redirects."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "content-length": {
+                "type": "string"
+              },
+              "content-type": {
+                "type": "string"
+              },
+              "if-none-match": {
+                "type": "string",
+                "enum": [
+                  "*"
+                ]
+              },
+              "x-amz-checksum-sha256": {
+                "type": "string",
+                "minLength": 44,
+                "maxLength": 44
+              }
+            },
+            "required": [
+              "content-length",
+              "content-type",
+              "if-none-match",
+              "x-amz-checksum-sha256"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "url",
+          "headers"
+        ]
+      },
+      "UploadTicket": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "confirm_until": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "uploads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PutGrant"
+            },
+            "minItems": 1,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "id",
+          "expires_at",
+          "confirm_until",
+          "uploads"
+        ]
+      },
+      "MediaObject": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "thumbnail",
+              "poster",
+              "animated"
+            ]
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/FileMeta"
+          }
+        },
+        "required": [
+          "kind",
+          "key",
+          "metadata"
+        ]
+      },
+      "Media": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "avatar",
+              "cosmetic",
+              "image",
+              "video",
+              "icon",
+              "theme",
+              "release",
+              "patch"
+            ]
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaObject"
+            },
+            "minItems": 1,
+            "maxItems": 2
+          },
+          "public_base_url": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "^https?://",
+            "format": "uri"
+          },
+          "confirmed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          }
+        },
+        "required": [
+          "id",
+          "purpose",
+          "objects",
+          "public_base_url",
+          "confirmed_at"
+        ]
+      },
+      "Avatar": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "upload_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "upload_id"
+        ]
+      },
+      "Asset": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "asset": {
+            "$ref": "#/components/schemas/AssetDescriptor"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "asset"
+        ]
+      },
+      "MediaList": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "totals": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "used_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reserved_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "awaiting_cleanup": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "used_bytes",
+              "reserved_bytes",
+              "awaiting_cleanup"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "owner": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "publishing",
+                    "confirmed",
+                    "expired",
+                    "removed"
+                  ]
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "purpose": {
+                  "type": "string",
+                  "enum": [
+                    "avatar",
+                    "cosmetic",
+                    "image",
+                    "video",
+                    "icon",
+                    "theme",
+                    "release",
+                    "patch"
+                  ]
+                },
+                "created_at": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Unix time in seconds (UTC)"
+                },
+                "confirmed_at": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "Unix time in seconds (UTC)"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cleanup_pending": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "owner",
+                "state",
+                "bytes",
+                "purpose",
+                "created_at",
+                "confirmed_at",
+                "cleanup_pending"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "totals",
+          "items"
+        ]
+      },
       "CreateChannel": {
         "type": "object",
         "additionalProperties": false,
@@ -3364,6 +4197,18 @@
             },
             "required": []
           },
+          "avatar_asset_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "integer",
             "minimum": 0,
@@ -3440,6 +4285,7 @@
           "profile_revision",
           "nickname",
           "equipment",
+          "avatar_asset_id",
           "created_at",
           "edited_at",
           "content",
@@ -4448,6 +5294,18 @@
                     }
                   },
                   "required": []
+                },
+                "avatar_asset_id": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4456,7 +5314,8 @@
                 "level",
                 "profile_revision",
                 "location",
-                "equipment"
+                "equipment",
+                "avatar_asset_id"
               ]
             },
             "maxItems": 100

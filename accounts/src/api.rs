@@ -264,6 +264,19 @@ pub fn router_with_admin(
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
     let routes=Router::new()
         .route("/register",post(register))
+        .route("/media",get(|State(s):App,k:Bearer|async move{
+            let service=s.clone();
+            s.view(k,move|d,t,a|service.media_status(d,t,a)).await}))
+        .route("/media/uploads",post(|State(s):App,Bearer(hash):Bearer,Input(i):Input<rble_protocol::media::Upload>|async move{
+            s.request_media(hash,i).await.map(|v|(StatusCode::CREATED,Json(v)))}))
+        .route("/media/uploads/{id}/confirm",post(|State(s):App,Bearer(hash):Bearer,Path(id):Path<i64>|async move{
+            s.confirm_media(hash,id).await.map(Json)}))
+        .route("/media/{id}",get(|State(s):App,Bearer(hash):Bearer,Path(id):Path<i64>|async move{
+            s.read_media(hash,id).await.map(Json)}))
+        .route("/admin/media",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{
+            s.view(k,move|d,t,a|crate::media::list(d,t,a,p)).await}))
+        .route("/admin/media/{id}",delete(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.edit(k,move|d,t,a|crate::media::remove(d,t,a,id)).await}))
         .route("/members/cards",post(|State(s):App,k:Bearer,Input(i):Input<crate::geo::Members>|async move{
             s.view(k,move|d,t,_|crate::geo::member_cards(d,t,i)).await}))
         .route("/me/connections",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{
@@ -286,6 +299,12 @@ pub fn router_with_admin(
         .route("/me/sessions/{id}",delete(|State(s):App,k:Bearer,Path(id):Path<String>|async move{s.edit(k,move|d,t,a|auth::revoke(d,t,a,&id)).await}))
         .route("/me/cosmetics",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{s.view(k,move|d,t,a|gear::inventory(d,t,a.id,&p)).await}))
         .route("/me/equipment",put(|State(s):App,k:Bearer,Input(i):Input<gear::Loadout>|async move{s.edit(k,move|d,t,a|gear::equip(d,t,a,i)).await}))
+        .route("/me/avatar",put(|State(s):App,k:Bearer,Input(i):Input<crate::media::Avatar>|async move{
+            s.edit(k,move|d,t,a|crate::media::select_avatar(d,t,a,Some(i))).await})
+            .delete(|State(s):App,k:Bearer|async move{
+                s.edit(k,|d,t,a|crate::media::select_avatar(d,t,a,None)).await}))
+        .route("/assets/{id}",get(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.view(k,move|d,_,_|crate::media::asset(d,id)).await}))
         .route("/cosmetics",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{s.view(k,move|d,_,a|gear::catalog(d,a,&p,false)).await}))
         .route("/voice/tickets",post(|State(s):App,k:Bearer,Input(i):Input<voice::TicketInput>|async move{s.edit(k,move|d,t,a|voice::ticket(d,t,a,i)).await}))
         .route("/channels",get(|State(s):App,k:Bearer|async move{

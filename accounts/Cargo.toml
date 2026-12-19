@@ -33,6 +33,8 @@ tower-http = { version = "0.6", features = ["cors","set-header","timeout"] }
 zeroize.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile.workspace = true
+rusty-s3 = { version = "0.12.0", default-features = false, features = ["rustcrypto"] }
+quick-xml = "0.41"
 
 [dev-dependencies]
 tower = {version="0.5",features=["util"]}

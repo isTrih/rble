@@ -42,7 +42,7 @@ impl Fixture {
     fn db(&self) -> Connection {
         Connection::open(self.temp.path().join("registry.sqlite")).unwrap()
     }
-    async fn call(&self, method: &str, path: &str, token: &str, body: Value, status: u16) -> Value {
+    async fn raw(&self, method: &str, path: &str, token: &str, body: Value) -> (u16, Value) {
         let mut builder = Request::builder()
             .method(method)
             .uri(format!("/api/v1/{path}"))
@@ -59,8 +59,12 @@ impl Fixture {
         let code = response.status();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
         let data = serde_json::from_slice::<Value>(&bytes).unwrap();
+        (code.as_u16(), data)
+    }
+    async fn call(&self, method: &str, path: &str, token: &str, body: Value, status: u16) -> Value {
+        let (code, data) = self.raw(method, path, token, body).await;
         assert_eq!(
-            code.as_u16(),
+            code,
             status,
             "{method} {path} failed with {:?}",
             data.get("error")
@@ -1084,6 +1088,8 @@ async fn openapi_matches_live_routes_and_requires_bearer() {
 
 #[path = "support/channels.rs"]
 mod channels;
+#[path = "support/media.rs"]
+mod media;
 
 #[tokio::test]
 async fn remembered_devices_rotate_grants_without_storing_plaintext_or_reviving_revoked_sessions() {

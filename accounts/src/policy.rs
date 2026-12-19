@@ -29,6 +29,7 @@ bitflags! {
         const IP_HISTORY_VIEW=1<<18;
         const CHANNELS_MANAGE=1<<19;
         const MESSAGES_PIN=1<<20;
+        const MEDIA_MANAGE=1<<21;
     }
 }
 use Permissions as P;
@@ -67,6 +68,7 @@ impl Actor {
                 | P::COSMETICS_MANAGE
                 | P::COSMETICS_GRANT
                 | P::AUDIT_READ
+                | P::MEDIA_MANAGE
                 | P::CHANNELS_MANAGE,
         )
     }

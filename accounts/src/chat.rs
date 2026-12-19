@@ -25,6 +25,7 @@ struct Room {
     channel: Channel,
     revision: i64,
     access: Access,
+    upload: bool,
 }
 
 /// A member's other logged-in devices are not present in this channel.
@@ -57,7 +58,19 @@ fn current(db: &Connection, now: i64, actor: &Actor, expected: Option<u32>) -> R
         channel,
         revision,
         access,
+        upload: member.permissions.contains(P::MEDIA_UPLOAD),
     })
+}
+
+pub fn require_upload(db: &Connection, now: i64, actor: &Actor, instance: &str) -> Result<()> {
+    let room = current(db, now, actor, None)?;
+    if room.channel.instance != instance {
+        return Err(Error::conflict("channel_changed"));
+    }
+    if !room.upload || !room.access.send {
+        return Err(Error::FORBIDDEN);
+    }
+    Ok(())
 }
 
 /// WebSockets carry only invalidations. Never place chat content in outbox.
@@ -102,10 +115,18 @@ fn history(
     let mut cache = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let author: i64 = row.get(1)?;
-        let gear = match cache.entry(author) {
+        let (gear, avatar) = match cache.entry(author) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(crate::cosmetics::public_equipment(db, author, now)?)
+                let gear = crate::cosmetics::public_equipment(db, author, now)?;
+                let avatar = crate::media::avatar_id(
+                    db,
+                    author,
+                    gear.get("avatar")
+                        .and_then(|v| v.first())
+                        .map(|a| a.asset_id),
+                )?;
+                e.insert((gear, avatar))
             }
         };
         let quote = if let Some(id) = row.get(7)? {
@@ -128,6 +149,7 @@ fn history(
             content: raw.as_deref().map(serde_json::from_str).transpose()?,
             pinned: row.get(6)?,
             equipment: gear.clone(),
+            avatar_asset_id: *avatar,
             quote,
         });
     }

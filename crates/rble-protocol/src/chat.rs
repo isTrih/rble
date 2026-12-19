@@ -121,6 +121,8 @@ pub struct Message {
     pub profile_revision: i64,
     pub nickname: String,
     pub equipment: crate::Equipment,
+    #[serde(default)]
+    pub avatar_asset_id: Option<i64>,
     pub created_at: i64,
     pub edited_at: Option<i64>,
     pub content: Option<Content>,

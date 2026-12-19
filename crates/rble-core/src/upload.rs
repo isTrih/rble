@@ -1,0 +1,309 @@
+//! Direct uploads. Only the small JSON reservation and confirmation travel
+//! over the authenticated transport. Files are streamed on a separate client.
+use crate::{Error, Identity, Result, Session};
+pub use rble_protocol::media::{FileMeta, Media, Object, Purpose, Usage};
+use rble_protocol::media::{PutGrant, Ticket, Upload};
+use reqwest::{Body, Client, Method, Url, redirect::Policy};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Seek},
+    path::PathBuf,
+    time::Duration,
+};
+use tokio::{fs::File, io::AsyncReadExt};
+use tokio_util::io::ReaderStream;
+
+/// Path of a client-prepared file, never a URL or a server-provided path.
+pub struct Encoded {
+    pub path: PathBuf,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u32,
+}
+struct Prepared {
+    metadata: FileMeta,
+    file: File,
+}
+impl Encoded {
+    fn prepare(self) -> Result<Prepared> {
+        let mut file = std::fs::File::open(self.path)?;
+        let info = file.metadata()?;
+        if !info.is_file() || !(1..=1 << 30).contains(&info.len()) {
+            return Err(Error::Protocol);
+        }
+        let mut hasher = Sha256::new();
+        let mut bytes = 0;
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            let n = file.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            bytes += n as u64;
+            if bytes > info.len() {
+                return Err(Error::Protocol);
+            }
+            hasher.update(&chunk[..n]);
+        }
+        if bytes != info.len() {
+            return Err(Error::Protocol);
+        }
+        file.rewind()?;
+        Ok(Prepared {
+            metadata: FileMeta {
+                bytes,
+                sha256: format!("{:x}", hasher.finalize()),
+                mime: self.mime,
+                width: self.width,
+                height: self.height,
+                duration_ms: self.duration_ms,
+            },
+            file: File::from_std(file),
+        })
+    }
+}
+
+const SIGNED: &str = "content-length;content-type;host;if-none-match;x-amz-checksum-sha256";
+fn destination(grant: &PutGrant, kind: &str, file: &FileMeta, local: bool) -> Result<Url> {
+    let url = Url::parse(&grant.url).map_err(|_| Error::Protocol)?;
+    let debug_loopback =
+        local && url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    if (url.scheme() != "https" && !debug_loopback)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.as_str().len() > 8192
+        || url.host_str().is_none()
+        || grant.kind != kind
+        || file.put_headers().as_ref() != Some(&grant.headers)
+    {
+        return Err(Error::Protocol);
+    }
+    let mut parts = url.path().rsplit('/');
+    if parts.next() != Some(kind)
+        || !parts.next().is_some_and(|k| {
+            k.len() >= 24
+                && k.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
+        || parts.next() != Some("incoming")
+    {
+        return Err(Error::Protocol);
+    }
+    let mut signed = false;
+    let mut signature = false;
+    let mut ttl = false;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "X-Amz-SignedHeaders" if !signed && value == SIGNED => signed = true,
+            "X-Amz-Signature"
+                if !signature
+                    && value.len() == 64
+                    && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                signature = true
+            }
+            "X-Amz-Expires"
+                if !ttl && value.parse::<u32>().is_ok_and(|s| (1..=180).contains(&s)) =>
+            {
+                ttl = true
+            }
+            "X-Amz-SignedHeaders" | "X-Amz-Signature" | "X-Amz-Expires" => {
+                return Err(Error::Protocol);
+            }
+            _ => (),
+        }
+    }
+    if !signed || !signature || !ttl {
+        return Err(Error::Protocol);
+    }
+    Ok(url)
+}
+
+async fn send(http: &Client, url: Url, part: Prepared) -> Result<()> {
+    let mut request = http.put(url);
+    for (name, value) in part.metadata.put_headers().ok_or(Error::Protocol)? {
+        request = request.header(name, value);
+    }
+    let reader = ReaderStream::with_capacity(part.file.take(part.metadata.bytes), 64 * 1024);
+    let response = request.body(Body::wrap_stream(reader)).send().await?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(Error::Api(
+            response.status().as_u16(),
+            "upload_failed".into(),
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Asset {
+    pub id: i64,
+    pub revision: i64,
+    pub asset: Value,
+}
+
+impl Session {
+    pub async fn media_usage(&self) -> Result<Usage> {
+        self.call(Method::GET, "media", None).await
+    }
+    pub async fn asset(&self, id: i64) -> Result<Asset> {
+        let asset: Asset = self
+            .call(Method::GET, &format!("assets/{id}"), None)
+            .await?;
+        if asset.id != id || asset.revision < 1 {
+            return Err(Error::Protocol);
+        }
+        Ok(asset)
+    }
+    pub async fn select_avatar(&self, upload_id: Option<i64>) -> Result<Identity> {
+        #[derive(Deserialize)]
+        struct Profile {
+            user: Identity,
+        }
+        let (method, input) = match upload_id {
+            Some(id) => (Method::PUT, Some(json!({"upload_id":id}))),
+            None => (Method::DELETE, None),
+        };
+        Ok(self.call::<Profile>(method, "me/avatar", input).await?.user)
+    }
+    /// The caller can repeat confirmation after an ambiguous network failure.
+    pub async fn confirm_upload(&self, id: i64) -> Result<Media> {
+        let confirmed: Media = self
+            .call(Method::POST, &format!("media/uploads/{id}/confirm"), None)
+            .await?;
+        if confirmed.id != id {
+            return Err(Error::Protocol);
+        }
+        Ok(confirmed)
+    }
+    pub async fn upload(
+        &self,
+        purpose: Purpose,
+        channel: Option<String>,
+        primary: Encoded,
+        variant: Option<Encoded>,
+    ) -> Result<Media> {
+        // Hash on the blocking pool. Never perform file I/O in an audio callback.
+        let (first, second) = tokio::task::spawn_blocking(move || {
+            Ok::<_, Error>((
+                primary.prepare()?,
+                variant.map(Encoded::prepare).transpose()?,
+            ))
+        })
+        .await
+        .map_err(|_| Error::Cache)??;
+        let input = Upload {
+            purpose,
+            channel,
+            primary: first.metadata.clone(),
+            variant: second.as_ref().map(|p| p.metadata.clone()),
+        };
+        let ticket: Ticket = self
+            .call(Method::POST, "media/uploads", Some(json!(input)))
+            .await?;
+        if ticket.id < 1 || ticket.uploads.len() != input.parts().count() {
+            return Err(Error::Protocol);
+        }
+        let local = matches!(self.server().host(), "127.0.0.1" | "::1");
+        let destinations = input
+            .parts()
+            .zip(&ticket.uploads)
+            .map(|((kind, meta), grant)| destination(grant, kind, meta, local))
+            .collect::<Result<Vec<_>>>()?;
+        let http = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(900))
+            .connect_timeout(Duration::from_secs(8))
+            .build()?;
+        let mut targets = destinations.into_iter();
+        let first = send(&http, targets.next().ok_or(Error::Protocol)?, first);
+        if let Some(second) = second {
+            tokio::try_join!(
+                first,
+                send(&http, targets.next().ok_or(Error::Protocol)?, second)
+            )?;
+        } else {
+            first.await?;
+        }
+        let confirmed = match self.confirm_upload(ticket.id).await {
+            Err(Error::Timeout | Error::Transport) => self.confirm_upload(ticket.id).await?,
+            other => other?,
+        };
+        if confirmed.purpose != purpose
+            || confirmed.objects.len() != input.parts().count()
+            || confirmed
+                .objects
+                .iter()
+                .zip(input.parts())
+                .any(|(o, (k, m))| {
+                    o.kind != k
+                        || o.metadata != *m
+                        || !o.key.starts_with("media/")
+                        || o.key.split('/').count() != 3
+                        || !o.key.ends_with(&format!("/{k}"))
+                })
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(confirmed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn grant() -> (PutGrant, FileMeta) {
+        let file = FileMeta {
+            bytes: 4,
+            sha256: "0".repeat(64),
+            mime: "image/avif".into(),
+            width: 10,
+            height: 10,
+            duration_ms: 0,
+        };
+        let url = format!(
+            "https://example.invalid/bucket/incoming/{}/primary?X-Amz-SignedHeaders={SIGNED}&X-Amz-Expires=60&X-Amz-Signature={}",
+            "a".repeat(32),
+            "b".repeat(64)
+        );
+        (
+            PutGrant {
+                kind: "primary".into(),
+                url,
+                headers: file.put_headers().unwrap(),
+            },
+            file,
+        )
+    }
+    #[test]
+    fn rejects_unexpected_headers_destinations_and_file_changes() {
+        let (mut grant, file) = grant();
+        assert!(destination(&grant, "primary", &file, false).is_ok());
+        assert!(destination(&grant, "poster", &file, false).is_err());
+        let original = grant.url.clone();
+        for raw in [
+            original.replace("https:", "http:"),
+            original.replace("incoming", "media"),
+            original.replace("example.invalid", "account@example.invalid"),
+            original.replace("60&", "3600&"),
+            original.replace("content-length;", ""),
+            original.clone() + "&X-Amz-Expires=1",
+            original.clone() + "#redirect",
+        ] {
+            grant.url = raw;
+            assert!(destination(&grant, "primary", &file, false).is_err());
+        }
+        grant.url = original;
+        grant.headers.insert("authorization".into(), "extra".into());
+        assert!(destination(&grant, "primary", &file, false).is_err());
+        grant.headers.remove("authorization");
+        grant.headers.insert("content-length".into(), "20".into());
+        assert!(destination(&grant, "primary", &file, false).is_err());
+    }
+}

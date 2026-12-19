@@ -4,6 +4,7 @@ use crate::{
     security::valid_text,
     users::Page,
 };
+use rble_protocol::media::{Media, Purpose};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -71,6 +72,70 @@ pub struct AssetDescriptor {
     render: Render,
 }
 impl AssetDescriptor {
+    pub(crate) fn from_media(media: &Media, purpose: Purpose) -> Result<Self> {
+        check(media.purpose == purpose)?;
+        let primary = media.objects.first().ok_or(Error::NOT_FOUND)?;
+        let meta = &primary.metadata;
+        let animated = media.objects.get(1);
+        let format = match animated.map(|o| o.metadata.mime.as_str()) {
+            Some("image/webp") => Some("animated_webp"),
+            Some("image/avif") => Some("animated_avif"),
+            Some("application/vnd.rive") => Some("rive"),
+            Some("application/dotlottie+zip") => Some("dotlottie"),
+            Some("video/webm") => Some("webm_alpha"),
+            Some("video/quicktime" | "video/mp4") => Some("hevc_alpha"),
+            None => None,
+            _ => return Err(Error::bad("invalid_cosmetic")),
+        };
+        let descriptor = Self {
+            static_key: primary.key.clone(),
+            static_format: meta
+                .mime
+                .strip_prefix("image/")
+                .ok_or(Error::bad("invalid_cosmetic"))?
+                .into(),
+            animated_key: animated.map(|o| o.key.clone()),
+            animated_format: format.map(str::to_owned),
+            width: meta.width,
+            height: meta.height,
+            render: Render {
+                duration_ms: animated.map(|o| o.metadata.duration_ms),
+                looping: animated.is_some(),
+                ..Default::default()
+            },
+        };
+        descriptor.validate()?;
+        Ok(descriptor)
+    }
+
+    // Allow existing, pre-provisioned keys outside the managed namespace.
+    // Managed keys must describe an entire confirmed cosmetic group, including
+    // any animation. Never accept private staging keys or mix two groups.
+    fn managed_upload(&self, db: &Connection) -> Result<Option<i64>> {
+        let keys = std::iter::once(&self.static_key).chain(&self.animated_key);
+        let mut managed = false;
+        for key in keys {
+            check(!key.starts_with("incoming/"))?;
+            managed |= key.starts_with("media/");
+        }
+        if !managed {
+            return Ok(None);
+        }
+        let id = db.query_row(
+            "SELECT upload_id FROM media_objects WHERE object_key=? AND kind='primary'",
+            [&self.static_key],
+            |r| r.get(0),
+        )?;
+        let verified = Self::from_media(&crate::media::media(db, id, "")?, Purpose::Cosmetic)?;
+        check(
+            self.static_format == verified.static_format
+                && self.animated_key == verified.animated_key
+                && self.animated_format == verified.animated_format
+                && self.width == verified.width
+                && self.height == verified.height,
+        )?;
+        Ok(Some(id))
+    }
     fn validate(&self) -> Result<()> {
         check(
             object_key(&self.static_key)
@@ -200,6 +265,15 @@ pub fn save(
 ) -> Result<Value> {
     actor.require(P::COSMETICS_MANAGE)?;
     i.validate()?;
+    let mut sources = BTreeSet::new();
+    for descriptor in std::iter::once(&i.asset)
+        .chain(&i.style.corner)
+        .chain(&i.style.layers)
+    {
+        if let Some(upload) = descriptor.managed_upload(db)? {
+            sources.insert(upload);
+        }
+    }
     let asset = serde_json::to_string(&i.asset)?;
     let style = serde_json::to_string(&i.style)?;
     let id = if let Some(id) = id {
@@ -249,6 +323,13 @@ pub fn save(
             params![i.kind,i.name,i.description,db.last_insert_rowid(),style,i.sort_order,i.active])?;
         db.last_insert_rowid()
     };
+    db.execute("DELETE FROM cosmetic_media WHERE cosmetic=?", [id])?;
+    for upload in sources {
+        db.execute(
+            "INSERT INTO cosmetic_media(cosmetic,upload_id) VALUES(?,?)",
+            params![id, upload],
+        )?;
+    }
     events::record(
         db,
         now,

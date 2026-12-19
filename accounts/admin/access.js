@@ -14,9 +14,9 @@ const labels=()=>[
   t("发布配置","Publish config"),t("发布版本","Publish releases"),
   t("管理插件","Manage plugins"),t("管理机器人","Manage bots"),
   t("查看成员 IP","View member IP"),t("管理语音频道","Manage channels"),
-  t("公共置顶","Pin channel messages"),
+  t("公共置顶","Pin channel messages"),t("管理媒体","Manage media"),
 ]
-const reserved = new Set([10,11,12,14,15,16,17])
+const reserved = new Set([10,12,14,15,16,17])
 const scoped = [0,8,9,10,11,12,13,20]
 const bit = n=>1n<<BigInt(n)
 const on = (mask,n)=>Boolean(BigInt(mask ?? 0)&bit(n))

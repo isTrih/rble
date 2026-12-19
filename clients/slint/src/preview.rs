@@ -445,6 +445,7 @@ fn sample_chat(ui: &State) {
             "摩卡 👩‍💻".into()
         },
         equipment: sample_equipment(author),
+        avatar_asset_id: None,
         created_at: 1797595200 + id * 90,
         edited_at: None,
         pinned: false,
