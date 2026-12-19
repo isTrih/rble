@@ -53,10 +53,10 @@ extension View {
                 DebugChecks.runIfRequested(model)
                 #endif
             }
-            .onChange(of: phase) { _, state in
+            .onChange(of: phase, initial: true) { _, state in
                 model.protect(state != .active)
-                if state == .background { model.checks.stop(); Glyphs.clear() }
-                if state == .active && model.account != nil { model.send("refresh") }
+                if state == .background { model.enterBackground(); Glyphs.clear() }
+                if state == .active { model.resume() }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
                 .receive(on: DispatchQueue.main)) { note in
@@ -64,6 +64,11 @@ extension View {
                       let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
                 let flags = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let resume = AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume)
+                let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+                if type == .began && reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue {
+                    model.routeChanged(disconnected: true)
+                    return
+                }
                 model.interruption(began: type == .began, shouldResume: resume)
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
@@ -72,10 +77,14 @@ extension View {
                 let reason = AVAudioSession.RouteChangeReason(rawValue: value)
                 model.routeChanged(disconnected: reason == .oldDeviceUnavailable, added: reason == .newDeviceAvailable)
             }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
+                .receive(on: DispatchQueue.main)) { _ in
+                model.interruption(began: true)
+            }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
                 .receive(on: DispatchQueue.main)) { _ in
                 model.interruption(began: true)
-                model.interruption(began: false)
+                model.interruption(began: false, shouldResume: true)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 Glyphs.clear()

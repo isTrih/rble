@@ -13,7 +13,9 @@ struct Lounge: View {
             Group {
                 if let room = model.room {
                     VStack(spacing: 0) {
-                        RoomHeading(room: room) { showingInfo = true }
+                        if let visit = model.visit {
+                            CallBanner(visit: visit, room: room) { showingInfo = true }
+                        }
                         if let page = model.timeline, page.channel.id == room.current {
                             if page.channel.profile.voiceOnly {
                                 MemberList(room: room)
@@ -42,7 +44,7 @@ struct Lounge: View {
                     Disconnected()
                 }
             }
-            .navigationTitle(model.room?.name ?? "Rble")
+            .navigationTitle("Rble")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if model.connected {
@@ -88,6 +90,13 @@ struct Lounge: View {
             .sheet(isPresented: $showingInfo) {
                 NavigationStack {
                     List {
+                        if let visit = model.visit {
+                            Section("当前通话") {
+                                LabeledContent("频道人数", value: "\(visit.count) 人")
+                                LabeledContent("进入时间") { Text(visit.entered, format: .dateTime.hour().minute().second()) }
+                                LabeledContent("已在频道") { Text(visit.entered, style: .timer).monospacedDigit() }
+                            }
+                        }
                         if let profile = model.timeline?.channel.profile {
                             LabeledContent("频道模式", value: profile.voiceOnly ? "纯语音" : "语音与消息")
                             if !profile.announcement.isEmpty {
@@ -138,34 +147,47 @@ private struct Disconnected: View {
     }
 }
 
-private struct RoomHeading: View {
+private struct CallBanner: View {
     @Environment(Model.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
+    let visit: ChannelVisit
     let room: Room
     let openInfo: () -> Void
 
     var body: some View {
         Button(action: openInfo) {
             HStack(spacing: 10) {
-                HStack(spacing: -7) {
-                    ForEach(room.participants.prefix(4)) { member in
-                        Avatar(name: member.display, talking: model.talking.contains(member.id), size: 29)
-                            .background(.background, in: .circle)
+                if !size.isAccessibilitySize {
+                    HStack(spacing: -10) {
+                        ForEach(room.participants.prefix(2)) { member in
+                            Avatar(name: member.display, talking: model.talking.contains(member.id), size: 34)
+                                .background(.background, in: .circle)
+                        }
                     }
+                    .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(room.participants.count) 人在语音中").font(.subheadline.weight(.medium))
+                    Text(visit.name).font(.headline).lineLimit(1)
+                    Text("\(visit.count) 人 · \(visit.entered, style: .time) 加入")
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     if let text = model.timeline?.channel.profile.announcement, !text.isEmpty {
                         Glyphs.label(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                }
-                Spacer()
-                Label(room.udp ? "UDP" : "TCP", systemImage: "waveform")
-                    .font(.caption.bold()).foregroundStyle(room.udp ? Color.leaf : .orange)
-                Image(systemName: "chevron.down").foregroundStyle(.secondary).font(.caption)
-            }.padding(.horizontal).padding(.vertical, 12).contentShape(.rect)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 3) {
+                    Label(room.udp ? "UDP" : "TCP", systemImage: "waveform")
+                        .font(.caption.bold()).foregroundStyle(room.udp ? Color.leaf : .orange)
+                    Text(visit.entered, style: .timer)
+                        .monospacedDigit().font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("通话时长")
+                }.fixedSize()
+                Image(systemName: "chevron.down").foregroundStyle(.secondary).font(.caption2)
+            }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .bottom) { Divider() }
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 12).padding(.vertical, 6)
         .accessibilityHint("查看频道信息和公告")
     }
 }
@@ -311,16 +333,22 @@ private struct VoiceBar: View {
     var body: some View {
         VStack(spacing: 4) {
             if model.interrupted {
-                Text("系统已暂停通话音频").font(.caption).foregroundStyle(.secondary)
+                Button("恢复通话音频", systemImage: "speaker.wave.2") { model.restoreAudio(manual: true) }
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            } else if model.microphone.denied {
+                Button("前往设置允许使用麦克风", systemImage: "gear") { model.microphone.settings() }
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             } else if model.sound.inputError || model.sound.outputError {
-                Text(model.sound.inputError ? "麦克风不可用" : "音频输出不可用")
-                    .font(.caption).foregroundStyle(.red)
+                Button(model.sound.inputError ? "重试麦克风" : "重试播放", systemImage: "arrow.clockwise") {
+                    model.restoreAudio(manual: true)
+                }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }
             HStack(spacing: 10) {
                 Button(model.audio.muted ? "打开麦克风" : "关闭麦克风",
                        systemImage: model.audio.muted ? "mic.slash.fill" : "mic.fill") {
                     model.setMuted(!model.audio.muted)
-                }.tint(model.audio.muted ? Color.secondary : .leaf).disabled(model.interrupted)
+                }.tint(model.audio.muted ? Color.secondary : .leaf)
+                    .disabled(model.interrupted || model.microphone.pending)
                 Button(model.outputMuted ? "打开声音" : "关闭声音",
                        systemImage: model.outputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") {
                     model.toggleOutput()

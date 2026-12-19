@@ -52,7 +52,20 @@ xcodebuild -project clients/ios/Rble.xcodeproj -scheme Rble -configuration Debug
 
 Use an authorized Apple team to archive. Keep signing keys and profiles outside source control. Verify microphone and local network usage strings, privacy declarations, interruptions, background voice and headset changes on a device. A local signed export still needs an App Store Connect app record, processing and TestFlight assignment.
 
-When iOS interrupts a call, the app closes both audio directions. Only listening may resume automatically, and only with permission from iOS and an unmuted output. A disconnected headset leaves both directions off until the user explicitly enables them again. Test those transitions while switching networks, including when the roster is temporarily unavailable. A missing interruption-ended notification can be recovered by tapping the speaker control.
+While a channel is active, the phone uses its audio background mode for playback or capture. Returning from another app revalidates the audio session and checks both enabled endpoints for driver callbacks. Healthy streams stay open. Only an in-flight handshake gets a short background task. With both audio directions disabled iOS may suspend the process. A long suspension can still expire the server session. Reconnection targets the same channel and keeps the original entry time.
+
+When iOS interrupts a call, the app closes both audio directions. Only listening may resume automatically, and only with permission from iOS and an unmuted output. A disconnected headset leaves both directions off until the user explicitly enables them again. A missing interruption-ended notification can be recovered via 恢复通话音频. An inactive permission sheet defers consent until the scene is active. Leaving the app, dismissing the check, switching rooms or losing the route cancels a pending request.
+
+Run the following against a dedicated **Debug simulator** with the isolated loopback server and its private test directory. The app checks actual audio output and never opens the microphone. The suspension tests briefly pause only the verified simulator process. They require a server with a 30-second timeout.
+
+```sh
+bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --background
+bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --suspend
+bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --expire
+bun clients/ios/smoke.ts "$SIMULATOR_UDID" "$SANDBOX" --admin
+```
+
+On a device, repeat with the screen locked, a Bluetooth headset, an incoming phone call, background audio in another app, permission changes in Settings and Wi-Fi to cellular handover. Compare the reconnect counter and room entry time. Check the remote participant can actually hear speech in both directions. The simulator cannot validate radio handover or physical audio routing.
 
 ## Voice tests
 

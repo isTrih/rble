@@ -332,6 +332,7 @@ where
         .build_input_stream(
             config,
             move |data: &[T], info| {
+                meter.input_callbacks.fetch_add(1, Ordering::Relaxed);
                 let epoch = gate.revision();
                 if epoch & super::RECORD == 0 {
                     return;
@@ -507,6 +508,7 @@ fn playback<T: SizedSample + FromSample<f32>>(
         .build_output_stream(
             config,
             move |data: &mut [T], info| {
+                meter.output_callbacks.fetch_add(1, Ordering::Relaxed);
                 let now = Instant::now();
                 let size = data.len() / channels;
                 cadence.callback(now, &schedule, rate, size);

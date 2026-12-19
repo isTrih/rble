@@ -72,8 +72,7 @@ struct SoundProgress: Decodable {
         warning = false
         sample = nil
         status = "正在请求麦克风权限…"
-        Task {
-            let granted = await AVAudioApplication.requestRecordPermission()
+        model.microphone.request { [self] granted in
             guard id == request, mode == .permission else { return }
             guard granted else { finish("请在系统设置中允许使用麦克风", warning: true); return }
             guard allowed else { finish("已停止，轻点可重新试音"); return }
@@ -111,6 +110,7 @@ struct SoundProgress: Decodable {
 
     func stop(_ text: String = "已停止") {
         guard mode != .idle else { return }
+        if mode == .permission { model.microphone.cancel() }
         request &+= 1
         model.send("cancel_check")
         if listening { finish(text) }
@@ -152,6 +152,9 @@ struct DeviceCheckView: View {
                     }.disabled(test.listening)
                 }
                 Section {
+                    if model.microphone.denied {
+                        Button("前往设置允许使用麦克风", systemImage: "gear") { model.microphone.settings() }
+                    }
                     Toggle("降噪", isOn: $test.denoise)
                         .disabled(test.listening)
                     VStack(alignment: .leading, spacing: 14) {

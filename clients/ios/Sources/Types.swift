@@ -24,6 +24,7 @@ struct VoiceQuality: Decodable {
 
     struct Playback: Decodable {
         let receivedMs, concealedMs, recoveredMs, driverXruns: UInt64
+        let inputCallbacks, outputCallbacks: UInt64
         let inputUs, outputUs: UInt64?
 
         func driverDelay(_ microseconds: UInt64?) -> String {
@@ -99,6 +100,33 @@ struct Room: Decodable {
     let members: [Peer]
     var name: String { navigation.first { $0.id == current }?.name ?? "语音频道" }
     var participants: [Peer] { members.filter { $0.channel == current } }
+}
+
+/// A roster update or temporary loss of the connection is not a new visit.
+/// Directory metadata may arrive later than the voice roster.
+struct ChannelVisit: Equatable {
+    let channel: UInt32
+    let instance: String
+    let name: String
+    let count: Int
+    let entered: Date
+
+    init(room: Room, previous: Self?, now: Date = .now) {
+        let lane = room.navigation.first { $0.id == room.current }
+        let key = lane?.instance ?? ""
+        channel = room.current
+        count = room.participants.count
+        if let previous, previous.channel == room.current,
+           key.isEmpty || previous.instance.isEmpty || previous.instance == key {
+            entered = previous.entered
+            instance = key.isEmpty ? previous.instance : key
+            name = lane?.name ?? previous.name
+        } else {
+            entered = now
+            instance = key
+            name = room.name
+        }
+    }
 }
 
 struct LoginDevice: Decodable, Identifiable {

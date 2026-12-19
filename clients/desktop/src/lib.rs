@@ -117,6 +117,7 @@ pub enum Command {
     ListAudio,
     Diagnostics,
     ReopenAudio,
+    WakeVoice,
     Refresh,
 }
 #[derive(Serialize, Clone)]
@@ -352,6 +353,11 @@ impl Desktop {
                 state.attempt = state.attempt.wrapping_add(1);
             }),
             Command::Leave => self.voice.send_modify(room::Intent::leave),
+            // Interrupt retry backoff only. Foregrounding must never join
+            // a different room, restart healthy audio or re-enable a call.
+            Command::WakeVoice => self.voice.send_modify(|state| {
+                state.wake = state.wake.wrapping_add(1);
+            }),
             Command::ReopenAudio => self.voice.send_modify(|state| {
                 state.suspend(true);
                 state.audio.pressed = false;
@@ -413,6 +419,10 @@ mod tests {
         assert_eq!(before.audio, state.borrow().audio);
         assert_ne!(before.cutoff, state.borrow().cutoff);
         assert!(app.dispatch(Command::Join { channel: Some(11) }));
+        let attempt = state.borrow().attempt;
+        assert!(app.dispatch(Command::WakeVoice));
+        assert_eq!(state.borrow().attempt, attempt);
+        assert_eq!(state.borrow().wake, 1);
         assert_eq!(state.borrow().channel, Some(11));
         assert_eq!(state.borrow().audio, options);
         options.muted = true;
@@ -420,6 +430,7 @@ mod tests {
         assert!(app.dispatch(Command::Press { down: true }));
         assert!(state.borrow().audio.muted && !state.borrow().audio.pressed);
         assert!(app.dispatch(Command::Leave));
+        assert!(app.dispatch(Command::WakeVoice));
         assert!(!state.borrow().enabled && state.borrow().channel.is_none());
     }
 }

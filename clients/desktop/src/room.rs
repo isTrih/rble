@@ -3,7 +3,7 @@
 use super::{Emit, Update};
 use rble_core::{
     Error, MemberCard, Result, Session,
-    audio::{Engine, Options, Status},
+    audio::{Engine, Options, Playback, Status},
     chat::{Directory, Mode},
     voice::{Channel, Event, Member, Roster, Voice},
 };
@@ -206,6 +206,7 @@ pub(super) struct Intent {
     pub diagnostics: u64,
     pub route: u64,
     pub attempt: u64,
+    pub wake: u64,
 }
 impl Default for Intent {
     fn default() -> Self {
@@ -223,6 +224,7 @@ impl Default for Intent {
             diagnostics: 0,
             route: 0,
             attempt: 0,
+            wake: 0,
         }
     }
 }
@@ -381,7 +383,12 @@ impl Cards {
             });
         }
     }
-    fn display(&self, roster: &Roster, intent: &Intent, emit: &Emit) {
+    fn display(&self, roster: &Roster, intent: &Intent, moving: &Option<Move>, emit: &Emit) {
+        // Rejoining can land in the default room while the server applies
+        // the last destination. Do not publish this as a new channel visit.
+        if moving.is_some() {
+            return;
+        }
         let room = Room::view(roster, &self.data.borrow(), intent);
         emit(Update::Voice {
             phase: "connected",
@@ -411,6 +418,11 @@ impl Move {
         (self.wanted != self.sent && Some(self.wanted) != current).then(|| Self::new(self.wanted))
     }
 }
+fn stalled(before: Playback, after: Playback, options: &Options) -> bool {
+    (!options.deaf && before.output_callbacks == after.output_callbacks)
+        || (!options.muted && before.input_callbacks == after.input_callbacks)
+}
+
 async fn connected(
     mut cards: Cards,
     mut voice: Voice,
@@ -455,9 +467,10 @@ async fn connected(
     }
     intent.apply_levels(&audio, &roster);
     let mut status = audio.status();
+    let mut wake_check = None;
     let mut speakers = Speakers::default();
     cards.load(&roster, Refresh::All);
-    cards.display(&roster, &intent, emit);
+    cards.display(&roster, &intent, &moving, emit);
     loop {
         let deadline = speakers.live.values().min().copied();
         tokio::select! {
@@ -477,6 +490,13 @@ async fn connected(
                     }
                 }
                 if desired.route!=intent.route {audio.reopen_devices();}
+                if desired.wake != intent.wake {
+                    // A system audio interruption can leave a valid handle
+                    // with no callbacks. Check once, off the audio thread.
+                    wake_check=Some((Instant::now()+Duration::from_millis(650),audio.playback()));
+                } else if desired.route!=intent.route || desired.audio!=intent.audio {
+                    wake_check=None;
+                }
                 if desired.audio!=intent.audio || desired.cutoff!=intent.cutoff {
                     desired.apply_input(&audio,rx,&roster,moving.is_some());
                     if desired.audio.wire_mute()!=intent.audio.wire_mute(){
@@ -489,7 +509,7 @@ async fn connected(
                 let volume=!Arc::ptr_eq(&desired.levels,&intent.levels);
                 if volume {desired.apply_levels(&audio,&roster);}
                 if volume || desired.directory.as_ref().map(Arc::as_ptr)!=intent.directory.as_ref().map(Arc::as_ptr) {
-                    cards.display(&roster,&desired,emit);
+                    cards.display(&roster,&desired,&moving,emit);
                 }
                 if desired.refresh!=intent.refresh {
                     // Several updates may coalesce into a single watch wake-up.
@@ -505,6 +525,12 @@ async fn connected(
                     emit(Update::Quality { state:crate::Diagnostics { network:voice.quality(), playback:audio.playback() } });
                 }
                 intent=desired;
+            },
+            _=expire(wake_check.map(|(until,_)|until))=>{
+                if let Some((_,before))=wake_check.take()
+                    && stalled(before,audio.playback(),&intent.effective(&roster,moving.is_some())) {
+                    audio.reopen_devices();
+                }
             },
             incoming=voice.next_timed()=>match incoming?{
                 (_, Event::Changed)=>{
@@ -533,7 +559,7 @@ async fn connected(
                     speakers.publish(emit);
                     // The previous subscription did not cover the new room.
                     cards.load(&roster, if switched { Refresh::All } else { Refresh::Roster });
-                    cards.display(&roster,&intent,emit);
+                    cards.display(&roster,&intent,&moving,emit);
                 }
                 (_, Event::Denied)=>{
                     if let Some(request)=moving.take() {
@@ -544,6 +570,7 @@ async fn connected(
                         }
                         current.send_replace(*last_channel);
                         intent.apply_input(&audio,rx,&roster,false);
+                        cards.display(&roster,&intent,&moving,emit);
                     }
                     emit(Update::Failure{message:"当前账号没有进入或发言的频道权限。"});
                 }
@@ -568,7 +595,7 @@ async fn connected(
                             }
                         });
                         cards.dirty.clear();
-                        cards.display(&roster,&intent,emit);
+                        cards.display(&roster,&intent,&moving,emit);
                     },
                     Some(Ok(Err(Error::Revoked)))=>return Err(Error::Revoked),
                     _=>{}
@@ -586,6 +613,7 @@ async fn connected(
                     if Some(request.wanted)==*last_channel {
                         current.send_replace(*last_channel);
                         intent.apply_input(&audio,rx,&roster,false);
+                        cards.display(&roster,&intent,&moving,emit);
                     } else if !request.retried || request.wanted!=request.sent {
                         sender.join(request.wanted).await?;
                         moving=Some(Move{retried:true,deadline:Instant::now()+Duration::from_secs(4),..Move::new(request.wanted)});
@@ -682,7 +710,7 @@ pub(super) async fn run(
                 });
                 tokio::select! {
                     _=sleep(Duration::from_secs(wait))=>wait=(wait*2).min(30),
-                    _=rx.wait_for(|v|!v.enabled || v.attempt!=intent.attempt)=>wait=1,
+                    _=rx.wait_for(|v|!v.enabled || v.attempt!=intent.attempt || v.wake!=intent.wake)=>wait=1,
                 }
                 if !rx.borrow().enabled {
                     emit(Update::Voice {
@@ -717,6 +745,23 @@ pub(super) async fn run(
 mod tests {
     use super::*;
     use rble_core::chat::{Layout, Listing, Section};
+    #[test]
+    fn foreground_checks_only_enabled_endpoints() {
+        let old = Playback::default();
+        let mut live = Playback {
+            output_callbacks: 1,
+            ..old
+        };
+        let mut settings = Options::listen_only();
+        assert!(!stalled(old, live, &settings));
+        assert!(stalled(live, live, &settings));
+        settings.deaf = true;
+        assert!(!stalled(live, live, &settings));
+        settings.muted = false;
+        assert!(stalled(old, live, &settings));
+        live.input_callbacks = 1;
+        assert!(!stalled(old, live, &settings));
+    }
     #[test]
     fn headings_have_no_route_and_unknown_channels_are_filtered() {
         let lanes: Vec<_> = [0, 3, 4, 5]

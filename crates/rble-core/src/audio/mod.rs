@@ -161,6 +161,8 @@ pub struct Playback {
     /// Driver timestamp estimates, independent of codec, mixer and network.
     pub input_us: Option<u64>,
     pub output_us: Option<u64>,
+    pub input_callbacks: u64,
+    pub output_callbacks: u64,
     pub driver_xruns: u64,
 }
 #[derive(Default)]
@@ -170,6 +172,8 @@ struct Meter {
     shortened: AtomicU64,
     input_us: AtomicU64,
     output_us: AtomicU64,
+    input_callbacks: AtomicU64,
+    output_callbacks: AtomicU64,
     driver_xruns: AtomicU64,
 }
 impl Meter {
@@ -186,6 +190,8 @@ impl Meter {
         Playback {
             input_us: delay(&self.input_us),
             output_us: delay(&self.output_us),
+            input_callbacks: self.input_callbacks.load(Ordering::Relaxed),
+            output_callbacks: self.output_callbacks.load(Ordering::Relaxed),
             driver_xruns: self.driver_xruns.load(Ordering::Relaxed),
             received_ms: self.received.load(Ordering::Relaxed) * 10,
             concealed_ms: self.concealed.load(Ordering::Relaxed) * 10,

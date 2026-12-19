@@ -38,9 +38,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var message = ""
     var failed = false
     var protected = false
+    let microphone = MicrophoneAccess()
     @ObservationIgnored private let hardware = AudioSession()
     @ObservationIgnored lazy var checks = DeviceCheck(self, hardware: hardware)
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private let window = ReconnectWindow()
+    @ObservationIgnored private(set) var background = false
+    private(set) var reconnects = 0
+    private(set) var visit: ChannelVisit?
     @ObservationIgnored private var started = false
     private(set) var interrupted = false
     @ObservationIgnored private let decoder: JSONDecoder = {
@@ -110,6 +114,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         clearMessage()
         release()
         if let id, room?.current == id { return }
+        microphone.cancel()
+        if !inCall { reconnects = 0 }
         if !connected && !audio.deaf {
             do { try hardware.activate(recording: false) }
             catch { self.error("系统音频暂时不可用。"); return }
@@ -121,30 +127,30 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     func leave() {
         release()
-        generation += 1
+        microphone.cancel()
+        window.end()
         audio.muted = true
         if send("leave"), !connected {
             // Join and cancel may coalesce before Rust publishes a roster.
             // In that case there is no later offline event to close audio.
             phase = "offline"
+            visit = nil
             interrupted = false
             hardware.stop()
         }
     }
 
     func setMuted(_ muted: Bool) {
-        generation += 1
-        let request = generation
         release()
         if muted {
+            microphone.cancel()
             audio.muted = true
             configure()
             return
         }
-        guard !interrupted else { return }
-        Task {
-            let permitted = await AVAudioApplication.requestRecordPermission()
-            guard generation == request, connected, !interrupted, !protected else { return }
+        guard connected, !interrupted, !protected else { return }
+        microphone.request { [self] permitted in
+            guard connected, !interrupted, !protected else { return }
             guard permitted else { error("请在系统设置中允许 Rble 使用麦克风。"); return }
             do {
                 try hardware.activate(recording: true)
@@ -208,6 +214,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     func protect(_ inactive: Bool) {
         protected = inactive
+        microphone.scene(active: !inactive)
         if inactive {
             // iOS can briefly deactivate the scene for the permission sheet.
             // A real move to the background always cancels a pending request.
@@ -217,11 +224,52 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         }
     }
 
+    func enterBackground() {
+        background = true
+        checks.stop()
+        microphone.cancel()
+        if phase == "reconnecting" || phase == "connecting" { window.begin() }
+    }
+
+    func resume() {
+        background = false
+        window.end()
+        guard account != nil else { return }
+        if inCall && !interrupted {
+            if !audio.muted && AVAudioApplication.shared.recordPermission != .granted {
+                setMuted(true)
+                error("麦克风权限已关闭，已为你闭麦。")
+            }
+            if !audio.deaf || !audio.muted { restoreAudio() }
+        }
+        if inCall { send("wake_voice") }
+        send("refresh")
+    }
+
+    func restoreAudio(manual: Bool = false) {
+        guard inCall else { return }
+        if interrupted {
+            if manual { interruption(began: false, shouldResume: true) }
+            return
+        }
+        do {
+            try hardware.activate(recording: !audio.muted, revalidate: true)
+            route = hardware.description
+            if hardware.changedRoute() || manual || sound.inputError || sound.outputError {
+                release()
+                send("reopen_audio")
+            }
+        } catch {
+            interruption(began: true)
+            self.error("暂时无法恢复通话音频，请检查其他应用的通话状态。")
+        }
+    }
+
     func interruption(began: Bool, shouldResume: Bool = false) {
         if began && checks.listening { checks.stop("试音已中断") }
         guard inCall else { return }
         if began {
-            generation += 1
+            microphone.cancel()
             audio.muted = true
             interrupted = true
             configure()
@@ -249,7 +297,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         if disconnected && inCall {
             // Losing a headset may select both the loudspeaker and the phone
             // microphone. Invalidate any pending permission callback as well.
-            generation += 1
+            microphone.cancel()
             audio.muted = true
             audio.deaf = true
             configure()
@@ -330,7 +378,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if !user.canReadConnections && historyTarget != user.id { clearHistory() }
             if !user.canManageChannels { directory = nil; channel = nil }
         case .signedOut:
-            generation += 1
+            microphone.cancel()
+            window.end()
+            visit = nil
+            reconnects = 0
             release()
             account = nil
             room = nil
@@ -357,10 +408,20 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .voice(let state, let next):
             if room?.udp != next?.udp || next == nil { quality = nil }
             if next?.current != room?.current || next == nil {
-                generation += 1
+                microphone.cancel()
                 release()
                 timeline = nil
                 draft = Draft()
+            }
+            if state == "reconnecting" && phase != state {
+                reconnects += 1
+                if background { window.begin() }
+            }
+            if state == "connected" || state == "offline" { window.end() }
+            if let next {
+                visit = ChannelVisit(room: next, previous: visit)
+            } else if state == "offline" {
+                visit = nil
             }
             phase = state
             room = next

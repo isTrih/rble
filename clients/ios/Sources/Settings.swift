@@ -92,8 +92,11 @@ private struct SoundPreferences: View {
                 Toggle("按住说话", isOn: preference(\.pushToTalk))
                 Toggle("降噪", isOn: preference(\.noiseSuppression))
                 Toggle("回声消除", isOn: preference(\.echoCancellation))
-                if model.sound.inputError || model.sound.outputError {
-                    Button("重新连接音频设备") { model.release(); model.send("reopen_audio") }
+                if model.microphone.denied {
+                    Button("前往设置允许使用麦克风") { model.microphone.settings() }
+                }
+                if model.sound.inputError || model.sound.outputError || model.interrupted {
+                    Button("重新连接音频设备") { model.restoreAudio(manual: true) }
                 }
             }
             Section("输出") {
@@ -102,6 +105,7 @@ private struct SoundPreferences: View {
             }
             Section {
                 LabeledContent("语音连接", value: model.status)
+                LabeledContent("本次通话重连", value: "\(model.reconnects) 次")
                 if let room = model.room {
                     LabeledContent(room.udp ? "UDP 往返时间" : "TCP 往返时间",
                                    value: model.quality?.delay(udp: room.udp) ?? "测量中")

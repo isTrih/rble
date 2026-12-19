@@ -1,5 +1,6 @@
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
+import AVFAudio
 
 /// Exercise the actual protocol using an isolated, loopback-only CA. This
 /// code is excluded from both release and device builds. No mic is opened.
@@ -40,6 +41,84 @@ enum DebugChecks {
         guard !model.interrupted, model.phase == "offline" else { throw Failure(step: "canceljoin") }
     }
 
+    private static func permissions() async throws {
+        // Neither this fake nor the network checks access a real microphone.
+        final class Prompt {
+            var value: MicrophoneAccess.Permission = .undetermined
+            var answer: CheckedContinuation<Bool, Never>?
+            var results = [Bool]()
+        }
+        let fake = Prompt()
+        let access = MicrophoneAccess(read: { fake.value }, prompt: {
+            await withCheckedContinuation { fake.answer = $0 }
+        })
+        access.request { fake.results.append($0) }
+        try await wait("permission prompt") { fake.answer != nil }
+        access.scene(active: false)
+        fake.value = .granted
+        fake.answer?.resume(returning: true)
+        fake.answer = nil
+        try await Task.sleep(for: .milliseconds(30))
+        guard access.pending, fake.results.isEmpty else { throw Failure(step: "inactive consent") }
+        access.scene(active: true)
+        access.scene(active: true)
+        guard !access.pending, fake.results == [true] else { throw Failure(step: "deferred consent") }
+        fake.value = .undetermined
+        access.request { fake.results.append($0) }
+        try await wait("background prompt") { fake.answer != nil }
+        access.scene(active: false)
+        access.cancel()
+        fake.value = .granted
+        fake.answer?.resume(returning: true)
+        fake.answer = nil
+        access.scene(active: true)
+        try await Task.sleep(for: .milliseconds(30))
+        guard fake.results == [true] else { throw Failure(step: "cancel consent") }
+        fake.value = .denied
+        access.request { fake.results.append($0) }
+        guard access.denied, fake.results == [true, false] else { throw Failure(step: "revoked consent") }
+        fake.value = .granted
+        access.scene(active: true)
+        guard !access.denied, fake.results == [true, false] else { throw Failure(step: "settings consent") }
+    }
+
+    private static func backgroundCall(_ model: Model, base: URL, expire: Bool) async throws {
+        guard let session = model.room?.session, let visit = model.visit, visit.count > 0,
+              model.audio.muted, !model.audio.deaf else { throw Failure(step: "invalid call") }
+        let attempts = model.reconnects
+        try await Task.sleep(for: .milliseconds(500))
+        model.send("diagnostics")
+        try await wait("playback") { (model.quality?.playback.outputCallbacks ?? 0) > 0 }
+        let initial = model.quality?.playback.outputCallbacks ?? 0
+        try "ready".write(to: base.appending(path: "switch"), atomically: true, encoding: .utf8)
+        try await wait("background") { model.background }
+        let start = Date.now
+        while model.protected && Date.now.timeIntervalSince(start) < 70 {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        guard !model.background, !model.protected, Date.now.timeIntervalSince(start) > 30 else {
+            throw Failure(step: "foreground")
+        }
+        try await Task.sleep(for: .seconds(2))
+        if expire {
+            try await wait("rejoin") { model.reconnects > attempts && model.room?.current == visit.channel && model.room?.udp == true }
+        } else if model.room?.session != session || model.reconnects != attempts {
+            throw Failure(step: "unnecessary reconnect")
+        }
+        guard model.visit?.entered == visit.entered, model.audio.pushToTalk,
+              model.phase == "connected", model.audio.muted, !model.audio.deaf, !model.interrupted else {
+            throw Failure(step: "call continuity")
+        }
+        model.send("diagnostics")
+        try await wait("resumed playback") { (model.quality?.playback.outputCallbacks ?? 0) > (expire ? 0 : initial) }
+        let resumed = model.quality?.playback.outputCallbacks ?? 0
+        try await Task.sleep(for: .milliseconds(350))
+        model.send("diagnostics")
+        try await wait("live playback") { (model.quality?.playback.outputCallbacks ?? 0) > resumed }
+        guard model.quality?.playback.inputCallbacks == 0 else { throw Failure(step: "mic privacy") }
+        model.toggleOutput()
+    }
+
     static func runIfRequested(_ model: Model) {
         let env = ProcessInfo.processInfo.environment
         guard !started, env["RBLE_SMOKE"] == "1", let path = env["RBLE_LOCAL_TEST"] else { return }
@@ -56,6 +135,7 @@ enum DebugChecks {
                     throw Failure(step: "public appearance")
                 }
                 try await wait("bootstrap") { model.host == "127.0.0.1" && !model.protected }
+                try await permissions()
                 let checks = model.checks
                 checks.open()
                 checks.network()
@@ -101,18 +181,24 @@ enum DebugChecks {
                     guard model.historyTarget == nil else { throw Failure(step: "privacy") }
                 }
                 try interruptions(model)
+                let switchApps = env["RBLE_SWITCH_APPS"] == "1"
                 model.audio.muted = true
-                model.audio.deaf = true
+                model.audio.deaf = !switchApps
                 model.audio.pushToTalk = true
                 model.configure()
-                model.join()
+                let expire = env["RBLE_EXPIRE"] == "1"
+                model.join(expire ? 101 : nil)
                 try await wait("udp") { model.room?.udp == true && model.timeline?.access.send == true }
+                guard let visit = model.visit, visit.count == model.room?.participants.count,
+                      visit.channel == model.room?.current else { throw Failure(step: "visit") }
+                if switchApps { try await backgroundCall(model, base: base, expire: expire) }
                 model.send("diagnostics")
                 try await wait("network timings") { model.quality?.udpRttMs != nil }
                 model.send("tunnel", ["enabled": true])
                 try await wait("tcp") { model.room?.udp == false }
                 model.send("tunnel", ["enabled": false])
                 try await wait("udp restore") { model.room?.udp == true }
+                guard model.visit?.entered == visit.entered else { throw Failure(step: "visit reset") }
                 model.send("reopen_audio")
                 model.loadHistory(user.id)
                 try await wait("history") { !model.history.isEmpty }
@@ -161,10 +247,11 @@ enum DebugChecks {
                 let target: UInt32 = model.room?.current == 101 ? 0 : 101
                 model.join(target)
                 try await wait("switch") { model.room?.current == target && model.timeline?.channel.id == target }
+                guard model.visit?.channel == target, model.visit?.entered != visit.entered else { throw Failure(step: "visit move") }
                 guard model.audio.muted, model.audio.deaf, model.audio.pushToTalk, model.draft.text.isEmpty,
                       model.history.isEmpty else { throw Failure(step: "state") }
                 model.leave()
-                try await wait("leave") { !model.connected && model.phase == "offline" }
+                try await wait("leave") { !model.connected && model.phase == "offline" && model.visit == nil }
                 model.send("logout")
                 try await wait("logout") { model.account == nil && model.sessions.isEmpty }
                 status = "PASS"

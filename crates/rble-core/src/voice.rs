@@ -32,6 +32,9 @@ const ACTIVE_PROBE: Duration = Duration::from_millis(140);
 const PROBE_MIN_WAIT: Duration = Duration::from_millis(65);
 const IDLE_PROBE: Duration = Duration::from_millis(500);
 const RESYNC_INTERVAL: Duration = Duration::from_secs(5);
+const HEARTBEAT_PERIOD: Duration = Duration::from_secs(4);
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(18);
+const RESUME_PROBE: Duration = Duration::from_secs(3);
 
 /// Round-trip timing comes from matched encrypted probes. The native server
 /// reports cumulative uplink datagrams (including probes) in its TCP heartbeat.
@@ -343,6 +346,53 @@ impl Voice {
     }
 }
 
+// The process itself can be suspended between ticks. After a local scheduling
+// gap, probe an existing TLS connection once before throwing it away. A dead
+// path must not earn another extension until a fresh, matching reply arrives.
+struct Heartbeat {
+    probe: Probe,
+    next: Instant,
+    expires: Instant,
+    previous: Instant,
+    recovering: bool,
+}
+
+impl Heartbeat {
+    fn new(now: Instant) -> Self {
+        Self {
+            probe: Probe::default(),
+            next: now,
+            expires: now + HEARTBEAT_TIMEOUT,
+            previous: now,
+            recovering: false,
+        }
+    }
+    fn tick(&mut self, now: Instant) -> Result<bool> {
+        let gap = now.duration_since(self.previous);
+        self.previous = now;
+        if !self.recovering && gap > HEARTBEAT_PERIOD && now + RESUME_PROBE >= self.expires {
+            self.recovering = true;
+            self.expires = now + RESUME_PROBE;
+            self.next = now;
+            self.probe = Probe::default();
+        }
+        if now >= self.expires {
+            return Err(Error::Timeout);
+        }
+        if now < self.next {
+            return Ok(false);
+        }
+        self.next = now + HEARTBEAT_PERIOD;
+        Ok(true)
+    }
+    fn reply(&mut self, id: u64) -> Option<u32> {
+        let rtt = self.probe.finish(id)?;
+        self.expires = Instant::now() + HEARTBEAT_TIMEOUT;
+        self.recovering = false;
+        Some(rtt)
+    }
+}
+
 struct Link {
     tcp: TlsStream<TcpStream>,
     buf: BytesMut,
@@ -354,12 +404,11 @@ struct Link {
     last_udp: Option<Instant>,
     last_media: Option<Instant>,
     probe: Probe,
-    tcp_probe: Probe,
+    heartbeat: Heartbeat,
     read_paused: bool,
     retry_marker: bool,
     last_sync: Option<Instant>,
     quality: watch::Sender<Quality>,
-    last_ping: Instant,
     shared: Arc<Shared>,
 }
 async fn frame(
@@ -445,12 +494,11 @@ impl Link {
             last_udp: None,
             last_media: None,
             probe: Probe::default(),
-            tcp_probe: Probe::default(),
+            heartbeat: Heartbeat::new(Instant::now()),
             read_paused: false,
             retry_marker: false,
             last_sync: None,
             quality: watch::Sender::new(Quality::default()),
-            last_ping: Instant::now(),
             shared: Arc::default(),
         };
         link.send(
@@ -636,8 +684,7 @@ impl Link {
             }
             3 => {
                 let reply = tcp::Ping::decode(data)?;
-                if let Some(rtt) = reply.timestamp.and_then(|id| self.tcp_probe.finish(id)) {
-                    self.last_ping = Instant::now();
+                if let Some(rtt) = reply.timestamp.and_then(|id| self.heartbeat.reply(id)) {
                     self.quality.send_modify(|q| {
                         q.tcp_rtt_ms = Some(rtt);
                         q.uplink_good = reply.good.unwrap_or_default();
@@ -778,7 +825,6 @@ impl Link {
         events: mpsc::Sender<Incoming>,
     ) -> Result<()> {
         let mut last_tick: Option<Instant> = None;
-        let mut next_tcp = Instant::now();
         let mut buf = [0; MAX_MEDIA + 5];
         let mut media = Vec::with_capacity(MAX_MEDIA);
         loop {
@@ -833,11 +879,9 @@ impl Link {
                 }
                 _=sleep_until(deadline)=>{
                     last_tick = Some(Instant::now());
-                    if self.last_ping.elapsed()>Duration::from_secs(18){return Err(Error::Timeout)}
                     let timestamp=rand::random::<u64>()|1;
-                    if Instant::now()>=next_tcp {
-                        next_tcp=Instant::now()+Duration::from_secs(4);
-                        self.tcp_probe.start(timestamp);
+                    if self.heartbeat.tick(Instant::now())? {
+                        self.heartbeat.probe.start(timestamp);
                         self.send(3,&tcp::Ping{timestamp:Some(timestamp),..Default::default()}).await?;
                     }
                     // A single late reply (including one spanning an idle to
@@ -949,6 +993,45 @@ mod tests {
                 .unwrap();
             assert_eq!(&data[..n], b"v");
         }
+    }
+    #[test]
+    fn scheduling_gap_gets_one_fresh_probe_without_hiding_an_outage() {
+        let start = Instant::now();
+        let mut normal = Heartbeat::new(start);
+        for s in 0..18 {
+            assert_eq!(
+                normal.tick(start + Duration::from_secs(s)).unwrap(),
+                s % 4 == 0
+            );
+        }
+        assert!(matches!(
+            normal.tick(start + HEARTBEAT_TIMEOUT),
+            Err(Error::Timeout)
+        ));
+        let resume = start + Duration::from_secs(30);
+        let mut paused = Heartbeat::new(start);
+        assert!(paused.tick(start).unwrap());
+        paused.probe.start(1);
+        assert!(paused.tick(resume).unwrap());
+        paused.probe.start(2);
+        assert_eq!(paused.reply(1), None);
+        assert!(!paused.tick(resume + Duration::from_secs(2)).unwrap());
+        assert!(matches!(
+            paused.tick(resume + RESUME_PROBE),
+            Err(Error::Timeout)
+        ));
+        assert!(matches!(
+            paused.tick(resume + HEARTBEAT_TIMEOUT),
+            Err(Error::Timeout)
+        ));
+
+        let mut live = Heartbeat::new(start - HEARTBEAT_TIMEOUT);
+        assert!(live.tick(start).unwrap());
+        live.probe.start(3);
+        assert!(live.reply(3).is_some());
+        assert!(!live.recovering);
+        assert!(!live.tick(start + RESUME_PROBE).unwrap());
+        assert!(live.tick(start + HEARTBEAT_PERIOD).unwrap());
     }
     #[test]
     fn only_matching_probes_update_the_clock_once() {
