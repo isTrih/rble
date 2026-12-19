@@ -16,6 +16,8 @@ const name="Rble-"+version+"-"+build+"-macos-arm64.pkg";
 const bundle="top.trih.rble";
 const identifier=bundle+".pkg";
 const files=[...executables,"Contents/Info.plist","Contents/_CodeSignature/CodeResources",
+    // Stapler adds the notarization ticket separately from the code signature.
+    ...checkOnly ? [] : ["Contents/CodeResources"],
     ...["AppIcon.icns","LICENSE","OpenMoji-License.txt","OpenMoji-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Contents/Resources/"+f)];
 const run=(tool:string,params:string[],stderr=false) => {
   const p=Bun.spawnSync([tool,...params],{stdout:"pipe",stderr:"pipe",timeout:120000});
@@ -34,12 +36,12 @@ function verify(path:string){
       throw Error("Missing executable permission or wrong architecture.");
   }
   run("codesign",["--verify","--deep","--strict",path]);
+  if(!checkOnly) run("xcrun",["stapler","validate",path]);
 }
 verify(app);
 const signing:string[]=[];
 let team="";
 if(!checkOnly){
-  run("xcrun",["stapler","validate",app]);
   run("spctl",["--assess","--type","execute",app]);
   const record=run("codesign",["--display","--verbose=4",app],true);
   team=record.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1]??"";
