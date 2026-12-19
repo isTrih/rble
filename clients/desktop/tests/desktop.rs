@@ -436,6 +436,109 @@ fn participant(
     (app, rx, user.id as u32, view.channel.instance, dir)
 }
 #[test]
+#[ignore = "restarts both containers in the dedicated loopback TLS sandbox"]
+fn reconnect_after_pair_restart_keeps_voice_and_chat_separate() {
+    let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    assert_eq!(
+        root.canonicalize().unwrap(),
+        workspace.join(".local/sandbox").canonicalize().unwrap()
+    );
+    let (app, rx, member, instance, _directory) = participant(&root);
+    let joined = |event: &Update| {
+        matches!(event, Update::Voice { room: Some(room), .. }
+            if room.current == 101 && room.udp && room.members.iter().any(|p|
+                p.member.session == room.session && p.member.user_id == Some(member)
+                && p.member.self_muted && p.member.self_deafened))
+    };
+    assert!(app.dispatch(Command::Join { channel: Some(101) }));
+    next(&rx, joined);
+    let mut restart = std::process::Command::new("bun");
+    restart
+        .current_dir(workspace)
+        .args(["deploy/sandbox.ts", "test-reconnect"])
+        .env("RBLE_TEST_MEMBER", member.to_string());
+    if std::env::var_os("RBLE_TEST_CZDB").is_some() {
+        restart.arg("--czdb");
+    }
+    // Leave the client running. Never resubmit credentials or send a Join.
+    let task = std::thread::spawn(move || restart.output().unwrap().status.success());
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let (mut lost_ws, mut lost_voice) = (None, None);
+    let (mut online, mut voice) = (None, None);
+    while online.is_none() || voice.is_none() {
+        let event = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("valid session did not recover automatically");
+        match &event {
+            Update::Events { online: false } => {
+                lost_ws.get_or_insert_with(Instant::now);
+                online = None;
+            }
+            Update::Events { online: true } if lost_ws.is_some() => online = Some(Instant::now()),
+            Update::Voice {
+                phase: "reconnecting",
+                ..
+            } => {
+                lost_voice.get_or_insert_with(Instant::now);
+                voice = None;
+            }
+            Update::Voice {
+                phase: "offline", ..
+            } => panic!("voice retry stopped"),
+            Update::Voice {
+                room: Some(room), ..
+            } if lost_voice.is_some() => {
+                assert_eq!(room.current, 101, "displayed an unrelated room");
+                if joined(&event) {
+                    voice = Some(Instant::now());
+                }
+            }
+            Update::SignedOut => panic!("maintenance signed out an active member"),
+            _ => {}
+        }
+    }
+    let restored = Instant::now();
+    let text = chat::nonce();
+    assert!(app.dispatch(Command::Chat {
+        request: Box::new(ChatRequest {
+            channel: 0,
+            instance: instance.clone(),
+            topic: None,
+            action: ChatAction::Send {
+                message: chat::Send {
+                    nonce: chat::nonce(),
+                    reply_to: None,
+                    body: Draft {
+                        text: text.clone(),
+                        ..Default::default()
+                    }
+                }
+            }
+        })
+    }));
+    timeline(&rx, |s| {
+        s.channel.id == 0
+            && s.channel.instance == instance
+            && s.messages
+                .iter()
+                .any(|m| m.content.as_ref().is_some_and(|v| v.text == text))
+    });
+    eprintln!(
+        "Maintenance WS outage {} ms, voice outage {} ms, chat confirmed after {} ms",
+        online.unwrap().duration_since(lost_ws.unwrap()).as_millis(),
+        voice
+            .unwrap()
+            .duration_since(lost_voice.unwrap())
+            .as_millis(),
+        restored.elapsed().as_millis()
+    );
+    assert!(task.join().unwrap(), "sandbox restart");
+    assert!(app.dispatch(Command::Logout));
+    next(&rx, |u| matches!(u, Update::SignedOut));
+}
+
+#[test]
 #[ignore = "requires private TLS sandbox"]
 fn two_clients_voice_bound_chat_and_preferences() {
     let root = PathBuf::from(std::env::var_os("RBLE_TEST_ROOT").unwrap());
