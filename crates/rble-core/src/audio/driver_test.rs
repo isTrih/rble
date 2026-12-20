@@ -116,7 +116,8 @@ fn report(name: &str, values: &mut [Duration]) -> Duration {
         return Duration::MAX;
     }
     values.sort_unstable();
-    let at = |p: usize| values[(values.len() - 1) * p / 100];
+    // Match the zero-based rank of the relay and simulated playout checks.
+    let at = |p: usize| values[(values.len() * p / 100).min(values.len() - 1)];
     let ms = |p| at(p).as_secs_f64() * 1000.;
     eprintln!(
         "{name} ms p50 {:.3} p95 {:.3} p99 {:.3} max {:.3}",
@@ -126,6 +127,15 @@ fn report(name: &str, values: &mut [Duration]) -> Duration {
         ms(100)
     );
     at(99)
+}
+
+#[test]
+fn driver_p99_includes_the_first_of_twelve_slow_ticks_in_1200() {
+    let mut times = [Duration::ZERO; COUNT];
+    let limit = Duration::from_millis(100);
+    times[..COUNT / 100].fill(limit);
+    assert_eq!(report("rank", &mut times), limit);
+    assert_eq!(report("empty", &mut []), Duration::MAX);
 }
 
 #[test]
@@ -160,21 +170,28 @@ fn driver_clocked_relay() {
     let tx = a.sender();
     let mut clock = tx.trace_dequeue(COUNT);
     let (out, incoming) = mpsc::sync_channel(96);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let worker = thread::current();
     let listen = receiver.spawn(async move {
-        while let Ok((socket, event)) = b.next_timed().await {
-            if let Event::Audio { packet, via_udp } = event
-                && packet.sender_session == source
-            {
-                if out
-                    .try_send((socket, Instant::now(), packet, via_udp))
-                    .is_err()
+        let receive = async {
+            while let Ok((socket, event)) = b.next_timed().await {
+                if let Event::Audio { packet, via_udp } = event
+                    && packet.sender_session == source
                 {
-                    break;
+                    assert!(
+                        out.try_send((socket, Instant::now(), packet, via_udp))
+                            .is_ok(),
+                        "driver test listener overflow"
+                    );
+                    worker.unpark();
                 }
-                worker.unpark();
             }
+        };
+        tokio::select! {
+            _ = stopped => (),
+            _ = receive => panic!("driver test voice connection closed"),
         }
+        b.quality()
     });
 
     let meter = Arc::new(Meter::default());
@@ -298,7 +315,38 @@ fn driver_clocked_relay() {
         eprintln!("Mixer audio class accepted: {registered}");
     }
     drop(stream);
-    listen.abort();
+    // A missing frame may still arrive. Keep the next uplink heartbeat
+    // and any stragglers separate from both acceptance and mixer statistics.
+    let mut after = 0;
+    if relay.len() < COUNT {
+        let until = Instant::now() + Duration::from_millis(4500);
+        let mut late = [false; COUNT];
+        while let Ok((_, _, packet, udp)) =
+            incoming.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            let i = packet.frame_number as usize - 1;
+            assert!(udp && arrivals[i].is_none() && !late[i]);
+            late[i] = true;
+            after += 1;
+        }
+    }
+    let sent_quality = a.quality();
+    stop.send(()).unwrap();
+    let received_quality = receiver.block_on(listen).unwrap();
+    eprintln!(
+        "Driver UDP in_window={} after_window={} missing={} uplink_good={} uplink_lost={} uplink_late={} send_drops={} receive_drops={} io_errors={} rejected={} fallbacks={}",
+        relay.len(),
+        after,
+        COUNT - relay.len() - after,
+        sent_quality.uplink_good,
+        sent_quality.uplink_lost,
+        sent_quality.uplink_late,
+        sent_quality.local_send_drops,
+        received_quality.local_receive_drops,
+        sent_quality.udp_io_errors + received_quality.udp_io_errors,
+        received_quality.udp_rejected,
+        sent_quality.udp_fallbacks + received_quality.udp_fallbacks
+    );
     drop(a);
     sender.block_on(alice.logout()).unwrap();
     receiver.block_on(bob.logout()).unwrap();

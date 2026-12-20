@@ -118,13 +118,15 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 cargo test --locked -p rble-core -p rble-desktop
 cargo test --release --locked -p rble-core --test quality -- --ignored --nocapture --test-threads=1
 cargo test --release --locked -p rble-core --test latency duplex:: -- --ignored --nocapture --test-threads=1
-cargo test --release --locked -p rble-core --test latency bursts::interrupted_playout -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p rble-core --test latency bursts:: -- --ignored --nocapture --test-threads=1
 cargo test --release --locked -p rble-core --test latency mixing_budget -- --ignored --nocapture --test-threads=1
 ```
 
 Use an idle host. `quality` uses synthetic input by default. An optional private `RBLE_TEST_SPEECH` fixture contains little-endian 48 kHz mono f32 samples. The duplex simulation checks nine input/output period combinations at three relative clock rates. The longer suite checks 81 three-minute cases, including simultaneously drifting senders. Hardware and live relay tests are opt-in and require dedicated fixtures. Never run a service-interruption test against a public server.
 
 `interrupted_playout` replays 1,728 deterministic delivery schedules with 44–104 ms stalls. Compare `slow` (originals at or above 110 ms) alongside decoded originals, skipped originals and 10 ms concealment ticks. One of the six clock settings uses the reorder grace of a stable 960-sample device. All five clocks in the live relay test remain strict. The outage simulation requires at least 98% of received originals for each reordered case and 99.5% for every other case.
+
+`two_queued_successors` delays one packet in every 29 by 26 ms after a stall. Its 252 cases include a 15 ms callback and require 98% retention in each case. For the driver, relay and playout tests, sort the durations and read P99 at zero-based index `floor(n × 0.99)`. With 1,200 samples, 12 at or over the limit fail the check.
 
 Run `cargo test --locked --release -p rble-core --test latency paced_opus_relay -- --ignored --nocapture --test-threads=1` in the isolated test environment with `RBLE_TEST_ROOT` set. Two temporary members stay connected over authenticated UDP during three eight-second runs. Compare raw speech, suppression with a silent far end, and simultaneous speech. The last run decodes returning UDP audio for a simulated loudspeaker with 20 ms playout and 60 ms acoustic delay. Each direction must receive at least 99% of packets with zero local queue drops and P99 under 30 ms. These checks do not require a microphone or loudspeaker.
 
@@ -133,6 +135,8 @@ Read `capture clock` for drift from the nominal 10 ms sender cadence and the lon
 With a private, loopback-only `RBLE_TEST_ROOT` and a 48 kHz output device, run `cargo test --locked --release -p rble-core --lib driver_clocked_relay -- --ignored --nocapture --test-threads=1`. The test creates two disposable members, sends synthetic voice through the isolated encrypted relay and uses real output callbacks as a clock. The driver receives only digital silence. No microphone opens.
 
 Each endpoint has a separate single-worker voice runtime. Compare `Driver send queue`, `Driver transport`, `Driver socket to event` and `Driver event to mixer` to locate stalls. Transport includes packet processing and scheduling on both endpoints. `Driver gaps` counts 10 ms concealment decisions by the last completed stage. One late frame can cause more than one decision and still play. The per-frame probes compile only for tests.
+
+If the listener is short of 1,200 originals at the end of the driver test, it keeps listening for up to 4.5 seconds after closing the audio device. `Driver UDP` reports delivery within the trial, extra arrivals and frames still missing. Only the trial counts toward acceptance. Uplink counts come from the latest server heartbeat and include probes. Compare them with local queue drops, socket errors, rejected datagrams and transport fallbacks.
 
 For the local sound check, `cargo test --locked -p rble-core --lib sound_check::` uses synthetic input. Add `-- --include-ignored --test-threads=1` to play three seconds of digital silence on the default output. Both variants leave the microphone closed.
 
