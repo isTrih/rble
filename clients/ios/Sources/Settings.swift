@@ -165,6 +165,9 @@ struct SoundPreferences: View {
     var body: some View {
         Form {
             Section("输入") {
+                if model.inCall {
+                    LabeledContent("麦克风") { OutputMenu(input: true) }
+                }
                 Toggle("按住说话", isOn: preference(\.pushToTalk))
                 Toggle("降噪", isOn: preference(\.noiseSuppression))
                 Toggle("回声消除", isOn: preference(\.echoCancellation))
@@ -177,10 +180,10 @@ struct SoundPreferences: View {
             }
             Section("输出") {
                 if model.inCall {
-                    LabeledContent("通话输出") { OutputMenu() }
+                    LabeledContent("通话设备") { OutputMenu() }
                 }
                 if UIDevice.current.userInterfaceIdiom == .phone {
-                    Picker("接通时无耳机", selection: Binding(
+                    Picker("无耳机时首选", selection: Binding(
                         get: { model.defaultSpeaker }, set: { model.defaultSpeaker = $0 }
                     )) {
                         Text("扬声器").tag(true)

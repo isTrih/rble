@@ -136,7 +136,12 @@ final class SwitcherPreview {
                 .receive(on: DispatchQueue.main)) { note in
                 let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
                 let reason = AVAudioSession.RouteChangeReason(rawValue: value)
-                model.routeChanged(disconnected: reason == .oldDeviceUnavailable, added: reason == .newDeviceAvailable)
+                let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+                let current = AVAudioSession.sharedInstance().currentRoute
+                let lost = reason == .oldDeviceUnavailable && CallRoute.lostAccessory(
+                    previous: previous?.outputs.first?.portType, current: current.outputs.first?.portType,
+                    input: current.inputs.first?.portType, selectingPhone: model.selectingPhone)
+                model.routeChanged(disconnected: lost, added: reason == .newDeviceAvailable)
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
                 .receive(on: DispatchQueue.main)) { _ in

@@ -131,95 +131,221 @@ nonisolated enum CallOutput: Equatable, Sendable {
     }
 }
 
-/// AVAudioSession controls iOS routing. The Rust worker owns the RemoteIO
-/// streams, signal processing, encoder and network queue.
-private actor AudioDriver {
-    private let native = AVAudioSession.sharedInstance()
-    private var active = false
+/// Only duplex ports are offered for explicit selection. HFP input selection
+/// routes output as well. UIDs never leave this process or enter diagnostics.
+nonisolated struct CallDevice: Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let type: AVAudioSession.Port
 
-    // The same default device name can represent different sample rates
-    // after headset insertion, Bluetooth profile changes or an interruption.
-    nonisolated private struct Route: Equatable {
-        let ports: [String]
-        let rate: Double
-        let inputs, outputs: Int
-    }
-    private var opened: Route?
-    private var current: Route {
-        let route = native.currentRoute
-        return Route(ports: (route.inputs + route.outputs).map(\.uid),
-                     rate: native.sampleRate, inputs: native.inputNumberOfChannels,
-                     outputs: native.outputNumberOfChannels)
+    init(id: String, name: String, type: AVAudioSession.Port) {
+        self.id = id
+        self.name = name
+        self.type = type
     }
 
-    private var output: CallOutput {
-        guard active else { return .idle }
-        let port = native.currentRoute.outputs.first
-        return CallOutput(port: port?.portType, name: port?.portName ?? "")
+    init(_ port: AVAudioSessionPortDescription) {
+        self.init(id: port.uid, name: port.portName, type: port.portType)
     }
 
-    func snapshot() -> (CallOutput, Bool) {
-        guard active else { return (.idle, false) }
-        let next = current
-        let changed = next != opened
-        if changed { opened = next }
-        return (output, changed)
-    }
-
-    private func voiceOptions(_ speaker: Bool) -> AVAudioSession.CategoryOptions {
-        var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothHFP]
-        if speaker { options.insert(.defaultToSpeaker) }
-        return options
-    }
-
-    func activate(recording: Bool, speaker: Bool, revalidate: Bool) throws -> CallOutput {
-        // Receiver routing needs playAndRecord even when just listening.
-        // Only an explicit, permitted unmute opens a Rust input stream.
-        if recording && AVAudioApplication.shared.recordPermission != .granted {
-            throw CocoaError(.userCancelled)
+    var selectable: Bool {
+        switch type {
+        case .headsetMic, .bluetoothHFP, .usbAudio, .carAudio, .bluetoothLE: true
+        default: false
         }
-        let changed = !active || native.category != .playAndRecord || native.mode != .voiceChat
-            || native.categoryOptions.contains(.defaultToSpeaker) != speaker
-        if changed {
-            try native.setCategory(.playAndRecord, mode: .voiceChat, options: voiceOptions(speaker))
-            try? native.setPreferredSampleRate(48_000)
-            try? native.setPreferredIOBufferDuration(0.005)
-            try? native.setPrefersNoInterruptionsFromSystemAlerts(true)
-        }
-        if changed || revalidate {
-            try native.setActive(true)
-            let first = !active
-            active = true
-            // A temporary override also redirects the microphone. Never
-            // steal an accessory on join, resume or mic changes.
-            if speaker && output == .receiver { try? native.overrideOutputAudioPort(.speaker) }
-            if first { opened = current }
-        }
-        return output
     }
 
-    func select(speaker: Bool, automatic: Bool) throws -> CallOutput {
-        guard active else { return .idle }
-        try native.setCategory(.playAndRecord, mode: .voiceChat, options: voiceOptions(speaker))
-        try native.overrideOutputAudioPort(speaker && !automatic ? .speaker : .none)
-        return output
-    }
-
-    func stop() {
-        if active { try? native.setActive(false, options: .notifyOthersOnDeactivation) }
-        active = false
-        opened = nil
+    var label: String {
+        if type == .builtInMic { return "内置麦克风" }
+        return name.isEmpty ? "外接设备" : name
     }
 }
 
-/// AVAudioSession can block on route negotiation. Keep the requests ordered
-/// off the main actor and invalidate callbacks on leave or route loss.
+nonisolated enum CallRoute: Equatable, Sendable {
+    case automatic, speaker, receiver, device(String)
+
+    // iOS also reports oldDeviceUnavailable when an unused accessory goes
+    // away or a media connection switches to a two-way hands-free route.
+    static func lostAccessory(previous: AVAudioSession.Port?, current: AVAudioSession.Port?,
+                              input: AVAudioSession.Port?, selectingPhone: Bool) -> Bool {
+        if previous == .builtInSpeaker || previous == .builtInReceiver { return false }
+        if current == input, let input, [.bluetoothHFP, .bluetoothLE, .usbAudio, .carAudio].contains(input) { return false }
+        if current == .headphones && input == .headsetMic { return false }
+        if selectingPhone && (current == .builtInSpeaker || current == .builtInReceiver) { return false }
+        return true
+    }
+
+    // Follow a connected headset by default. Clearing the last manual speaker
+    // override matters even when the system already reports the desired input.
+    func resolved(inputs: [CallDevice], current: CallDevice?, output: AVAudioSession.Port?,
+                  defaultSpeaker: Bool) -> Self {
+        guard self == .automatic else { return self }
+        let choices = inputs.filter(\.selectable)
+        if let current, choices.contains(where: { $0.id == current.id }) {
+            return .device(current.id)
+        }
+        // Preserve wired playback even with a mic-less cable. A2DP, however,
+        // needs to move to the headset's HFP port before starting capture.
+        if output == .headphones && !choices.contains(where: { $0.type == .headsetMic }) { return .automatic }
+        if output == .bluetoothA2DP, let hfp = choices.first(where: { $0.type == .bluetoothHFP }) {
+            return .device(hfp.id)
+        }
+        if let first = choices.first { return .device(first.id) }
+        if let output, output != .builtInSpeaker && output != .builtInReceiver { return .automatic }
+        return defaultSpeaker ? .speaker : .receiver
+    }
+
+    func matches(input: CallDevice?, output: CallDevice?) -> Bool {
+        guard let output else { return false }
+        switch self {
+        case .automatic: return true
+        case .speaker: return output.type == .builtInSpeaker
+        case .receiver: return output.type == .builtInReceiver
+        case .device(let id):
+            guard let input, input.id == id else { return false }
+            switch input.type {
+            case .bluetoothHFP: return output.type == .bluetoothHFP
+            case .headsetMic: return output.type == .headphones
+            default: return output.type == input.type
+            }
+        }
+    }
+}
+
+nonisolated private struct RouteState: Equatable, Sendable {
+    var input: CallDevice?
+    var output: CallDevice?
+    var devices = [CallDevice]()
+    var rate: Double = 0
+    var inputs = 0
+    var outputs = 0
+
+    var actual: CallOutput { CallOutput(port: output?.type, name: output?.name ?? "") }
+
+    func sameStreams(as old: Self) -> Bool {
+        input == old.input && output == old.output && rate == old.rate &&
+            inputs == old.inputs && outputs == old.outputs
+    }
+}
+
+/// Only this actor mutates AVAudioSession. Negotiate the hardware route before
+/// reopening RemoteIO at its real channel count and sample rate.
+private actor AudioDriver {
+    private enum Failure: Error { case unavailable }
+    private let native = AVAudioSession.sharedInstance()
+    private var active = false
+
+    func snapshot() -> RouteState {
+        guard active else { return RouteState() }
+        let route = native.currentRoute
+        return RouteState(input: route.inputs.first.map(CallDevice.init),
+                          output: route.outputs.first.map(CallDevice.init),
+                          devices: (native.availableInputs ?? []).map(CallDevice.init).filter(\.selectable),
+                          rate: native.sampleRate, inputs: native.inputNumberOfChannels,
+                          outputs: native.outputNumberOfChannels)
+    }
+
+    private func category(speaker: Bool) throws {
+        let options: AVAudioSession.CategoryOptions = speaker
+            ? [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker]
+            : [.mixWithOthers, .allowBluetoothHFP]
+        if native.category != .playAndRecord || native.mode != .voiceChat ||
+            native.categoryOptions.contains(.defaultToSpeaker) != speaker ||
+            !native.categoryOptions.contains(.allowBluetoothHFP) {
+            try native.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+        }
+    }
+
+    private func apply(_ target: CallRoute) throws {
+        if target != .speaker { try native.overrideOutputAudioPort(.none) }
+        switch target {
+        case .device(let id):
+            guard let port = native.availableInputs?.first(where: { $0.uid == id }) else {
+                throw Failure.unavailable
+            }
+            try native.setPreferredInput(port)
+        case .speaker:
+            // A listener may have denied mic access. Never let an input
+            // preference failure prevent switching to the loudspeaker.
+            if native.preferredInput != nil { try? native.setPreferredInput(nil) }
+            try native.overrideOutputAudioPort(.speaker)
+        case .receiver:
+            let builtIn = native.availableInputs?.first { $0.portType == .builtInMic }
+            if native.preferredInput != nil || native.currentRoute.inputs.first?.portType != .builtInMic {
+                try native.setPreferredInput(builtIn)
+            }
+        case .automatic:
+            if native.preferredInput != nil { try native.setPreferredInput(nil) }
+        }
+    }
+
+    func activate(recording: Bool, request: CallRoute, defaultSpeaker: Bool,
+                  revalidate: Bool, selecting: Bool) async throws -> (RouteState, Bool) {
+        if recording && AVAudioApplication.shared.recordPermission != .granted {
+            throw CocoaError(.userCancelled)
+        }
+        let needsActivation = !active || native.category != .playAndRecord || native.mode != .voiceChat
+        if needsActivation {
+            try category(speaker: request == .speaker || (request == .automatic && defaultSpeaker))
+            try? native.setPreferredSampleRate(48_000)
+            try? native.setPreferredIOBufferDuration(0.005)
+            try? native.setPrefersNoInterruptionsFromSystemAlerts(true)
+            // We handle oldDeviceUnavailable ourselves, including privacy
+            // muting. Do not also interrupt a valid A2DP -> HFP handoff.
+            try? native.setPrefersInterruptionOnRouteDisconnect(false)
+        }
+        if needsActivation || revalidate || selecting {
+            try native.setActive(true)
+            active = true
+        }
+        let before = snapshot()
+        let target = request.resolved(inputs: before.devices, current: before.input,
+                                      output: before.output?.type, defaultSpeaker: defaultSpeaker)
+        let speaker = target == .speaker
+        let changeDefault = native.categoryOptions.contains(.defaultToSpeaker) != speaker
+        if changeDefault { try category(speaker: speaker) }
+        if selecting || changeDefault || !target.matches(input: before.input, output: before.output) {
+            try apply(target)
+        }
+        // The routing call can return before the I/O unit switches. Bound the
+        // wait to the transition itself, never sleep in a realtime callback.
+        var actual = snapshot()
+        for delay in [60, 120, 240, 400] {
+            if target.matches(input: actual.input, output: actual.output) { break }
+            try await Task.sleep(for: .milliseconds(delay))
+            actual = snapshot()
+        }
+        return (actual, target.matches(input: actual.input, output: actual.output))
+    }
+
+    func stop() {
+        if active {
+            try? native.setActive(false, options: .notifyOthersOnDeactivation)
+            try? native.setPreferredInput(nil)
+        }
+        active = false
+    }
+}
+
+/// AVAudioSession can block on route negotiation. Keep requests ordered off
+/// the main actor and invalidate stale completions on leave or route loss.
 @Observable final class AudioSession {
     private let device = AudioDriver()
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
-    private(set) var output: CallOutput = .idle
+    @ObservationIgnored private var opened = RouteState()
+    @ObservationIgnored private var choice = CallRoute.automatic
     @ObservationIgnored var preferredSpeaker = true
+    private var state = RouteState()
+    private var pending: CallRoute?
+    var selecting: Bool { pending != nil }
+    var selectingPhone: Bool { pending == .speaker || pending == .receiver }
+    var output: CallOutput { state.actual }
+    var input: CallDevice? { state.input }
+    var devices: [CallDevice] { state.devices }
+    func using(_ device: CallDevice) -> Bool {
+        CallRoute.device(device.id).matches(input: state.input, output: state.output)
+    }
 
     private func enqueue(_ action: @escaping @MainActor () async -> Void) {
         let before = queue
@@ -234,29 +360,39 @@ private actor AudioDriver {
         enqueue { [self] in
             guard request == generation else { return }
             do {
-                let result = try await device.activate(recording: recording, speaker: preferredSpeaker, revalidate: revalidate)
+                let (actual, matched) = try await device.activate(recording: recording, request: choice,
+                    defaultSpeaker: preferredSpeaker, revalidate: revalidate, selecting: false)
                 guard request == generation else { return }
-                output = result
-                completion(true)
+                if opened.output == nil { opened = actual }
+                state = actual
+                // A denied duplex route must never silently open the phone mic.
+                completion(actual.output != nil && (!recording || (matched && actual.input != nil)))
             } catch {
                 if request == generation { completion(false) }
             }
         }
     }
 
-    func select(speaker: Bool, automatic: Bool, then completion: @escaping (Bool) -> Void) {
+    func select(_ target: CallRoute, then completion: @escaping (Bool) -> Void) {
         let request = generation
+        guard !selecting else { return }
+        pending = target
         enqueue { [self] in
             guard request == generation else { return }
+            let actual: RouteState
+            let matched: Bool
             do {
-                let result = try await device.select(speaker: speaker, automatic: automatic)
-                guard request == generation else { return }
-                preferredSpeaker = speaker
-                output = result
-                completion(true)
+                (actual, matched) = try await device.activate(recording: false, request: target,
+                    defaultSpeaker: preferredSpeaker, revalidate: true, selecting: true)
             } catch {
-                if request == generation { completion(false) }
+                actual = await device.snapshot()
+                matched = false
             }
+            guard request == generation else { return }
+            state = actual
+            choice = matched ? target : .automatic
+            pending = nil
+            completion(matched)
         }
     }
 
@@ -264,16 +400,30 @@ private actor AudioDriver {
         let request = generation
         enqueue { [self] in
             guard request == generation else { return }
-            let (actual, changed) = await device.snapshot()
+            var actual = await device.snapshot()
+            // Rebuilding RemoteIO or returning from Control Center can drop
+            // a temporary speaker override. Repair that one transition only.
+            if request == generation, !selecting, opened.actual == .speaker,
+               actual.actual == .receiver, actual.devices.isEmpty,
+               choice == .speaker || (choice == .automatic && preferredSpeaker) {
+                _ = try? await device.activate(recording: false, request: .speaker,
+                    defaultSpeaker: true, revalidate: true, selecting: true)
+                actual = await device.snapshot()
+            }
             guard request == generation else { return }
-            output = actual
+            let changed = !actual.sameStreams(as: opened)
+            opened = actual
+            state = actual
             completion(changed)
         }
     }
 
     func stop() {
         generation &+= 1
-        output = .idle
+        pending = nil
+        choice = .automatic
+        state = RouteState()
+        opened = RouteState()
         enqueue { [device] in await device.stop() }
     }
 }

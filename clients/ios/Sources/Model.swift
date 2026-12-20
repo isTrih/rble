@@ -36,8 +36,19 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         audioOperation &+= 1
     }
     var route: CallOutput { hardware.output }
+    var inputDevice: CallDevice? { hardware.input }
+    var callDevices: [CallDevice] { hardware.devices }
+    var switchingDevice: Bool { hardware.selecting }
+    var selectingPhone: Bool { hardware.selectingPhone }
+    func usingDevice(_ device: CallDevice) -> Bool { hardware.using(device) }
+    private(set) var pausedAfterUnplug = false
+    @ObservationIgnored private var routeCheck: Task<Void, Never>?
     var defaultSpeaker = UserDefaults.standard.object(forKey: "defaultSpeaker") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(defaultSpeaker, forKey: "defaultSpeaker") }
+        didSet {
+            UserDefaults.standard.set(defaultSpeaker, forKey: "defaultSpeaker")
+            hardware.preferredSpeaker = defaultSpeaker
+            if route == .speaker || route == .receiver { selectOutput(defaultSpeaker) }
+        }
     }
     var tunnel = false
     var sessions = [LoginDevice]()
@@ -167,7 +178,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         let begin: (Bool) -> Void = { [self] ready in
             guard joining == request else { return }
             guard ready && send("join", id.map { ["channel": $0] } ?? [:]) else {
-                if !connected { phase = "offline"; hardware.stop() }
+                if !connected { phase = "offline"; stopHardware() }
                 if !ready { error("系统音频暂时不可用。") }
                 return
             }
@@ -191,7 +202,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             phase = "offline"
             visit = nil
             interrupted = false
-            hardware.stop()
+            pausedAfterUnplug = false
+            stopHardware()
         }
     }
 
@@ -225,17 +237,39 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }
 
     func selectOutput(_ speaker: Bool?) {
-        guard connected, !interrupted, !protected else { return }
+        selectDevice(speaker.map { $0 ? .speaker : .receiver } ?? .automatic)
+    }
+
+    func selectDevice(_ target: CallRoute) {
+        guard connected, !interrupted, !protected, !switchingDevice else { return }
+        clearMessage()
+        switchDevice(target, userInitiated: true)
+    }
+
+    private func switchDevice(_ target: CallRoute, userInitiated: Bool) {
         release()
-        hardware.select(speaker: speaker ?? defaultSpeaker, automatic: speaker == nil) { [self] ready in
-            guard connected, !interrupted else { return }
-            refreshRoute()
-            if !ready { error("无法更改音频输出，请检查当前设备。") }
+        hardware.select(target) { [self] matched in
+            guard inCall, !interrupted else { return }
+            if !matched, case .device = target {
+                routeChanged(disconnected: true)
+                error("耳机通话未接通，已暂停声音和麦克风。请重新选择设备。")
+                return
+            }
+            if matched && userInitiated && pausedAfterUnplug && !protected {
+                pausedAfterUnplug = false
+                audio.deaf = false
+                sendAudio()
+            }
+            refreshRoute(force: true)
+            if !matched && userInitiated {
+                error("系统未切到所选设备，当前输出为\(route.name)。")
+            }
         }
     }
 
     func toggleOutput() {
         guard connected, !protected else { return }
+        pausedAfterUnplug = false
         if interrupted {
             // iOS does not always deliver an interruption-ended notification.
             // Only an explicit tap may attempt to reactivate in that case.
@@ -313,7 +347,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         // Control Center, permission prompts and system sheets only make
         // the scene inactive. Leave healthy audio, previews and data alone.
         guard background else {
-            if inCall { live.sync(self) }
+            if inCall {
+                live.sync(self)
+                if !interrupted && !switchingDevice && (!audio.muted || !audio.deaf) { refreshRoute() }
+            }
             return
         }
         background = false
@@ -358,7 +395,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             audio.muted = true
             interrupted = true
             configure()
-            hardware.stop()
+            stopHardware()
         } else if interrupted {
             interrupted = false
             // Never reopen a microphone automatically. Resume only listening
@@ -371,11 +408,30 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     private func refreshRoute(force: Bool = false) {
         hardware.refresh { [self] changed in
-            if inCall && !interrupted && (changed || force) {
-                release()
-                send("reopen_audio")
-            }
+            guard inCall, !interrupted, !audio.muted || !audio.deaf, changed || force else { return }
+            release()
+            send("reopen_audio")
+            verifyCallbacks()
         }
+    }
+
+    // A valid RemoteIO handle can stop producing callbacks during a profile
+    // change. The Rust worker compares both live directions once, then only
+    // reopens stalled audio. This never reconnects the voice transport.
+    private func verifyCallbacks() {
+        routeCheck?.cancel()
+        routeCheck = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self, phase == "connected", !interrupted,
+                  !audio.muted || !audio.deaf else { return }
+            send("wake_voice")
+        }
+    }
+
+    private func stopHardware() {
+        routeCheck?.cancel()
+        routeCheck = nil
+        hardware.stop()
     }
 
     func routeChanged(disconnected: Bool, added: Bool = false) {
@@ -384,12 +440,19 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             // Losing a headset may select both the loudspeaker and the phone
             // microphone. Invalidate any pending permission callback as well.
             cancelInput()
+            pausedAfterUnplug = pausedAfterUnplug || (!interrupted && !audio.deaf)
             audio.muted = true
             audio.deaf = true
             configure()
-            hardware.stop()
+            stopHardware()
+            return
         }
-        refreshRoute()
+        guard inCall, !interrupted, !hardware.selecting else { return }
+        if added {
+            switchDevice(.automatic, userInitiated: false)
+        } else {
+            refreshRoute()
+        }
     }
 
     func loadHistory(_ id: Int64, append: Bool = false) {
@@ -548,8 +611,9 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             audio = AudioOptions()
             tunnel = false
             interrupted = false
+            pausedAfterUnplug = false
             clearHistory()
-            hardware.stop()
+            stopHardware()
             clearMessage()
             rble_discard_images()
         case .debug(let action, let enabled, let path):
@@ -581,7 +645,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
                 picture.close()
                 audio.muted = true
                 interrupted = false
-                hardware.stop()
+                pausedAfterUnplug = false
+                stopHardware()
             }
         case .speaking(let ids): talking = ids
         case .sound(let state): sound = state

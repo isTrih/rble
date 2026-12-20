@@ -292,27 +292,40 @@ private struct PeerPage: View {
 
 struct OutputMenu: View {
     @Environment(Model.self) private var model
+    var input = false
+    private var name: String { input ? (model.inputDevice?.label ?? "未启用") : model.route.name }
     var body: some View {
         Menu {
-            Button("扬声器", systemImage: model.route == .speaker ? "checkmark" : "speaker.wave.2") {
-                model.selectOutput(true)
+            ForEach(model.callDevices) { device in
+                Button(device.label, systemImage: model.usingDevice(device) ? "checkmark" : "headphones") {
+                    model.selectDevice(.device(device.id))
+                }
             }
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                Button("听筒", systemImage: model.route == .receiver ? "checkmark" : "iphone") {
-                    model.selectOutput(false)
+            if input {
+                Button("内置麦克风", systemImage: model.inputDevice?.type == .builtInMic ? "checkmark" : "mic") {
+                    model.selectOutput(model.route == .receiver ? false : model.route == .speaker || model.defaultSpeaker)
+                }
+            } else {
+                Button("扬声器", systemImage: model.route == .speaker ? "checkmark" : "speaker.wave.2") {
+                    model.selectOutput(true)
+                }
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Button("听筒", systemImage: model.route == .receiver ? "checkmark" : "iphone") {
+                        model.selectOutput(false)
+                    }
                 }
             }
             Button("自动选择（耳机优先）", systemImage: "headphones") { model.selectOutput(nil) }
         } label: {
             HStack(spacing: 8) {
-                Label(model.route.name, systemImage: model.route.icon).lineLimit(1)
+                Label(model.switchingDevice ? "正在切换…" : name, systemImage: input ? "mic" : model.route.icon).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down").font(.caption)
             }.frame(minHeight: 44)
         }
-        .disabled(model.interrupted || !model.connected)
-        .accessibilityLabel("通话输出")
-        .accessibilityValue(model.route.name)
-        .accessibilityIdentifier("call-output")
+        .disabled(model.interrupted || !model.connected || model.switchingDevice)
+        .accessibilityLabel(input ? "通话麦克风" : "通话输出")
+        .accessibilityValue(name)
+        .accessibilityIdentifier(input ? "call-input" : "call-output")
     }
 }
 
@@ -322,6 +335,9 @@ struct VoiceBar: View {
         VStack(spacing: 4) {
             if model.interrupted {
                 Button("恢复通话音频", systemImage: "speaker.wave.2") { model.restoreAudio(manual: true) }
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            } else if model.pausedAfterUnplug {
+                Button("耳机已断开，恢复声音", systemImage: "speaker.wave.2") { model.toggleOutput() }
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             } else if model.microphone.denied {
                 Button("前往设置允许使用麦克风", systemImage: "gear") { model.microphone.settings() }
@@ -333,7 +349,7 @@ struct VoiceBar: View {
             }
             if !model.interrupted {
                 HStack {
-                    Text("通话输出").foregroundStyle(.secondary)
+                    Text("通话设备").foregroundStyle(.secondary)
                     Spacer()
                     OutputMenu()
                 }.font(.subheadline.weight(.medium))

@@ -46,6 +46,7 @@ enum DebugChecks {
     }
 
     private static func presentation() throws {
+        try routes()
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
               window.traitCollection.userInterfaceStyle == .light else { throw Failure(step: "light interface") }
         let preview = SwitcherPreview()
@@ -60,6 +61,28 @@ enum DebugChecks {
               CallOutput(port: .bluetoothHFP, name: "Air") == .accessory("Air"),
               CallOutput(port: .headphones, name: "") == .accessory("外接设备"),
               CallOutput(port: nil, name: "speaker") == .idle else { throw Failure(step: "output types") }
+    }
+
+    private static func routes() throws {
+        let phone = CallDevice(id: "phone", name: "", type: .builtInMic)
+        let headset = CallDevice(id: "headset", name: "Audio", type: .bluetoothHFP)
+        let media = CallDevice(id: "media", name: "Audio", type: .bluetoothA2DP)
+        let device = CallRoute.device(headset.id)
+        guard CallRoute.automatic.resolved(inputs: [phone], current: phone, output: .builtInReceiver, defaultSpeaker: true) == .speaker,
+              CallRoute.automatic.resolved(inputs: [phone, headset], current: phone, output: .builtInSpeaker, defaultSpeaker: true) == device,
+              CallRoute.speaker.resolved(inputs: [headset], current: headset, output: .bluetoothHFP, defaultSpeaker: false) == .speaker,
+              CallRoute.automatic.resolved(inputs: [phone, media], current: phone, output: .builtInReceiver, defaultSpeaker: false) == .receiver,
+              CallRoute.automatic.resolved(inputs: [phone, headset], current: phone, output: .bluetoothA2DP, defaultSpeaker: true) == device,
+              CallRoute.automatic.resolved(inputs: [phone], current: phone, output: .headphones, defaultSpeaker: true) == .automatic,
+              device.matches(input: headset, output: headset),
+              !device.matches(input: phone, output: headset),
+              !device.matches(input: headset, output: media),
+              !CallRoute.speaker.matches(input: phone, output: .init(id: "out", name: "speaker", type: .builtInReceiver)),
+              CallRoute.lostAccessory(previous: .bluetoothHFP, current: .builtInSpeaker, input: .builtInMic, selectingPhone: false),
+              !CallRoute.lostAccessory(previous: .bluetoothHFP, current: .builtInSpeaker, input: .builtInMic, selectingPhone: true),
+              !CallRoute.lostAccessory(previous: .bluetoothA2DP, current: .bluetoothHFP, input: .bluetoothHFP, selectingPhone: false),
+              !CallRoute.lostAccessory(previous: .builtInSpeaker, current: .builtInSpeaker, input: .builtInMic, selectingPhone: false)
+        else { throw Failure(step: "route decisions") }
     }
 
     private static func permissions() async throws {
@@ -124,11 +147,39 @@ enum DebugChecks {
               model.room?.session == session, model.visit?.entered == visit.entered else {
             throw Failure(step: "transient focus")
         }
-        model.selectOutput(false)
-        try await wait("listen only receiver request") { !sessionAPI.categoryOptions.contains(.defaultToSpeaker) }
-        model.selectOutput(true)
-        try await wait("listen only speaker request") { sessionAPI.categoryOptions.contains(.defaultToSpeaker) }
+        model.defaultSpeaker = false
+        try await wait("listen only receiver request") { !model.switchingDevice }
+        guard !sessionAPI.categoryOptions.contains(.defaultToSpeaker) else { throw Failure(step: "receiver preference") }
+        // Simulator may expose a speaker with no receiver. In that case
+        // require an explicit refusal and keep displaying the actual port.
+        if sessionAPI.currentRoute.outputs.first?.portType != .builtInReceiver {
+            guard model.failed, model.route != .receiver, model.message.hasPrefix("系统未切到") else {
+                throw Failure(step: "unavailable receiver")
+            }
+            model.clearMessage()
+        } else if model.route != .receiver || model.failed {
+            throw Failure(step: "receiver routing")
+        }
+        model.defaultSpeaker = true
+        try await wait("listen only speaker request") { !model.switchingDevice }
+        guard sessionAPI.categoryOptions.contains(.defaultToSpeaker),
+              !model.failed, model.route == .speaker, sessionAPI.currentRoute.outputs.first?.portType == .builtInSpeaker
+        else { throw Failure(step: "speaker routing") }
         guard model.audio.muted && !model.audio.deaf else { throw Failure(step: "independent output") }
+        // Simulate a real disconnect after the call is active. Selecting a
+        // device must reactivate listening but must never reopen a closed mic.
+        model.routeChanged(disconnected: true)
+        guard model.pausedAfterUnplug, model.audio.muted, model.audio.deaf, model.route == .idle
+        else { throw Failure(step: "disconnected gate") }
+        model.selectOutput(true)
+        try await wait("reactivate speaker") { !model.switchingDevice }
+        guard !model.pausedAfterUnplug, model.audio.muted, !model.audio.deaf, model.route == .speaker
+        else { throw Failure(step: "listen after unplug") }
+        model.toggleOutput()
+        model.selectOutput(true)
+        try await wait("silent route") { !model.switchingDevice }
+        guard model.audio.deaf, model.audio.muted else { throw Failure(step: "silent preference") }
+        model.toggleOutput()
         try await Task.sleep(for: .milliseconds(500))
         model.send("diagnostics")
         try await wait("playback") { (model.quality?.playback.outputCallbacks ?? 0) > 0 }
