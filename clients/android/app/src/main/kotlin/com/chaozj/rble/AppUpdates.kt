@@ -1,6 +1,7 @@
 package com.chaozj.rble
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -35,6 +36,20 @@ internal fun PackageManager.signedPackages(id: String, apk: File): Pair<PackageI
     } else {
         getPackageInfo(id, flags) to (getPackageArchiveInfo(apk.path, flags) ?: return null)
     }
+}
+
+// Android 17's "Ask every time" reports false even when the installer can
+// prompt for one use. Opening Settings first would require persistent access.
+internal fun Context.needsInstallSettings() =
+    Build.VERSION.SDK_INT < 37 && !packageManager.canRequestPackageInstalls()
+
+internal fun Context.installRequest(apk: File): Intent {
+    if (needsInstallSettings()) {
+        return Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, ("package:" + packageName).toUri())
+    }
+    val uri = FileProvider.getUriForFile(this, "$packageName.updates", apk)
+    return Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
 /** The self-distributed APK has its own update channel. Neither login nor the
@@ -193,17 +208,15 @@ internal object AppUpdates {
                     return@launch
                 }
                 blocker()?.let { status = it; return@launch }
-                if (!app.packageManager.canRequestPackageInstalls()) {
-                    status = "请在系统设置允许安装，返回后再次点安装更新。"
-                    activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, ("package:" + app.packageName).toUri()))
+                val request = app.installRequest(update.file)
+                activity.startActivity(request)
+                if (request.action == Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) {
                     prompt = Prompt.Permission
-                    return@launch
+                    status = "请在系统设置允许安装，返回后再次点安装更新。"
+                } else {
+                    prompt = Prompt.Installer
+                    status = "请在系统安装器中确认。"
                 }
-                val uri = FileProvider.getUriForFile(app, app.packageName + ".updates", update.file)
-                activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                prompt = Prompt.Installer
-                status = "请在系统安装器中确认。"
             } catch (_: RuntimeException) {
                 status = "无法启动系统安装器，请检查安装权限。"
             } finally {
@@ -223,18 +236,20 @@ internal fun UpdateButton(editing: Boolean = false) {
     }) { Text(if (name == null) "检查更新" else "安装更新 · " + name) }
     if (AppUpdates.status.isNotBlank()) Small(AppUpdates.status)
     if (confirm && name != null) {
-        val allowed = activity.packageManager.canRequestPackageInstalls()
+        val settings = activity.needsInstallSettings()
         AlertDialog(onDismissRequest = { confirm = false },
-            title = { Text(if (allowed) "安装 Rble 更新？" else "允许安装更新？") },
+            title = { Text(if (settings) "允许安装更新？" else "安装 Rble 更新？") },
             text = { Text(when {
                 editing -> "请先完成登录或清空表单。"
-                allowed -> "系统将打开安装器，更新完成后请重新打开 Rble。"
-                else -> "需要在系统设置允许 Rble 安装应用。返回后请再次确认安装。"
+                settings -> "需要在系统设置允许 Rble 安装应用。返回后请再次确认安装。"
+                Build.VERSION.SDK_INT >= 37 && !activity.packageManager.canRequestPackageInstalls() ->
+                    "系统询问安装权限时可选「仅这一次」。更新完成后请重新打开 Rble。"
+                else -> "系统将打开安装器，更新完成后请重新打开 Rble。"
             }) },
             confirmButton = { TextButton(enabled = !editing && !AppUpdates.busy, onClick = {
                 confirm = false
                 AppUpdates.install(activity)
-            }) { Text(if (allowed) "安装更新" else "打开设置") } },
+            }) { Text(if (settings) "打开设置" else "安装更新") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
     }
 }

@@ -1,12 +1,32 @@
 package com.chaozj.rble
 
 import android.content.Intent
+import android.os.Build
 import android.os.Process
+import android.provider.Settings
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Test
 
 class LauncherTest {
+    @Test fun installationPromptsOnceWhenTheSystemSupportsIt() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        check(app.packageName.endsWith(".debug"))
+        val apk = File(app.cacheDir, "RbleUpdates/test.apk")
+        val request = app.installRequest(apk)
+        if (Build.VERSION.SDK_INT < 37 && !app.packageManager.canRequestPackageInstalls()) {
+            check(request.action == Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+            check(request.dataString == "package:" + app.packageName)
+            check(request.flags == 0)
+        } else {
+            check(request.action == Intent.ACTION_VIEW)
+            check(request.data?.scheme == "content" && request.data?.authority == app.packageName + ".updates")
+            check(request.type == "application/vnd.android.package-archive")
+            check(request.flags == Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            check(runCatching { app.installRequest(File(app.cacheDir, "outside.apk")) }.isFailure)
+        }
+    }
+
     @Test fun packageReaderRecognizesTheInstalledSignerAndMinimumSdk() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         check(app.packageName.endsWith(".debug"))

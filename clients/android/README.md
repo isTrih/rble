@@ -37,7 +37,7 @@ Only the default release uses the public package name. It is unsigned. For a loc
 
 ## Updates and local storage
 
-The public build checks Rble object storage for a signed manifest while the app is in the foreground. The Rust worker uses the installed APK as a zstd dictionary when it matches the signed base. Kotlin independently checks the new package name, build, signing certificate, expiry and SHA-256. The system installer receives a temporary read-only URI for the verified APK. The app opens the unknown-source settings only after an explicit choice. Neither debug nor internal builds fetch public updates.
+The public build checks Rble object storage for a signed manifest while the app is in the foreground. The Rust worker uses the installed APK as a zstd dictionary when it matches the signed base. Kotlin independently checks the new package name, build, signing certificate, expiry and SHA-256. The system installer receives a temporary read-only URI for the verified APK. On Android 17 and later it asks the system installer directly, so users can choose **Only this time**. Android 10–16 can open the app-specific installation setting after confirmation. The app never grants itself permission or resumes installation without another explicit choice. Neither debug nor internal builds fetch public updates.
 
 Open 我的 → 媒体缓存 to view or clear this server account's cached media. Disk usage has no fixed cap. The app verifies access before displaying a cached item. Channel files saved to a document provider are independent of this cache.
 
