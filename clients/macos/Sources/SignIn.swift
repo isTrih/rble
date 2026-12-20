@@ -97,7 +97,7 @@ struct SignIn: View {
                             }
                         }
                         field(mode == .reset ? "新密码" : "密码", "lock") {
-                            SecureField(mode == .login ? "输入密码" : "12–128 个字符", text: $password)
+                            SecureField(mode == .login ? "输入密码" : "8–128 个字符", text: $password)
                                 .textContentType(mode == .login ? .password : .newPassword)
                                 .focused($focus, equals: "password")
                         }

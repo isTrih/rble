@@ -186,6 +186,9 @@ struct About: View {
                     }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
                 Section {
+                    if let url = URL(string: "https://istrih.github.io/rble-docs/documentation/using/privacy/") {
+                        Link("隐私与数据使用", destination: url)
+                    }
                     if let url = URL(string: "https://github.com/isTrih") {
                         Link("三氢 @istrih", destination: url)
                     }

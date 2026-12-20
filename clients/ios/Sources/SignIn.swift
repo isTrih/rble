@@ -62,7 +62,7 @@ struct SignInView: View {
                             Divider().padding(.leading, 52)
                         }
                         field("lock") {
-                            SecureField(mode == .login ? "密码" : "新密码，12–128 个字符", text: $password)
+                            SecureField(mode == .login ? "密码" : "新密码，8–128 个字符", text: $password)
                                 .textContentType(mode == .login ? .password : .newPassword)
                                 .focused($focus, equals: .password).privacySensitive()
                                 .submitLabel(.go).onSubmit { submit() }

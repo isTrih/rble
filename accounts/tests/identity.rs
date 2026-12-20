@@ -224,6 +224,67 @@ async fn invite_is_atomic_and_never_resurrects() {
 }
 
 #[tokio::test]
+async fn password_boundaries_preserve_invitations_and_reset_codes() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let invite = f
+        .post(
+            "admin/invites",
+            token(&admin),
+            json!({"label":"password bounds","maxUses":1,"hours":1}),
+            201,
+        )
+        .await;
+    let register = |password: &str| {
+        json!({
+            "username":"bounds", "password":password, "invite_code":invite["code"]
+        })
+    };
+    for invalid in [
+        "密".repeat(7),
+        "a".repeat(129),
+        "🦉".repeat(65),
+        " ".repeat(8),
+        "abc\ndefg".to_owned(),
+    ] {
+        let response = f.post("register", "", register(&invalid), 400).await;
+        assert_eq!(response["error"], "invalid_password");
+    }
+    let minimum = "密".repeat(8);
+    let user = f.post("register", "", register(&minimum), 201).await;
+    let maximum = "a".repeat(128);
+    for (password, status) in [("shorter", 400), (maximum.as_str(), 200)] {
+        f.post(
+            "password",
+            token(&user),
+            json!({"current_password":minimum, "new_password":password}),
+            status,
+        )
+        .await;
+    }
+    f.login("bounds", &maximum, 200).await;
+    let reset = f
+        .post(
+            &format!("admin/users/{}/reset", id(&user)),
+            token(&admin),
+            json!({}),
+            200,
+        )
+        .await;
+    for (password, status) in [("shorter", 400), ("eight123", 200)] {
+        f.post(
+            "reset",
+            "",
+            json!({"reset_code":reset["resetCode"],"new_password":password}),
+            status,
+        )
+        .await;
+    }
+    f.login("bounds", "eight123", 200).await;
+    f.login("owner", PW, 200).await;
+}
+
+#[tokio::test]
 async fn devices_password_resets_and_disable_are_transactional() {
     let f = Fixture::new();
     let admin = f.admin().await;

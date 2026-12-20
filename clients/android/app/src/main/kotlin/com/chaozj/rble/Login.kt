@@ -103,7 +103,7 @@ internal fun Login(state: CallState) {
         }
         OutlinedSecureTextField(password, Modifier.fillMaxWidth().semantics {
             contentType = if (reset || register) ContentType.NewPassword else ContentType.Password
-        }, label = { Text(if (reset || register) "新密码 · 至少 12 个字符" else "密码") },
+        }, label = { Text(if (reset || register) "新密码 · 8–128 个字符" else "密码") },
             enabled = enabled, shape = shape, leadingIcon = { Glyph(R.drawable.ic_lock_keyhole) },
             textObfuscationMode = TextObfuscationMode.Hidden,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),

@@ -17,7 +17,7 @@ const list = (items:Schema,maxItems?:number,minItems?:number) => ({type:"array",
 const fields = (names:string) => names.split(" ");
 const mask = {...text(19,1),pattern:"^[0-9]+$",description:"Unsigned decimal string. Unknown bits are rejected."};
 const key = {...text(512,1),pattern:"^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"};
-const password = {...text(128,12),format:"password",writeOnly:true,description:"At most 128 UTF-16 code units. No controls."};
+const password = {...text(128,8),format:"password",writeOnly:true,description:"At most 128 UTF-16 code units. No control characters or whitespace-only passwords."};
 const username = {...text(32,3),pattern:"^[a-zA-Z0-9_一-鿿][a-zA-Z0-9_.一-鿿-]{2,31}$"};
 const code = {...text(128,8),pattern:"^[A-Za-z0-9_-]+$",writeOnly:true};
 const token = {...text(43,43),pattern:"^[A-Za-z0-9_-]{43}$"};

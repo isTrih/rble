@@ -341,7 +341,7 @@ impl Update {
             Error::Api(_, s) if s == "invalid_username" => {
                 "账号需 3–32 个字符，支持中文、字母、数字和下划线。"
             }
-            Error::Api(_, s) if s == "invalid_password" => "请使用 12–128 个字符的密码。",
+            Error::Api(_, s) if s == "invalid_password" => "请使用 8–128 个字符的密码。",
             Error::Api(_, s) if s == "invalid_profile" => "请检查昵称和简介的长度。",
             Error::Api(_, s) if s == "invalid_topic" => "请填写标题并检查标签。",
             Error::Api(_, s) if s == "topic_exists" => "这条消息已有讨论。",

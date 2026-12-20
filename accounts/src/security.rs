@@ -132,7 +132,7 @@ impl Passwords {
     }
     pub async fn hash(&self, password: String) -> Result<String> {
         let password = Zeroizing::new(password);
-        if !(12..=128).contains(&password.chars().count())
+        if !(8..=128).contains(&password.chars().count())
             || password.encode_utf16().count() > 128
             || password.trim().is_empty()
             || password.chars().any(char::is_control)

@@ -70,7 +70,7 @@ component LoginForm inherits Rectangle {
         }
         password:=Field {
             caption:root.mode==2?"新密码":"密码";secret:true;
-            placeholder:root.mode==0?"输入密码":"12–128 个字符"; submit=>{root.submit();}
+            placeholder:root.mode==0?"输入密码":"8–128 个字符"; submit=>{root.submit();}
         }
         HorizontalLayout {
             height:34px;
