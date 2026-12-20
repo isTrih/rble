@@ -5,6 +5,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CallStateTest {
+    @Test fun legacyRouteOnlyOffersSwitchableDevicesAndNeverConfusesA2dpWithSco() {
+        val receiver = CallDevice(1, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        val speaker = CallDevice(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val wired = CallDevice(3, AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        val sco = CallDevice(4, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+        val media = CallDevice(5, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        val phone = listOf(receiver, speaker, media)
+        val initial = legacyRoute(phone, speakerOn = false, scoOn = false)
+        assertEquals(receiver, initial.actual)
+        assertEquals(speaker, initial.preferred())
+        assertFalse(media in initial.choices)
+        val plugged = legacyRoute(phone + wired, speakerOn = true, scoOn = false)
+        assertEquals(speaker, plugged.actual)
+        assertEquals(wired, plugged.preferred())
+        assertFalse(receiver in plugged.choices)
+        assertEquals(wired, legacyRoute(phone + wired, false, false).actual)
+        assertEquals(sco, legacyRoute(phone + sco, false, false).preferred())
+        assertEquals(initial, legacyRoute(phone + sco, false, false, canStartSco = false))
+        assertEquals(sco, legacyRoute(phone + sco, false, true, canStartSco = false).actual)
+        assertEquals(sco, legacyRoute(phone + sco, false, true).actual)
+        assertEquals(speaker, legacyRoute(listOf(speaker), false, false).actual)
+        assertNull(legacyRoute(emptyList(), false, false).actual)
+    }
+
     @Test fun changingPagesClearsOnlyLocalSuccessNotices() {
         val success = CallState(notice = "已保存", noticeOnPage = true)
         assertTrue(success.selecting(null).notice.isEmpty())

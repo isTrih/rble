@@ -1,0 +1,6 @@
+<resources>
+    <style name="AppTheme" parent="RbleBase">
+        <item name="android:windowSplashScreenBackground">#F6F7FD</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/rble</item>
+    </style>
+</resources>

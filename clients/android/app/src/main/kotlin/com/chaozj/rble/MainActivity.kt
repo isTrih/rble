@@ -11,6 +11,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.ui.platform.ComposeView
 import android.view.View
+import android.view.WindowManager
+import androidx.core.content.edit
+import androidx.core.view.isVisible
 import android.widget.FrameLayout
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
@@ -46,8 +49,14 @@ class MainActivity : ComponentActivity() {
 
     internal fun setPreviewHidden(hidden: Boolean) {
         hideInSwitcher = hidden
-        setRecentsScreenshotEnabled(!hidden)
-        getPreferences(MODE_PRIVATE).edit().putBoolean("hideInSwitcher", hidden).apply()
+        applyPreviewPolicy()
+        getPreferences(MODE_PRIVATE).edit { putBoolean("hideInSwitcher", hidden) }
+    }
+
+    private fun applyPreviewPolicy() {
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!hideInSwitcher)
+        else if (hideInSwitcher) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     internal val picture by lazy { CallPicture(this) }
@@ -75,10 +84,15 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 35 && pipState.isTransitioningToPip) showPicture(true)
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31) picture.enterOnLeave(Calls.current)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hideInSwitcher = getPreferences(MODE_PRIVATE).getBoolean("hideInSwitcher", false)
-        setRecentsScreenshotEnabled(!hideInSwitcher)
+        applyPreviewPolicy()
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         main.setContent { Rble(picture) }
@@ -92,7 +106,7 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             Calls.flow.collect { state ->
-                if (compact.visibility == View.VISIBLE) {
+                if (compact.isVisible) {
                     if (!state.inCall && isInPictureInPictureMode) finish()
                     else compact.show(state)
                 }
@@ -229,7 +243,7 @@ private fun Rble(picture: CallPicture) {
     }
     LaunchedEffect(ChannelFiles.shown) { if (!ChannelFiles.shown) ChannelFiles.receipt = "" }
     LaunchedEffect(state.phase) {
-        if (state.phase == "connected" && !requestedNotice && !waitingForMic &&
+        if (Build.VERSION.SDK_INT >= 33 && state.phase == "connected" && !requestedNotice && !waitingForMic &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestedNotice = true
             alerts.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -308,7 +322,7 @@ private fun Rble(picture: CallPicture) {
                             // Keep file actions reachable while reporting completion.
                             if (ChannelFiles.shown) SnackbarHost(snackbar, Modifier.fillMaxWidth())
                             if (!keyboard) {
-                                if (state.inCall) VoiceBar(state, toggleMic) { ChannelFiles.shown = false; tab = Tab.Channels }
+                                if (state.inCall) VoiceBar(state, picture, toggleMic) { ChannelFiles.shown = false; tab = Tab.Channels }
                                 NavigationBar(containerColor = colors.surface, windowInsets = WindowInsets(0)) {
                                     Tab.entries.forEach { item ->
                                         NavigationBarItem(selected = tab == item && !ChannelFiles.shown, onClick = { ChannelFiles.shown = false; tab = item },

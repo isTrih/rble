@@ -17,11 +17,11 @@ function run(cmd: string[]) {
   return child.stdout;
 }
 run([tool("zipalign"), "-c", "-P", "16", "4", apk]);
-if (kind !== "release") run([tool("apksigner"), "verify", "--min-sdk-version", "34", apk]);
+if (kind !== "release") run([tool("apksigner"), "verify", "--min-sdk-version", "29", apk]);
 const badging = run([tool("aapt2"), "dump", "badging", apk]).toString();
 const id = "com.chaozj.rble" + (kind === "release" ? "" : "." + kind);
 if (!badging.includes("package: name='" + id + "'") ||
-    !badging.includes("minSdkVersion:'34'") || !badging.includes("targetSdkVersion:'37'") ||
+    !badging.includes("minSdkVersion:'29'") || !badging.includes("targetSdkVersion:'37'") ||
     debug !== badging.includes("application-debuggable") ||
     badging.match(/^native-code: (.+)$/m)?.[1]?.trim() !== "'arm64-v8a'") throw Error("Unexpected package attributes");
 const names = run(["unzip", "-Z1", apk]).toString().trim().split("\n");
@@ -36,5 +36,5 @@ if (!debug) {
     if (!contents.includes(marker)) throw Error("Required release assets missing");
   }
 }
-console.log("PASS " + kind + " · ARM64 · API 34–37 · 16 KiB · resources and trust");
+console.log("PASS " + kind + " · ARM64 · min API 29 · target 37 · 16 KiB · resources and trust");
 console.log("SHA-256 " + createHash("sha256").update(readFileSync(apk)).digest("hex"));

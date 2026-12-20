@@ -2,13 +2,18 @@ package com.chaozj.rble
 
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.provider.MediaStore
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.view.WindowManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
@@ -44,6 +49,11 @@ class VoiceTest {
         }
     }
     private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
+    private fun checkForeground(microphone: Boolean) {
+        val expected = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+            (if (Build.VERSION.SDK_INT >= 30 && microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+        onMain { check(Calls.service?.foregroundServiceType == expected) }
+    }
     private fun click(label: String) = compose.onNodeWithText(label).performClick()
     private fun icon(label: String) = compose.onNodeWithContentDescription(label).assertIsEnabled().performClick()
     // WindowInsets animations live on the system clock outside Compose.
@@ -54,7 +64,7 @@ class VoiceTest {
         var last = -1
         compose.waitUntil(5000) {
             var inset = 0
-            onMain { inset = decor.rootWindowInsets.getInsets(android.view.WindowInsets.Type.ime()).bottom }
+            onMain { inset = ViewCompat.getRootWindowInsets(decor)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0 }
             if (inset != last) {
                 last = inset
                 stableSince = SystemClock.elapsedRealtime()
@@ -104,12 +114,7 @@ class VoiceTest {
         waitFor("open attachment") { MediaFiles.video && MediaFiles.localPath?.let { File(it).isFile } == true }
         check(MediaFiles.link == null)
         val encoded = File(requireNotNull(MediaFiles.localPath))
-        check(encoded.length() in 1 until clip.length())
-        android.media.MediaMetadataRetriever().use { meta ->
-            meta.setDataSource(encoded.absolutePath)
-            check(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes")
-            check(requireNotNull(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)).toInt() <= 1280)
-        }
+        checkCompressedSample(encoded, clip)
         File(root, "qa-media-size").writeText("${clip.length()} ${encoded.length()}")
         compose.waitUntilExactlyOneExists(hasContentDescription("关闭预览"), 3000)
         icon("关闭预览")
@@ -456,6 +461,16 @@ class VoiceTest {
     @Test fun voiceMessagingAndBackground() {
         check(BuildConfig.DEBUG && File(root, "loopback.pem").isFile && File(root, "qa-invite").isFile)
         waitFor("local trust") { it.ready && it.host == "10.0.2.2" && !it.busy }
+        val screen = compose.activity
+        onMain {
+            fun secure() = screen.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+            check(!screen.hideInSwitcher && !secure())
+            try {
+                screen.setPreviewHidden(true)
+                check(screen.hideInSwitcher && secure() == (Build.VERSION.SDK_INT < 33))
+            } finally { screen.setPreviewHidden(false) }
+            check(!secure())
+        }
         val vault = Vault(root)
         val proof = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
         vault.write("vault.invalid", proof)
@@ -508,13 +523,16 @@ class VoiceTest {
         waitFor("secure voice") { it.phase == "connected" && it.room?.udp == true && it.chat?.send == true }
         val session = checkNotNull(Calls.current.room).session
         check(!Calls.current.audio.deaf && Calls.current.audio.muted)
+        checkForeground(false)
         val systemAudio = app.getSystemService(AudioManager::class.java)
         val speaker = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         val receiver = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
         fun actual(kind: Int) {
             waitFor("communication output") { state ->
-                state.route.actual?.type == kind && state.route.pending == null &&
-                    systemAudio.communicationDevice?.type == kind
+                @Suppress("DEPRECATION")
+                val routed = if (Build.VERSION.SDK_INT >= 31) systemAudio.communicationDevice?.type == kind
+                    else systemAudio.isSpeakerphoneOn == (kind == speaker) && !systemAudio.isBluetoothScoOn
+                state.route.actual?.type == kind && state.route.pending == null && routed
             }
             check(Calls.current.room?.session == session && Calls.current.audio.muted && !Calls.current.audio.deaf)
         }
@@ -535,6 +553,7 @@ class VoiceTest {
         waitFor("quality") { it.diagnostics.isNotEmpty() }
         check(!Calls.current.inputFailed && Calls.current.inputCallbacks > 0) { "No microphone callbacks" }
         check(!Calls.current.outputFailed && Calls.current.outputCallbacks > 0) { "No speaker callbacks" }
+        checkForeground(true)
         icon("关闭麦克风")
         icon("关闭声音")
         waitFor("private") { it.audio.muted && it.audio.deaf }
@@ -544,6 +563,7 @@ class VoiceTest {
         check(Calls.current.audio.muted && Calls.current.audio.deaf)
         check(Calls.current.room?.session == session)
         check(Calls.current.route.actual?.speaker == true)
+        checkForeground(false)
         val joined = Calls.current.joinedAt
         click("消息")
         compose.onNode(hasSetTextAction()).assertTextContains("草稿").performTextClearance()
@@ -611,6 +631,7 @@ class VoiceTest {
         check(Calls.current.room?.session == session && Calls.current.joinedAt == joined)
         check(Calls.current.phase == "connected" && Calls.current.room?.udp == true)
         check(Calls.current.audio == before.audio)
+        checkForeground(microphoneTest)
         if (microphoneTest) {
             onMain { Native.command("diagnostics") }
             waitFor("background audio") {

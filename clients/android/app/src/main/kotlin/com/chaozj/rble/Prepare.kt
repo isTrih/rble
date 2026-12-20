@@ -132,7 +132,7 @@ private suspend fun prepareMovie(context: Context, raw: File, dir: File): JSONOb
             val exporter = Transformer.Builder(context)
                 .setLooper(worker.looper).setUsePlatformDiagnostics(false)
                 .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .setEncoderFactory(encoder)
+                .videoEncoder(encoder, poster)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, result: ExportResult) {
                         done.complete(result)
@@ -157,11 +157,13 @@ private suspend fun prepareMovie(context: Context, raw: File, dir: File): JSONOb
         reader.setDataSource(clip.absolutePath)
         val result = reader.dimensions()
         require(kotlin.math.abs(result.duration - original.duration) <= 1000 && (!original.audio || result.audio))
-        val edge = minOf(640, maxOf(result.width, result.height))
-        val image = requireNotNull(reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge))
-        try {
-            poster.outputStream().use { require(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        } finally { image.recycle() }
+        if (!poster.isFile) {
+            val edge = minOf(640, maxOf(result.width, result.height))
+            val image = requireNotNull(reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge))
+            try {
+                poster.outputStream().use { require(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { image.recycle() }
+        }
         obj("width" to result.width, "height" to result.height,
             "duration_ms" to result.duration, "poster" to poster.absolutePath)
     }

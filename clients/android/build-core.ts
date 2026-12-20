@@ -5,8 +5,8 @@ import { join, resolve } from "node:path";
 import { notices } from "../notices";
 import { vectors } from "./vectors";
 
-const [profile, destination] = process.argv.slice(2);
-if (!["debug","release"].includes(profile) || !destination) throw Error("Use the Gradle build");
+const [profile, api, destination] = process.argv.slice(2);
+if (!["debug","release"].includes(profile) || !/^\d{2}$/.test(api) || !destination) throw Error("Use the Gradle build");
 const release = profile==="release";
 const root=resolve(import.meta.dir,"../..");
 const target="aarch64-linux-android";
@@ -16,7 +16,7 @@ const ndk=join(sdk,"ndk","29.0.14206865");
 const host={darwin:"darwin-x86_64",linux:"linux-x86_64"}[process.platform as string];
 if (!host) throw Error("Build on macOS or Linux");
 const tools=join(ndk,"toolchains/llvm/prebuilt",host,"bin");
-const cc=join(tools,"aarch64-linux-android34-clang");
+const cc=join(tools,"aarch64-linux-android"+api+"-clang");
 if(!existsSync(cc)) throw Error("Install NDK 29.0.14206865");
 const assets=resolve(destination,"assets");
 const libs=resolve(destination,"libs/arm64-v8a");
@@ -31,7 +31,7 @@ for (const dir of [assets,libs]) mkdirSync(dir,{recursive:true});
 const flags=["-C","link-arg=-Wl,-z,max-page-size=16384"];
 if(release)flags.push("--remap-path-prefix="+process.env.HOME+"=/build","--remap-path-prefix="+root+"=/rble");
 const env={...process.env,
-  ANDROID_NDK_HOME:ndk,ANDROID_PLATFORM:"android-34",ANDROID_ABI:"arm64-v8a",ANDROID_STL:"c++_static",
+  ANDROID_NDK_HOME:ndk,ANDROID_PLATFORM:"android-"+api,ANDROID_ABI:"arm64-v8a",ANDROID_STL:"c++_static",
   CC_aarch64_linux_android:cc,CXX_aarch64_linux_android:cc+"++",AR_aarch64_linux_android:join(tools,"llvm-ar"),
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER:cc,CARGO_BUILD_JOBS:process.env.CARGO_BUILD_JOBS??"4",
   CARGO_ENCODED_RUSTFLAGS:flags.join("\x1f"), CMAKE_GENERATOR:"Unix Makefiles",CMAKE_POLICY_VERSION_MINIMUM:"3.5",
@@ -50,8 +50,11 @@ const build=Bun.spawnSync(["rustup","run",process.env.RBLE_RUST_TOOLCHAIN??"stab
 if(build.exitCode!==0)process.exit(1);
 const lib=join(libs,"librble_desktop.so");
 copyFileSync(join(root,"target",target,profile,"librble_desktop.so"),lib);
-const elf=Bun.spawnSync([join(tools,"llvm-readelf"),"-l","--dyn-syms",lib],{cwd:root});
+const elf=Bun.spawnSync([join(tools,"llvm-readelf"),"-l","--dyn-syms","--notes",lib],{cwd:root});
 const report=elf.stdout.toString();
+const ident=report.match(/NT_ANDROID_TYPE_IDENT\s+description data: ([0-9a-f]{2}) 00 00 00/i);
+if (!elf.success || !ident || parseInt(ident[1],16)!==Number(api))
+  throw Error("The JNI library does not match the APK minimum SDK");
 const loads=report.split("\n").filter(s=>s.trimStart().startsWith("LOAD "));
 if(!loads.length|| loads.some(line=>!(Number(line.trim().split(/\s+/).at(-1))>=16384))
    || !["start","send"].every(method=>report.includes("Java_com_chaozj_rble_Native_"+method)))

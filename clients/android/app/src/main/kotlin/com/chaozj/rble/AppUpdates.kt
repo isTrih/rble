@@ -2,8 +2,9 @@ package com.chaozj.rble
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
@@ -12,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
@@ -20,6 +22,20 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.security.MessageDigest
 import java.time.Instant
+
+// Always compare the current signers via signingInfo. Android 10's archive
+// parser only collects certificates if GET_SIGNATURES is also requested.
+@Suppress("DEPRECATION")
+internal fun PackageManager.signedPackages(id: String, apk: File): Pair<PackageInfo, PackageInfo>? {
+    val flags = PackageManager.GET_SIGNING_CERTIFICATES or
+        (if (Build.VERSION.SDK_INT == 29) PackageManager.GET_SIGNATURES else 0)
+    return if (Build.VERSION.SDK_INT >= 33) {
+        val typed = PackageManager.PackageInfoFlags.of(flags.toLong())
+        getPackageInfo(id, typed) to (getPackageArchiveInfo(apk.path, typed) ?: return null)
+    } else {
+        getPackageInfo(id, flags) to (getPackageArchiveInfo(apk.path, flags) ?: return null)
+    }
+}
 
 /** The self-distributed APK has its own update channel. Neither login nor the
  * selected community can substitute an installer, signing key or origin. */
@@ -88,12 +104,10 @@ internal object AppUpdates {
                 }
             }
             if (sha.digest().joinToString("") { "%02x".format(it) } != hash) return false
-            val pm = app.packageManager
-            val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
-            val present = pm.getPackageInfo(app.packageName, flags)
-            val incoming = pm.getPackageArchiveInfo(file.path, flags) ?: return false
+            val (present, incoming) = app.packageManager.signedPackages(app.packageName, file) ?: return false
             val signer = present.signingInfo?.apkContentsSigners?.singleOrNull() ?: return false
             return incoming.packageName == CHANNEL && present.packageName == CHANNEL &&
+                incoming.applicationInfo?.minSdkVersion?.let { it <= Build.VERSION.SDK_INT } == true &&
                 incoming.longVersionCode == build && build > present.longVersionCode &&
                 incoming.signingInfo?.apkContentsSigners?.singleOrNull() == signer
         }
@@ -181,7 +195,7 @@ internal object AppUpdates {
                 blocker()?.let { status = it; return@launch }
                 if (!app.packageManager.canRequestPackageInstalls()) {
                     status = "请在系统设置允许安装，返回后再次点安装更新。"
-                    activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.packageName)))
+                    activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, ("package:" + app.packageName).toUri()))
                     prompt = Prompt.Permission
                     return@launch
                 }

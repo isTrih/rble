@@ -14,6 +14,7 @@
     <application
         android:name=".RbleApp"
         android:allowBackup="false"
+        android:fullBackupContent="false"
         android:label="Rble"
         android:icon="@mipmap/launcher"
         android:dataExtractionRules="@xml/data_extraction_rules"

@@ -119,10 +119,11 @@ private class CheckAudio(private val audio: AudioManager, interrupt: () -> Unit)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .setOnAudioFocusChangeListener { if (it < 0) interrupt() }
         .build()
+    private val routing = audio.callOutput()
     private var output: Int? = null
     // setCommunicationDevice only queues a request. Read the actual route
     // once as playback begins, away from the native audio callback.
-    fun outputName() = audio.communicationDevice?.callDevice()?.name
+    fun outputName() = routing.snapshot().actual?.name
 
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
@@ -135,10 +136,8 @@ private class CheckAudio(private val audio: AudioManager, interrupt: () -> Unit)
             audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
         val ready = runCatching {
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            val choices = audio.availableCommunicationDevices
-            val preferred = CallRoute(audio.communicationDevice?.callDevice(), choices.map { it.callDevice() }).preferred()
-            val target = choices.first { it.id == preferred?.id }
-            if (!audio.setCommunicationDevice(target)) return@runCatching false
+            val target = routing.snapshot().preferred() ?: return@runCatching false
+            if (!routing.select(target.id)) return@runCatching false
             output = target.id
             audio.registerAudioDeviceCallback(devices, null)
             true
@@ -149,7 +148,7 @@ private class CheckAudio(private val audio: AudioManager, interrupt: () -> Unit)
 
     fun close() {
         audio.unregisterAudioDeviceCallback(devices)
-        if (output != null) audio.clearCommunicationDevice()
+        routing.clear()
         if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.mode = AudioManager.MODE_NORMAL
         audio.abandonAudioFocusRequest(focus)
     }

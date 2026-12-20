@@ -14,9 +14,11 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.IBinder
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import androidx.core.content.ContextCompat
 
 /** Exists only during an explicitly joined voice session. No silent playback. */
 class VoiceService : Service() {
@@ -42,7 +44,7 @@ class VoiceService : Service() {
             handler.postDelayed(this, LEASE_MS - 60_000L)
         }
     }
-    internal val routing by lazy { CallRouting(audio, handler, mainExecutor, this) }
+    internal val routing by lazy { CallRouting(audio, handler, this) }
     private var recording = false
     private var activated = false
     private var hasFocus = false
@@ -85,7 +87,8 @@ class VoiceService : Service() {
         super.onCreate()
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "语音通话", NotificationManager.IMPORTANCE_LOW)
             .apply { setSound(null, null); setShowBadge(false) })
-        registerReceiver(route, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, route, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -148,7 +151,7 @@ class VoiceService : Service() {
 
     private fun foreground(state: CallState) {
         val kind = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
-            (if (recording) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+            (if (Build.VERSION.SDK_INT >= 30 && recording) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
         val summary = snapshot(state)
         startForeground(NOTIFICATION, notification(summary), kind)
         last = summary
@@ -187,8 +190,8 @@ class VoiceService : Service() {
             .setSmallIcon(R.drawable.ic_voice).setContentTitle(s.name).setContentText(subtitle)
             .setContentIntent(pending).setOngoing(true).setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .apply {
+                if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                 if (s.time > 0) setWhen(s.time).setUsesChronometer(true).setShowWhen(true)
                 if (!s.muted) addAction(action("闭麦", MUTE))
             }

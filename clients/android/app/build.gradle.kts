@@ -3,16 +3,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val minimumAndroid = 29
+
 android {
     namespace = "com.chaozj.rble"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "com.chaozj.rble"
-        minSdk = 34
+        minSdk = minimumAndroid
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 12
+        versionCode = 13
         versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -75,7 +77,7 @@ listOf("debug", "release").forEach { buildType ->
     val name = buildType.replaceFirstChar { it.uppercase() }
     val native = tasks.register<Exec>("build${name}RbleCore") {
         workingDir = rootProject.projectDir
-        commandLine("bun", "--no-env-file", "build-core.ts", buildType,
+        commandLine("bun", "--no-env-file", "build-core.ts", buildType, minimumAndroid.toString(),
             layout.buildDirectory.dir("generated/rust/$buildType").get().asFile.absolutePath)
     }
     tasks.matching { it.name == "pre${name}Build" }.configureEach { dependsOn(native) }

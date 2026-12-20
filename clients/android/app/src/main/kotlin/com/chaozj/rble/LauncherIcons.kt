@@ -3,6 +3,8 @@ package com.chaozj.rble
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.edit
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -19,7 +21,7 @@ internal object LauncherIcons {
         .getBoolean("server_icon", true)
     fun follow(context: Context, enabled: Boolean) {
         choice = enabled
-        context.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putBoolean("server_icon", enabled).apply()
+        context.getSharedPreferences("display", Context.MODE_PRIVATE).edit { putBoolean("server_icon", enabled) }
     }
 
     // API 33+ applies this batch atomically. Never disable MainActivity,
@@ -35,11 +37,20 @@ internal object LauncherIcons {
                 else -> false
             }
             if (active == (name == selected)) return@mapNotNull null
-            PackageManager.ComponentEnabledSetting(component,
-                if (name == selected) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                PackageManager.DONT_KILL_APP)
+            component to if (name == selected) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         }
-        if (updates.isNotEmpty()) manager.setComponentEnabledSettings(updates)
+        if (updates.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= 33) {
+            manager.setComponentEnabledSettings(updates.map { (component, state) ->
+                PackageManager.ComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+            })
+        } else {
+            // Pre-33 has no atomic batch. Install the new entry first. A
+            // subsequent call also repairs interrupted switches with two icons.
+            for ((component, state) in updates.sortedBy { it.second != PackageManager.COMPONENT_ENABLED_STATE_ENABLED }) {
+                manager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+            }
+        }
     }
 }
 

@@ -160,7 +160,8 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
         item {
             Pane {
                 (LocalActivity.current as? MainActivity)?.let { activity ->
-                    Option("隐藏多任务预览", activity.hideInSwitcher, activity::setPreviewHidden)
+                    val label = if (android.os.Build.VERSION.SDK_INT >= 33) "隐藏多任务预览" else "隐藏多任务预览并禁止截屏"
+                    Option(label, activity.hideInSwitcher, activity::setPreviewHidden)
                 }
                 ServerIconOption()
                 if (picture.supported) Option("通话时自动画中画", picture.enabled, picture::enable)

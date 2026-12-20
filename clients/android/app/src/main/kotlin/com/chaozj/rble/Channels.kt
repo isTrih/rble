@@ -16,6 +16,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.toAndroidRect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -282,7 +285,8 @@ internal fun OutputMenu(state: CallState, compact: Boolean = false) {
 }
 
 @Composable
-internal fun VoiceBar(state: CallState, toggleMic: () -> Unit, channels: () -> Unit) {
+internal fun VoiceBar(state: CallState, picture: CallPicture, toggleMic: () -> Unit, channels: () -> Unit) {
+    DisposableEffect(picture) { onDispose { picture.sourceChanged(null) } }
     val feedback = LocalHapticFeedback.current
     val audio = state.audio
     val room = state.room
@@ -291,7 +295,8 @@ internal fun VoiceBar(state: CallState, toggleMic: () -> Unit, channels: () -> U
             HorizontalDivider(color = colors.outlineVariant)
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).clickable(onClick = channels).padding(start = 6.dp)) {
+                Column(Modifier.weight(1f).clickable(onClick = channels).padding(start = 6.dp)
+                    .onGloballyPositioned { picture.sourceChanged(it.boundsInWindow().toAndroidRect().takeUnless { r -> r.isEmpty }) }) {
                     Text(room?.title ?: state.phaseText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     if (room != null) Small("${room.people.size} 人 · ${clock(state.joinedAt)} 加入 · ${state.phaseText}")
                 }

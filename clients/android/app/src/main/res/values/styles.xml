@@ -2,13 +2,12 @@
     <color name="icon_mint">#41C9AC</color>
     <color name="icon_sunset">#F58E72</color>
     <color name="icon_background">#5066DD</color>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="AppTheme" parent="RbleBase" />
+    <style name="RbleBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowBackground">#F6F7FD</item>
-        <item name="android:windowSplashScreenBackground">#F6F7FD</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/rble</item>
         <item name="android:fontFamily">sans</item>
     </style>
 </resources>

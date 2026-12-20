@@ -1,8 +1,11 @@
 package com.chaozj.rble
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -41,9 +44,32 @@ class DeviceCheckTest {
         }
     }
 
+    // Only the isolated AOSP image, signed-out debug app and mic request
+    // reach here. Match the system permission control, never a coordinate.
+    private fun microphonePrompt(allow: Boolean) {
+        val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val original = ui.serviceInfo
+        val button = if (allow) "permission_allow_button" else "permission_deny_button"
+        // Google images may host the AOSP resource IDs in a Google package.
+        val controllers = setOf("com.android.permissioncontroller", "com.google.android.permissioncontroller")
+        try {
+            ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+            compose.waitUntil(8000) {
+                if (!allow && checkup.denied) return@waitUntil true
+                val root = ui.rootInActiveWindow ?: return@waitUntil false
+                root.packageName?.toString() in controllers && controllers.any { namespace ->
+                    root.findAccessibilityNodeInfosByViewId("$namespace:id/$button")
+                        .singleOrNull { it.isVisibleToUser && it.isEnabled }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+            }
+        } finally { ui.serviceInfo = original }
+    }
+
     @Test fun deniedMicrophoneStillAllowsNetworkChecks() {
         check(!Calls.hasMic())
         start()
+        if (Build.VERSION.SDK_INT < 34) microphonePrompt(allow = false)
         compose.waitUntil(5000) { checkup.denied }
         idle()
         compose.onNodeWithText("前往应用设置").assertExists()
@@ -74,7 +100,8 @@ class DeviceCheckTest {
     }
 
     @Test fun signedOutPlaybackRespectsCancellationAndInterruption() {
-        check(Calls.hasMic())
+        val requestAgain = Build.VERSION.SDK_INT == 29
+        check(Calls.hasMic() != requestAgain)
         icon("检测说明")
         compose.onNodeWithText("知道了").performClick()
         click("检测连接")
@@ -83,7 +110,9 @@ class DeviceCheckTest {
         check(result.accounts.ok && result.voice.ok && result.udp?.ok == true)
         val old = checkup.request
         start()
+        if (requestAgain) microphonePrompt(allow = true)
         compose.waitUntil(5000) { checkup.sample?.phase == "recording" }
+        check(Calls.hasMic())
         compose.onNodeWithContentDescription("试音降噪").assertIsNotEnabled()
         compose.onNodeWithText("重新检测").assertIsNotEnabled()
         val recording = checkup.request
@@ -94,7 +123,9 @@ class DeviceCheckTest {
             check(checkup.report == result && checkup.mode == DeviceCheck.Mode.Audio)
         }
         compose.waitUntil(4000) { checkup.sample?.phase == "playing" }
-        check(manager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT >= 31) check(manager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        else check(manager.isSpeakerphoneOn && !manager.isBluetoothScoOn)
         compose.onNodeWithText("正在回放 · 扬声器").assertExists()
         idle()
         check(checkup.status == "回放完成" || checkup.status.startsWith("声音较轻"))

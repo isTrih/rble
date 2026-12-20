@@ -227,7 +227,9 @@ private fun OneTimeCode(data: JSONObject, close: () -> Unit) {
             val label = UUID.randomUUID().toString()
             val clip = ClipData.newPlainText(label, code)
             clip.description.extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                val key = if (android.os.Build.VERSION.SDK_INT >= 33) ClipDescription.EXTRA_IS_SENSITIVE
+                    else "android.content.extra.IS_SENSITIVE"
+                putBoolean(key, true)
             }
             clipboard.setPrimaryClip(clip)
             copied = true

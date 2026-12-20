@@ -2,7 +2,7 @@
 
 [Desktop](slint) · [iOS](ios) · [Android](android) · [Shared session](desktop) · [Voice and DSP](../crates/rble-core) · [Protocol](../crates/rble-protocol)
 
-首版使用同一套账号、频道、音频和消息逻辑。Windows 10 22H2+ 只支持 x64。macOS 与 iOS 从 26 开始。保留的 [macOS SwiftUI](macos) 仅供参考。Android 14+ 仅构建 arm64-v8a，详见[构建与实机验证](android/README.md)。
+首版使用同一套账号、频道、音频和消息逻辑。Windows 10 22H2+ 只支持 x64。macOS 与 iOS 从 26 开始。保留的 [macOS SwiftUI](macos) 仅供参考。Android 构建 13 起支持 Android 10+，仅构建 arm64-v8a，详见[构建与实机验证](android/README.md)。
 
 The Slint, SwiftUI and Compose front ends consume state changes from one Rust session. They do not link the upstream desktop SDK. A local installation ID is scoped by server. The OS vault holds a rotating login grant. The local SQLite cache holds preferences, including per-member playback levels. Enter a hostname or IP with a valid certificate for that name. Native clients use 64739 HTTPS/WSS and 64738 TLS/UDP.
 

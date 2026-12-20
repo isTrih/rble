@@ -4,7 +4,6 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
-import java.util.concurrent.Executor
 
 // Android device IDs are transient. They never leave the running call.
 internal data class CallDevice(val id: Int, val type: Int) {
@@ -41,9 +40,10 @@ internal fun AudioDeviceInfo.callDevice() = CallDevice(id, type)
 internal class CallRouting(
     private val audio: AudioManager,
     private val handler: Handler,
-    private val main: Executor,
     private val service: VoiceService,
 ) {
+    private val output = audio.callOutput()
+    private var unwatch: (() -> Unit)? = null
     private var listening = false
     private var requested: Int? = null
     private var last: CallRoute = CallRoute()
@@ -52,13 +52,13 @@ internal class CallRouting(
         if (active && requested != null) {
             refresh()
             if (requested != null) {
+                output.cancelPending()
                 requested = null
                 refresh()
                 Calls.notice("系统未切换输出，请检查设备。")
             }
         }
     }
-    private val changes = AudioManager.OnCommunicationDeviceChangedListener { refresh() }
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
             if (!active) return
@@ -81,7 +81,7 @@ internal class CallRouting(
     fun start() {
         if (listening || Calls.service !== service) return
         listening = true
-        audio.addOnCommunicationDeviceChangedListener(main, changes)
+        unwatch = output.watch(service, ::refresh)
         audio.registerAudioDeviceCallback(devices, handler)
         refresh()
         last.preferred()?.let { select(it.id) }
@@ -89,10 +89,9 @@ internal class CallRouting(
 
     fun select(id: Int) {
         if (!active) return
-        val target = audio.availableCommunicationDevices.firstOrNull { it.id == id }
         handler.removeCallbacks(timeout)
         requested = null
-        if (target == null || !runCatching { audio.setCommunicationDevice(target) }.getOrDefault(false)) {
+        if (!runCatching { output.select(id) }.getOrDefault(false)) {
             Calls.notice("当前输出设备不可用。")
         } else {
             requested = id
@@ -103,8 +102,7 @@ internal class CallRouting(
 
     fun refresh() {
         if (!active) return
-        val actual = audio.communicationDevice?.callDevice()
-        val available = audio.availableCommunicationDevices.map { it.callDevice() }
+        val (actual, available) = output.snapshot()
         if (actual?.id == requested) {
             requested = null
             handler.removeCallbacks(timeout)
@@ -126,9 +124,10 @@ internal class CallRouting(
         listening = false
         handler.removeCallbacks(timeout)
         requested = null
-        audio.removeOnCommunicationDeviceChangedListener(changes)
+        unwatch?.invoke()
+        unwatch = null
         audio.unregisterAudioDeviceCallback(devices)
-        audio.clearCommunicationDevice()
+        output.clear()
         last = CallRoute()
         if (Calls.service === service) Calls.output(last)
     }

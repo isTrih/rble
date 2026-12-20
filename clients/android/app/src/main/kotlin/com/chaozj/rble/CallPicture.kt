@@ -9,7 +9,9 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.util.Rational
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -27,6 +29,15 @@ internal class CallPicture(private val activity: MainActivity) {
     val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     var enabled by mutableStateOf(prefs.getBoolean("auto-enter", true))
         private set
+    private var source: Rect? = null
+
+    // Anchor the system transition to the visible call summary. A keyboard
+    // or screen change may remove that summary while the call stays active.
+    fun sourceChanged(rect: Rect?) {
+        if (!supported || source == rect || activity.isInPictureInPictureMode) return
+        source = rect
+        refresh(Calls.current)
+    }
 
     fun enable(value: Boolean) {
         enabled = value
@@ -39,22 +50,36 @@ internal class CallPicture(private val activity: MainActivity) {
             PendingIntent.getService(activity, 0, intent, PendingIntent.FLAG_IMMUTABLE))
     }
 
-    fun refresh(state: CallState) {
-        if (!supported || activity.isFinishing) return
+    private fun params(state: CallState): PictureInPictureParams {
         val active = state.room != null && state.phase == "connected"
         val buttons = buildList {
             if (active && !state.audio.muted) add(action(R.drawable.ic_mic_off, "闭麦", VoiceService.MUTE))
             if (state.inCall) add(action(R.drawable.ic_phone_off, "离开语音", VoiceService.LEAVE))
         }
-        runCatching {
-            activity.setPictureInPictureParams(PictureInPictureParams.Builder()
-                .setTitle(state.room?.title ?: "Rble")
-                .setAspectRatio(Rational(16, 9))
-                .setSeamlessResizeEnabled(false)
-                .setAutoEnterEnabled(enabled && active)
-                .setActions(buttons)
-                .build())
+        return PictureInPictureParams.Builder().apply {
+            setAspectRatio(Rational(16, 9))
+            setSourceRectHint(source)
+            setActions(buttons)
+            if (Build.VERSION.SDK_INT >= 31) {
+                setSeamlessResizeEnabled(false)
+                setAutoEnterEnabled(enabled && active)
+            }
+            if (Build.VERSION.SDK_INT >= 33) setTitle(state.room?.title ?: "Rble")
+        }.build()
+    }
+
+    fun refresh(state: CallState) {
+        if (supported && !activity.isFinishing) {
+            runCatching { activity.setPictureInPictureParams(params(state)) }
         }
+    }
+
+    // On Android 10 and 11 there is no system auto-entry flag. Trigger only
+    // when the user leaves a connected call, never on pause or screen lock.
+    fun enterOnLeave(state: CallState) {
+        if (!supported || !enabled || state.room == null || state.phase != "connected" ||
+            activity.isFinishing || activity.isChangingConfigurations || activity.isInPictureInPictureMode) return
+        runCatching { activity.enterPictureInPictureMode(params(state)) }
     }
 }
 

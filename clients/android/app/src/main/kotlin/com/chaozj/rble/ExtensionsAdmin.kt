@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
 import java.security.MessageDigest
 
 private val groups = linkedMapOf("channels" to "授权频道", "events" to "订阅事件", "capabilities" to "能力", "hooks" to "同步钩子")
@@ -29,9 +30,24 @@ private fun JSONObject.stateLabel(plugin: Boolean): String = when {
 }
 
 private class GuestFile(val module: String, val hash: String)
+
+// InputStream.readNBytes is missing before API 33. Bound even providers
+// that cannot tell us the length, including a one-byte overflow check.
+internal fun readGuestModule(input: InputStream): ByteArray? {
+    val bytes = ByteArray(1024 * 1024 + 1)
+    var used = 0
+    while (used < bytes.size) {
+        val n = input.read(bytes, used, bytes.size - used)
+        if (n < 0) break
+        if (n == 0) return null
+        used += n
+    }
+    if (used !in 8 until bytes.size || !bytes.copyOf(8).contentEquals(byteArrayOf(0,97,115,109,1,0,0,0))) return null
+    return bytes.copyOf(used)
+}
+
 private suspend fun loadGuest(resolver: ContentResolver, uri: Uri) = withContext(Dispatchers.IO) {
-    val bytes = resolver.openInputStream(uri)?.use { it.readNBytes(1048577) } ?: return@withContext null
-    if (bytes.size !in 8..1048576 || !bytes.copyOf(8).contentEquals(byteArrayOf(0,97,115,109,1,0,0,0))) return@withContext null
+    val bytes = resolver.openInputStream(uri)?.use(::readGuestModule) ?: return@withContext null
     val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     GuestFile(Base64.encodeToString(bytes, Base64.NO_WRAP), digest)
 }
