@@ -24,7 +24,7 @@ bun test clients/slint/archive.test.ts
 cargo test --locked --manifest-path clients/slint/Cargo.toml --features preview
 ```
 
-On a Mac with the macOS 26 SDK, build the local architecture. The package script creates an ad-hoc signed app in `build/slint`. Sign with an appropriate distribution identity and notarize before public distribution.
+Use the macOS 27 SDK to build for the local architecture. Both the app and the video helper must report SDK 27.x and a macOS 26.0 deployment target. The package script creates an ad-hoc signed app in `build/slint`. Sign with an appropriate distribution identity and notarize before public distribution.
 
 ```sh
 bun clients/slint/package.ts macos
@@ -52,9 +52,11 @@ Windows invokes the per-user installer with `/S /RBLEAUTO` only when voice, reco
 
 ## iOS
 
-Apple Silicon, Xcode 26, stable Rust, CMake and Bun are required. The app target is `com.chaozj.rble`. The Xcode build phase compiles the appropriate Rust static library. Release builds collect third-party notices using cargo-about.
+Use Apple Silicon, Xcode 27, stable Rust, CMake and Bun. The main app and its Live Activity extension still run on iOS 26+. Set `DEVELOPER_DIR` for this terminal when multiple Xcode versions are installed. Keep `SDKROOT` platform-relative so Xcode can also build for Simulator. The app target is `com.chaozj.rble`. The Xcode build phase compiles the appropriate Rust static library. Release builds collect third-party notices using cargo-about.
 
 ```sh
+xcrun --sdk iphoneos --show-sdk-version
+xcrun --sdk iphonesimulator --show-sdk-version
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim --toolchain stable
 xcodebuild -project clients/ios/Rble.xcodeproj -scheme Rble -configuration Debug \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-26]
+        os: [windows-2022, xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     env:
@@ -82,6 +82,10 @@ jobs:
           rustc -vV
           if [[ "$RUNNER_OS" == Windows ]]; then
             rustc -vV | grep -F 'host: x86_64-pc-windows-msvc'
+          else
+            for sdk in macosx iphoneos iphonesimulator watchos watchsimulator; do
+              xcrun --sdk "$sdk" --show-sdk-version | grep '^27\.'
+            done
           fi
       - name: Test native audio, UI state and resources
         working-directory: clients/slint

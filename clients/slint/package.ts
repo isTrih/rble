@@ -10,7 +10,7 @@ import { checkBundle, macExecutables, setMacModes } from "./archive";
 const platform=process.argv[2];
 if(!["macos","windows"].includes(platform)) throw new Error("Choose macos or windows.");
 const mac=platform==="macos";
-if(mac && process.platform!=="darwin") throw new Error("Use a Mac with the macOS 26 SDK.");
+if(mac && process.platform!=="darwin") throw new Error("Use a Mac with the macOS 27 SDK.");
 const dir=import.meta.dir;
 const root=resolve(dir,"../..");
 const nativeWindows=process.platform==="win32";
@@ -39,7 +39,12 @@ if (!nativeWindows) {
   for (const key of ["CFLAGS", "CXXFLAGS"])
     env[key] = [env[key], map].filter(Boolean).join(" ");
 }
-if(mac) env.MACOSX_DEPLOYMENT_TARGET="26.0";
+if(mac){
+  const sdk=run("xcrun",["--sdk","macosx","--show-sdk-version"],true);
+  if(!/^27\.\d+(?:\.\d+)?$/.test(sdk)) throw new Error("Select Xcode 27 with DEVELOPER_DIR before packaging.");
+  env.MACOSX_DEPLOYMENT_TARGET="26.0";
+  env.CARGO_BUILD_BUILD_DIR=join(dir,"target","apple-sdk-"+sdk);
+}
 if(!mac&&!nativeWindows){
   Object.assign(env,{
     CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:"x86_64-w64-mingw32-gcc",
@@ -101,8 +106,11 @@ if(mac){
   run("plutil",["-lint",plist]);
   run("xcrun",["--sdk","macosx","swift",join(reference,"AppIcon.swift"),join(asset,"rble.svg"),iconset]);
   run("iconutil",["--convert","icns",iconset,"--output",join(resources,"AppIcon.icns")]);
-  const targetInfo=run("xcrun",["vtool","-show-build",exe],true);
-  if(!/minos\s+26\.0\b/.test(targetInfo)) throw new Error("Incorrect macOS deployment target");
+  for(const executable of [exe,helper]){
+    const targetInfo=run("xcrun",["vtool","-show-build",executable],true);
+    if(!/minos\s+26\.0\b/.test(targetInfo)||!/sdk\s+27\./.test(targetInfo))
+      throw new Error("Expected macOS 27 SDK and deployment target 26.0");
+  }
   if(run("otool",["-L",exe],true).split("\n").slice(1).some(line=>!/^\s+\/(System\/Library|usr\/lib)\//.test(line)))
     throw new Error("Unexpected external library in macOS bundle.");
   run("codesign",["--force","--sign","-","--timestamp=none",product]);

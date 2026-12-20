@@ -12,6 +12,13 @@ case "$PLATFORM_NAME" in
   iphonesimulator) target=aarch64-apple-ios-sim ;;
   *) echo "Unsupported platform."; exit 1 ;;
 esac
+sdk=$(xcrun --sdk "$PLATFORM_NAME" --show-sdk-version)
+case "$sdk" in
+  27.*) ;;
+  *) echo "Select Xcode 27 with DEVELOPER_DIR before building Rble."; exit 1 ;;
+esac
+# CMake caches absolute compiler paths. Keep final library paths stable for Xcode.
+export CARGO_BUILD_BUILD_DIR="$PWD/target/apple-sdk-$sdk"
 if [ "$CONFIGURATION" = Release ]; then
   # Rust stringifies source paths for diagnostics even in a stripped app.
   # Use Cargo's argument separator so a checkout with spaces is supported.
