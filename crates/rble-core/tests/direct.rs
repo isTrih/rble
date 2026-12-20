@@ -66,7 +66,7 @@ use rble_core::{
     pictures::{Preview, PreviewStore},
     voice::{Event, Voice},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
 async fn joined(session: &Session, voice: &mut Voice, channel: u32) -> chat::Snapshot {
@@ -91,10 +91,28 @@ async fn joined(session: &Session, voice: &mut Voice, channel: u32) -> chat::Sna
     .expect("voice-bound channel")
 }
 
-async fn report_udp_health(sender: &Voice, listener: &Voice) {
-    // The deadline has already failed. Wait for one more heartbeat so the
-    // relay's view of the uplink is included in the diagnostics.
-    sleep(Duration::from_millis(4500)).await;
+async fn report_udp_health(
+    sender: &Voice,
+    listener: &mut Voice,
+    mut late: impl FnMut(u64, Instant),
+) {
+    // The trial has already failed. Keep draining while waiting for the
+    // next heartbeat, so a late delivery is distinguishable from no delivery.
+    // Neither the playout statistics nor the pass criterion include this time.
+    let origin = sender.roster().session;
+    let _ = timeout(Duration::from_millis(4500), async {
+        while let Ok((at, event)) = listener.next_timed().await {
+            if let Event::Audio {
+                packet,
+                via_udp: true,
+            } = event
+                && packet.sender_session == origin
+            {
+                late(packet.frame_number, at);
+            }
+        }
+    })
+    .await;
     let (tx, rx) = (sender.quality(), listener.quality());
     eprintln!(
         "UDP health sent_good={} sent_lost={} sent_late={} io_errors={} rejected={} fallbacks={}",
@@ -141,19 +159,83 @@ async fn relay(sender: &Voice, listener: &mut Voice, start: u64) {
         })
         .await;
         if result.is_err() {
-            report_udp_health(sender, listener).await;
+            let mut delivered_late = false;
+            report_udp_health(sender, listener, |n, _| delivered_late |= n == frame).await;
             let (tx, rx) = (sender.quality(), listener.quality());
             panic!(
-                "UDP timeout frame={frame} send_drops={} receive_drops={} schedule_us={max_schedule} queue_us={max_queue}",
-                tx.local_send_drops, rx.local_receive_drops
+                "UDP timeout frame={frame} delivered_late={} send_drops={} receive_drops={} schedule_us={max_schedule} queue_us={max_queue}",
+                u8::from(delivered_late),
+                tx.local_send_drops,
+                rx.local_receive_drops
             );
         }
     }
     relay_us.sort_unstable();
     println!(
         "UDP loopback frames=100 p50_us={} p95_us={} max_us={} queue_us={max_queue} schedule_us={max_schedule}",
-        relay_us[49], relay_us[94], relay_us[99]
+        relay_us[50], relay_us[95], relay_us[99]
     );
+}
+
+// Count distinct sequence numbers. Neither a duplicate nor a datagram
+// from a different trial can fill a missing slot or replace its timestamp.
+#[cfg(feature = "audio")]
+struct Receipts {
+    first: u64,
+    at: Vec<Option<Instant>>,
+    duplicates: usize,
+    outside: usize,
+}
+
+#[cfg(feature = "audio")]
+impl Receipts {
+    fn new(first: u64, count: usize) -> Self {
+        Self {
+            first,
+            at: vec![None; count],
+            duplicates: 0,
+            outside: 0,
+        }
+    }
+
+    fn record(&mut self, frame: u64, at: Instant) -> Option<usize> {
+        let Some(i) = frame
+            .checked_sub(self.first)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&i| i < self.at.len())
+        else {
+            self.outside += 1;
+            return None;
+        };
+        if self.at[i].is_some() {
+            self.duplicates += 1;
+            return None;
+        }
+        self.at[i] = Some(at);
+        Some(i)
+    }
+
+    fn missing(&self) -> usize {
+        self.at.iter().filter(|at| at.is_none()).count()
+    }
+}
+
+#[cfg(feature = "audio")]
+#[test]
+fn a_repeated_or_late_datagram_never_repairs_the_test_window() {
+    let mut log = Receipts::new(801, 3);
+    let now = Instant::now();
+    let later = now + Duration::from_secs(1);
+    assert_eq!(log.record(803, now), Some(2));
+    assert_eq!(log.record(801, now), Some(0));
+    assert_eq!(log.record(801, later), None);
+    assert_eq!(log.at[0], Some(now));
+    assert_eq!(log.record(800, later), None);
+    assert_eq!(log.record(u64::MAX, later), None);
+    assert_eq!((log.duplicates, log.outside), (1, 2));
+    let missed_deadline = log.missing();
+    assert_eq!(log.record(802, later), Some(1));
+    assert_eq!((missed_deadline, log.missing()), (1, 0));
 }
 
 /// An optional longer ABBA trial. Exercise the actual encoder and software
@@ -162,7 +244,6 @@ async fn relay(sender: &Voice, listener: &mut Voice, start: u64) {
 #[cfg(feature = "audio")]
 async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: bool) {
     use rble_core::audio::mixer::{FRAME, Microphone, Mixer};
-    use std::time::Instant;
     const N: usize = 600;
     let origin = sender.roster().session;
     let tx = sender.sender();
@@ -170,7 +251,7 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
     assert_eq!(microphone.packet_ticks(), 1);
     let mut mixer = Mixer::default();
     let mut sent = vec![None::<Instant>; N];
-    let mut socket_at = vec![None::<Instant>; N];
+    let mut receipts = Receipts::new(start + 1, N);
     let mut gaps = Vec::new();
     let mut delivered = Vec::with_capacity(N);
     let mut deadlines = Vec::with_capacity(N + 18);
@@ -189,8 +270,7 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
                 let (at,event)=input.unwrap();
                 if let Event::Audio{packet,via_udp}=event && packet.sender_session==origin{
                     assert!(via_udp);
-                    let slot=(packet.frame_number-start-1) as usize;
-                    socket_at[slot]=Some(at);
+                    let Some(slot)=receipts.record(packet.frame_number,at) else {continue};
                     delivered.push((Instant::now(),packet.clone()));
                     arrivals.push(at.duration_since(sent[slot].unwrap()).as_micros());
                     queue.push(at.elapsed().as_micros());
@@ -228,10 +308,17 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
             }
         }
     }
-    let percentile = |list: &mut [u128], p: usize| {
+    // Use the same zero-based percentile rank as the driver and relay tests.
+    for list in [
+        &mut arrivals,
+        &mut queue,
+        &mut late,
+        &mut encoding,
+        &mut delay,
+    ] {
         list.sort_unstable();
-        list[(list.len() * p).div_ceil(100) - 1]
-    };
+    }
+    let percentile = |list: &[u128], p: usize| list[list.len() * p / 100];
     let totals = mixer.totals();
     // Replay exactly the same synthetic packets and mixer ticks. Only a
     // missing frame may borrow time already available before a hypothetical
@@ -268,11 +355,12 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
     let margin = rble_core::audio::reorder_budget(48000, 480);
     let grace = replay(margin);
     println!(
-        "PLAYOUT load={} margin_us={} strict={} grace={} received={}",
+        "PLAYOUT load={} margin_us={} strict={} grace={} strict_decoded={} grace_decoded={}",
         u8::from(loaded),
         margin.as_micros(),
         strict.concealed,
         grace.concealed,
+        strict.received,
         grace.received
     );
     // Only timing aggregates. Never log sample data, addresses or IDs.
@@ -286,7 +374,7 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
         if let Some(out) = sent[n] {
             shortest = shortest.min(due.saturating_duration_since(out).as_micros());
         }
-        if let Some(at) = socket_at[n] {
+        if let Some(at) = receipts.at[n] {
             let diff = at.saturating_duration_since(due).as_micros();
             if at <= due {
                 queued += 1
@@ -313,27 +401,43 @@ async fn paced_audio(sender: &Voice, listener: &mut Voice, start: u64, loaded: b
         late.iter().max().unwrap_or(&0),
         queue.iter().max().unwrap_or(&0)
     );
+    if !arrivals.is_empty() && !delay.is_empty() {
+        println!(
+            "VOICE load={} frames={} relay_p50_us={} relay_p95_us={} relay_p99_us={} queue_p99_us={} schedule_p99_us={} encode_p99_us={} mix_p95_us={} received={} concealed={} fallbacks={} send_drops={} receive_drops={}",
+            u8::from(loaded),
+            arrivals.len(),
+            percentile(&arrivals, 50),
+            percentile(&arrivals, 95),
+            percentile(&arrivals, 99),
+            percentile(&queue, 99),
+            percentile(&late, 99),
+            percentile(&encoding, 99),
+            percentile(&delay, 95),
+            totals.received,
+            totals.concealed,
+            sender.quality().udp_fallbacks + listener.quality().udp_fallbacks,
+            sender.quality().local_send_drops,
+            listener.quality().local_receive_drops
+        );
+    }
+    let missed = receipts.missing();
+    if missed != 0 {
+        report_udp_health(sender, listener, |n, at| {
+            receipts.record(n, at);
+        })
+        .await;
+    }
     println!(
-        "VOICE load={} frames={} relay_p50_us={} relay_p95_us={} relay_p99_us={} queue_p99_us={} schedule_p99_us={} encode_p99_us={} mix_p95_us={} received={} concealed={} fallbacks={} send_drops={} receive_drops={}",
+        "RECEIPTS load={} expected={N} in_window={} after_window={} missing={} duplicates={} outside={}",
         u8::from(loaded),
         arrivals.len(),
-        percentile(&mut arrivals, 50),
-        percentile(&mut arrivals, 95),
-        percentile(&mut arrivals, 99),
-        percentile(&mut queue, 99),
-        percentile(&mut late, 99),
-        percentile(&mut encoding, 99),
-        percentile(&mut delay, 95),
-        totals.received,
-        totals.concealed,
-        sender.quality().udp_fallbacks + listener.quality().udp_fallbacks,
-        sender.quality().local_send_drops,
-        listener.quality().local_receive_drops
+        missed - receipts.missing(),
+        receipts.missing(),
+        receipts.duplicates,
+        receipts.outside
     );
-    if arrivals.len() != N {
-        report_udp_health(sender, listener).await;
-    }
-    assert_eq!(arrivals.len(), N);
+    assert_eq!((missed, receipts.duplicates, receipts.outside), (0, 0, 0));
+    assert!(!delay.is_empty(), "no decoded audio");
     assert_eq!(
         sender.quality().udp_fallbacks + listener.quality().udp_fallbacks,
         0

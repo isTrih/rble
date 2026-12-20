@@ -194,6 +194,12 @@ fn relay_gain(packet: &Audio) -> f32 {
     }
 }
 
+// CELT-only packets have no in-band FEC for the preceding frame (RFC 6716 §3.1).
+fn celt_tick(packet: &Audio) -> bool {
+    packet.opus_data.first().is_some_and(|toc| toc & 0x80 != 0)
+        && opus::packet::get_nb_samples(&packet.opus_data, RATE).ok() == Some(TICK)
+}
+
 struct Speaker {
     codec: Decoder,
     queue: BTreeMap<u64, Audio>,
@@ -264,8 +270,14 @@ impl Speaker {
                 // Rejoin only at a tick just concealed by PLC. Never replay
                 // a previously decoded frame or replace in-band recovery.
                 let behind = expected - n;
-                let still_queued = behind == 1 && self.queued_celt_after(n);
-                if (self.queue.is_empty() || still_queued) && behind <= u64::from(self.lost.min(3))
+                if behind > u64::from(self.lost.min(3)) {
+                    return;
+                }
+                if self.queue.is_empty()
+                    || (behind == 1
+                        && !packet.is_terminator
+                        && celt_tick(&packet)
+                        && self.queued_celt_after(n))
                 {
                     self.lost -= behind as u8;
                     self.expected = Some(n);
@@ -292,14 +304,14 @@ impl Speaker {
             self.queue.pop_first();
         }
     }
-    // Only a single unplayed CELT-only successor is safe. It has no
-    // in-band FEC for the preceding frame (RFC 6716 section 3.1).
+    // Two successors can be queued before a late tick reaches the mixer.
+    // Accept only consecutive, unplayed audio from the same talkspurt.
     fn queued_celt_after(&self, frame: u64) -> bool {
-        self.queue.len() == 1
-            && self.queue.first_key_value().is_some_and(|(&n, p)| {
-                n.checked_sub(frame) == Some(1)
-                    && p.opus_data.first().is_some_and(|toc| toc & 0x80 != 0)
-                    && opus::packet::get_nb_samples(&p.opus_data, RATE).ok() == Some(TICK)
+        (1..=2).contains(&self.queue.len())
+            && self.queue.iter().enumerate().all(|(i, (&n, p))| {
+                n.checked_sub(frame) == Some(i as u64 + 1)
+                    && (i + 1 == self.queue.len() || !p.is_terminator)
+                    && celt_tick(p)
             })
     }
     fn add_delay(&mut self, ticks: usize) {
@@ -355,9 +367,11 @@ impl Speaker {
             self.consecutive = 0;
             // A device can release two 10 ms frames together. When they
             // recently arrived reversed, keep the first eligible for playout.
+            // With two successors, never add a wait for a hypothetical packet.
             let paired = self
                 .reordered
                 .is_some_and(|n| next.abs_diff(n) < u64::from(CLEAN_TICKS))
+                && self.queue.len() == 1
                 && self.queued_celt_after(next);
             if (self.queue.is_empty() || paired) && self.lost == 0 && self.added_delay < 2 {
                 // Allow two early waits before advancing the PLC cursor.
@@ -818,6 +832,76 @@ mod tests {
         assert!(speaker.queue.is_empty());
         assert_eq!(played, [0, 1, 2]);
         assert_eq!((stats.received, stats.concealed), (3, 1));
+    }
+
+    #[test]
+    fn two_unplayed_celt_ticks_accept_the_preceding_original_without_extra_wait() {
+        let data = voice();
+        let frame = |frame_number| Audio {
+            frame_number,
+            ..data.clone()
+        };
+        let mut speaker = Speaker::new().unwrap();
+        let mut stats = Totals::default();
+        let mut played = Vec::new();
+        speaker.insert(frame(0));
+        assert!(speaker.decode(&mut stats, &mut |n| played.push(n)));
+        // A reordered pair was seen recently. Two queued ticks must not
+        // trigger additional speculative buffering if frame 1 never arrives.
+        speaker.reordered = Some(0);
+        speaker.insert(frame(2));
+        speaker.insert(frame(3));
+        assert!(speaker.decode(&mut stats, &mut |n| played.push(n)));
+        assert_eq!(
+            (speaker.expected, speaker.lost, speaker.added_delay),
+            (Some(2), 1, 0)
+        );
+        speaker.insert(frame(1));
+        speaker.insert(frame(1));
+        for _ in 0..3 {
+            assert!(speaker.decode(&mut stats, &mut |n| played.push(n)));
+        }
+        speaker.insert(frame(1));
+        assert!(speaker.queue.is_empty());
+        assert_eq!(played, [0, 1, 2, 3]);
+        assert_eq!((stats.received, stats.concealed), (4, 1));
+    }
+
+    #[test]
+    fn late_rejoin_cannot_cross_an_end_marker_gap_or_codec_boundary() {
+        let data = voice();
+        let frame = |frame_number| Audio {
+            frame_number,
+            ..data.clone()
+        };
+        let mut mic = Microphone::with_bandwidth(48_000).unwrap();
+        assert!(mic.encode(&mut tone(), true).unwrap().is_none());
+        let long = mic.encode(&mut tone(), true).unwrap().unwrap();
+        let reject = |late: Audio, following: Vec<Audio>| {
+            let mut speaker = Speaker::new().unwrap();
+            speaker.expected = Some(2);
+            speaker.lost = 1;
+            for packet in following {
+                speaker.insert(packet);
+            }
+            speaker.insert(late);
+            assert_eq!(speaker.expected, Some(2));
+            assert!(!speaker.queue.contains_key(&1));
+        };
+        let end = |n| Audio {
+            is_terminator: true,
+            ..frame(n)
+        };
+        let long = |n| Audio {
+            opus_data: long.clone(),
+            ..frame(n)
+        };
+        reject(frame(1), vec![frame(2), frame(4)]);
+        reject(frame(1), vec![frame(2), frame(3), frame(4)]);
+        reject(end(1), vec![frame(2), frame(3)]);
+        reject(frame(1), vec![end(2), frame(3)]);
+        reject(long(1), vec![frame(2), frame(3)]);
+        reject(frame(1), vec![frame(2), long(3)]);
     }
 
     #[test]

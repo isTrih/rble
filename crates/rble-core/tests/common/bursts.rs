@@ -111,7 +111,8 @@ fn interrupted_playout() {
         Path::Loss,
         Path::Reorder,
     ] {
-        let (mut count, mut received, mut missing, mut concealed, mut slow) = (0, 0, 0, 0, 0);
+        let (mut count, mut missing, mut concealed, mut shortened) = (0, 0, 0, 0);
+        let mut decoded = Vec::new();
         for ms in [44, 56, 68, 80, 92, 104] {
             for at in [74, 121, 244, 345, 426, 519, 610, 685] {
                 let trace = arrivals(&data, path, at, ms);
@@ -131,15 +132,75 @@ fn interrupted_playout() {
                         delay.len() * 1000 >= trace.len() * required,
                         "{path:?}, gap {ms} ms at {at}, callback {callback}, skipped {skipped}"
                     );
-                    received += delay.len();
                     missing += skipped;
                     concealed += totals.concealed;
-                    slow += delay.iter().filter(|&&d| d >= PLAYOUT_LIMIT).count();
+                    shortened += totals.shortened;
+                    decoded.extend(delay);
                 }
             }
         }
+        decoded.sort_unstable();
+        let received = decoded.len();
+        let slow = received - decoded.partition_point(|&d| d < PLAYOUT_LIMIT);
+        let us = |pct: usize| decoded[received * pct / 100].as_micros();
         eprintln!(
-            "Interrupted {path:?} cases={count} original={received} skipped={missing} concealed={concealed} slow={slow}"
+            "Interrupted {path:?} cases={count} original={received} skipped={missing} concealed={concealed} slow={slow} p50_us={} p95_us={} p99_us={} shortened_samples={shortened}",
+            us(50),
+            us(95),
+            us(99)
         );
     }
+}
+
+// Delay every 29th packet by 26 ms. Two newer 10 ms CELT packets may then
+// be waiting when the delayed original arrives. In particular, a 15 ms
+// callback can cross the same hole on alternating device ticks.
+#[test]
+#[ignore = "release profile, two queued successors and non-aligned device clocks"]
+fn two_queued_successors() {
+    let (data, shift) = packets();
+    let start = Instant::now();
+    let mut cases = 0;
+    let mut skipped = 0;
+    let mut concealed = 0;
+    for gap in [40, 49, 61, 73, 85, 97, 106] {
+        for at in [39, 164, 289, 412, 537, 661] {
+            let mut trace = Vec::with_capacity(data.len());
+            for (i, packet) in data.iter().enumerate() {
+                let i = i as u64;
+                let sent = i * 10 * MS;
+                let jitter = 2_200_000 + (i * 2_654_443 + at * 331_451 + gap * 47_297) % 9_200_000;
+                let mut arrival = sent + jitter;
+                if i >= at {
+                    arrival = arrival.max((at * 10 + gap) * MS);
+                    if (i - at) % 29 == 11 {
+                        arrival += 26 * MS;
+                    }
+                }
+                trace.push((
+                    start + Duration::from_nanos(sent),
+                    start + Duration::from_nanos(arrival),
+                    packet.clone(),
+                ));
+            }
+            trace.sort_by_key(|p| p.1);
+            for (i, callback) in [192, 384, 480, 720, 960, 960].into_iter().enumerate() {
+                let grace = if i == 5 {
+                    reorder_budget(RATE as usize, callback)
+                } else {
+                    Duration::ZERO
+                };
+                let (delay, stats) = simulate(&trace, callback, shift, grace);
+                let missing = trace.len() - delay.len();
+                assert!(
+                    delay.len() * 100 >= trace.len() * 98,
+                    "gap {gap} ms at {at}, callback {callback}, skipped {missing}"
+                );
+                cases += 1;
+                skipped += missing;
+                concealed += stats.concealed;
+            }
+        }
+    }
+    eprintln!("Two queued successors cases={cases} skipped={skipped} concealed={concealed}");
 }
