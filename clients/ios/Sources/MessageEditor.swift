@@ -127,7 +127,11 @@ struct MessageEditor: View {
             }.labelStyle(.iconOnly)
         }
         .onChange(of: model.draft.id) { _, _ in selection = nil }
-        .onChange(of: model.draft.reference) { _, value in if !value.isEmpty { focused = true } }
+        .onChange(of: model.submittedRevision) { _, _ in
+            focused = false
+            formats = false
+        }
+        .onChange(of: model.draft.reference, initial: true) { _, value in if !value.isEmpty { focused = true } }
         .onChange(of: term, initial: true) { _, term in
             if let term { model.recipients.search(term, inChannel: true) } else { model.recipients.clear() }
         }

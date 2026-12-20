@@ -46,11 +46,15 @@ On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/
 
 ## Chat and management
 
-The Rust session waits for a sent message to appear in its destination before emitting `message_position`. A local edit or a new message from another author leaves a reader in place. Select a quote to highlight the source, then use the return button. The client only fetches previous pages for a visible reference in the selected conversation, within a 256-message working set. A topic keeps its first post. In the desktop composer, Ctrl+End jumps to the latest message. Mobile users can swipe left to reply.
+The Rust session waits for the server-assigned message ID before moving to the end. An edit or another member's post leaves the reader in place. Follow nested quotes and use the return button once per level. In the desktop composer, Ctrl+End jumps to the latest message. Mobile users can swipe left to reply.
+
+Use the magnifier in a chat, DM or topic to search loaded messages. Windows accepts Ctrl+F and macOS accepts Command+F. Enter moves to an older match, Shift+Enter to a newer one, and Escape closes the search. The shared finder scans visible text across formatting, author names and displayed card fields after a 160 ms debounce. It excludes retracted posts, quote previews, hidden URLs and internal mention references. Queries stay in memory. New snapshots update the count without moving to a different match.
+
+Each sign-in retains up to 32 reading positions keyed by channel, instance and topic. The UI reports a stable message ID and offset after scrolling settles. Previous pages are read through the same authorized endpoint as regular chat. Restoration stops at 256 messages or 1.5 seconds of additional reads and uses the nearest available message if necessary. The first post of a topic stays available. The clients also keep up to 16 inactive drafts in memory. Only the marker is shown in conversation lists. Sign-out clears this state.
 
 Windows and Mac open Management in its own native window. The server checks each operation. Only an account with the built-in Owner role may change the default Member permissions, and the Owner mask stays locked. Desktop and mobile check `can_edit_permissions` before offering the editor. Permission changes never grant file upload implicitly through the media upload setting.
 
-Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height message navigation. Keep the loopback test account and its storage separate from these screenshots.
+Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height navigation and measure the restored offset. In the isolated voice sandbox, run the desktop preview smoke test, the iOS simulator with `--navigation` and Android's VoiceTest to exercise nested replies, message search, draft isolation and reading restoration while connected over UDP. Keep the loopback test account and its storage separate from public screenshots.
 
 ## Installer updates
 

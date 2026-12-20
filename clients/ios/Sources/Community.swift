@@ -161,7 +161,9 @@ private struct ChannelRow: View {
                         Label { Glyphs.label(place.announcement).lineLimit(2) } icon: { Image(systemName: "megaphone") }
                             .font(.footnote).foregroundStyle(Color.iris)
                     }
-                    if !place.latest.isEmpty {
+                    if place.canBrowse && !place.voiceOnly && model.hasDraft(in: place.instance) {
+                        Label("草稿", systemImage: "pencil").font(.subheadline.weight(.semibold)).foregroundStyle(Color.iris)
+                    } else if !place.latest.isEmpty {
                         Glyphs.label(place.latest).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
                     } else if place.members.isEmpty {
                         Text(!place.canBrowse ? "仅限频道内成员" : place.voiceOnly ? "纯语音" :

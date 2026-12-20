@@ -315,7 +315,7 @@ async fn signed_in(
     });
     let (tx, requests) = mpsc::channel(16);
     let (active, in_voice) = watch::channel(None);
-    let (selected, current) = watch::channel(None);
+    let selected = timeline::Selection::new();
     let (published, cards) = watch::channel(Default::default());
     let (theme, appearance) = watch::channel(());
     let (notify, notifications) = watch::channel(timeline::Invalidation::default());
@@ -408,7 +408,7 @@ async fn signed_in(
                 }
                 Command::Browse { destination } => {
                     if destination.as_ref().is_none_or(|d| d.valid()) {
-                        selected.send_if_modified(|which| {
+                        selected.current.send_if_modified(|which| {
                             if *which == destination {
                                 return false;
                             }
@@ -449,6 +449,10 @@ async fn signed_in(
                 other => {
                     if let Err(err) = tx.try_send(other) {
                         match err.into_inner() {
+                            Command::Profile { request, .. } => emit(Update::ProfileResult {
+                                request,
+                                success: false,
+                            }),
                             Command::Manage { request, .. } => emit(Update::Management {
                                 request,
                                 data: None,
@@ -470,14 +474,14 @@ async fn signed_in(
     let result = tokio::select! {
         result=actions=>result,
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
-        result=stream(session,emit,&tx,&notify,voice,&selected,&theme)=>result,
+        result=stream(session,emit,&tx,&notify,voice,&selected.current,&theme)=>result,
         result=super::appearance::follow(session,&login.device,cache,directory,emit,appearance)=>result,
         result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone(),direct)=>result,
         result=super::community::search(session,emit,search)=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
         result=super::files::run(session,file_actions,emit)=>result,
-        result=media::run(session,directory,media_actions,current.clone(),emit)=>result,
-        result=timeline::run(session,current,notifications,commands,cards,emit)=>result,
+        result=media::run(session,directory,media_actions,selected.current.subscribe(),emit)=>result,
+        result=timeline::run(session,&selected,notifications,commands,cards,emit)=>result,
         result=maintain(session,&login.device,&mut login.proof,&mut login.saved,emit)=>result,
     };
     driver.shutdown().await;
@@ -751,10 +755,27 @@ async fn requests_loop(
                 Command::ArchiveChannel { instance } => {
                     channel_job(session, session.archive_channel(&instance).await?, emit).await?;
                 }
-                Command::Profile { nickname, bio } => {
-                    let profile = session.edit_profile(&nickname, &bio).await?;
-                    emit(Update::Account {
-                        user: Box::new(profile),
+                Command::Profile {
+                    request,
+                    nickname,
+                    bio,
+                } => {
+                    let result = session.edit_profile(&nickname, &bio).await;
+                    match result {
+                        Ok(profile) => emit(Update::Account {
+                            user: Box::new(profile),
+                        }),
+                        Err(e) => {
+                            emit(Update::ProfileResult {
+                                request,
+                                success: false,
+                            });
+                            return Err(e);
+                        }
+                    }
+                    emit(Update::ProfileResult {
+                        request,
+                        success: true,
                     });
                     emit(Update::Notice {
                         message: "个人资料已保存。",

@@ -12,6 +12,9 @@ enum DebugChecks {
     static var adminVisible = false
     static var latestVisible: Int64?
     static var located: Int64?
+    static var remembered: Int64?
+    static var rememberedOffset = 0
+    static var restored: Int64?
     private struct Failure: Error { let step: String }
     private static func wait(_ step: String, until condition: () -> Bool) async throws {
         for _ in 0..<150 {
@@ -49,6 +52,14 @@ enum DebugChecks {
 
     private static func presentation() throws {
         try routes()
+        let tile = CallTileBounds(size: CGSize(width: 390, height: 790), width: 235)
+        let start = tile.center(right: true, fraction: 1)
+        let moved = tile.move(start, by: CGSize(width: -72, height: -215))
+        guard moved.x == start.x - 72, moved.y == start.y - 215,
+              tile.center(right: false, fraction: tile.fraction(moved.y)).y == moved.y,
+              tile.move(start, by: CGSize(width: -999, height: -999)) == tile.center(right: false, fraction: 0),
+              tile.move(start, by: CGSize(width: 999, height: 999)) == start
+        else { throw Failure(step: "call tile bounds") }
         let reset = try JSONDecoder().decode(NativeEvent.self, from: Data(#"{"type":"password_reset","message":"ok"}"#.utf8))
         guard case .passwordReset("ok") = reset else { throw Failure(step: "reset event") }
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
@@ -724,7 +735,7 @@ enum DebugChecks {
                 guard let first = model.timeline?.messages.last else { throw Failure(step: "first") }
                 let navigation = env["RBLE_NAVIGATION"] == "1"
                 if navigation {
-                    model.draft = Draft(text: (1...26).map { "翻阅历史 · 第 \($0) 行" }.joined(separator: "\n"))
+                    model.draft = Draft(text: (1...52).map { "翻阅历史 · 第 \($0) 行" }.joined(separator: "\n"))
                     model.submit()
                     try await wait("scrollback") {
                         model.draft.pending == nil && model.timeline?.messages.last?.id != first.id
@@ -746,13 +757,71 @@ enum DebugChecks {
                             FileManager.default.fileExists(atPath: base.appending(path: "located-captured").path)
                         }
                     }
-                    _ = model.messageAction(["kind": "locate", "id": reply.id])
+                    guard model.quoteTrail == [reply.id] else { throw Failure(step: "first return") }
+                    model.returnToQuote()
                     try await wait("return visible") { located == reply.id }
+                    model.draft = Draft(text: "二层引用", replyingTo: reply.id)
+                    model.submit()
+                    try await wait("nested quote") {
+                        model.draft.pending == nil && model.timeline?.messages.last?.quote?.id == reply.id
+                    }
+                    guard let nested = model.timeline?.messages.last?.id else { throw Failure(step: "nested id") }
+                    try await wait("nested sent visible") { latestVisible == nested }
+                    _ = model.messageAction(["kind": "locate", "id": reply.id, "origin": nested])
+                    try await wait("nested start") { model.quoteTrail == [nested] && located == reply.id && model.messagePosition == nil }
+                    _ = model.messageAction(["kind": "locate", "id": first.id, "origin": reply.id])
+                    try await wait("nested first") { model.quoteTrail == [nested, reply.id] && located == first.id }
+                    model.returnToQuote()
+                    try await wait("nested return") { model.quoteTrail == [nested] && located == reply.id }
+                    model.returnToQuote()
+                    try await wait("nested final") { model.quoteTrail.isEmpty && located == nested && model.messagePosition == nil }
+                    model.draft.text = "查找时保留"
+                    model.finding = true
+                    model.findText = "晚上好，一起聊聊"
+                    try await wait("find across formatting") { model.match?.selected == first.id && located == first.id }
+                    if env["RBLE_SCREENSHOT"] == "1" {
+                        try "ready".write(to: base.appending(path: "find"), atomically: true, encoding: .utf8)
+                        try await wait("find screenshot") {
+                            FileManager.default.fileExists(atPath: base.appending(path: "find-captured").path)
+                        }
+                    }
+                    model.findText = "二层引用"
+                    try await wait("find quote") { model.match?.selected == nested }
+                    _ = model.messageAction(["kind": "withdraw", "id": nested])
+                    try await wait("remove search result") { model.match?.selected == nil && model.match?.jump == false }
+                    model.findText = "不存在\(uuid)"
+                    try await wait("find empty") { model.match?.total == 0 }
+                    model.closeFind()
+                    guard model.match == nil, model.findText.isEmpty, model.draft.text == "查找时保留" else {
+                        throw Failure(step: "find draft")
+                    }
+                    guard let other = model.places?.first(where: { $0.id == 101 && $0.canBrowse }),
+                          let tall = model.timeline?.messages.last(where: { $0.author == user.id &&
+                              $0.content?.text.hasPrefix("翻阅历史") == true }) else { throw Failure(step: "reading setup") }
+                    try await Task.sleep(for: .milliseconds(500))
+                    remembered = nil
+                    restored = nil
+                    _ = model.messageAction(["kind": "locate", "id": tall.id])
+                    try await wait("remember long post") { remembered == tall.id }
+                    try await wait("remember paragraph") { abs(rememberedOffset - 500) < 30 }
+                    let offset = rememberedOffset
+                    model.browse(other)
+                    try await wait("second conversation") { model.timeline?.channel.id == other.id }
+                    guard model.draft.text.isEmpty, model.hasDraft(in: firstPlace.instance),
+                          !model.hasDraft(in: firstPlace.instance, topic: tall.id), !model.hasDraft(in: other.instance)
+                    else { throw Failure(step: "draft in other channel") }
+                    remembered = nil
+                    model.browse(firstPlace)
+                    try await wait("restore reader") { restored == tall.id }
+                    try await wait("restore long post") { remembered == tall.id }
+                    try await wait("visible paragraph") { remembered == tall.id && abs(rememberedOffset - offset) < 30 }
+                    guard model.draft.text == "查找时保留" else { throw Failure(step: "reading lost draft") }
                     guard model.visit?.entered == visit.entered else { throw Failure(step: "navigation changed call") }
                 }
                 model.draft = Draft(text: "我来了！ 👋", editing: reply.id)
                 model.submit()
-                try await wait("edit") { model.draft.pending == nil && model.timeline?.messages.last?.content?.text == "我来了！ 👋" }
+                try await wait("edit") { model.draft.pending == nil && model.timeline?.messages.first(where: { $0.id == reply.id })?.content?.text == "我来了！ 👋" }
+                guard !model.hasDraft(in: firstPlace.instance) else { throw Failure(step: "draft after submit") }
                 if admin {
                     _ = model.messageAction(["kind": "pin", "id": first.id, "pinned": true])
                     try await wait("pin") { model.timeline?.pins.contains { $0.id == first.id } == true }
@@ -761,11 +830,11 @@ enum DebugChecks {
                 if env["RBLE_SCREENSHOT"] == "1" { try await Task.sleep(for: .seconds(3)) }
                 _ = model.messageAction(["kind": "withdraw", "id": first.id])
                 try await wait("withdraw") {
-                    model.timeline?.messages.last?.quote?.id == first.id && model.timeline?.messages.last?.quote?.summary == nil &&
+                    model.timeline?.messages.contains { $0.id == reply.id && $0.quote?.id == first.id && $0.quote?.summary == nil } == true &&
                     model.timeline?.pins.contains { $0.id == first.id } == false
                 }
                 _ = model.messageAction(["kind": "withdraw", "id": reply.id])
-                try await wait("retract") { model.timeline?.messages.last?.content == nil }
+                try await wait("retract") { model.timeline?.messages.contains { $0.id == reply.id && $0.content == nil } == true }
                 model.draft.text = "频道草稿"
                 let target: UInt32 = model.room?.current == 101 ? 0 : 101
                 model.join(target)

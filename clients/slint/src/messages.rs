@@ -115,6 +115,18 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
         .into();
     }
     let text: String = content.runs.iter().map(|r| r.text.as_str()).collect();
+    if item.pinned {
+        let summary = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        post.pin_summary = if !summary.is_empty() {
+            summary.chars().take(150).collect::<String>().into()
+        } else if let Some(card) = &content.card {
+            card.title.as_str().into()
+        } else if content.attachments.first().is_some_and(|a| a.is_video()) {
+            "视频".into()
+        } else {
+            "图片".into()
+        };
+    }
     if content.runs.len() == 1
         && !text.contains('\n')
         && text.chars().count() < 21
@@ -173,17 +185,27 @@ fn discussion(t: &Topic) -> crate::Discussion {
         pinned: t.pinned,
         locked: t.locked,
         archived: t.archived,
+        draft: false,
     }
 }
-pub fn display(ui: &State, view: &Snapshot, me: i64) {
+pub fn topics(ui: &State, view: &Snapshot, drafts: &[i64]) {
     ui.set_topics(ModelRc::new(VecModel::from(
-        view.topics.iter().map(discussion).collect::<Vec<_>>(),
+        view.topics
+            .iter()
+            .map(|t| crate::Discussion {
+                draft: drafts.contains(&t.id),
+                ..discussion(t)
+            })
+            .collect::<Vec<_>>(),
     )));
+}
+pub fn display(ui: &State, view: &Snapshot, me: i64, drafts: &[i64]) {
+    topics(ui, view, drafts);
     ui.set_topic(view.topic.as_ref().map(discussion).unwrap_or_default());
     ui.set_more_topics(view.more_topics.is_some());
     ui.set_can_start(view.access.create_topic);
     ui.set_forum(view.channel.profile.mode == Mode::Forum);
-    let following = ui.get_at_bottom() && !ui.get_pins_visible();
+    let following = ui.get_at_bottom() && !ui.get_pins_visible() && !ui.get_finding();
     let old = ui.get_posts();
     let last = old
         .row_count()
@@ -303,13 +325,43 @@ pub fn position(ui: &State, view: &Snapshot, target: Option<i64>, origin: Option
     };
     ui.set_pins_visible(false);
     ui.set_show_topics(false);
+    ui.set_restoring(false);
     ui.set_target_index(index);
     ui.set_target_key(target.map(|id| id.to_string()).unwrap_or_default().into());
     ui.set_return_key(origin.map(|id| id.to_string()).unwrap_or_default().into());
     ui.set_scroll_request(ui.get_scroll_request().wrapping_add(1));
 }
 
+pub fn restore(ui: &State, view: &Snapshot, mark: rble_desktop::ReadingPosition) {
+    position(ui, view, Some(mark.id), None);
+    ui.set_reading_key(mark.id.to_string().into());
+    ui.set_reading_offset(mark.offset);
+    ui.set_restoring(true);
+    ui.set_at_bottom(false);
+    ui.set_new_count(
+        view.messages
+            .iter()
+            .filter(|m| m.id > mark.latest && m.content.is_some())
+            .count()
+            .min(100) as i32,
+    );
+}
+
+pub fn clear_search(ui: &State) {
+    ui.set_finding(false);
+    ui.set_find_text("".into());
+    ui.set_find_index(0);
+    ui.set_find_total(0);
+    ui.set_find_key("".into());
+    ui.set_find_busy(false);
+    ui.set_find_request(ui.get_find_request().wrapping_add(1));
+}
+
 pub fn clear_position(ui: &State) {
+    clear_search(ui);
+    ui.set_restoring(false);
+    ui.set_reading_key("".into());
+    ui.set_reading_offset(0);
     ui.set_new_count(0);
     ui.set_at_bottom(false);
     ui.set_target_index(-1);

@@ -59,7 +59,8 @@ component Message inherits Rectangle {
     private property <length> inset: item.grouped ? 5px : 10px;
     height:max(item.grouped ? (item.read!="" || item.edited ? 46px : 36px) : 62px,
                rowBody.preferred-height + 2 * inset);
-    background: !State.pins-visible && root.item.key==State.highlight-key ? #e5e9ff :
+    background: !State.pins-visible && !root.item.removed && root.item.key==State.find-key ? #fff3cb :
+        !State.pins-visible && root.item.key==State.highlight-key ? #e5e9ff :
         root.item.floor>0?white:hover.has-hover ? #f9faff : transparent;
     border-radius:root.item.floor>0?13px:0px;
     hover:=TouchArea {
@@ -260,11 +261,14 @@ component History inherits Rectangle {
     private property <int> request:State.scroll-request;
     private property <int> count:State.posts.length;
     private property <int> seek:0;
+    private property <bool> materialized;
+    private property <int> sample;
+    private property <length> scroll-y:list.content-y;
     private property <length> saved-y;
     private property <bool> bottom:!pinned && list.content-height>0px && list.visible-height>0px &&
         list.content-height + list.content-y <= list.visible-height + 2px;
     function publish() {
-        State.at-bottom = root.bottom && root.seek==0;
+        State.at-bottom = root.bottom && root.seek==0 && !State.restoring && State.painting;
         if State.at-bottom {
             State.new-count=0;
             State.post("seen","");
@@ -272,9 +276,10 @@ component History inherits Rectangle {
     }
     function jump() {
         if root.pinned { return; }
-        State.highlight-key=State.target-key;
-        root.seek=4;
-        pulse.start();
+        State.highlight-key=State.restoring?"":State.target-key;
+        root.materialized=false;
+        root.seek=5;
+        pulse.start();pulse.restart();
         if State.highlight-key!="" { fade.start(); fade.restart(); } else { fade.stop(); }
         if State.target-index<0 {
             list.content-y=min(0px,list.visible-height - list.content-height);
@@ -286,6 +291,7 @@ component History inherits Rectangle {
     }
     init=>{if !self.pinned && (State.topic.key=="" || State.target-index>=0) {self.jump();}}
     changed request=>{self.jump();}
+    changed scroll-y=>{settled.start();settled.restart();}
     changed count=>{self.publish();}
     changed bottom=>{self.publish();}
     changed pinned=>{
@@ -299,6 +305,24 @@ component History inherits Rectangle {
         }
         self.publish();
     }
+    // Ask the visible rows for their actual top only after scrolling stops.
+    // No per-frame callbacks to Rust, no proportional estimate for tall posts.
+    settled:=Timer {
+        running:false;interval:160ms;
+        triggered=>{
+            self.stop();
+            if root.pinned || root.seek>0 || !State.painting || !State.loaded || root.count==0 {return;}
+            if root.bottom {
+                if State.reading-key!="" {
+                    State.reading-key="";
+                    State.reading-offset=0;
+                    State.post("remember","");
+                }
+            } else {
+                root.sample+=1;
+            }
+        }
+    }
     pulse:=Timer {
         running:false;
         interval:28ms;
@@ -309,10 +333,12 @@ component History inherits Rectangle {
                 self.stop();
                 State.target-index=-1;
                 State.target-key="";
+                State.restoring=false;
+                settled.start();settled.restart();
                 root.publish();
             } else if State.target-index<0 {
                 list.content-y=min(0px,list.visible-height - list.content-height);
-            } else if State.target-key!="" {
+            } else if !root.materialized && State.target-key!="" {
                 list.content-y=-(State.target-index + 0.01) * (list.content-height / max(root.count,1));
             }
         }
@@ -322,14 +348,31 @@ component History inherits Rectangle {
         for item[i] in (State.pins-visible?State.pins:State.posts): Rectangle {
             private property <bool> topic:item.floor>0;
             private property <bool> start:topic && i==0 && item.floor==1;
+            private property <int> sample-id:root.sample;
+            changed sample-id=>{
+                let top=self.absolute-position.y - list.absolute-position.y;
+                if !root.pinned && !root.bottom && root.seek==0 && top<=0px && top + self.height>0px {
+                    let offset=round(-top / 1px);
+                    if item.key!=State.reading-key || offset!=State.reading-offset {
+                        State.reading-key=item.key;
+                        State.reading-offset=offset;
+                        State.post("remember",item.key);
+                    }
+                }
+            }
             private property <int> locating:root.seek>0 && !root.pinned && item.key==State.target-key?root.seek:0;
             changed locating=>{
                 if self.locating>0 && State.target-key==item.key {
                     let offset=self.absolute-position.y - list.absolute-position.y;
-                    let center=max(0px,(list.visible-height - self.height)/2);
-                    list.content-y=min(0px,max(list.visible-height - list.content-height,
-                        list.content-y + center - offset));
-                    State.target-key="";
+                    let center=State.restoring?-min(State.reading-offset*1px,max(0px,self.height - 1px)):
+                        max(0px,(list.visible-height - self.height)/2);
+                    // Materialising a very tall row changes the average height.
+                    // Correct from measured coordinates during this bounded seek.
+                    root.materialized=true;
+                    if abs(center - offset)>0.5px {
+                        list.content-y=min(0px,max(list.visible-height - list.content-height,
+                            list.content-y + center - offset));
+                    }
                 }
             }
             private property <length> day-height:item.day!="" ? 34px : 0px;
@@ -368,8 +411,94 @@ component History inherits Rectangle {
     }
 }
 
+component FindBar inherits HorizontalLayout {
+    height:49px; padding-top:6px;padding-bottom:7px;padding-left:16px;padding-right:12px;spacing:4px;
+    private property <int> focus-request:State.find-focus;
+    init=>{input.focus();}
+    changed focus-request=>{input.focus();input.select-all();}
+    input:=LineEdit {
+        placeholder-text:"查找已加载的消息";font-size:14px;horizontal-stretch:1;min-width:72px;
+        text<=>State.find-text;
+        edited(value)=>{
+            State.find-request+=1;
+            State.find-total=0;
+            State.find-index=0;
+            State.find-key="";
+            State.find-busy=true;
+            delay.start();delay.restart();
+        }
+        key-pressed(e)=>{
+            if e.text==Key.Return && e.modifiers.shift && !State.find-busy {
+                State.post("find-newer","");return accept;
+            }
+            return reject;
+        }
+        accepted(value)=>{
+            if State.find-busy {delay.stop();State.post("find",value);}
+            else {State.post("find-older","");}
+        }
+    }
+    delay:=Timer {interval:160ms;running:false;triggered=>{self.stop();State.post("find",State.find-text);}}
+    if State.find-text!="": Caption {
+        text:State.find-busy?"…":State.find-total==0?"无结果":State.find-index==0?State.find-total+" 条":State.find-index+" / "+State.find-total;
+        horizontal-alignment:center;font-size:12px;width:68px;
+    }
+    Tool {icon:@image-url("../../assets/lucide/arrow-up.svg");label:"上一条匹配消息";enabled:State.find-total>0;
+        clicked=>{State.post("find-older","");}}
+    Tool {icon:@image-url("../../assets/lucide/arrow-down.svg");label:"下一条匹配消息";enabled:State.find-total>0;
+        clicked=>{State.post("find-newer","");}}
+    Tool {icon:@image-url("../../assets/lucide/x.svg");label:"关闭查找";clicked=>{State.post("close-find","");}}
+}
+
+component PinnedPreview inherits Rectangle {
+    height:44px;
+    private property <int> index:0;
+    private property <int> current:min(index,max(0,State.pins.length - 1));
+    private property <Post> pin:State.pins[current];
+    private property <string> newest:State.pins[0].key;
+    changed newest=>{self.index=0;}
+    background:click.has-hover || focus.has-focus ? #eef0ff : #f8f9ff;
+    HorizontalLayout {
+        padding-left:18px;padding-right:12px;spacing:9px;
+        Rectangle {
+            horizontal-stretch:1;
+            accessible-role:button;
+            accessible-label:"查看置顶原消息 · " + root.pin.author + " · " + root.pin.pin-summary;
+            accessible-action-default=>{State.post("original",root.pin.key);}
+            HorizontalLayout {
+                spacing:9px;padding-top:9px;padding-bottom:9px;
+                Rectangle {width:3px;background:Colors.iris;border-radius:2px;}
+                Caption {text:"置顶";font-weight:650;color:Colors.iris;}
+                Rich {
+                    value:root.pin.author;size:13px;weight:620;
+                    width:min(self.content-width,110px);
+                }
+                Rich {value:root.pin.pin-summary;size:13px;horizontal-stretch:1;}
+            }
+            focus:=FocusScope {
+                key-pressed(event)=>{
+                    if event.text==Key.Return || event.text==" " {State.post("original",root.pin.key);return accept;}
+                    return reject;
+                }
+            }
+            click:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("original",root.pin.key);}}
+        }
+        if State.pins.length>1: HorizontalLayout {
+            padding-top:5px;padding-bottom:5px;
+            Caption {text:(root.current + 1)+" / "+State.pins.length;font-size:12px;}
+            Tool {
+                icon:@image-url("../../assets/lucide/arrow-down.svg");size:15px;label:"下一条置顶";
+                clicked=>{root.index=root.current + 1>=State.pins.length?0:root.current + 1;}
+            }
+        }
+    }
+    Rectangle {y:parent.height - 1px;height:1px;background:#e9edf7;}
+}
+
 component Messages inherits Rectangle {
     VerticalLayout {
+        if State.finding: FindBar {}
+        if !State.finding && !State.pins-visible && State.topic.key=="" && State.pins.length>0: PinnedPreview {}
         if State.pins-visible: HorizontalLayout {
             padding-left:20px;padding-right:14px;height:42px;spacing:9px;
             Text {text:"频道置顶  ·  "+State.pins.length;vertical-alignment:center;font-weight:650;color:Colors.iris;horizontal-stretch:1;}
@@ -418,6 +547,7 @@ component DiscussionRow inherits Rectangle {
             HorizontalLayout {
                 spacing:6px;height:32px;
                 if root.item.pinned: Image {width:15px;source:@image-url("../../assets/lucide/pin.svg");image-fit:contain;colorize:Colors.iris;}
+                if root.item.draft: Caption {text:"草稿";color:Colors.iris;font-size:13px;font-weight:660;}
                 Rich {value:root.item.title;weight:700;size:16px;horizontal-stretch:1;}
                 DiscussionTools {item:root.item;}
             }

@@ -43,6 +43,8 @@ internal object Calls {
             ChannelFiles.reset()
         } else if (before.selection != next.selection) {
             MediaFiles.switch(null, next.selection)
+        } else if (before.places !== next.places && next.selected?.mode == "voice_only" && before.selected?.mode != "voice_only") {
+            MediaFiles.clear(false)
         }
         if (before.account?.id != next.account?.id || before.account?.permissions != next.account?.permissions ||
             before.account?.roles != next.account?.roles) AdminRequests.clear()
@@ -153,6 +155,15 @@ internal object Calls {
 
     fun consumePosition(position: MessagePosition) {
         if (current.messagePosition === position) state.value = current.copy(messagePosition = null)
+    }
+
+    fun rememberReading(page: Chat, id: Long?, offset: Int) {
+        val old = current.reading
+        if (old?.id == id && (old == null || old.offset == offset)) return
+        val mark = id?.let { ReadingPosition(it, offset, old?.latest ?: page.messages.lastOrNull()?.id ?: return) }
+        if (chat(page, obj("kind" to "remember", "id" to id, "offset" to offset))) {
+            state.value = current.copy(reading = mark)
+        }
     }
 
     fun chat(page: Chat, action: JSONObject): Boolean {

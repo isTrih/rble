@@ -152,22 +152,32 @@ internal object MediaFiles {
         finish()
     }
     // Drafts only live in memory, bounded to 16 recently visited conversations.
-    private val drafts = linkedMapOf<Destination, ChatEditor>()
-    val hasDrafts get() = editor.unsaved || drafts.values.any { it.unsaved }
+    private val drafts = mutableStateListOf<Pair<Destination, ChatEditor>>()
+    val hasDrafts get() = editor.unsaved || drafts.isNotEmpty()
+    fun hasDraft(destination: Destination): Boolean {
+        fun matches(place: Destination) = place.channel == destination.channel && place.instance == destination.instance &&
+            (destination.topic == null || destination.topic == place.topic)
+        return (Calls.current.selection?.let(::matches) == true && editor.unsaved) || drafts.any { matches(it.first) }
+    }
     fun switch(old: Destination?, next: Destination?) {
+        val restored = drafts.indexOfFirst { it.first == next }.takeIf { it >= 0 }?.let { drafts.removeAt(it).second }
         if (old != null && editor.unsaved) {
-            drafts[old] = editor
-            if (drafts.size > 16) drafts.remove(drafts.keys.first())
+            drafts.add(old to editor)
+            if (drafts.size > 16) drafts.removeAt(0)
         }
         clear(false)
-        editor = next?.let(drafts::remove) ?: ChatEditor()
+        if (restored != null) editor = restored
     }
     fun restrict(places: List<Place>) {
-        val visible = places.mapNotNull { it.destination }.toSet()
-        drafts.keys.removeAll { it.copy(topic = null) !in visible }
+        val visible = places.filter { it.mode != "voice_only" }.mapNotNull { it.destination }.toSet()
+        drafts.removeAll { it.first.copy(topic = null) !in visible }
     }
     fun submitted(nonce: String, success: Boolean) {
-        (drafts.values + editor).firstOrNull { it.pending.value == nonce }?.submitted(success)
+        if (editor.pending.value == nonce) return editor.submitted(success)
+        val index = drafts.indexOfFirst { it.second.pending.value == nonce }
+        if (index >= 0) {
+            if (success) drafts.removeAt(index) else drafts[index].second.submitted(false)
+        }
     }
     var cacheBytes by mutableStateOf<Long?>(null)
         private set

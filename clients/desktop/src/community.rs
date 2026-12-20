@@ -181,7 +181,7 @@ pub(super) async fn run(
     emit: &Emit,
     voice: &watch::Sender<Intent>,
     mut active: watch::Receiver<Option<u32>>,
-    selected: &watch::Sender<Option<Destination>>,
+    selected: &super::timeline::Selection,
     mut changes: watch::Receiver<Invalidation>,
     mut direct: mpsc::Receiver<(u32, i64)>,
 ) -> Result<()> {
@@ -196,20 +196,7 @@ pub(super) async fn run(
             Ok(Some(view)) => {
                 failures = 0;
                 let items = ordered(&view);
-                selected.send_if_modified(|cur| {
-                    if cur.as_ref().is_some_and(|d| {
-                        !items.iter().any(|p| {
-                            p.id == Some(d.channel)
-                                && p.instance == d.instance
-                                && p.preview.can_browse
-                        })
-                    }) {
-                        *cur = None;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                selected.restrict(&items);
                 voice.send_if_modified(|v| {
                     if v.directory.as_deref() == Some(&view.directory) {
                         return false;
@@ -239,6 +226,7 @@ pub(super) async fn run(
                 }
             }
             Ok(None) => {
+                selected.restrict(&[]);
                 last = None;
                 emit(Update::Community { items: vec![] })
             }

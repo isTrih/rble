@@ -360,6 +360,9 @@ struct Draft {
     var attachments = [Attachment]()
     var changedFiles = false
     var pending: String?
+    var unsaved: Bool {
+        valid || !title.isEmpty || !tags.isEmpty || editing != nil || replyingTo != nil || pending != nil
+    }
     var valid: Bool {
         pending == nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
@@ -368,6 +371,24 @@ struct Draft {
 struct MessagePosition: Equatable {
     let id = UUID()
     let target, origin: Int64?
+}
+
+struct ProfileResult: Equatable, Decodable {
+    let request: UInt32
+    let success: Bool
+}
+
+struct ReadingPosition: Decodable, Equatable {
+    let id: Int64
+    let offset: Int
+    let latest: Int64
+}
+
+struct MessageMatch: Decodable {
+    let request: UInt32
+    let index, total: Int
+    let selected: Int64?
+    let jump: Bool
 }
 
 // Discriminate the tagged Rust enum before decoding its payload. Unknown event
@@ -382,15 +403,17 @@ enum NativeEvent: Decodable {
     case devices([LoginDevice]), history(Int64, Int64, Bool, [ConnectionRecord]), inventory([Grant], [Int64])
     case files(FileUpdate)
     case media(MediaUpdate)
-    case messages(Timeline?), submission(String, Bool), topicGone(Destination)
+    case messages(Timeline?, ReadingPosition?, Bool), submission(String, Bool), topicGone(Destination)
     case messagePosition(Destination, MessagePosition)
+    case profileResult(ProfileResult)
+    case messageSearch(Destination, MessageMatch)
     case management(UInt32)
     case community([Place]), directory(Directory), channel(Channel)
     case targets(UInt32, [MemberChoice]), direct(UInt32, Destination?), forward(UInt32, Bool)
     case connectivity(Bool), notice(String, Bool), passwordReset(String), unknown
 
     enum Key: String, CodingKey {
-        case path, enabled, action, theme, target, origin
+        case path, enabled, action, theme, target, origin, result, reading, follow
         case type, active, host, resumable, user, items, userId, cursor, more, equipped, phase, room, state, options
         case directory, channel, destination, snapshot, sessions, success, nonce, online, message, request, event
     }
@@ -404,6 +427,7 @@ enum NativeEvent: Decodable {
         case "busy": try .busy(value(.active))
         case "password_reset": try .passwordReset(value(.message))
         case "account": try .account(value(.user))
+        case "profile_result": try .profileResult(ProfileResult(from: decoder))
         case "appearance": try .appearance(value(.theme))
         case "signed_out": .signedOut
         case "connection_check": try .connectionCheck(ConnectionReport(from: decoder))
@@ -419,9 +443,11 @@ enum NativeEvent: Decodable {
         case "inventory": try .inventory(value(.items), value(.equipped))
         case "files": try .files(value(.event))
         case "media": try .media(value(.event))
-        case "messages": try .messages(value(.snapshot))
+        case "messages": try .messages(value(.snapshot), c.decodeIfPresent(ReadingPosition.self, forKey: .reading),
+                                      c.decodeIfPresent(Bool.self, forKey: .follow) ?? false)
         case "message_position": try .messagePosition(value(.destination), MessagePosition(
             target: c.decodeIfPresent(Int64.self, forKey: .target), origin: c.decodeIfPresent(Int64.self, forKey: .origin)))
+        case "message_search": try .messageSearch(value(.destination), value(.result))
         case "topic_gone": try .topicGone(value(.destination))
         case "submission": try .submission(value(.nonce), value(.success))
         case "management": try .management(value(.request))

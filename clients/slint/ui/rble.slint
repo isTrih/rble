@@ -19,7 +19,23 @@ export component MainWindow inherits Window {
     default-font-size:14px;
     default-font-family:State.theme-font;
     init=>{Palette.color-scheme=ColorScheme.light;}
-    if State.signed-in: Lounge {}
+    if State.signed-in: FocusScope {
+        focus-on-tab-navigation:false;
+        init=>{self.focus();}
+        capture-key-pressed(e)=>{
+            if State.can-find && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="f" {
+                State.post("show-find","");return accept;
+            }
+            return reject;
+        }
+        key-pressed(e)=>{
+            if e.text==Key.Escape && State.can-find && State.finding {
+                State.post("close-find","");self.focus();return accept;
+            }
+            return reject;
+        }
+        Lounge {}
+    }
     if State.new-chat: NewChat {}
     if State.viewer: MediaViewer {}
     if State.about: About {}

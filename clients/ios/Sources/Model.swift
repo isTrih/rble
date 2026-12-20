@@ -71,8 +71,29 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         didSet { if oldValue.last != path.last { selectPage(from: oldValue.last) } }
     }
     var timeline: Timeline?
+    var restoring: ReadingPosition?
     var messagePosition: MessagePosition?
-    @ObservationIgnored private var drafts: [Destination: Draft] = [:]
+    private(set) var profileResult: ProfileResult?
+    private(set) var submittedRevision = 0
+    private(set) var quoteTrail = [Int64]()
+    var finding = false
+    private(set) var findRequest: UInt32 = 0
+    private(set) var match: MessageMatch?
+    var findText = "" {
+        didSet {
+            findRequest &+= 1
+            match = nil
+        }
+    }
+    // Oldest first. Only a draft marker is shown outside its conversation.
+    private var drafts: [(destination: Destination, draft: Draft)] = []
+    func hasDraft(in instance: String, topic: Int64? = nil) -> Bool {
+        func matches(_ place: Destination) -> Bool {
+            place.instance == instance && (topic == nil || place.topic == topic)
+        }
+        if let current = path.last, matches(current), draft.unsaved { return true }
+        return drafts.contains { matches($0.destination) }
+    }
     var selected: Place? { places?.first { $0.instance == path.last?.instance } }
     var callSheet = false
     var showAdmin = false
@@ -615,16 +636,20 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
     private func selectPage(from old: Destination?) {
         if !failed && !message.isEmpty { clearMessage() }
-        if let old, account != nil, places?.contains(where: { $0.instance == old.instance && $0.canBrowse }) == true,
-           draft.valid || !draft.title.isEmpty || draft.editing != nil || draft.replyingTo != nil || draft.pending != nil {
-            if drafts.count >= 16, let first = drafts.keys.first { drafts.removeValue(forKey: first) }
-            drafts[old] = draft
+        let next = drafts.firstIndex { $0.destination == path.last }.map { drafts.remove(at: $0).draft }
+        if let old, account != nil, draft.unsaved,
+           places?.contains(where: { $0.id == old.channel && $0.instance == old.instance && $0.canBrowse && !$0.voiceOnly }) == true {
+            if drafts.count >= 16 { drafts.removeFirst() }
+            drafts.append((old, draft))
         }
         timeline = nil
+        restoring = nil
         messagePosition = nil
+        clearTrail()
+        closeFind()
         recipients.clear()
         files.discardPreviews(includeArtwork: false)
-        draft = path.last.flatMap { drafts.removeValue(forKey: $0) } ?? Draft()
+        draft = next ?? Draft()
         if let dest = path.last, let data = try? object(dest) {
             send("browse", ["destination": data])
         } else if account != nil { send("browse") }
@@ -636,6 +661,34 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         var request: [String: Any] = ["channel": page.channel.id, "instance": page.channel.instance, "action": action]
         if let topic = dest.topic { request["topic"] = topic }
         return send("chat", ["request": request])
+    }
+
+    func clearTrail() {
+        if !quoteTrail.isEmpty { quoteTrail.removeAll() }
+    }
+
+    func returnToQuote() {
+        guard let id = quoteTrail.popLast() else { return }
+        messagePosition = MessagePosition(target: id, origin: nil)
+    }
+
+    func closeFind() {
+        guard finding else { return }
+        finding = false
+        findText = ""
+        if timeline != nil {
+            _ = messageAction(["kind": "find", "request": findRequest, "query": ""])
+        }
+    }
+
+    func findMessages() {
+        guard finding else { return }
+        _ = messageAction(["kind": "find", "request": findRequest, "query": findText])
+    }
+
+    func nextMatch(older: Bool) {
+        guard finding, let match, match.total > 0 else { return }
+        _ = messageAction(["kind": "find_step", "request": match.request, "older": older])
     }
 
     func submit() {
@@ -684,6 +737,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .soundCheck(let id, let state): checks.receive(id, state)
         case .appearance(let value):
             if account != nil && theme != value { theme = value }
+        case .profileResult(let result): profileResult = result
         case .account(let user):
             if let old = account, old.permissions != user.permissions || old.roles != user.roles || old.id != user.id {
                 admin.reset()
@@ -698,6 +752,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .files(let event): library.receive(event)
         case .media(let event): files.receive(event)
         case .signedOut:
+            profileResult = nil
             theme = ServerTheme()
             library.reset()
             recipients.clear()
@@ -790,19 +845,51 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             admin.received(request, data: envelope?["data"] as? [String: Any])
         case .community(let items):
             places = items
-            drafts = drafts.filter { entry in items.contains { $0.instance == entry.key.instance && $0.canBrowse } }
+            drafts.removeAll { entry in
+                !items.contains { $0.id == entry.destination.channel && $0.instance == entry.destination.instance &&
+                    $0.canBrowse && !$0.voiceOnly }
+            }
             if !path.isEmpty && selected?.canBrowse != true { path = [] }
-        case .messages(let view):
+            if selected?.voiceOnly == true {
+                if draft.unsaved { draft = Draft() }
+                closeFind()
+            }
+        case .messages(let view, let position, let follow):
             if let view {
-                guard view.channel.instance == path.last?.instance, view.topic?.id == path.last?.topic else { return }
+                guard view.channel.id == path.last?.channel, view.channel.instance == path.last?.instance,
+                      view.topic?.id == path.last?.topic else { return }
+                if timeline == nil { restoring = position }
                 timeline = view
-                if view.channel.profile.voiceOnly { draft = Draft() }
-            } else { timeline = nil; messagePosition = nil }
+                if follow {
+                    restoring = nil
+                    clearTrail()
+                    closeFind()
+                    messagePosition = MessagePosition(target: nil, origin: nil)
+                } else if !quoteTrail.isEmpty {
+                    let ids = Set(view.messages.map(\.id))
+                    quoteTrail.removeAll { !ids.contains($0) }
+                }
+                if view.channel.profile.voiceOnly { draft = Draft(); closeFind() }
+            } else { timeline = nil; restoring = nil; messagePosition = nil; clearTrail(); closeFind() }
         case .messagePosition(let destination, let position):
-            if path.last == destination, timeline != nil { messagePosition = position }
+            if path.last == destination, timeline != nil {
+                if position.target == nil { closeFind() }
+                if let origin = position.origin {
+                    quoteTrail.removeAll { $0 == origin || $0 == position.target }
+                    quoteTrail.append(origin)
+                } else { clearTrail() }
+                messagePosition = position
+            }
+        case .messageSearch(let destination, let result):
+            guard finding, result.request == findRequest, path.last == destination, timeline != nil else { return }
+            match = result
+            if result.jump, let id = result.selected {
+                clearTrail()
+                messagePosition = MessagePosition(target: id, origin: nil)
+            }
         case .topicGone(let destination):
             guard destination.topic != nil else { return }
-            drafts[destination] = nil
+            drafts.removeAll { $0.destination == destination }
             if path.last == destination {
                 draft = Draft()
                 path.removeLast()
@@ -811,9 +898,12 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             }
         case .submission(let nonce, let ok):
             if draft.pending == nonce {
-                if ok { draft = Draft() } else { draft.pending = nil }
-            } else if let target = drafts.first(where: { $0.value.pending == nonce })?.key {
-                if ok { drafts[target] = nil } else { drafts[target]?.pending = nil }
+                if ok {
+                    draft = Draft()
+                    submittedRevision &+= 1
+                } else { draft.pending = nil }
+            } else if let index = drafts.firstIndex(where: { $0.draft.pending == nonce }) {
+                if ok { drafts.remove(at: index) } else { drafts[index].draft.pending = nil }
             }
         case .directory(let value): if account?.canManageChannels == true { directory = value }
         case .channel(let value): if account?.canManageChannels == true { channel = value }

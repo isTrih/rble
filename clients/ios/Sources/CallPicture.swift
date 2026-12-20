@@ -104,7 +104,9 @@ final class CallPicture: NSObject, AVPictureInPictureControllerDelegate {
         self.automatic(automatic)
     }
     func automatic(_ enabled: Bool) {
-        pip?.canStartPictureInPictureAutomaticallyFromInline = enabled
+        if let pip, pip.canStartPictureInPictureAutomaticallyFromInline != enabled {
+            pip.canStartPictureInPictureAutomaticallyFromInline = enabled
+        }
     }
     func start() -> Bool {
         guard let pip, pip.isPictureInPicturePossible else { return false }

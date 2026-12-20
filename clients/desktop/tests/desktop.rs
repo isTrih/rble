@@ -327,6 +327,7 @@ fn native_state_transitions() {
         host: "127.0.0.1".into()
     }));
     assert!(app.dispatch(Command::Profile {
+        request: 31,
         nickname: "山雀 👩‍💻".into(),
         bio: "一起打游戏".into()
     }));
@@ -334,6 +335,15 @@ fn native_state_transitions() {
         &rx,
         |e| matches!(e,Update::Account{user} if user.nickname=="山雀 👩‍💻"),
     );
+    next(&rx, |e| {
+        matches!(
+            e,
+            Update::ProfileResult {
+                request: 31,
+                success: true
+            }
+        )
+    });
     assert!(app.dispatch(Command::Audio {
         options: Options {
             deaf: true,
@@ -442,9 +452,10 @@ use rble_desktop::{
 fn timeline(rx: &mpsc::Receiver<Update>, check: impl Fn(&Snapshot) -> bool) -> Box<Snapshot> {
     let Update::Messages {
         snapshot: Some(data),
+        ..
     } = next(
         rx,
-        |e| matches!(e,Update::Messages{snapshot:Some(s)} if check(s)),
+        |e| matches!(e,Update::Messages{snapshot:Some(s), ..} if check(s)),
     )
     else {
         unreachable!()
@@ -832,6 +843,25 @@ fn two_clients_voice_bound_chat_and_preferences() {
     );
     assert!(content.card.is_none());
     let id = message.id;
+    // Check what the other participant can actually find, not server raw text.
+    let result = |request| {
+        let Update::MessageSearch { result, .. } = next(
+            &bob,
+            |event| matches!(event, Update::MessageSearch { result,.. } if result.request == request),
+        ) else {
+            unreachable!()
+        };
+        result
+    };
+    send(
+        &b,
+        ChatAction::Find {
+            request: 1,
+            query: unique.clone(),
+        },
+    );
+    let found = result(1);
+    assert!(found.jump && found.selected == Some(id) && found.total == 1);
     send(
         &b,
         ChatAction::Send {
@@ -872,6 +902,16 @@ fn two_clients_voice_bound_chat_and_preferences() {
                 .is_some_and(|q| q.id == id && q.summary.as_deref() == Some("改到明天"))
         })
     });
+    let edited = result(1);
+    assert!(!edited.jump && edited.selected.is_none() && edited.total == 0);
+    send(
+        &b,
+        ChatAction::Find {
+            request: 2,
+            query: "改到明天".into(),
+        },
+    );
+    assert_eq!(result(2).selected, Some(id));
     send(&a, ChatAction::Withdraw { id });
     timeline(&bob, |s| {
         s.messages.iter().any(|m| {
@@ -880,6 +920,8 @@ fn two_clients_voice_bound_chat_and_preferences() {
                 .is_some_and(|q| q.id == id && q.summary.is_none())
         })
     });
+    let removed = result(2);
+    assert!(!removed.jump && removed.selected.is_none());
     assert!(a.dispatch(Command::Join { channel: Some(101) }));
     next(
         &alice,
@@ -900,12 +942,28 @@ fn two_clients_voice_bound_chat_and_preferences() {
             },
         },
     );
-    timeline(&bob, |s| {
+    let root_page = timeline(&bob, |s| {
         s.channel.id == 0
             && s.messages
                 .iter()
                 .any(|m| m.content.as_ref().is_some_and(|v| v.text == cross))
     });
+    let last = root_page.messages.last().unwrap().id;
+    send(
+        &b,
+        ChatAction::Remember {
+            id: Some(last),
+            offset: 75,
+        },
+    );
+    send(
+        &b,
+        ChatAction::Find {
+            request: 3,
+            query: cross.clone(),
+        },
+    );
+    assert_eq!(result(3).selected, Some(last));
     assert!(a.dispatch(Command::RefreshCommunity));
     let Update::Community { items } = next(
         &alice,
@@ -1027,6 +1085,14 @@ fn two_clients_voice_bound_chat_and_preferences() {
     assert!(sent.peer_read.is_none_or(|id| id < mid));
     let peer = direct(&b, &bob, first);
     assert!(peer == dm);
+    dm_post(
+        &b,
+        ChatAction::Find {
+            request: 4,
+            query: cross,
+        },
+    );
+    assert_eq!(result(4).total, 0);
     dm_post(&b, ChatAction::Reload);
     let received = timeline(&bob, |s| {
         s.channel.instance == dm.instance && s.messages.last().is_some_and(|p| p.id == mid)
@@ -1046,6 +1112,24 @@ fn two_clients_voice_bound_chat_and_preferences() {
     timeline(&alice, |s| {
         s.channel.instance == dm.instance && s.peer_read == Some(mid)
     });
+    assert!(b.dispatch(Command::Browse {
+        destination: Some(chat::Destination {
+            channel: 0,
+            instance: key_a.clone(),
+            topic: None
+        })
+    }));
+    let Update::Messages {
+        reading: Some(mark),
+        ..
+    } = next(
+        &bob,
+        |event| matches!(event, Update::Messages { snapshot: Some(s), .. } if s.channel.instance == key_a),
+    )
+    else {
+        panic!("missing conversation position")
+    };
+    assert_eq!((mark.id, mark.offset, mark.latest), (last, 75, last));
     assert!(a.dispatch(Command::RefreshCommunity));
     next(
         &alice,
@@ -1337,7 +1421,9 @@ async fn public_appearance_refreshes_voice_scrollback_and_pins_without_rejoining
                         .iter()
                         .any(|p| p.member.user_id == Some(id) && shown(&p.equipment));
                 }
-                Update::Messages { snapshot: Some(s) } => {
+                Update::Messages {
+                    snapshot: Some(s), ..
+                } => {
                     assert_eq!(s.revision, revision);
                     let both = [&s.messages, &s.pins]
                         .map(|list| list.iter().find(|m| m.id == msg).unwrap());
@@ -1350,7 +1436,7 @@ async fn public_appearance_refreshes_voice_scrollback_and_pins_without_rejoining
                         history = true;
                     }
                 }
-                Update::Voice { room: None, .. } | Update::Messages { snapshot: None } => {
+                Update::Voice { room: None, .. } | Update::Messages { snapshot: None, .. } => {
                     panic!("visit interrupted")
                 }
                 _ => return false,

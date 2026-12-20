@@ -49,6 +49,7 @@ struct Lounge: View {
 
 private struct ChannelScreen: View {
     @Environment(Model.self) private var model
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let destination: Destination
     @State private var pins = false
     @State private var info = false
@@ -58,7 +59,9 @@ private struct ChannelScreen: View {
         let place = model.places?.first { $0.instance == destination.instance }
         VStack(spacing: 0) {
             if let page = model.timeline, page.channel.instance == destination.instance, page.topic?.id == destination.topic {
-                if let topic = page.topic {
+                if model.finding {
+                    MessageFindBar()
+                } else if let topic = page.topic {
                     TopicHeader(topic: topic, access: page.access)
                 } else if let place, !place.announcement.isEmpty {
                     Button { info = true } label: {
@@ -83,7 +86,7 @@ private struct ChannelScreen: View {
                 } else if place?.forum == true && destination.topic == nil {
                     ForumList(page: page)
                 } else {
-                    if let first = page.pins.first {
+                    if !model.finding, let first = page.pins.first {
                         Button {
                             pins = true
                         } label: {
@@ -117,14 +120,17 @@ private struct ChannelScreen: View {
                     if live { model.callSheet = true } else { model.join(destination.channel) }
                 }.tint(live ? Color.leaf : .iris)
             }
-            if place?.forum == false && destination.topic == nil && model.timeline?.topics.isEmpty == false {
-                Button("子话题", systemImage: "bubble.left.and.bubble.right") { discussions = true }
+            if let place, !place.voiceOnly, !place.forum || destination.topic != nil,
+               model.timeline != nil && !model.finding {
+                Button("查找已加载的消息", systemImage: "magnifyingglass") { model.finding = true }
+                    .keyboardShortcut("f", modifiers: .command)
             }
-            if place?.mode != "direct" {
-                if model.files.enabled && place?.canBrowse == true {
-                    Button("频道文件", systemImage: "folder") { model.library.show(destination.instance) }
+            if let place, !place.direct {
+                if sizeClass == .compact && !place.voiceOnly && (!place.forum || destination.topic != nil) {
+                    Menu("更多频道操作", systemImage: "ellipsis") { channelActions(place) }
+                } else {
+                    channelActions(place)
                 }
-                Button("频道信息", systemImage: "info.circle") { info = true }
             }
         }
         .sheet(isPresented: $info) { PlaceInfo(instance: destination.instance) }
@@ -154,6 +160,16 @@ private struct ChannelScreen: View {
             }.withNotices()
         }
         .onChange(of: model.timeline?.pins.isEmpty) { _, empty in if empty != false { pins = false } }
+    }
+
+    @ViewBuilder private func channelActions(_ place: Place) -> some View {
+        if !place.forum && destination.topic == nil && model.timeline?.topics.isEmpty == false {
+            Button("子话题", systemImage: "bubble.left.and.bubble.right") { discussions = true }
+        }
+        if model.files.enabled && place.canBrowse {
+            Button("频道文件", systemImage: "folder") { model.library.show(destination.instance) }
+        }
+        Button("频道信息", systemImage: "info.circle") { info = true }
     }
 }
 

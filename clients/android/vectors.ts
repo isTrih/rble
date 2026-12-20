@@ -10,7 +10,7 @@ export function vectors(destination: string) {
     "mic","mic-off","volume-2","volume-x","phone-off","radio","messages-square",
     "send-horizontal","chevron-right","headphones","plus","pin","user-round","smartphone",
     "shield-check","check","ellipsis","square-pen","info","globe","headset","x","palette",
-    "hash","arrow-left","arrow-up","arrow-down","message-square-text","settings-2",
+    "hash","arrow-left","arrow-up","arrow-down","message-square-text","settings-2","search",
     "trash-2","audio-lines","lock-keyhole","image","film","play","link-2","badge-check",
   ];
   for(const name of icons) {

@@ -18,7 +18,7 @@ component LaneItem inherits Rectangle {
     if !root.lane.heading: Rectangle {
         height:58px;border-radius:10px;
         background:root.selected?Colors.lilac:touch.has-hover?#ebeef8:transparent;
-        accessible-role:button;accessible-label:root.lane.label;
+        accessible-role:button;accessible-label:root.lane.label+(root.lane.draft?"，有草稿":"");
         accessible-action-default=>{State.browse(root.lane.id,root.lane.mention-topic);}
         HorizontalLayout {
             padding-left:10px;padding-right:10px;spacing:9px;
@@ -32,7 +32,10 @@ component LaneItem inherits Rectangle {
             }
             VerticalLayout {alignment:center;spacing:3px;horizontal-stretch:1;
                 Rich {value:root.lane.label;ink:root.selected?Colors.iris:Colors.ink;weight:root.selected?660:530;height:20px;}
-                Caption {text:root.lane.hint;font-size:12px;height:17px;}
+                HorizontalLayout {height:17px;spacing:5px;
+                    if root.lane.draft: Caption {text:"草稿";color:Colors.iris;font-weight:660;font-size:12px;}
+                    Caption {text:root.lane.hint;font-size:12px;horizontal-stretch:1;}
+                }
             }
             if root.lane.mentions>0: Caption {text:"@"+root.lane.mentions;color:Colors.warning;font-size:13px;font-weight:670;}
             if root.lane.unread>0: Caption {text:root.lane.unread>99?"99+":root.lane.unread+"";color:Colors.iris;font-size:12px;font-weight:660;}
@@ -265,7 +268,7 @@ component Members inherits Rectangle {
 
 component Channel inherits VerticalLayout {
     HorizontalLayout {
-        height:65px;padding-left:21px;padding-right:18px;padding-top:15px;padding-bottom:15px;spacing:10px;
+        height:65px;padding-left:18px;padding-right:14px;padding-top:15px;padding-bottom:15px;spacing:6px;
         Image {width:21px;image-fit:contain;colorize:Colors.iris;
             source:State.forum?@image-url("../../assets/lucide/messages-square.svg"):@image-url("../../assets/lucide/audio-lines.svg");
         }
@@ -276,7 +279,11 @@ component Channel inherits VerticalLayout {
         }
         if !State.voice-only && !State.forum && State.topic.key=="" && State.topics.length>0: Tool {
             icon:@image-url("../../assets/lucide/messages-square.svg");label:"子话题";selected:State.show-topics;
-            clicked=>{State.show-topics=!State.show-topics;State.pins-visible=false;}
+            clicked=>{if State.finding {State.post("close-find","");}State.show-topics=!State.show-topics;State.pins-visible=false;}
+        }
+        if State.can-find: Tool {
+            icon:@image-url("../../assets/lucide/search.svg");label:"查找已加载的消息";selected:State.finding;
+            clicked=>{State.post(State.finding?"close-find":"show-find","");}
         }
         if State.media-ready && State.may-browse && !State.direct: Tool {
             label:"频道文件";icon:@image-url("../../assets/lucide/folder.svg");clicked=>{State.library("here","");}
@@ -284,7 +291,7 @@ component Channel inherits VerticalLayout {
         if State.description!="": Tool {icon:@image-url("../../assets/lucide/info.svg");label:"频道说明";selected:State.details;clicked=>{State.details=!State.details;}}
         if !State.voice-only && !State.show-topics && State.topic.key=="" && State.pins.length>0: HorizontalLayout {
             spacing:0px;
-            Tool {icon:@image-url("../../assets/lucide/pin.svg");label:"频道置顶";selected:State.pins-visible;clicked=>{State.pins-visible=!State.pins-visible;}}
+            Tool {icon:@image-url("../../assets/lucide/pin.svg");label:"频道置顶";selected:State.pins-visible;clicked=>{if State.finding {State.post("close-find","");}State.pins-visible=!State.pins-visible;}}
             Caption {text:State.pins.length;}
         }
         if !State.voice-only && !State.forum && !State.direct: Tool {icon:@image-url("../../assets/lucide/users.svg");label:"频道成员";selected:State.show-members;clicked=>{State.show-members=!State.show-members;}}

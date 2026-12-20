@@ -23,7 +23,8 @@ component Profile inherits VerticalLayout {
     bio := Field { caption: "个人简介"; value: State.bio; placeholder: "写一句自我介绍"; }
     Rich { value: bio.value; ink: Colors.subtle; height: 25px; }
     Action {
-        label: "保存资料"; width: 145px; primary: true; enabled: nick.value != "";
+        label: State.profile-saving ? "保存中…" : "保存资料"; width: 145px; primary: true;
+        enabled: nick.value != "" && !State.profile-saving && !State.avatar-busy;
         clicked => { State.edit(nick.value, bio.value); }
     }
 }

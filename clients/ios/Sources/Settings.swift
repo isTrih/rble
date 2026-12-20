@@ -70,7 +70,7 @@ struct SettingsPage: View {
             if let user = model.account {
                 Section {
                     NavigationLink {
-                        EditProfile(nickname: user.nickname, bio: user.bio)
+                        EditProfile(nickname: user.nickname, bio: user.bio) { dismiss() }
                     } label: {
                         HStack(spacing: 14) {
                             Avatar(name: user.nickname, size: 54, asset: user.avatarAssetId, equipment: user.equipment)
@@ -134,6 +134,8 @@ private struct EditProfile: View {
     @Environment(Model.self) private var model
     @State var nickname: String
     @State var bio: String
+    let saved: () -> Void
+    @State private var pending: UInt32?
     var body: some View {
         Form {
             if model.files.canAvatar {
@@ -155,8 +157,19 @@ private struct EditProfile: View {
         }
         .navigationTitle("编辑资料").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("保存") { model.send("profile", ["nickname": nickname, "bio": bio]) }
-                .disabled(nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button(pending == nil ? "保存" : "保存中…") {
+                let id = UInt32.random(in: 1...UInt32.max)
+                if model.send("profile", ["request": id, "nickname": nickname.trimmingCharacters(in: .whitespacesAndNewlines), "bio": bio]) {
+                    pending = id
+                }
+            }
+            .disabled(pending != nil || model.files.changingAvatar || nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .disabled(pending != nil)
+        .onChange(of: model.profileResult) { _, result in
+            guard let result, pending == result.request else { return }
+            pending = nil
+            if result.success { saved() }
         }
     }
 }

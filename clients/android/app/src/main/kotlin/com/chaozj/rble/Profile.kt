@@ -207,15 +207,24 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
         "编辑资料" -> {
             var nickname by remember { mutableStateOf(account.nickname) }
             var bio by remember { mutableStateOf(account.bio) }
+            var pending by rememberSaveable { mutableStateOf<Int?>(null) }
+            LaunchedEffect(state.profileResult) {
+                val result = state.profileResult ?: return@LaunchedEffect
+                if (result.first == pending) {
+                    pending = null
+                    if (result.second) close()
+                }
+            }
             AlertDialog(onDismissRequest = close, title = { Text(sheet) }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(nickname, { nickname = it }, label = { Text("昵称") }, singleLine = true)
-                    OutlinedTextField(bio, { bio = it }, label = { Text("简介") }, maxLines = 5)
+                    OutlinedTextField(nickname, { nickname = it }, enabled = pending == null, label = { Text("昵称") }, singleLine = true)
+                    OutlinedTextField(bio, { bio = it }, enabled = pending == null, label = { Text("简介") }, maxLines = 5)
                     SelectionContainer { Small("ID  ${account.id}") }
                 }
-            }, confirmButton = { TextButton(enabled = nickname.isNotBlank(), onClick = {
-                if (Native.command("profile", "nickname" to nickname.trim(), "bio" to bio.trim())) close()
-            }) { Text("保存") } }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+            }, confirmButton = { TextButton(enabled = nickname.isNotBlank() && pending == null, onClick = {
+                val id = kotlin.random.Random.nextInt(1, Int.MAX_VALUE)
+                if (Native.command("profile", "request" to id, "nickname" to nickname.trim(), "bio" to bio.trim())) pending = id
+            }) { Text(if (pending == null) "保存" else "保存中…") } }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
         }
         "退出登录" -> AlertDialog(onDismissRequest = close, title = { Text("退出当前账号？") },
             text = { Text("本机保存的登录状态会一并移除。") },

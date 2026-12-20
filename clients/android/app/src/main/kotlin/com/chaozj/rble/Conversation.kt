@@ -18,6 +18,11 @@ import android.icu.lang.UCharacter
 import android.icu.lang.UProperty
 import android.icu.text.BreakIterator
 import androidx.core.net.toUri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -50,6 +55,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONObject
 
 internal fun safeLink(value: String) = value.length <= 2048 && value.none { it.isISOControl() || it == '\\' } && runCatching {
@@ -265,6 +271,11 @@ private fun SwipeReply(enabled: Boolean, onReply: () -> Unit, content: @Composab
     }
 }
 
+private suspend fun LazyListState.locate(page: Chat, id: Long) {
+    val index = page.displayIndex(id) ?: return
+    scrollToItem(index, -(layoutInfo.viewportSize.height / 5))
+}
+
 private suspend fun LazyListState.latest(page: Chat) {
     if (page.topic == null) scrollToItem(0) else {
         val id = page.messages.lastOrNull()?.id ?: return
@@ -274,6 +285,65 @@ private suspend fun LazyListState.latest(page: Chat) {
             scrollBy((row.offset + row.size - layoutInfo.viewportEndOffset + layoutInfo.afterContentPadding)
                 .coerceAtLeast(0).toFloat())
         }
+    }
+}
+
+// Never save the query in Android's saved instance state or in a draft.
+private class MessageFinder {
+    var query by mutableStateOf("")
+        private set
+    var request by mutableIntStateOf(0)
+        private set
+
+    fun edit(value: String) {
+        if (value == query) return
+        query = value
+        sequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
+        request = sequence
+    }
+
+    fun run(page: Chat) {
+        Calls.chat(page, obj("kind" to "find", "request" to request, "query" to query))
+    }
+
+    companion object { private var sequence = 0 }
+}
+
+@Composable
+private fun FindBar(page: Chat, search: MessageFinder, result: MessageMatch?, close: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    BackHandler(onBack = close)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(search.request) {
+        if (search.request != 0) {
+            kotlinx.coroutines.delay(160)
+            search.run(page)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { Calls.chat(page, obj("kind" to "find", "request" to 0, "query" to "")) }
+    }
+    fun step(older: Boolean) {
+        if (result != null && result.total > 0) {
+            Calls.chat(page, obj("kind" to "find_step", "request" to result.request, "older" to older))
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(search.query, search::edit, Modifier.weight(1f).focusRequester(focus).testTag("find-message"),
+            singleLine = true, shape = RoundedCornerShape(20.dp),
+            placeholder = { Text("查找已加载的消息", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+            keyboardActions = KeyboardActions(onSearch = { if (result != null) step(true) }))
+        if (result != null && search.query.isNotEmpty()) Small(when {
+            result.total == 0 -> "无结果"
+            result.index == 0 -> "${result.total} 条"
+            else -> "${result.index} / ${result.total}"
+        }, Modifier.padding(start = 6.dp))
+        val enabled = (result?.total ?: 0) > 0
+        IconButton(onClick = { step(true) }, enabled = enabled) { Glyph(R.drawable.ic_arrow_up, "上一条匹配消息") }
+        IconButton(onClick = { step(false) }, enabled = enabled) { Glyph(R.drawable.ic_arrow_down, "下一条匹配消息") }
+        IconButton(onClick = close) { Glyph(R.drawable.ic_x, "关闭查找") }
     }
 }
 
@@ -289,7 +359,7 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
         }
         return
     }
-    key(page.destination) {
+    key(page.destination, page.mode) {
         val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
         val seen = if (page.forum) page.topics.maxOfOrNull { it.id } else null
         LaunchedEffect(seen, lifecycle) {
@@ -306,7 +376,11 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
 
 @Composable
 private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads: () -> Unit) {
-    val scroll = rememberLazyListState()
+    val initial = remember { state.reading?.takeIf { page.displayIndex(it.id) != null } }
+    val scroll = rememberLazyListState(
+        initialFirstVisibleItemIndex = initial?.let { page.displayIndex(it.id) } ?: 0,
+        initialFirstVisibleItemScrollOffset = initial?.offset?.coerceAtLeast(0) ?: 0,
+    )
     val pinScroll = rememberLazyListState()
     var pins by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -316,25 +390,83 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
     var edit by editor.edit
     var input by editor.text
     var pending by editor.pending
+    var submitted by remember { mutableStateOf<String?>(null) }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(state.receipt) {
+        val result = state.receipt ?: return@LaunchedEffect
+        if (result.first == submitted) {
+            submitted = null
+            if (result.second) {
+                focusManager.clearFocus()
+                keyboard?.hide()
+            }
+        }
+    }
     val topic = page.topic != null
     val last = page.messages.lastOrNull()?.id
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var previous by remember { mutableStateOf(last) }
-    var following by remember { mutableStateOf(!topic) }
-    var unread by remember { mutableIntStateOf(0) }
+    var following by remember { mutableStateOf(!topic && initial == null) }
+    var unread by remember {
+        mutableIntStateOf(if (initial == null) 0 else page.messages.count { it.id > initial.latest && it.text != null })
+    }
     var highlight by remember { mutableStateOf<MessagePosition?>(null) }
-    var returnTo by remember { mutableStateOf<Long?>(null) }
+    val trail = remember { mutableStateListOf<Long>() }
+    var finder by remember { mutableStateOf<MessageFinder?>(null) }
+    var focusOnReturn by remember { mutableStateOf(false) }
+    fun focusComposer() {
+        if (finder == null) focus.requestFocus() else {
+            focusOnReturn = true
+            finder = null
+        }
+    }
+    val match = state.match?.takeIf { it.request != 0 && it.request == finder?.request }
+    LaunchedEffect(page.messages.firstOrNull()?.id, last) {
+        if (trail.isNotEmpty()) trail.removeAll { page.displayIndex(it) == null }
+    }
+    LaunchedEffect(match) {
+        val id = match?.selected ?: return@LaunchedEffect
+        if (match.jump && page.displayIndex(id) != null) {
+            trail.clear()
+            highlight = null
+            scroll.locate(page, id)
+        }
+    }
     val atEnd by remember(last, pins, topic) {
         derivedStateOf {
             !pins && last != null && scroll.layoutInfo.visibleItemsInfo.any { it.key == last } &&
                 (if (topic) !scroll.canScrollForward else !scroll.canScrollBackward)
         }
     }
+    val currentPage by rememberUpdatedState(page)
+    LaunchedEffect(scroll, pins, topic) {
+        if (pins) return@LaunchedEffect
+        // Use the actual lazy-list key, since a topic heading, a page
+        // button and reverse layout can all shift the numeric index.
+        snapshotFlow {
+            if (scroll.isScrollInProgress) null else {
+                val info = scroll.layoutInfo
+                // visibleItemsInfo may include a previous row in the outer
+                // padding. Use the index/offset pair Compose restores.
+                val index = scroll.firstVisibleItemIndex
+                val row = info.visibleItemsInfo.firstOrNull { it.index >= index && it.key is Long }
+                if (row == null) null
+                else if (if (topic) !scroll.canScrollForward else !scroll.canScrollBackward) 0L to 0
+                else (row.key as Long) to if (row.index == index) scroll.firstVisibleItemScrollOffset else 0
+            }
+        }.collectLatest { anchor ->
+            if (anchor == null) return@collectLatest
+            kotlinx.coroutines.delay(180)
+            Calls.rememberReading(currentPage, anchor.first.takeIf { it > 0 }, anchor.second)
+        }
+    }
     LaunchedEffect(last, atEnd, pins) {
         val old = previous
         previous = last
         if (last != null && old != null && last > old) {
-            if (following && !pins) {
+            if (state.messagePosition != null) return@LaunchedEffect
+            if (following && !pins && finder == null && !scroll.isScrollInProgress) {
                 scroll.latest(page)
                 return@LaunchedEffect
             }
@@ -355,14 +487,20 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
         if (pins) { pins = false; return@LaunchedEffect }
         val id = position.target
         if (id == null) {
-            returnTo = null
+            finder = null
+            trail.clear()
             highlight = null
+            following = true
+            unread = 0
             scroll.latest(page)
         } else {
-            val index = page.displayIndex(id)
-            if (index != null) {
-                returnTo = position.origin
-                scroll.scrollToItem(index, -(scroll.layoutInfo.viewportSize.height / 5))
+            if (page.displayIndex(id) != null) {
+                if (position.origin != null) {
+                    trail.remove(position.origin)
+                    trail.remove(id)
+                    trail.add(position.origin)
+                } else trail.clear()
+                scroll.locate(page, id)
                 highlight = position
             }
         }
@@ -372,13 +510,18 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
         if (highlight != null) { kotlinx.coroutines.delay(1400); highlight = null }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp),
+        val activeFind = finder
+        if (activeFind != null) FindBar(page, activeFind, match) { finder = null }
+        else Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (page.topic != null) Calls.browse(page.destination.copy(topic = null)) else channels() }) {
                 Glyph(R.drawable.ic_arrow_left, "返回")
             }
             Text(page.topic?.title ?: state.selected?.name.orEmpty(), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Bold, fontSize = 21.sp)
+            if (!pins && page.mode != "voice_only") IconButton(onClick = { finder = MessageFinder() }) {
+                Glyph(R.drawable.ic_search, "查找已加载的消息")
+            }
             if (state.media && state.selected?.mode != "direct") FilesButton(page.destination.instance)
             if (page.topic != null) TopicMenu(page, page.topic)
             else if (page.mode != "direct") {
@@ -389,9 +532,9 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                 }
             }
         }
-        if (page.topic == null && page.announcement.isNotEmpty()) Small(page.announcement, Modifier.padding(16.dp, 4.dp, 16.dp, 10.dp))
+        if (activeFind == null && page.topic == null && page.announcement.isNotEmpty()) Small(page.announcement, Modifier.padding(16.dp, 4.dp, 16.dp, 10.dp))
         val rows = if (pins) page.pins else page.messages
-        if (topic) Small("${page.topic.replies} 条回复  " + page.topic.tags.joinToString("  ") { "#$it" },
+        if (topic && activeFind == null) Small("${page.topic.replies} 条回复  " + page.topic.tags.joinToString("  ") { "#$it" },
             Modifier.padding(start = 18.dp, bottom = 8.dp))
         Surface(Modifier.fillMaxWidth().weight(1f), color = if (topic) colors.background else colors.surface) {
             if (rows.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -417,14 +560,15 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                             if (pending == null) {
                                 if (edit != null) { editor.reset(); input = "" }
                                 reply = it; edit = null; pins = false
-                                focus.requestFocus()
+                                focusComposer()
                             }
                         }
                         val editPost: (Message) -> Unit = {
-                            if (pending == null) { editor.beginEdit(it); pins = false; focus.requestFocus() }
+                            if (pending == null) { editor.beginEdit(it); pins = false; focusComposer() }
                         }
                         val highlighted = highlight?.target == post.id && !pins
-                        val background = if (highlighted) colors.primaryContainer else if (topic) colors.surface else Color.Transparent
+                        val background = if (match?.selected == post.id && post.text != null) Color(0xFFFFF3CB)
+                            else if (highlighted) colors.primaryContainer else if (topic) colors.surface else Color.Transparent
                         val frame = if (topic) Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                             .background(background, RoundedCornerShape(16.dp)) else Modifier.background(background)
                         Column {
@@ -453,18 +597,21 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
               }
               if (!pins) Column(Modifier.align(Alignment.BottomEnd).padding(12.dp),
                   horizontalAlignment = Alignment.CenterHorizontally) {
-                  returnTo?.let { id ->
+                  trail.lastOrNull()?.let { id ->
                       SmallFloatingActionButton(onClick = {
-                          if (page.displayIndex(id) != null) Calls.chat(page, obj("kind" to "locate", "id" to id))
-                          else Calls.notice("原位置已超出可加载的记录。")
-                          returnTo = null
+                          if (trail.lastOrNull() == id) {
+                              trail.removeAt(trail.lastIndex)
+                              highlight = MessagePosition(id, null)
+                              scope.launch { scroll.locate(page, id) }
+                          }
                       }, containerColor = colors.surfaceContainerHigh) { Glyph(R.drawable.ic_forward, "返回引用处") }
                   }
                   if (!atEnd && last != null) BadgedBox(badge = {
                       if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) }
                   }) {
                       SmallFloatingActionButton(onClick = {
-                          returnTo = null
+                          finder = null
+                          trail.clear()
                           highlight = null
                           scope.launch { scroll.latest(page) }
                       }, containerColor = colors.surfaceContainerHigh) {
@@ -474,8 +621,14 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
               }
             }
         }
-        if (!page.send) Small("当前频道不可发言", Modifier.padding(14.dp))
-        else {
+        if (activeFind == null && !page.send) Small("当前频道不可发言", Modifier.padding(14.dp))
+        if (activeFind == null && page.send) {
+            LaunchedEffect(focusOnReturn) {
+                if (focusOnReturn) {
+                    focusOnReturn = false
+                    focus.requestFocus()
+                }
+            }
             val label = when {
                 edit != null -> "正在编辑"
                 reply != null -> "引用 ${reply?.nickname} · ${reply?.text.orEmpty()}"
@@ -496,7 +649,10 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                     editor.attach(body)
                     val action: JSONObject = edit?.let { obj("kind" to "edit", "nonce" to nonce, "id" to it.id, "body" to body) }
                         ?: obj("kind" to "send", "message" to obj("nonce" to nonce, "reply_to" to reply?.id, "body" to body))
-                    if (Calls.chat(page, action)) pending = nonce
+                    if (Calls.chat(page, action)) {
+                        submitted = nonce
+                        pending = nonce
+                    }
                 }, enabled = (input.isNotBlank() || editor.parts.isNotEmpty()) && pending == null && (!MediaFiles.busy || MediaFiles.avatar)) {
                     Glyph(R.drawable.ic_send_horizontal, "发送")
                 }

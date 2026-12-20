@@ -1,131 +1,237 @@
 import SwiftUI
 
+struct MessageFindBar: View {
+    @Environment(Model.self) private var model
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        @Bindable var state = model
+        HStack(spacing: 0) {
+            HStack(spacing: 5) {
+                TextField("查找已加载的消息", text: $state.findText)
+                    .focused($focused).textInputAutocapitalization(.never)
+                    .autocorrectionDisabled().submitLabel(.search)
+                    .onSubmit {
+                        if model.match == nil { model.findMessages() } else { model.nextMatch(older: true) }
+                    }
+                    .accessibilityIdentifier("find-message")
+                if !model.findText.isEmpty, let match = model.match {
+                    Text(match.total == 0 ? "无结果" : match.index == 0 ? "\(match.total) 条" :
+                         "\(match.index) / \(match.total)")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+            }.padding(.horizontal, 12).frame(minHeight: 40).background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+            Group {
+                Button { model.nextMatch(older: true) } label: { Image(systemName: "chevron.up").frame(width: 44, height: 44) }
+                    .accessibilityLabel("上一条匹配消息")
+                Button { model.nextMatch(older: false) } label: { Image(systemName: "chevron.down").frame(width: 44, height: 44) }
+                    .accessibilityLabel("下一条匹配消息")
+            }.disabled((model.match?.total ?? 0) == 0)
+            Button { model.closeFind() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                .accessibilityLabel("关闭查找").keyboardShortcut(.escape, modifiers: [])
+        }
+        .font(.subheadline).padding(.leading, 12).padding(.vertical, 6)
+        .onAppear { focused = true }
+        .task(id: model.findRequest) {
+            try? await Task.sleep(for: .milliseconds(160))
+            if !Task.isCancelled && model.match == nil { model.findMessages() }
+        }
+    }
+}
+
+private struct VisiblePost: Equatable {
+    let id: Int64
+    let offset: Int
+
+    func correction(in row: GeometryProxy) -> CGFloat? {
+        guard let viewport = row.bounds(of: .scrollView), viewport.height > 0 else { return nil }
+        let local = (row.size.height - viewport.height) * CGFloat(offset) / 1000
+        guard abs(viewport.minY - local) > 1 else { return nil }
+        return max(0, row.frame(in: .named("message-history")).minY + local)
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+private struct LocationProbe: ViewModifier {
+    let id: Int64
+    let active: Bool
+    @State private var visible = false
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: Bool.self) { geo in
+            guard let viewport = geo.bounds(of: .scrollView) else { return false }
+            let height = min(geo.size.height, viewport.maxY) - max(0, viewport.minY)
+            return height > min(viewport.height, geo.size.height) * 0.5
+        } action: { visible = $0 }
+        .task(id: visible && active) {
+            guard visible, active else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            if !Task.isCancelled { DebugChecks.located = id }
+        }
+    }
+}
+#endif
+
 struct Conversation: View {
     @Environment(Model.self) private var model
     let page: Timeline
     @State private var following = true
     @State private var navigating = false
     @State private var newCount = 0
-    @State private var returnTo: Int64?
     @State private var highlighted: Int64?
     @State private var bottomVisible = false
+    @State private var anchor: VisiblePost?
+    @State private var aligning: VisiblePost?
+    @State private var scroll = ScrollPosition(idType: Int64.self)
     private var topic: Bool { page.topic != nil }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: topic ? 12 : 6) {
-                    if let first = page.messages.first, topic && first.floor == 1 {
-                        row(first, previous: nil)
-                        HStack {
-                            Text("全部回复").font(.headline)
-                            Text("\(page.topic?.replies ?? 0)").font(.subheadline).foregroundStyle(.secondary)
-                            Spacer()
-                        }.padding(.top, 8)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: topic ? 12 : 6) {
+                if let first = page.messages.first, topic && first.floor == 1 {
+                    row(first, previous: nil)
+                    HStack {
+                        Text("全部回复").font(.headline)
+                        Text("\(page.topic?.replies ?? 0)").font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                    }.padding(.top, 8)
+                }
+                if page.before != nil {
+                    Button(topic ? "加载更早的楼层" : "更早的消息") {
+                        if model.messageAction(["kind": "older"]) { following = false }
                     }
-                    if page.before != nil {
-                        Button(topic ? "加载更早的楼层" : "更早的消息") {
-                            if model.messageAction(["kind": "older"]) { following = false }
-                        }
-                            .font(.subheadline).frame(maxWidth: .infinity)
-                    }
-                    if page.messages.isEmpty {
-                        ContentUnavailableView("还没有消息", systemImage: "bubble.left.and.bubble.right")
-                            .padding(.vertical, 45)
-                    }
-                    ForEach(page.messages.enumerated().dropFirst(topic && page.messages.first?.floor == 1 ? 1 : 0),
-                            id: \.element.id) { index, post in
-                        row(post, previous: index > 0 ? page.messages[index - 1] : nil)
-                    }
-                    Color.clear.frame(height: 1).id("end")
+                        .font(.subheadline).frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal).padding(.top)
-            }
-            .background(topic ? Color(uiColor: .systemGroupedBackground) : .clear)
-            .defaultScrollAnchor(topic ? .top : .bottom, for: .initialOffset)
-            .defaultScrollAnchor(!topic && following ? .bottom : nil, for: .sizeChanges)
-            .scrollDismissesKeyboard(.interactively)
-            // Lazy rows can change their estimated height after a message arrives.
-            // Only a scroll gesture should take the reader out of follow mode.
-            .onScrollPhaseChange { _, phase, context in
-                if phase == .idle && navigating {
-                    track(context.geometry)
+                if page.messages.isEmpty {
+                    ContentUnavailableView("还没有消息", systemImage: "bubble.left.and.bubble.right")
+                        .padding(.vertical, 45)
                 }
-                navigating = phase == .interacting || phase == .decelerating
-            }
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                Self.nearEnd(geo)
-            } action: { _, atBottom in
-                bottomVisible = atBottom
-                if navigating || atBottom { following = atBottom }
-                if atBottom {
-                    newCount = 0
+                ForEach(page.messages.enumerated().dropFirst(topic && page.messages.first?.floor == 1 ? 1 : 0),
+                        id: \.element.id) { index, post in
+                    row(post, previous: index > 0 ? page.messages[index - 1] : nil)
                 }
             }
-            .task(id: bottomVisible && !model.protected ? page.messages.last?.id : nil) {
-                guard bottomVisible, !model.protected, let id = page.messages.last?.id else { return }
-                try? await Task.sleep(for: .milliseconds(350))
-                if !Task.isCancelled {
-                    #if DEBUG && targetEnvironment(simulator)
-                    DebugChecks.latestVisible = id
-                    #endif
-                    _ = model.messageAction(["kind": "seen", "id": id])
-                }
+            .scrollTargetLayout()
+            .padding(.horizontal).padding(.top)
+            .coordinateSpace(name: "message-history")
+        }
+        .scrollPosition($scroll)
+        .background(topic ? Color(uiColor: .systemGroupedBackground) : .clear)
+        .defaultScrollAnchor(topic || !following || model.restoring != nil ? .top : .bottom, for: .initialOffset)
+        .defaultScrollAnchor(!topic && following ? .bottom : nil, for: .sizeChanges)
+        .scrollDismissesKeyboard(.interactively)
+        // Lazy rows can change their estimated height after a message arrives.
+        // Only a scroll gesture should take the reader out of follow mode.
+        .onScrollPhaseChange { _, phase, context in
+            if phase == .idle && navigating {
+                track(context.geometry)
             }
-            .onChange(of: page.messages.last?.id) { previous, latest in
-                guard let latest, let previous, latest > previous else { return }
-                if following && (!topic || bottomVisible) {
-                    jumpToEnd(proxy)
-                } else if !bottomVisible || !following {
-                    newCount += page.messages.reversed().prefix(while: { $0.id > previous }).count
-                }
-            }
-            .onChange(of: model.messagePosition, initial: true) { _, position in
-                guard let position else { return }
-                model.messagePosition = nil
-                if let target = position.target {
-                    returnTo = position.origin
-                    locate(target, proxy)
-                } else {
-                    jumpToEnd(proxy)
-                }
-            }
-            .task(id: highlighted) {
-                guard highlighted != nil else { return }
-                try? await Task.sleep(for: .milliseconds(1_400))
-                if !Task.isCancelled { highlighted = nil }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                VStack(spacing: 10) {
-                    if let origin = returnTo, page.messages.contains(where: { $0.id == origin }) {
-                        Button {
-                            returnTo = nil
-                            locate(origin, proxy)
-                        } label: {
-                            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
-                        }.accessibilityLabel("返回引用处")
-                    }
-                    if !bottomVisible && !page.messages.isEmpty {
-                        Button { jumpToEnd(proxy) } label: {
-                            Image(systemName: "chevron.down").fontWeight(.semibold).frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(topic ? "跳到最新回复" : "跳到最新消息")
-                        .accessibilityValue(newCount > 0 ? "\(newCount) 条新消息" : "")
-                        .accessibilityIdentifier("latest-message")
-                        .overlay(alignment: .top) {
-                            if newCount > 0 {
-                                Text(newCount > 99 ? "99+" : "\(newCount)").font(.caption.bold()).monospacedDigit()
-                                    .foregroundStyle(.white).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
-                                    .background(Color.iris, in: .capsule).offset(y: -9).allowsHitTesting(false)
-                            }
-                        }
-                    }
-                }
-                .buttonStyle(.glass).buttonBorderShape(.circle).tint(Color.iris)
-                .padding(.trailing, 14).padding(.bottom, 10)
+            navigating = phase == .interacting || phase == .decelerating
+            if navigating { aligning = nil }
+        }
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            Self.nearEnd(geo)
+        } action: { _, atBottom in
+            bottomVisible = atBottom
+            if navigating { following = atBottom }
+            if atBottom && aligning == nil {
+                newCount = 0
             }
         }
-        if page.access.send { Composer() }
+        .onChange(of: model.restoring, initial: true) { _, position in
+            guard let position, model.path.last?.instance == page.channel.instance,
+                  model.path.last?.topic == page.topic?.id else { return }
+            model.restoring = nil
+            following = false
+            newCount = page.messages.filter { $0.id > position.latest && $0.content != nil }.count
+            seek(position.id, offset: position.offset)
+            #if DEBUG && targetEnvironment(simulator)
+            DebugChecks.restored = position.id
+            #endif
+        }
+        .task(id: aligning) {
+            guard let aligning else { return }
+            // Limit corrections to this navigation transition. User gestures,
+            // another jump and disappearing views all cancel them immediately.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, self.aligning == aligning else { return }
+            self.aligning = nil
+            if following && !bottomVisible && !navigating { scroll.scrollTo(edge: .bottom) }
+        }
+        .task(id: navigating || bottomVisible || model.protected || aligning != nil ? nil : anchor) {
+            guard !navigating, !bottomVisible, !model.protected, aligning == nil, let anchor else { return }
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, model.restoring == nil, model.path.last?.instance == page.channel.instance,
+                  model.path.last?.topic == page.topic?.id else { return }
+            _ = model.messageAction(["kind": "remember", "id": anchor.id, "offset": anchor.offset])
+            #if DEBUG && targetEnvironment(simulator)
+            DebugChecks.remembered = anchor.id
+            DebugChecks.rememberedOffset = anchor.offset
+            #endif
+        }
+        .task(id: bottomVisible && !model.protected && aligning == nil ? page.messages.last?.id : nil) {
+            guard bottomVisible, !model.protected, aligning == nil, let id = page.messages.last?.id else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled && model.restoring == nil && model.path.last?.instance == page.channel.instance
+                && model.path.last?.topic == page.topic?.id {
+                #if DEBUG && targetEnvironment(simulator)
+                DebugChecks.latestVisible = id
+                #endif
+                _ = model.messageAction(["kind": "remember"])
+                _ = model.messageAction(["kind": "seen", "id": id])
+            }
+        }
+        .onChange(of: page.messages.last?.id) { previous, latest in
+            guard let latest, let previous, latest > previous, model.messagePosition == nil else { return }
+            if !model.finding && !navigating && following && (!topic || bottomVisible) {
+                seek(latest, offset: 1000)
+            } else if !bottomVisible || !following {
+                newCount += page.messages.reversed().prefix(while: { $0.id > previous }).count
+            }
+        }
+        .onChange(of: model.messagePosition, initial: true) { _, position in
+            guard let position, model.messagePosition == position else { return }
+            model.messagePosition = nil
+            if let target = position.target {
+                locate(target)
+            } else {
+                jumpToEnd()
+            }
+        }
+        .task(id: highlighted) {
+            guard highlighted != nil else { return }
+            try? await Task.sleep(for: .milliseconds(1_400))
+            if !Task.isCancelled { highlighted = nil }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            VStack(spacing: 10) {
+                if !model.quoteTrail.isEmpty {
+                    Button {
+                        model.returnToQuote()
+                    } label: {
+                        Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+                    }.accessibilityLabel("返回引用处")
+                }
+                if !bottomVisible && !page.messages.isEmpty {
+                    Button { jumpToEnd() } label: {
+                        Image(systemName: "chevron.down").fontWeight(.semibold).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(topic ? "跳到最新回复" : "跳到最新消息")
+                    .accessibilityValue(newCount > 0 ? "\(newCount) 条新消息" : "")
+                    .accessibilityIdentifier("latest-message")
+                    .overlay(alignment: .top) {
+                        if newCount > 0 {
+                            Text(newCount > 99 ? "99+" : "\(newCount)").font(.caption.bold()).monospacedDigit()
+                                .foregroundStyle(.white).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
+                                .background(Color.iris, in: .capsule).offset(y: -9).allowsHitTesting(false)
+                        }
+                    }
+                }
+            }
+            .buttonStyle(.glass).buttonBorderShape(.circle).tint(Color.iris)
+            .padding(.trailing, 14).padding(.bottom, 10)
+        }
+        if page.access.send && !model.finding { Composer() }
     }
 
     private static func nearEnd(_ geo: ScrollGeometry) -> Bool {
@@ -137,7 +243,7 @@ struct Conversation: View {
 
     private func track(_ geo: ScrollGeometry) {
         following = Self.nearEnd(geo)
-        if following { newCount = 0; returnTo = nil }
+        if following { newCount = 0; model.clearTrail() }
     }
 
     private func row(_ post: Post, previous: Post?) -> some View {
@@ -155,30 +261,63 @@ struct Conversation: View {
                     .padding(.horizontal, 10).padding(.vertical, 4).background(.thinMaterial, in: .capsule)
             }
             MessageRow(post: post, access: page.access, grouped: grouped)
-                .background(highlighted == post.id ? Color.iris.opacity(0.12) : .clear, in: .rect(cornerRadius: 14))
+                .background(post.content != nil && model.match?.selected == post.id ? Color.yellow.opacity(0.22) :
+                             highlighted == post.id ? Color.iris.opacity(0.12) : .clear, in: .rect(cornerRadius: 14))
                 #if DEBUG && targetEnvironment(simulator)
-                .onScrollVisibilityChange(threshold: 0.2) { visible in
-                    if visible && highlighted == post.id { DebugChecks.located = post.id }
-                }
+                .modifier(LocationProbe(id: post.id, active: highlighted == post.id))
                 #endif
         }
         .padding(.top, topic || grouped ? 0 : 9)
         .id(post.id)
+        .background {
+            if let target = aligning, target.id == post.id {
+                // A lazy stack can revise a tall row's estimated origin when
+                // adjacent rows materialise. Only act on a stable measurement.
+                GeometryReader { geo in
+                    let y = target.correction(in: geo)
+                    Color.clear.task(id: y) {
+                        guard let y else { return }
+                        try? await Task.sleep(for: .milliseconds(40))
+                        guard !Task.isCancelled, aligning == target else { return }
+                        scroll.scrollTo(y: y)
+                    }
+                }
+            }
+        }
+        .onGeometryChange(for: Int?.self) { geo in
+            guard let viewport = geo.bounds(of: .scrollView), viewport.height > 0,
+                  viewport.midY >= -3, viewport.midY <= geo.size.height + 3 else { return nil }
+            // Match the relative point within the message to the same point
+            // in the viewport. This also works for a post taller than a screen.
+            let delta = geo.size.height - viewport.height
+            let y = abs(delta) < 1 ? 0.5 : min(1, max(0, viewport.minY / delta))
+            return Int((y * 1000).rounded())
+        } action: { offset in
+            if let offset { anchor = VisiblePost(id: post.id, offset: offset) }
+        }
     }
 
-    private func locate(_ id: Int64, _ proxy: ScrollViewProxy) {
+    private func seek(_ id: Int64, offset: Int) {
+        let fraction = min(1000, max(0, offset))
+        aligning = VisiblePost(id: id, offset: fraction)
+        scroll.scrollTo(id: id, anchor: UnitPoint(x: 0.5, y: CGFloat(fraction) / 1000))
+    }
+
+    private func locate(_ id: Int64) {
         guard page.messages.contains(where: { $0.id == id }) else { return }
         following = id == page.messages.last?.id
         highlighted = id
-        proxy.scrollTo(id, anchor: .center)
+        seek(id, offset: following ? 1000 : 500)
     }
 
-    private func jumpToEnd(_ proxy: ScrollViewProxy) {
+    private func jumpToEnd() {
+        aligning = nil
         following = true
         newCount = 0
-        returnTo = nil
+        model.closeFind()
+        model.clearTrail()
         highlighted = nil
-        proxy.scrollTo("end", anchor: .bottom)
+        if let last = page.messages.last { seek(last.id, offset: 1000) }
     }
 }
 
@@ -351,6 +490,7 @@ struct MessageRow: View {
     }
 
     private func reply() {
+        model.closeFind()
         if model.draft.editing != nil { model.draft = Draft() }
         model.draft.replyingTo = post.id
         model.draft.reference = post.summary
@@ -364,6 +504,7 @@ struct MessageRow: View {
             }
             if own && content.card == nil {
                 Button("编辑", systemImage: "pencil") {
+                    model.closeFind()
                     model.draft = Draft(text: content.text, editing: post.id, reference: "编辑消息",
                                         attachments: content.attachments ?? [])
                     model.draft.restore(content)

@@ -44,7 +44,8 @@ class VoiceTest {
                 error("Failed at " + code)
             }
             if (SystemClock.elapsedRealtime() > until) error("Timed out at $step")
-            if (step in listOf("selected", "forum", "mention list", "member candidates", "private chat")) compose.mainClock.advanceTimeBy(75)
+            if (step in listOf("selected", "forum", "mention list", "member candidates", "private chat",
+                    "remember reading", "cleared position")) compose.mainClock.advanceTimeBy(75)
             SystemClock.sleep(50)
         }
     }
@@ -534,6 +535,65 @@ class VoiceTest {
         send("从历史回到最新")
         check(Calls.current.chat?.messages?.lastOrNull()?.quoteId == source)
         compose.onNodeWithText("从历史回到最新").assertIsDisplayed()
+        scrollTo(reply.id)
+        compose.onNodeWithTag("post-${reply.id}").performTouchInput { swipeLeft() }
+        compose.waitUntil(4000) { MediaFiles.editor.reply.value?.id == reply.id }
+        send("二层引用")
+        val nested = checkNotNull(Calls.current.chat?.messages?.lastOrNull())
+        check(nested.quoteId == reply.id)
+        compose.onNodeWithText("┃ " + nested.quote).performClick()
+        compose.waitUntilExactlyOneExists(hasContentDescription("返回引用处"), 4000)
+        compose.onNodeWithTag("post-${reply.id}").assertIsDisplayed()
+        compose.onNodeWithText("┃ " + reply.quote).performClick()
+        compose.waitForIdle()
+        compose.waitUntil(4000) { Calls.current.messagePosition == null }
+        compose.onNodeWithTag("post-$source").assertIsDisplayed()
+        icon("返回引用处")
+        compose.onNodeWithTag("post-${reply.id}").assertIsDisplayed()
+        icon("返回引用处")
+        compose.waitUntilDoesNotExist(hasContentDescription("返回引用处"), 4000)
+        compose.onNodeWithTag("post-${nested.id}").assertIsDisplayed()
+        composer.performTextInput("查找时保留")
+        icon("查找已加载的消息")
+        val find = compose.onNodeWithTag("find-message")
+        find.performTextInput("hELLo rBLe")
+        compose.waitUntil(6000) { Calls.current.match?.selected == source }
+        settleKeyboard()
+        compose.onNodeWithTag("post-$source").assertIsDisplayed()
+        screenshot("find")
+        find.performTextReplacement("历史")
+        val lastMatch = checkNotNull(Calls.current.chat?.messages?.last { it.text == "从历史回到最新" }?.id)
+        compose.waitUntil(4000) { Calls.current.match?.selected == lastMatch }
+        icon("上一条匹配消息")
+        compose.waitUntil(4000) { Calls.current.match?.index == 2 }
+        icon("下一条匹配消息")
+        compose.waitUntil(4000) { Calls.current.match?.selected == lastMatch }
+        find.performTextReplacement("不存在" + UUID.randomUUID())
+        compose.waitUntilExactlyOneExists(hasText("无结果"), 4000)
+        icon("关闭查找")
+        settleKeyboard()
+        scrollTo(source)
+        waitFor("remember reading") { it.reading?.id == source }
+        val position = checkNotNull(Calls.current.reading)
+        val session = checkNotNull(Calls.current.room).session
+        val other = Calls.current.places.orEmpty().first { it.id == Calls.current.room?.channel && it.browse }
+        onMain { check(Calls.browse(other.destination)) }
+        waitFor("temporary channel") { it.chat?.destination == other.destination }
+        compose.waitForIdle()
+        check(Calls.current.reading == null && MediaFiles.editor.text.value.isEmpty())
+        check(MediaFiles.hasDraft(page.destination) && !MediaFiles.hasDraft(page.destination.copy(topic = source)))
+        check(!MediaFiles.hasDraft(checkNotNull(other.destination)))
+        onMain { check(Calls.browse(page.destination)) }
+        waitFor("restored position") { it.chat?.destination == page.destination && it.reading == position }
+        compose.waitUntilExactlyOneExists(latest, 4000)
+        compose.onNodeWithTag("post-$source").assertIsDisplayed()
+        check(Calls.current.room?.session == session)
+        icon("跳到最新消息")
+        waitFor("cleared position") { it.reading == null }
+        compose.waitUntilDoesNotExist(latest, 4000)
+        composer.assertTextContains("查找时保留").performTextClearance()
+        compose.waitUntil(4000) { !MediaFiles.hasDraft(page.destination) }
+        check(Calls.current.chat?.destination == page.destination)
     }
 
     @Test fun voiceMessagingAndBackground() {

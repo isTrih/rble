@@ -161,6 +161,7 @@ fn capture_when_ready(
                     browse: true,
                     label: "战术讨论".into(),
                     hint: "周末联赛".into(),
+                    draft: true,
                     ..Default::default()
                 },
                 Lane {
@@ -254,7 +255,7 @@ fn capture_when_ready(
             }
             ui.set_members(ModelRc::new(VecModel::from(people)));
             ui.set_nickname("Trih".into());
-            crate::messages::display(&ui, &names, 1);
+            crate::messages::display(&ui, &names, 1, &[]);
             snapshot(&app, &directory.join("windows-labels.png"))?;
             ui.set_members(saved_members);
             ui.set_nickname("云雀 🐣".into());
@@ -286,6 +287,7 @@ fn capture_when_ready(
                 crate::Discussion {
                     key: "2".into(),
                     title: "语音设备推荐".into(),
+                    draft: true,
                     summary: "大家日常都用什么耳机？".into(),
                     tags: "#交流".into(),
                     detail: "摩卡  ·  3 条回复".into(),
@@ -401,6 +403,8 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let download = dir.join("已下载.rble-test");
     let mut original = slint::SharedString::new();
     let mut reply_id = slint::SharedString::new();
+    let mut earliest = slint::SharedString::new();
+    let mut paragraph = 0;
     let mut forum = slint::SharedString::new();
     let weak = app.as_weak();
     let form = login.as_weak();
@@ -420,6 +424,11 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
         let Some(login)=form.upgrade() else{return};
         let auth=login.global::<State>();
         let last=|| ui.get_posts().row_count().checked_sub(1).and_then(|i|ui.get_posts().row_data(i));
+        let tap = |text:slint::SharedString| {
+            use slint::platform::WindowEvent;
+            app.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window().dispatch_event(WindowEvent::KeyReleased { text });
+        };
         if start.elapsed() > Duration::from_secs(130) || ui.get_error() ||
             (auth.get_error() && !matches!(step, 171 | 173)) || admin.get_error(){
             let cause=match (if admin.get_error(){admin.get_message()}else{ui.get_message()}).as_str() {
@@ -671,11 +680,20 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(ui.get_muted() && ui.get_deaf());
                 ui.set_ptt(true);ui.invoke_shortcut(3);
                 ui.invoke_float_window(true);
+                with_app(|c| voice_session = c.test_session());
+                ui.set_draft(format!("{}回环语音联调 · 第一层", "与语音并行翻阅消息。\n".repeat(42)).into());
+                ui.invoke_submit();
+                step=179;
+            }
+            180 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain.ends_with("第一层"))=>{
+                earliest=last().unwrap().key;
+                ui.invoke_post("reply".into(),earliest.clone());
                 ui.set_draft("**回环语音**联调".into());
                 ui.invoke_emoji("🎮".into());
                 ui.invoke_submit();
                 ui.invoke_submit();
                 assert!(ui.get_pending());
+                step=6;
             }
             7 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain.contains("回环语音")&&p.card_title.is_empty())=>{
                 assert!(ui.get_overlay()&&ui.get_draft().is_empty());
@@ -686,9 +704,77 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
             8 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain=="收到"&&!p.quote.is_empty())=>{
                 reply_id=last().unwrap().key;
+                ui.invoke_post("locate".into(),reply_id.clone());
+                step=180;
+            }
+            181 if ui.get_return_key()==reply_id && ui.get_highlight_key()==original=>{
+                ui.invoke_post("locate".into(),original.clone());
+            }
+            182 if ui.get_return_key()==original && ui.get_highlight_key()==earliest=>{
+                ui.invoke_post("return".into(),original.clone());
+                assert_eq!(ui.get_return_key(),reply_id);
+                ui.invoke_post("return".into(),reply_id.clone());
+                assert!(ui.get_return_key().is_empty());
+                ui.set_draft("查找期间的草稿".into());
+                use slint::platform::{Key, WindowEvent};
+                app.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+                tap("f".into());
+                app.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+                assert!(ui.get_finding());
+            }
+            183 if ui.get_finding()=>{
+                tap("回环语音联调".into());
+                assert_eq!(ui.get_find_text(),"回环语音联调");
+            }
+            184 if ui.get_find_key()==original && ui.get_find_total()>=2=>{
+                assert_eq!(ui.get_find_index(),1);
+                capture("find");
+                tap(slint::platform::Key::Return.into());
+            }
+            185 if ui.get_find_key()==earliest && ui.get_find_index()==2=>{
+                ui.invoke_post("find-newer".into(),"".into());
+            }
+            186 if ui.get_find_key()==original && ui.get_find_index()==1=>{
+                tap(slint::platform::Key::Escape.into());
+                assert!(!ui.get_finding() && ui.get_find_key().is_empty() && ui.get_find_text().is_empty());
+                assert_eq!(ui.get_draft(),"查找期间的草稿");
+                with_app(|c|assert_eq!(c.test_session(),voice_session));
+                ui.invoke_post("locate".into(),original.clone());
+            }
+            187 if ui.get_highlight_key()==earliest && ui.get_reading_key()==earliest && !ui.get_at_bottom()=>{
+                paragraph=ui.get_reading_offset();
+                ui.invoke_browse(101,"".into());
+            }
+            188 if ui.get_browsing()==101 && ui.get_loaded()=>{
+                assert!(ui.get_draft().is_empty() && ui.get_reading_key().is_empty());
+                assert!(ui.get_lanes().iter().any(|p|p.id==0 && p.draft && !p.hint.contains("查找期间的草稿")));
+                ui.invoke_browse(0,"".into());
+            }
+            189 if ui.get_browsing()==0 && ui.get_loaded() && !ui.get_restoring() && ui.get_reading_key()==earliest=>{
+                assert!(!ui.get_at_bottom() && (ui.get_reading_offset() - paragraph).abs()<=2);
+                assert_eq!(ui.get_draft(),"查找期间的草稿");
+                assert!(!ui.get_lanes().iter().any(|p|p.id==0 && p.draft));
+                with_app(Controller::hide);
+                assert_eq!(ui.get_posts().row_count(),0);
+            }
+            190 if !ui.get_painting()=>{
+                with_app(Controller::show);
+            }
+            191 if ui.get_painting() && !ui.get_restoring() && ui.get_reading_key()==earliest=>{
+                assert!(!ui.get_at_bottom() && (ui.get_reading_offset() - paragraph).abs()<=2);
+                assert!(ui.get_muted() && ui.get_deaf() && ui.get_ptt() && ui.get_udp());
+                with_app(|c|assert_eq!(c.test_session(),voice_session));
+                ui.invoke_post("latest".into(),"".into());
+            }
+            192 if ui.get_at_bottom() && ui.get_reading_key().is_empty()=>{
+                ui.invoke_post("withdraw".into(),earliest.clone());
+            }
+            193 if ui.get_posts().iter().any(|p|p.key==earliest && p.removed)=>{
+                ui.set_draft("".into());
                 ui.invoke_post("edit".into(),reply_id.clone());
                 assert_eq!(ui.get_draft(),"收到");
                 ui.set_draft("现在就来".into());ui.invoke_submit();
+                step=8;
             }
             9 if check_config && !ui.get_pending() && ui.get_playing() && last().is_some_and(|p|p.key==reply_id&&p.plain=="现在就来")=>{
                 let labels=last().unwrap().labels;
@@ -722,7 +808,18 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 }
             }
             10 if !owner || ui.get_pins().iter().any(|p|p.key==original)=>{
-                if owner {ui.invoke_post("pin".into(),original.clone());}
+                if owner {
+                    let pin = ui.get_pins().iter().find(|p|p.key==original).unwrap();
+                    assert!(!ui.get_pins_visible() && !pin.pin_summary.is_empty());
+                    ui.invoke_post("original".into(),original.clone());
+                    step=194;
+                    return;
+                }
+            }
+            194 if ui.get_highlight_key()==original && !ui.get_pins_visible()=>{
+                ui.invoke_post("pin".into(),original.clone());
+                step=11;
+                return;
             }
             11 if !ui.get_pins().iter().any(|p|p.key==original)=>{
                 ui.invoke_post("withdraw".into(),original.clone());
@@ -1208,7 +1305,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 && ui.get_devices().row_count() == 0 =>
             {
                 println!(
-                    "PASS Slint, TLS, UDP, diagnostics, history, tray, PTT, overlay, cross-channel chat, reply, edit, withdraw, move, logout (admin and pin: {owner})"
+                    "PASS Slint, TLS, UDP, diagnostics, history, tray and channel restore, PTT, overlay, cross-channel chat, nested quote, find shortcuts, edit, withdraw, move, logout (admin and pin: {owner})"
                 );
                 let _ = slint::quit_event_loop();
             }
@@ -1333,7 +1430,7 @@ fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
         peer_read: None,
         opener: None,
     };
-    crate::messages::display(ui, &snapshot, 1);
+    crate::messages::display(ui, &snapshot, 1, &[]);
     snapshot
 }
 
@@ -1342,6 +1439,7 @@ fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
 fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
     use crate::messages;
     let ui = app.global::<State>();
+    ui.set_painting(true);
     ui.set_signed_in(true);
     ui.set_online(true);
     ui.set_browsing(1);
@@ -1366,7 +1464,7 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
     page.messages.extend(rows);
     messages::clear_position(&ui);
     ui.set_posts(ModelRc::default());
-    messages::display(&ui, &page, 1);
+    messages::display(&ui, &page, 1, &[]);
     let weak = app.as_weak();
     let mut step = -2;
     let mut waiting = 0;
@@ -1377,7 +1475,7 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
         move || {
             let Some(app) = weak.upgrade() else { return };
             let ui = app.global::<State>();
-            if step > 5 {
+            if step > 6 {
                 return;
             }
             if step < 0 {
@@ -1385,7 +1483,9 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                 step += 1;
                 return;
             }
-            if (ui.get_target_index() >= 0 || ((step == 0 || step == 5) && !ui.get_at_bottom()))
+            if (ui.get_target_index() >= 0
+                || ((step == 0 || step == 6) && !ui.get_at_bottom())
+                || step == 5 && ui.get_reading_key() == "probe")
                 && waiting < 8
             {
                 waiting += 1;
@@ -1395,10 +1495,12 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
             snapshot(&app, &directory.join(format!("navigation-{step}.png")))
                 .expect("navigation frame");
             println!(
-                "navigation {step}, bottom {}, located {}, unread {}",
+                "navigation {step}, bottom {}, located {}, unread {}, reading {} + {}",
                 ui.get_at_bottom(),
                 ui.get_highlight_key(),
-                ui.get_new_count()
+                ui.get_new_count(),
+                ui.get_reading_key(),
+                ui.get_reading_offset()
             );
             match step {
                 0 => {
@@ -1412,7 +1514,7 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                     next.id = 121;
                     next.created_at = page.messages.last().unwrap().created_at + 30;
                     page.messages.push(next);
-                    messages::display(&ui, &page, 1);
+                    messages::display(&ui, &page, 1, &[]);
                 }
                 2 => {
                     assert_eq!(ui.get_new_count(), 1);
@@ -1425,9 +1527,29 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                 }
                 4 => {
                     assert_eq!(ui.get_highlight_key(), "13");
-                    messages::position(&ui, &page, None, None);
+                    messages::restore(
+                        &ui,
+                        &page,
+                        rble_desktop::ReadingPosition {
+                            id: 13,
+                            offset: 105,
+                            latest: 120,
+                        },
+                    );
+                    // Only the settled row's actual position can replace this sentinel.
+                    ui.set_reading_key("probe".into());
                 }
                 5 => {
+                    assert_eq!(ui.get_reading_key(), "13");
+                    assert!(
+                        (ui.get_reading_offset() - 105).abs() <= 2,
+                        "reading offset {}",
+                        ui.get_reading_offset()
+                    );
+                    assert_eq!(ui.get_new_count(), 1);
+                    messages::position(&ui, &page, None, None);
+                }
+                6 => {
                     assert!(ui.get_at_bottom());
                     assert_eq!(ui.get_new_count(), 0);
                     println!("PASS variable height message navigation");

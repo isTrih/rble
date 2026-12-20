@@ -1,13 +1,17 @@
 //! One browsed conversation owns the timeline. Changing selection cancels
 //! in-flight reads and writes. WebSocket notifications coalesce into a single
 //! revision fetch, without putting message bodies on the voice task.
-use super::{Emit, Update};
+use super::{Emit, MessageMatch, Place, Update, find::Finder};
 use rble_core::{
     Error, MemberCard, Result, Session,
     chat::{self, Destination, Draft, Mode, Snapshot},
 };
-use serde::Deserialize;
-use std::{collections::BTreeMap, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, watch},
     time::sleep,
@@ -45,9 +49,22 @@ pub enum ChatAction {
         pinned: bool,
     },
     Older,
+    Remember {
+        id: Option<i64>,
+        #[serde(default)]
+        offset: i32,
+    },
     Locate {
         id: i64,
         origin: Option<i64>,
+    },
+    Find {
+        request: u32,
+        query: String,
+    },
+    FindStep {
+        request: u32,
+        older: bool,
     },
     MoreTopics,
     Seen {
@@ -89,6 +106,88 @@ pub(super) struct Invalidation {
 }
 
 const WINDOW: usize = 256;
+
+/// UI coordinates are specific to this installation. No message content,
+/// drafts or search strings leave the view or survive a signed-in session.
+#[derive(Clone, Copy, Serialize)]
+pub struct ReadingPosition {
+    pub id: i64,
+    pub offset: i32,
+    pub latest: i64,
+}
+
+pub(super) struct Selection {
+    pub current: watch::Sender<Option<Destination>>,
+    positions: RefCell<VecDeque<(Destination, ReadingPosition)>>,
+}
+
+impl Selection {
+    pub fn new() -> Self {
+        Self {
+            current: watch::Sender::new(None),
+            positions: RefCell::default(),
+        }
+    }
+
+    pub fn restrict(&self, places: &[Place]) {
+        let visible = |p: &Place, d: &Destination| {
+            p.id == Some(d.channel) && p.instance == d.instance && p.preview.can_browse
+        };
+        self.positions.borrow_mut().retain(|(d, _)| {
+            places.iter().any(|p| {
+                visible(p, d)
+                    && p.mode != Mode::VoiceOnly
+                    && (p.mode != Mode::Forum || d.topic.is_some())
+            })
+        });
+        self.current.send_if_modified(|current| {
+            current
+                .take_if(|d| !places.iter().any(|p| visible(p, d)))
+                .is_some()
+        });
+    }
+
+    fn read(&self, dest: &Destination) -> Option<ReadingPosition> {
+        self.positions
+            .borrow()
+            .iter()
+            .find(|(d, _)| d == dest)
+            .map(|(_, pos)| *pos)
+    }
+
+    fn forget(&self, dest: &Destination) {
+        self.positions.borrow_mut().retain(|(d, _)| d != dest);
+    }
+
+    fn remember(&self, dest: &Destination, page: &Snapshot, id: Option<i64>, offset: i32) {
+        let Some(id) = id else {
+            return self.forget(dest);
+        };
+        if !contains(page, id) {
+            return;
+        }
+        // Moving around in history doesn't acknowledge new arrivals. Keep
+        // counting from the first departure until the reader reaches the end.
+        let latest = self.read(dest).map_or_else(
+            || page.messages.last().map_or(id, |m| m.id),
+            |mark| mark.latest,
+        );
+        self.forget(dest);
+        let mut positions = self.positions.borrow_mut();
+        if positions.len() >= 32 {
+            positions.pop_front();
+        }
+        positions.push_back((
+            dest.clone(),
+            ReadingPosition {
+                id,
+                offset: offset.clamp(-131072, 131072),
+                latest,
+            },
+        ));
+    }
+}
+
 /// A history page must never consume a newer revision or clear current pins.
 /// A delta with no changes deliberately omits the pin list.
 fn merge(current: &mut Option<Snapshot>, mut page: Snapshot, older: bool) -> Result<()> {
@@ -181,14 +280,35 @@ enum Fetch {
 }
 struct Visit<'a> {
     dest: Destination,
+    selection: &'a Selection,
     session: &'a Session,
     emit: &'a Emit,
     snapshot: Option<Snapshot>,
     sent: Option<i64>,
+    finder: Finder,
 }
 
 fn contains(page: &Snapshot, id: i64) -> bool {
     page.messages.binary_search_by_key(&id, |m| m.id).is_ok()
+}
+
+impl ReadingPosition {
+    /// A busy chat may have advanced beyond the current 256-message window
+    /// while closed or in the tray. Don't mark the entire chat read.
+    pub fn resolve(self, page: &Snapshot) -> Option<Self> {
+        if contains(page, self.id) {
+            return Some(self);
+        }
+        let row = page
+            .messages
+            .iter()
+            .find(|m| m.id >= self.id && m.floor != Some(1))?;
+        Some(Self {
+            id: row.id,
+            offset: 0,
+            ..self
+        })
+    }
 }
 
 fn sent_visible(sent: &mut Option<i64>, page: &Snapshot) -> bool {
@@ -196,6 +316,24 @@ fn sent_visible(sent: &mut Option<i64>, page: &Snapshot) -> bool {
 }
 
 impl Visit<'_> {
+    fn clear_snapshot(&mut self) {
+        self.finder = Finder::default();
+        if self.snapshot.take().is_some() {
+            (self.emit)(Update::Messages {
+                snapshot: None,
+                reading: None,
+                follow: false,
+            });
+        }
+    }
+
+    fn search_result(&self, result: MessageMatch) {
+        (self.emit)(Update::MessageSearch {
+            destination: self.dest.clone(),
+            result,
+        });
+    }
+
     fn position(&self, target: Option<i64>, origin: Option<i64>) {
         (self.emit)(Update::MessagePosition {
             destination: self.dest.clone(),
@@ -204,64 +342,70 @@ impl Visit<'_> {
         });
     }
 
-    // The receipt may arrive before the timeline. Wait for the actual
-    // server id, even when another member has already appended a reply.
-    fn follow_sent(&mut self) {
-        if self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| sent_visible(&mut self.sent, s))
-        {
-            self.position(None, None);
-        }
-    }
-
-    // Only page backward for a quote or pin already visible to this member.
-    // Never cross the selected topic or exceed the regular history window.
-    async fn locate(
-        &mut self,
-        id: i64,
-        origin: Option<i64>,
-        cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>,
-    ) -> Result<()> {
-        while let Some(page) = self.snapshot.as_ref() {
-            if contains(page, id) {
-                self.position(Some(id), origin.filter(|&source| contains(page, source)));
-                return Ok(());
+    // Read through a previously displayed ID using the same authenticated
+    // channel and topic. Publish once, never once per intermediate page.
+    async fn backfill(&mut self, id: i64) -> Result<()> {
+        for _ in 0..8 {
+            let Some(page) = self.snapshot.as_ref() else {
+                break;
+            };
+            if contains(page, id) || page.messages.len() >= WINDOW {
+                break;
             }
             let Some(before) = page.before.filter(|&cursor| id > 0 && cursor > id) else {
                 break;
             };
-            if page.messages.len() >= WINDOW {
-                break;
+            let older = match self.session.channel(&self.dest, None, Some(before)).await {
+                Ok(page) => page,
+                // This can happen mid-lookup, before the roster sees an ACL
+                // change. Never republish partially fetched history then.
+                Err(e @ Error::Api(403 | 404 | 409, _)) => {
+                    self.selection.forget(&self.dest);
+                    self.clear_snapshot();
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            if older.before.is_some_and(|v| v >= before) {
+                return Err(Error::Protocol);
             }
-            self.fetch(&Fetch::Older(before), cards).await?;
-            if self
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.before)
-                .is_some_and(|v| v >= before)
-            {
-                break;
-            }
+            merge(&mut self.snapshot, older, true)?;
         }
-        (self.emit)(Update::Failure {
-            message: "原消息已移除或超出当前可加载的记录。",
-        });
         Ok(())
     }
 
-    fn publish(&mut self, cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>, force: bool) {
+    fn publish(
+        &mut self,
+        cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>,
+        force: bool,
+        reading: Option<ReadingPosition>,
+    ) {
         let changed = {
             let data = cards.borrow_and_update();
             self.snapshot
                 .as_mut()
                 .is_some_and(|page| refresh_authors(page, &data))
         };
-        if changed || force {
+        // Deliver the scroll instruction and its rows together. A separate
+        // event can arrive after the user has already tapped the new reply.
+        let follow = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| sent_visible(&mut self.sent, s));
+        if follow {
+            self.selection.forget(&self.dest);
+        }
+        if changed || force || follow {
             (self.emit)(Update::Messages {
                 snapshot: self.snapshot.clone().map(Box::new),
+                reading: reading.filter(|_| !follow),
+                follow,
             });
+            if let Some(page) = &self.snapshot
+                && let Some(result) = self.finder.refresh(page)
+            {
+                self.search_result(result);
+            }
         }
     }
     async fn fetch(
@@ -280,7 +424,7 @@ impl Visit<'_> {
                         }
                     }
                     snapshot.more_topics = next.more_topics;
-                    self.publish(cards, true);
+                    self.publish(cards, true, None);
                 }
                 return Ok(());
             }
@@ -298,14 +442,34 @@ impl Visit<'_> {
                     && s.channel.instance == page.channel.instance
             })
         {
-            self.follow_sent();
+            if self.sent.is_some() {
+                self.publish(cards, false, None);
+            }
             return Ok(());
         }
+        let opening = self.snapshot.is_none();
+        let refresh = !page.delta && before.is_none();
         merge(&mut self.snapshot, page, before.is_some())?;
+        let mut reading = None;
+        if refresh && let Some(mark) = self.selection.read(&self.dest) {
+            // A slow history request must not stall the newly opened chat.
+            match tokio::time::timeout(Duration::from_millis(1500), self.backfill(mark.id)).await {
+                Ok(Err(Error::Timeout | Error::Transport)) | Err(_) | Ok(Ok(())) => (),
+                Ok(Err(e)) => return Err(e),
+            }
+            let restored = self.snapshot.as_ref().and_then(|page| mark.resolve(page));
+            if restored.is_none() {
+                self.selection.forget(&self.dest);
+            }
+            // Background refreshes may replace the current page. Refill the
+            // working set but let the visible list retain its live offset.
+            if opening {
+                reading = restored;
+            }
+        }
         // A card update may already have been consumed before this older
         // history page arrived. Reapply the newest known revision on merge.
-        self.publish(cards, true);
-        self.follow_sent();
+        self.publish(cards, true, reading);
         Ok(())
     }
     async fn command(
@@ -319,7 +483,13 @@ impl Visit<'_> {
         if !request.belongs_to(&self.dest) || view.channel.instance != request.instance {
             // An automatic read receipt can be waiting in the queue when
             // the user opens another conversation. Never send it there.
-            if matches!(request.action, ChatAction::Seen { .. }) {
+            if matches!(
+                request.action,
+                ChatAction::Seen { .. }
+                    | ChatAction::Remember { .. }
+                    | ChatAction::Find { .. }
+                    | ChatAction::FindStep { .. }
+            ) {
                 return Ok(Fetch::None);
             }
             return Err(Error::Api(409, "channel_changed".into()));
@@ -344,6 +514,21 @@ impl Visit<'_> {
                 return Ok(Fetch::Full);
             }
             ChatAction::Older => return Ok(view.before.map_or(Fetch::Newer, Fetch::Older)),
+            ChatAction::Remember { id, offset } => {
+                self.selection.remember(&self.dest, view, *id, *offset);
+                return Ok(Fetch::None);
+            }
+            ChatAction::Find { request, query } => {
+                let result = self.finder.start(view, *request, query);
+                self.search_result(result);
+                return Ok(Fetch::None);
+            }
+            ChatAction::FindStep { request, older } => {
+                if let Some(result) = self.finder.step(*request, *older) {
+                    self.search_result(result);
+                }
+                return Ok(Fetch::None);
+            }
             ChatAction::Locate { id, origin } => {
                 let referenced = view.messages.iter().chain(&view.pins).any(|row| {
                     Some(row.id) == *origin && row.quote.as_ref().is_some_and(|q| q.id == *id)
@@ -352,7 +537,19 @@ impl Visit<'_> {
                 {
                     return Err(Error::Api(409, "channel_changed".into()));
                 }
-                self.locate(*id, *origin, cards).await?;
+                if !contains(view, *id) {
+                    self.backfill(*id).await?;
+                    self.publish(cards, true, None);
+                }
+                if let Some(page) = &self.snapshot
+                    && contains(page, *id)
+                {
+                    self.position(Some(*id), origin.filter(|&source| contains(page, source)));
+                } else {
+                    (self.emit)(Update::Failure {
+                        message: "原消息已移除或超出当前可加载的记录。",
+                    });
+                }
                 return Ok(Fetch::None);
             }
             ChatAction::Pin { id, pinned } => {
@@ -392,7 +589,12 @@ impl Visit<'_> {
                     Err(Error::Api(404, _))
                         if self.dest.topic.is_some() && !matches!(request, Fetch::Topics(_)) =>
                     {
-                        (self.emit)(Update::Messages { snapshot: None });
+                        self.selection.forget(&self.dest);
+                        (self.emit)(Update::Messages {
+                            snapshot: None,
+                            reading: None,
+                            follow: false,
+                        });
                         (self.emit)(Update::TopicGone {
                             destination: self.dest.clone(),
                         });
@@ -405,9 +607,10 @@ impl Visit<'_> {
                     }
                     Err(e) => {
                         let pending = matches!(&e,Error::Api(409,s) if s=="voice_required" || s=="channel_changed");
-                        if self.snapshot.take().is_some() {
-                            (self.emit)(Update::Messages { snapshot: None });
+                        if pending || matches!(e, Error::Api(403 | 404, _)) {
+                            self.selection.forget(&self.dest);
                         }
+                        self.clear_snapshot();
                         if !pending && failures == 0 || failures == 6 {
                             (self.emit)(Update::failure(&e));
                         }
@@ -422,7 +625,7 @@ impl Visit<'_> {
             tokio::select! {
                 changed=cards.changed()=>{
                     if changed.is_err(){return Ok(())}
-                    self.publish(cards, false);
+                    self.publish(cards, false, None);
                 },
                 changed=changes.changed()=>{
                     if changed.is_err(){return Ok(())}
@@ -437,6 +640,7 @@ impl Visit<'_> {
                     match result {
                         Ok(request)=>next=Some(request),
                         Err(Error::Revoked)=>return Err(Error::Revoked),
+                        Err(_) if self.snapshot.is_none()=>next=Some(Fetch::Full),
                         Err(e)=>(self.emit)(Update::failure(&e)),
                     }
                 },
@@ -448,22 +652,29 @@ impl Visit<'_> {
 
 pub(super) async fn run(
     session: &Session,
-    mut current: watch::Receiver<Option<Destination>>,
+    selection: &Selection,
     mut changes: watch::Receiver<Invalidation>,
     mut commands: mpsc::Receiver<Box<ChatRequest>>,
     mut cards: watch::Receiver<BTreeMap<i64, MemberCard>>,
     emit: &Emit,
 ) -> Result<()> {
+    let mut current = selection.current.subscribe();
     loop {
         let active = current.borrow_and_update().clone();
-        emit(Update::Messages { snapshot: None });
+        emit(Update::Messages {
+            snapshot: None,
+            reading: None,
+            follow: false,
+        });
         let work = async {
             if let Some(dest) = active {
                 Visit {
                     dest,
+                    selection,
                     session,
                     snapshot: None,
                     sent: None,
+                    finder: Finder::default(),
                     emit,
                 }
                 .run(&mut commands, &mut changes, &mut cards)
@@ -546,6 +757,163 @@ mod tests {
             opener: None,
         }
     }
+    #[test]
+    fn reading_is_bounded_to_a_session_instance_topic_and_authorized_rows() {
+        let marks = Selection::new();
+        let mut dest = Destination {
+            channel: 0,
+            instance: "room-a".into(),
+            topic: None,
+        };
+        let view = page(1, &[3, 6, 7]);
+        marks.remember(&dest, &view, Some(3), 42);
+        marks.remember(&dest, &view, Some(4), 90);
+        let saved = marks.read(&dest).unwrap();
+        assert_eq!((saved.id, saved.offset, saved.latest), (3, 42, 7));
+        let updated = page(2, &[3, 6, 7, 9, 10]);
+        marks.remember(&dest, &updated, Some(6), 42);
+        assert_eq!(marks.read(&dest).unwrap().latest, 7);
+        marks.remember(&dest, &updated, None, 0);
+        marks.remember(&dest, &updated, Some(6), 42);
+        assert_eq!(marks.read(&dest).unwrap().latest, 10);
+        assert!(Selection::new().read(&dest).is_none());
+        let shifted = saved.resolve(&page(2, &[9, 10])).unwrap();
+        assert_eq!((shifted.id, shifted.offset, shifted.latest), (9, 0, 7));
+        assert!(saved.resolve(&page(3, &[])).is_none());
+        dest.topic = Some(7);
+        assert!(marks.read(&dest).is_none());
+        marks.remember(&dest, &view, Some(6), i32::MAX);
+        assert_eq!(marks.read(&dest).unwrap().offset, 131072);
+        dest.topic = None;
+        let mut place = Place {
+            id: Some(0),
+            instance: "room-a".into(),
+            name: String::new(),
+            avatar: String::new(),
+            mode: Mode::Mixed,
+            preview: chat::Preview {
+                can_browse: true,
+                ..Default::default()
+            },
+        };
+        marks.restrict(std::slice::from_ref(&place));
+        assert_eq!(marks.read(&dest).unwrap().offset, 42);
+        marks.current.send_replace(Some(dest.clone()));
+        place.mode = Mode::VoiceOnly;
+        marks.restrict(std::slice::from_ref(&place));
+        assert!(marks.read(&dest).is_none());
+        assert!(marks.current.borrow().is_some());
+        place.mode = Mode::Mixed;
+        marks.remember(&dest, &view, Some(6), 12);
+        place.preview.can_browse = false;
+        marks.restrict(&[place]);
+        assert!(marks.read(&dest).is_none());
+        assert!(marks.current.borrow().is_none());
+        for id in 1..=40 {
+            dest.topic = Some(id);
+            marks.remember(&dest, &view, Some(6), 0);
+        }
+        assert_eq!(marks.positions.borrow().len(), 32);
+        marks.remember(&dest, &view, None, 0);
+        assert!(marks.read(&dest).is_none());
+        dest.topic = Some(39);
+        dest.instance = "room-b".into();
+        assert!(marks.read(&dest).is_none());
+    }
+
+    #[test]
+    fn find_is_local_and_uses_only_visible_runs_not_urls_quotes_pins_or_raw_ids() {
+        let mut view = page(1, &[2, 6, 8]);
+        let mut row = message(6);
+        row.content = Some(chat::Content {
+            text: "[Voice](https://secret.invalid)@{member:42}".into(),
+            runs: vec![
+                chat::Run {
+                    text: "Voice".into(),
+                    url: Some("https://secret.invalid".into()),
+                    ..Default::default()
+                },
+                chat::Run {
+                    text: "@三氢🌙".into(),
+                    bold: true,
+                    ..Default::default()
+                },
+            ],
+            attachments: vec![],
+            card: None,
+        });
+        row.quote = Some(chat::Quote {
+            id: 2,
+            nickname: "旧名字".into(),
+            summary: Some("撤回的内容".into()),
+        });
+        view.messages[1] = row.clone();
+        row.id = 1;
+        row.nickname = "仅置顶".into();
+        view.pins.push(row);
+        let mut finder = Finder::default();
+        for word in ["  voICE@三氢🌙 ", "成员", "氢"] {
+            let result = finder.start(&view, 5, word);
+            assert_eq!(
+                (result.index, result.total, result.selected),
+                (1, 1, Some(6))
+            );
+            assert!(result.jump);
+        }
+        for word in [
+            "secret",
+            "member",
+            "旧名字",
+            "撤回",
+            "仅置顶",
+            "   ",
+            &"x".repeat(4097),
+        ] {
+            assert_eq!(finder.start(&view, 7, word).total, 0);
+        }
+        assert!(finder.step(7, true).is_none());
+    }
+
+    #[test]
+    fn find_steps_wrap_and_refresh_keeps_the_selected_id_without_scrolling() {
+        let mut view = page(3, &[3, 6, 9]);
+        for row in &mut view.messages {
+            row.content = Some(chat::Content {
+                text: String::new(),
+                runs: vec![],
+                attachments: vec![],
+                card: Some(chat::Card {
+                    title: "活动".into(),
+                    ..Default::default()
+                }),
+            });
+        }
+        let mut finder = Finder::default();
+        assert_eq!(finder.start(&view, 34, "活动").selected, Some(9));
+        assert!(finder.step(33, false).is_none());
+        assert_eq!(finder.step(34, false).unwrap().selected, Some(3));
+        assert_eq!(finder.step(34, true).unwrap().selected, Some(9));
+        assert_eq!(finder.step(34, true).unwrap().selected, Some(6));
+        assert!(finder.refresh(&view).is_none());
+        view.messages.push(chat::Message {
+            id: 12,
+            ..view.messages[0].clone()
+        });
+        let update = finder.refresh(&view).unwrap();
+        assert_eq!(
+            (update.index, update.total, update.selected),
+            (3, 4, Some(6))
+        );
+        assert!(!update.jump);
+        view.messages[1].content = None;
+        let gone = finder.refresh(&view).unwrap();
+        assert!(!gone.jump);
+        assert_eq!((gone.index, gone.total, gone.selected), (0, 3, None));
+        assert_eq!(finder.step(34, true).unwrap().selected, Some(12));
+        finder.start(&view, 35, "");
+        assert!(finder.step(34, true).is_none() && finder.refresh(&view).is_none());
+    }
+
     #[test]
     fn follow_only_the_confirmed_send_once_after_it_enters_the_timeline() {
         let mut sent = Some(102);

@@ -11,6 +11,7 @@ export struct Lane {
     browse: bool,
     forum: bool,
     hint: string,
+    draft: bool,
     unread: int,
     direct: bool,
     mentions: int,
@@ -23,7 +24,7 @@ export struct Lane {
 }
 export struct Discussion {
     key: string, title: string, tags: string, summary: string, detail: string,
-    pinned: bool, locked: bool, archived: bool,
+    pinned: bool, locked: bool, archived: bool, draft: bool,
 }
 export struct ArtworkLayer {
     still: image, frames: [image], delays: [int], looping: bool,
@@ -107,6 +108,7 @@ export struct Post {
     mine: bool,
     removed: bool,
     pinned: bool,
+    pin-summary: string,
 }
 export global State {
     // Account details are projected from rble-core. No session token is exposed.
@@ -116,6 +118,8 @@ export global State {
     in-out property <bool> signed-in;
     in-out property <string> username;
     in-out property <string> nickname;
+    in-out property <int> profile-request;
+    in-out property <bool> profile-saving;
     in-out property <string> bio;
     in-out property <string> level;
     in-out property <bool> can-view-ip;
@@ -371,8 +375,22 @@ export global State {
     in-out property <int> new-count;
     in-out property <string> target-key;
     in-out property <int> target-index: -1;
+    in-out property <bool> restoring;
+    in-out property <string> reading-key;
+    in-out property <int> reading-offset;
     in-out property <string> return-key;
     in-out property <string> highlight-key;
+    out property <bool> can-find: signed-in && panel==0 && loaded && may-browse && !voice-only &&
+        !show-topics && (!forum || topic.key!="") && !viewer && !new-chat && !about && !confirm-logout &&
+        discard=="" && pending-link=="" && removing=="";
+    in-out property <bool> finding;
+    in-out property <string> find-text;
+    in-out property <int> find-request;
+    in-out property <int> find-focus;
+    in-out property <int> find-total;
+    in-out property <int> find-index;
+    in-out property <bool> find-busy;
+    in-out property <string> find-key;
     in-out property <int> login-mode;
     pure callback pieces(string) -> [Piece];
     pure callback picture(string,int) -> image;

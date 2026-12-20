@@ -108,6 +108,9 @@ internal fun Forum(state: CallState, page: Chat, back: () -> Unit) {
                             .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 14.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (MediaFiles.hasDraft(page.destination.copy(topic = item.id))) {
+                                        Text("草稿", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                                    }
                                     if (item.pinned) Glyph(R.drawable.ic_pin, "置顶", 16, colors.primary)
                                     if (item.locked) Glyph(R.drawable.ic_lock_keyhole, "锁定", 16)
                                     if (item.archived) Small("已归档")

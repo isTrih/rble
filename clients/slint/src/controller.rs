@@ -178,7 +178,8 @@ impl Controller {
             let _ = self.login_view.show(self.login.window());
             return;
         }
-        if !self.visible {
+        let resuming = !self.visible;
+        if resuming {
             self.artwork.restore();
         }
         self.visible = true;
@@ -186,7 +187,15 @@ impl Controller {
         ui.set_painting(true);
         self.render_community();
         if let Some(snapshot) = &self.snapshot {
-            messages::display(&ui, snapshot, self.account_id);
+            messages::display(
+                &ui,
+                snapshot,
+                self.account_id,
+                &self.inbox.topic_drafts(snapshot),
+            );
+            if resuming && let Some(mark) = self.inbox.reading.and_then(|m| m.resolve(snapshot)) {
+                messages::restore(&ui, snapshot, mark);
+            }
         }
         if self.main_view.show(self.window.window()).is_ok() {
             self.resume_admin();
@@ -201,6 +210,7 @@ impl Controller {
             return;
         }
         self.suspend_admin();
+        self.close_find();
         self.press(false);
         self.desktop.lifecycle(rble_desktop::Lifecycle::Hidden);
         self.visible = false;
@@ -404,12 +414,33 @@ impl Controller {
         ui.set_channel_notice("".into());
         ui.set_channel_voice_only(false);
     }
+    pub fn save_profile(&self, nickname: String, bio: String) {
+        let ui = self.window.global::<State>();
+        if ui.get_profile_saving() || ui.get_panel() != 1 {
+            return;
+        }
+        let request = ui.get_profile_request().wrapping_add(1);
+        if self.desktop.dispatch(Command::Profile {
+            request: request as u32,
+            nickname,
+            bio,
+        }) {
+            ui.set_profile_request(request);
+            ui.set_profile_saving(true);
+        } else {
+            ui.set_error(true);
+            ui.set_message("资料未送出，请稍后重试。".into());
+        }
+    }
     pub fn open(&mut self, panel: i32, target: Option<i64>) {
         if panel == 6 || panel >= 8 {
             self.open_admin(panel);
             return;
         }
         self.press(false);
+        if panel != 0 {
+            self.close_find();
+        }
         let window = self.window.clone_strong();
         let ui = window.global::<State>();
         self.history_target = None;
@@ -418,6 +449,7 @@ impl Controller {
         ui.set_more_history(false);
         ui.set_history_title("".into());
         ui.set_reveal(false);
+        ui.set_profile_saving(false);
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
@@ -597,6 +629,14 @@ impl Controller {
                 login.set_login_mode(0);
                 login.set_error(false);
                 login.set_message(message.into());
+            }
+            Update::ProfileResult { request, success } => {
+                if ui.get_profile_saving() && ui.get_profile_request() as u32 == request {
+                    ui.set_profile_saving(false);
+                    if success && ui.get_panel() == 1 {
+                        self.open(0, None);
+                    }
+                }
             }
             Update::Account { user } => {
                 let opening = self.account_id == 0;
@@ -945,7 +985,15 @@ impl Controller {
             Update::Management { request, data } => {
                 self.admin_reply(request, data);
             }
-            Update::Messages { snapshot } => self.messages(snapshot),
+            Update::Messages {
+                snapshot,
+                reading,
+                follow,
+            } => self.messages(snapshot, reading, follow),
+            Update::MessageSearch {
+                destination,
+                result,
+            } => self.search_result(destination, result),
             Update::MessagePosition {
                 destination,
                 target,
@@ -1171,6 +1219,8 @@ impl Controller {
     }
     fn clear_chat(&mut self) {
         let ui = self.window.global::<State>();
+        self.inbox.trail.clear();
+        self.inbox.reading = None;
         self.files.reset(&self.desktop, &ui);
         self.editor.dismiss(&ui);
         self.files.suspend(&self.desktop, &ui);
@@ -1260,10 +1310,65 @@ impl Controller {
                 self.seen();
                 return;
             }
+            "remember" => {
+                if self.visible
+                    && ui.get_panel() == 0
+                    && !ui.get_pins_visible()
+                    && !ui.get_show_topics()
+                    && let Some(page) = &self.snapshot
+                {
+                    let id = key.parse().ok();
+                    let offset = ui.get_reading_offset();
+                    let latest = self
+                        .inbox
+                        .reading
+                        .map(|m| m.latest)
+                        .or_else(|| page.messages.last().map(|m| m.id));
+                    if self.chat(ChatAction::Remember { id, offset }) {
+                        self.inbox.reading =
+                            id.zip(latest)
+                                .map(|(id, latest)| rble_desktop::ReadingPosition {
+                                    id,
+                                    offset,
+                                    latest,
+                                });
+                    }
+                }
+                return;
+            }
             "latest" => {
+                self.close_find();
+                self.inbox.trail.clear();
                 if let Some(view) = &self.snapshot {
                     messages::position(&ui, view, None, None);
                 }
+                return;
+            }
+            "show-find" if ui.get_can_find() => {
+                ui.set_picker(false);
+                ui.set_pins_visible(false);
+                ui.set_finding(true);
+                ui.set_find_focus(ui.get_find_focus().wrapping_add(1));
+                return;
+            }
+            "close-find" => {
+                self.close_find();
+                return;
+            }
+            "find" if ui.get_finding() => {
+                if !self.chat(ChatAction::Find {
+                    request: ui.get_find_request() as u32,
+                    query: key.to_owned(),
+                }) {
+                    ui.set_find_busy(false);
+                }
+                return;
+            }
+            "find-older" | "find-newer" if ui.get_finding() && ui.get_find_total() > 0 => {
+                self.chat(ChatAction::FindStep {
+                    request: ui.get_find_request() as u32,
+                    older: op == "find-older",
+                });
                 return;
             }
             "older" => {
@@ -1279,11 +1384,9 @@ impl Controller {
         let Ok(id) = key.parse::<i64>() else { return };
         let Some(view) = &self.snapshot else { return };
         if op == "return" {
-            if view.messages.iter().any(|m| m.id == id) {
-                messages::position(&ui, view, Some(id), None);
-            } else {
-                ui.set_return_key("".into());
-                self.update_error("原位置已超出可加载的记录。");
+            if self.inbox.trail.last() == Some(&id) {
+                self.inbox.trail.pop();
+                messages::position(&ui, view, Some(id), self.inbox.trail.last().copied());
             }
             return;
         }

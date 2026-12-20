@@ -21,6 +21,9 @@ struct ForumList: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
+                            if model.hasDraft(in: page.channel.instance, topic: topic.id) {
+                                Text("草稿").font(.caption.weight(.semibold)).foregroundStyle(Color.iris).fixedSize()
+                            }
                             if topic.pinned { Image(systemName: "pin.fill").foregroundStyle(Color.iris) }
                             if topic.locked { Image(systemName: "lock.fill").foregroundStyle(.secondary) }
                             if topic.archived { Image(systemName: "archivebox").foregroundStyle(.secondary) }

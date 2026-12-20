@@ -108,14 +108,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_inspect(|id| with_app(|c| c.open(4, Some(i64::from(id)))));
     ui.on_action(|name| with_app(|c| c.action(&name)));
     ui.on_press(|down| with_app(|c| c.press(down)));
-    ui.on_edit(|nickname, bio| {
-        with_app(|c| {
-            c.dispatch(Command::Profile {
-                nickname: nickname.into(),
-                bio: bio.into(),
-            })
-        })
-    });
+    ui.on_edit(|nickname, bio| with_app(|c| c.save_profile(nickname.into(), bio.into())));
     ui.on_revoke(|id| with_app(|c| c.dispatch(Command::Revoke { id: id.into() })));
     ui.on_wear(|id, step| with_app(|c| c.wear(&id, step)));
     ui.on_audio(|| with_app(Controller::configure));

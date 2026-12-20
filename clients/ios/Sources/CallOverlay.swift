@@ -45,17 +45,50 @@ struct PushToTalk: View {
     }
 }
 
-/// The tile is independent of the navigation stack. Its handle drags while
-/// the press-to-talk area retains exclusive ownership of touch-down and up.
+/// All coordinates are relative to the fixed overlay, never the moving handle.
+struct CallTileBounds {
+    let size: CGSize
+    let width: CGFloat
+    private var margin: CGFloat { min(size.width / 2, width / 2 + 12) }
+    private var top: CGFloat { min(85, size.height / 2) }
+    private var bottom: CGFloat { max(top, size.height - 59) }
+
+    func center(right: Bool, fraction: CGFloat) -> CGPoint {
+        CGPoint(x: right ? size.width - margin : margin, y: top + (bottom - top) * fraction)
+    }
+
+    func move(_ start: CGPoint, by delta: CGSize) -> CGPoint {
+        CGPoint(x: min(size.width - margin, max(margin, start.x + delta.width)),
+                y: min(bottom, max(top, start.y + delta.height)))
+    }
+
+    func fraction(_ y: CGFloat) -> CGFloat {
+        min(1, max(0, (y - top) / max(1, bottom - top)))
+    }
+}
+
+/// Keep the participant projection and AVKit bridge off the drag update path.
+private struct CallPictureSource: View {
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        if let visit = model.visit {
+            PictureAnchor(controller: model.picture, content: CallScene(model, visit: visit), automatic: model.pictureEnabled)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Only the handle drags. Press-to-talk owns its touch-down and release.
 struct CallOverlay: View {
     static let dockHeight: CGFloat = 56
     @Environment(Model.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.layoutDirection) private var direction
     @State private var trailing = true
-    @State private var offset: CGFloat?
+    @State private var fraction: CGFloat = 1
     @State private var compact = false
-    @GestureState private var drag: CGSize = .zero
+    @GestureState private var drag: CGPoint?
     private var docked: Bool { !model.path.isEmpty }
     private var collapsed: Bool { compact && !docked }
 
@@ -63,24 +96,25 @@ struct CallOverlay: View {
         if model.inCall {
             GeometryReader { geo in
                 let ptt = model.connected && model.audio.pushToTalk && !collapsed
-                let width = min(geo.size.width - 24, docked ? 570 : collapsed ? 58 : ptt ? 284 : 235)
-                let half = width / 2 + 12
+                let width = max(0, min(geo.size.width - 24, docked ? 570 : collapsed ? 58 : ptt ? 284 : 235))
+                let bounds = CallTileBounds(size: geo.size, width: width)
                 let right = trailing == (direction == .leftToRight)
-                let x = right ? geo.size.width - half : half
-                let top: CGFloat = 85
-                let bottom = max(top, geo.size.height - 59)
-                let y = top + (bottom - top) * (offset ?? 1)
+                let start = bounds.center(right: right, fraction: fraction)
+                let point = drag ?? start
                 HStack(spacing: 5) {
                     handle
-                        .highPriorityGesture(DragGesture(minimumDistance: 6)
-                            .updating($drag) { value, pos, _ in pos = value.translation }
+                        .highPriorityGesture(DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                            .updating($drag) { value, pos, transaction in
+                                transaction.disablesAnimations = true
+                                transaction.isContinuous = true
+                                pos = bounds.move(start, by: value.translation)
+                            }
                             .onEnded { value in
-                                let dx = value.predictedEndTranslation.width
-                                withAnimation(reduce ? nil : .snappy(duration: 0.24)) {
-                                    trailing = (x + dx >= geo.size.width / 2) == (direction == .leftToRight)
-                                    offset = min(1, max(0, (y + value.translation.height - top) / max(1, bottom - top)))
-                                }
+                                let endX = start.x + value.predictedEndTranslation.width
+                                trailing = (endX >= geo.size.width / 2) == (direction == .leftToRight)
+                                fraction = bounds.fraction(start.y + value.translation.height)
                             }, isEnabled: !docked)
+                        .accessibilityIdentifier("call-handle")
                         .onTapGesture {
                             if collapsed { compact = false } else { model.callSheet = true }
                         }
@@ -104,16 +138,19 @@ struct CallOverlay: View {
                 }
                 .padding(.horizontal, collapsed ? 0 : 7)
                 .frame(width: width, height: docked ? 52 : collapsed ? 58 : 66)
-                .background(.regularMaterial, in: .rect(cornerRadius: docked ? 18 : collapsed ? 29 : 24))
-                .shadow(color: .black.opacity(docked ? 0.07 : 0.15), radius: docked ? 5 : 13, y: 4)
+                // A live backdrop blur resamples the scrolling list at every
+                // touch event. Translate a single opaque surface instead.
                 .background {
-                    if let visit = model.visit {
-                        PictureAnchor(controller: model.picture, content: CallScene(model, visit: visit), automatic: model.pictureEnabled)
-                            .allowsHitTesting(false)
-                    }
+                    RoundedRectangle(cornerRadius: docked ? 18 : collapsed ? 29 : 24)
+                        .fill(Color(uiColor: .systemBackground))
+                        .strokeBorder(Color.primary.opacity(0.07))
+                        .shadow(color: .black.opacity(docked ? 0.07 : 0.13), radius: docked ? 4 : 7, y: 3)
                 }
-                .position(x: docked ? geo.size.width / 2 : min(geo.size.width - half, max(half, x + drag.width)),
-                          y: docked ? Self.dockHeight / 2 : min(bottom, max(top, y + drag.height)))
+                .background { CallPictureSource() }
+                .offset(x: docked ? 0 : point.x - geo.size.width / 2,
+                        y: docked ? Self.dockHeight / 2 - geo.size.height / 2 : point.y - geo.size.height / 2)
+                .animation(drag == nil && !docked && !reduce ? .snappy(duration: 0.2) : nil, value: drag == nil)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
         }
     }

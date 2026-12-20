@@ -26,10 +26,12 @@ pub use rble_core::pictures::{
 };
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
+mod find;
 mod room;
 mod security;
 mod session;
 mod timeline;
+pub use find::MessageMatch;
 
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
@@ -41,7 +43,7 @@ use rble_core::{Error, Result, ServerAddress};
 pub use room::{Navigation, Peer, Room};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, thread};
-pub use timeline::{ChatAction, ChatRequest};
+pub use timeline::{ChatAction, ChatRequest, ReadingPosition};
 use tokio::sync::{mpsc, watch};
 
 #[derive(Clone, Copy, Serialize)]
@@ -103,6 +105,8 @@ pub enum Command {
     },
     Logout,
     Profile {
+        #[serde(default)]
+        request: u32,
         nickname: String,
         bio: String,
     },
@@ -205,6 +209,10 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    ProfileResult {
+        request: u32,
+        success: bool,
+    },
     ReleaseChanged,
     Appearance {
         theme: Box<Appearance>,
@@ -273,13 +281,20 @@ pub enum Update {
     },
     Messages {
         snapshot: Option<Box<chat::Snapshot>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reading: Option<ReadingPosition>,
+        /// Only true on the snapshot containing our confirmed outgoing ID.
+        follow: bool,
     },
-    /// Sent after the destination snapshot, never on a submission receipt.
-    /// A missing target moves to the newest message.
+    /// Explicit navigation after the destination snapshot has been loaded.
     MessagePosition {
         destination: chat::Destination,
         target: Option<i64>,
         origin: Option<i64>,
+    },
+    MessageSearch {
+        destination: chat::Destination,
+        result: MessageMatch,
     },
     TopicGone {
         destination: chat::Destination,

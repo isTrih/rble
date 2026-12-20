@@ -214,7 +214,9 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: (Long?) -> Unit) {
                     if (lane.unread > 0) Badge { Text(if (lane.unread > 99) "99+" else lane.unread.toString()) }
                 }
                 if (lane.announcement.isNotBlank()) Small("公告 · " + lane.announcement, maxLines = 1)
-                Small(when {
+                if (lane.mode != "voice_only" && lane.destination?.let(MediaFiles::hasDraft) == true) {
+                    Text("草稿", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                } else Small(when {
                     lane.mode == "voice_only" -> "纯语音"
                     !lane.browse -> "仅限频道内成员"
                     lane.latest.isNotBlank() -> lane.latest

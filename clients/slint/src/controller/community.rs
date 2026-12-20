@@ -1,6 +1,6 @@
 use super::{Controller, State, chat, messages, view};
 use crate::{Lane, Member};
-use rble_desktop::{ChatAction, Command, Place, emoji};
+use rble_desktop::{ChatAction, Command, MessageMatch, Place, emoji};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::collections::VecDeque;
 
@@ -10,11 +10,24 @@ pub(super) struct Inbox {
     current: Option<chat::Destination>,
     drafts: VecDeque<Saved>,
     last_seen: Option<i64>,
+    pub(super) reading: Option<rble_desktop::ReadingPosition>,
+    pub(super) trail: Vec<i64>,
 }
 
 impl Inbox {
     pub(super) fn has_drafts(&self) -> bool {
         !self.drafts.is_empty()
+    }
+
+    pub(super) fn topic_drafts(&self, page: &chat::Snapshot) -> Vec<i64> {
+        self.drafts
+            .iter()
+            .filter(|saved| {
+                saved.target.channel == page.channel.id
+                    && saved.target.instance == page.channel.instance
+            })
+            .filter_map(|saved| saved.target.topic)
+            .collect()
     }
 }
 
@@ -37,7 +50,7 @@ fn matches(p: &Place, d: &chat::Destination) -> bool {
     p.id == Some(d.channel) && p.instance == d.instance
 }
 
-fn lane(p: &Place) -> Lane {
+fn lane(p: &Place, draft: bool) -> Lane {
     let view = &p.preview;
     let hint = if !view.can_browse {
         "仅限频道内成员".into()
@@ -64,6 +77,7 @@ fn lane(p: &Place) -> Lane {
     Lane {
         id: p.id.map_or(-1, |v| v as i32),
         label: p.name.as_str().into(),
+        draft,
         heading: p.id.is_none(),
         avatar: p.avatar.as_str().into(),
         enter: view.can_join,
@@ -130,7 +144,11 @@ impl Controller {
         }
         let ui = self.window.global::<State>();
         ui.set_lanes(ModelRc::new(VecModel::from(
-            self.inbox.places.iter().map(lane).collect::<Vec<_>>(),
+            self.inbox
+                .places
+                .iter()
+                .map(|p| lane(p, self.inbox.drafts.iter().any(|d| matches(p, &d.target))))
+                .collect::<Vec<_>>(),
         )));
         ui.set_browsing(self.inbox.current.as_ref().map_or(-1, |d| d.channel as i32));
         if let Some(place) = self.selected_place() {
@@ -147,8 +165,11 @@ impl Controller {
     }
 
     pub(super) fn community(&mut self, items: Vec<Place>) {
-        let allowed =
-            |d: &chat::Destination| items.iter().any(|p| matches(p, d) && p.preview.can_browse);
+        let allowed = |d: &chat::Destination| {
+            items
+                .iter()
+                .any(|p| matches(p, d) && p.preview.can_browse && p.mode != chat::Mode::VoiceOnly)
+        };
         self.inbox.drafts.retain(|v| allowed(&v.target));
         let previous = self.selected_place().map(|p| p.preview.can_browse);
         self.inbox.places = items;
@@ -205,11 +226,24 @@ impl Controller {
         }
         let window = self.window.clone_strong();
         let ui = window.global::<State>();
+        // Restore before inserting the outgoing draft. With a full cache the
+        // destination may itself be the oldest draft.
+        let restored = self
+            .inbox
+            .drafts
+            .iter()
+            .position(|d| d.target == dest)
+            .and_then(|pos| self.inbox.drafts.remove(pos));
         if let Some(target) = self.inbox.current.take()
+            && self.inbox.places.iter().any(|p| {
+                matches(p, &target) && p.preview.can_browse && p.mode != chat::Mode::VoiceOnly
+            })
             && (!ui.get_draft().is_empty()
                 || self.reply.is_some()
                 || !ui.get_editing().is_empty()
                 || !ui.get_topic_title().is_empty()
+                || !ui.get_topic_tags().is_empty()
+                || !ui.get_thread_source().is_empty()
                 || self.files.parts().is_some())
         {
             if self.inbox.drafts.len() >= 16 {
@@ -231,9 +265,7 @@ impl Controller {
             });
         }
         self.clear_chat();
-        if let Some(pos) = self.inbox.drafts.iter().position(|d| d.target == dest)
-            && let Some(d) = self.inbox.drafts.remove(pos)
-        {
+        if let Some(d) = restored {
             ui.set_draft(d.text);
             self.editor.aliases = d.aliases;
             self.reply = d.reply;
@@ -272,16 +304,33 @@ impl Controller {
         {
             if success {
                 self.inbox.drafts.remove(pos);
+                self.render_community();
+                if self.visible
+                    && let Some(page) = &self.snapshot
+                {
+                    messages::topics(
+                        &self.window.global::<State>(),
+                        page,
+                        &self.inbox.topic_drafts(page),
+                    );
+                }
             } else {
                 self.inbox.drafts[pos].pending = None;
             }
         }
     }
 
-    pub(super) fn messages(&mut self, snapshot: Option<Box<chat::Snapshot>>) {
-        let ui = self.window.global::<State>();
+    pub(super) fn messages(
+        &mut self,
+        snapshot: Option<Box<chat::Snapshot>>,
+        reading: Option<rble_desktop::ReadingPosition>,
+        follow: bool,
+    ) {
         let Some(page) = snapshot else {
             if self.snapshot.take().is_some() {
+                let ui = self.window.global::<State>();
+                self.inbox.trail.clear();
+                self.inbox.reading = None;
                 messages::clear_position(&ui);
                 ui.set_loaded(false);
                 ui.set_can_send(false);
@@ -300,25 +349,117 @@ impl Controller {
         }) {
             return;
         }
+        if page.channel.profile.mode == chat::Mode::VoiceOnly
+            && self
+                .snapshot
+                .as_ref()
+                .is_none_or(|s| s.channel.profile.mode != chat::Mode::VoiceOnly)
+        {
+            self.clear_chat();
+        }
+        if self.snapshot.is_none() || follow {
+            self.inbox.reading = reading;
+        }
+        if follow {
+            self.inbox.trail.clear();
+        }
         if self.visible {
-            messages::display(&ui, &page, self.account_id);
+            let ui = self.window.global::<State>();
+            messages::display(&ui, &page, self.account_id, &self.inbox.topic_drafts(&page));
+            if follow {
+                self.close_find();
+                messages::position(&ui, &page, None, None);
+            } else if let Some(mark) = reading {
+                messages::restore(&ui, &page, mark);
+            }
+            if !self.inbox.trail.is_empty() {
+                if ui.get_return_key().is_empty() {
+                    self.inbox.trail.clear();
+                } else {
+                    self.inbox
+                        .trail
+                        .retain(|id| page.messages.binary_search_by_key(id, |m| m.id).is_ok());
+                    ui.set_return_key(
+                        self.inbox
+                            .trail
+                            .last()
+                            .map(ToString::to_string)
+                            .unwrap_or_default()
+                            .into(),
+                    );
+                }
+            }
         }
         self.snapshot = Some(page);
         self.seen();
     }
 
     pub(super) fn message_position(
-        &self,
+        &mut self,
         destination: chat::Destination,
         target: Option<i64>,
         origin: Option<i64>,
     ) {
         // messages() already validates the channel instance and topic before caching.
+        if self.inbox.current.as_ref() != Some(&destination) {
+            return;
+        }
+        if target.is_none() {
+            self.inbox.reading = None;
+        }
         if self.visible
-            && self.inbox.current.as_ref() == Some(&destination)
             && let Some(view) = &self.snapshot
         {
-            messages::position(&self.window.global::<State>(), view, target, origin);
+            let ui = self.window.global::<State>();
+            if let Some(id) = origin {
+                self.inbox.trail.retain(|v| *v != id && Some(*v) != target);
+                self.inbox.trail.push(id);
+            } else {
+                self.inbox.trail.clear();
+            }
+            messages::position(&ui, view, target, self.inbox.trail.last().copied());
+            if target.is_none() {
+                self.close_find();
+            }
+        }
+    }
+
+    pub(super) fn close_find(&self) {
+        let ui = self.window.global::<State>();
+        if ui.get_finding() {
+            messages::clear_search(&ui);
+            self.chat(ChatAction::Find {
+                request: ui.get_find_request() as u32,
+                query: String::new(),
+            });
+        }
+    }
+
+    pub(super) fn search_result(&mut self, destination: chat::Destination, result: MessageMatch) {
+        let ui = self.window.global::<State>();
+        if !ui.get_finding()
+            || self.inbox.current.as_ref() != Some(&destination)
+            || result.request != ui.get_find_request() as u32
+        {
+            return;
+        }
+        ui.set_find_busy(false);
+        ui.set_find_index(result.index as i32);
+        ui.set_find_total(result.total as i32);
+        ui.set_find_key(
+            result
+                .selected
+                .map(|id| id.to_string())
+                .unwrap_or_default()
+                .into(),
+        );
+        if result.jump
+            && self.visible
+            && ui.get_can_find()
+            && let (Some(id), Some(page)) = (result.selected, &self.snapshot)
+        {
+            self.inbox.trail.clear();
+            messages::position(&ui, page, Some(id), None);
         }
     }
 
@@ -328,6 +469,7 @@ impl Controller {
         };
         let ui = self.window.global::<State>();
         if !self.visible
+            || ui.get_restoring()
             || ui.get_panel() != 0
             || ui.get_pins_visible()
             || ui.get_show_topics()
