@@ -131,13 +131,9 @@ fn capture_when_ready(
             ui.set_emojis(crate::messages::emoji_list());
             ui.set_lanes(ModelRc::new(VecModel::from(vec![
                 Lane {
-                    heading: true,
-                    label: "常用频道".into(),
-                    ..Default::default()
-                },
-                Lane {
                     label: "主频道".into(),
-                    hint: "公告 · 晚间联赛报名".into(),
+                    hint: "云雀 · 晚间联赛报名".into(),
+                    activity: "20:12".into(),
                     unread: 3,
                     avatar: "🏠".into(),
                     enter: true,
@@ -148,6 +144,7 @@ fn capture_when_ready(
                     id: 1,
                     label: "一起打游戏".into(),
                     hint: "云雀、摩卡".into(),
+                    activity: "19:45".into(),
                     avatar: "🎮".into(),
                     depth: 0,
                     enter: true,
@@ -161,12 +158,8 @@ fn capture_when_ready(
                     browse: true,
                     label: "战术讨论".into(),
                     hint: "周末联赛".into(),
+                    activity: "昨天".into(),
                     draft: true,
-                    ..Default::default()
-                },
-                Lane {
-                    heading: true,
-                    label: "休闲时光".into(),
                     ..Default::default()
                 },
                 Lane {
@@ -1322,6 +1315,8 @@ fn sample_equipment(author: i64) -> rble_desktop::Equipment {
         asset_id: id,
         revision: 1,
         label: Some(label.into()),
+        text_only: false,
+        color: None,
     };
     if author == 1 {
         rble_desktop::Equipment::from([("badge".into(), vec![item(1, "早期成员")])])

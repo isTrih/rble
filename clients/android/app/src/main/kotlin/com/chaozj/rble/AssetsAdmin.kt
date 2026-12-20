@@ -4,6 +4,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -59,7 +63,7 @@ internal fun MemberGrants(hub: AdminHub) {
 }
 
 private fun template(kind: String) = when (kind) {
-    "title" -> """{"text":"头衔"}"""
+    "title" -> """{"text":"","color":"#394CC2"}"""
     "chat_bubble" -> """{"text_color":"#1E2233","link_color":"#394CC2","insets":[12,12,12,12],"padding":[8,12,8,12]}"""
     else -> "{}"
 }
@@ -80,6 +84,8 @@ internal fun EditAsset(hub: AdminHub) {
     var width by remember { mutableStateOf(asset.optInt("width", 128).toString()) }
     var height by remember { mutableStateOf(asset.optInt("height", 128).toString()) }
     var style by remember { mutableStateOf(original.formatted("style")) }
+    var illustrated by remember { mutableStateOf(asset.has("static_key")) }
+    val needsImage = kind != "title" || illustrated
     var render by remember { mutableStateOf(asset.formatted("render")) }
     var preview by remember { mutableStateOf(false) }
     var manual by remember { mutableStateOf(false) }
@@ -107,23 +113,50 @@ internal fun EditAsset(hub: AdminHub) {
         onDispose { if (MediaFiles.importingArt) MediaFiles.cancel() }
     }
     fun payload(): JSONObject? {
+        val body = obj("name" to name, "kind" to kind, "active" to active, "description" to description,
+            "sort_order" to (order.toIntOrNull() ?: return null), "style" to (style.asObject() ?: return null))
+        if (!needsImage) return body
         val still = obj("static_key" to base.trim(), "static_format" to format,
             "width" to (width.toIntOrNull() ?: return null), "height" to (height.toIntOrNull() ?: return null),
             "render" to (render.asObject() ?: return null))
         if (animation.isNotBlank()) still.put("animated_key", animation.trim()).put("animated_format", motion)
-        return obj("name" to name, "kind" to kind, "active" to active, "description" to description,
-            "asset" to still, "sort_order" to (order.toIntOrNull() ?: return null), "style" to (style.asObject() ?: return null))
+        return body.put("asset", still)
     }
     AdminForm {
-        Choices("类型", kind, categories, !original.has("id")) { kind = it; style = template(it) }
+        Choices("类型", kind, categories, !original.has("id") && !MediaFiles.importingArt) {
+            kind = it
+            style = template(it)
+            illustrated = base.isNotBlank()
+        }
         AdminField("名称", name) { name = it }
-        if (kind == "title") AdminField("头衔文字", style.asObject()?.text("text").orEmpty()) { value ->
-            style.asObject()?.let { style = it.put("text", value).toString(2) }
+        if (kind == "title") {
+            val options = style.asObject()
+            val title = options?.text("text").orEmpty()
+            val color = options?.text("text_color").orEmpty().ifBlank { options?.text("color").orEmpty() }
+            fun setColor(value: String) {
+                options?.let {
+                    it.remove("text_color")
+                    it.put("color", value.ifBlank { null })
+                    style = it.toString(2)
+                }
+            }
+            AdminField("头衔文字", title) { value ->
+                options?.let { style = it.put("text", value).toString(2) }
+            }
+            AdminField("主题色 · #RRGGBB", color) { setColor(it.trim()) }
+            FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (hex in listOf("#394CC2", "#007967", "#A04007", "#AD3457", "#8343AE", "#37475E")) {
+                    Box(Modifier.size(44.dp).semantics { contentDescription = "主题色 $hex" }
+                        .clickable { setColor(hex) }.padding(9.dp).background(checkNotNull(hex.titleInk()), CircleShape))
+                }
+            }
+            if (title.isNotBlank()) Nameplate(Worn(title = Emblem(null, title, color.titleInk())), all = true)
+            Option("使用图片底板", illustrated) { if (!MediaFiles.importingArt) illustrated = it }
         }
         AdminField("说明", description, 4) { description = it }
         AdminField("排序", order) { order = it }
         Option("上架", active) { active = it }
-        if (Calls.current.media) {
+        if (needsImage && Calls.current.media) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val local = thumbnail
                 if (local != null) ThemeArtwork(local, Modifier.size(46.dp), cover = false)
@@ -143,7 +176,7 @@ internal fun EditAsset(hub: AdminHub) {
             if (base.isBlank()) Small("选取后直传素材，动态 WebP 自动生成静态首帧。")
         }
         TextButton(onClick = { manual = !manual }) { Text(if (manual) "收起手动配置" else "手动配置") }
-        if (manual) {
+        if (manual && needsImage) {
             Small("静态基图")
             AdminField("存储对象路径", base) { base = it }
             Choices("静态格式", format, listOf("webp", "avif", "png", "jpeg").associateWith { it }) { format = it }
@@ -154,9 +187,9 @@ internal fun EditAsset(hub: AdminHub) {
             AdminField("动态对象路径（可选）", animation) { animation = it }
             if (animation.isNotBlank()) Choices("动效格式", motion, listOf("rive", "dotlottie", "animated_webp",
                 "animated_avif", "hevc_alpha", "webm_alpha").associateWith { it }) { motion = it }
-            AdminField("样式 · JSON", style, 8) { style = it }
             AdminField("渲染参数 · JSON", render, 8) { render = it }
         }
+        if (manual) AdminField("样式 · JSON", style, 8) { style = it }
         TextButton(onClick = { preview = !preview }) { Text(if (preview) "收起" else "预览元数据") }
         if (preview) Text(payload()?.toString(2) ?: "请检查数字和 JSON 格式。")
         Button(onClick = {
@@ -167,6 +200,7 @@ internal fun EditAsset(hub: AdminHub) {
                 if (!active && original.optBoolean("active")) hub.ask("下架并让所有成员卸下此装扮？", save)
                 else save()
             }
-        }, enabled = !hub.busy && !MediaFiles.importingArt && base.isNotBlank() && name.isNotBlank()) { Text("保存装扮") }
+        }, enabled = !hub.busy && !MediaFiles.importingArt && (!needsImage || base.isNotBlank()) && name.isNotBlank()
+            && (kind != "title" || !style.asObject()?.text("text").isNullOrBlank())) { Text("保存装扮") }
     }
 }

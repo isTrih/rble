@@ -40,6 +40,7 @@ struct AudioOptions: Codable {
     var pushToTalk = false
     var noiseSuppression = true
     var echoCancellation = true
+    var joinSound = true
 }
 
 struct VoiceQuality: Decodable {
@@ -106,6 +107,8 @@ struct Place: Decodable {
     }
     let id: UInt32?
     let instance, name, avatar, mode, announcement, description, latest: String
+    let latestId, latestAt: Int64?
+    let latestBy: String?
     let canJoin, canBrowse: Bool
     let unread: Int
     let mentions: Int?
@@ -115,6 +118,18 @@ struct Place: Decodable {
     var voiceOnly: Bool { mode == "voice_only" }
     var direct: Bool { mode == "direct" }
     var icon: String { direct ? "person.fill" : forum ? "text.bubble" : voiceOnly ? "waveform" : "number" }
+    var excerpt: String {
+        guard !direct, let latestBy, !latestBy.isEmpty, !latest.isEmpty else { return latest }
+        return "\(latestBy) · \(latest)"
+    }
+    var activity: String? {
+        guard let latestAt, latestAt > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: TimeInterval(latestAt))
+        let calendar = Calendar.autoupdatingCurrent
+        if calendar.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
+        if calendar.isDateInYesterday(date) { return "昨天" }
+        return date.formatted(.dateTime.month(.defaultDigits).day())
+    }
 }
 
 struct Destination: Hashable, Codable {
@@ -144,10 +159,12 @@ struct Equipment: Decodable {
     struct Item: Decodable, Identifiable {
         let id: Int64
         let label: String?
+        let color: String?
+        let textOnly: Bool?
         let assetId, revision: Int64?
 
         var art: DecorationKey? {
-            guard let assetId, let revision, assetId > 0, revision > 0 else { return nil }
+            guard textOnly != true, let assetId, let revision, assetId > 0, revision > 0 else { return nil }
             return DecorationKey(assetId: assetId, revision: revision)
         }
 
@@ -226,9 +243,10 @@ struct ConnectionRecord: Decodable, Identifiable {
 
 struct Grant: Decodable, Identifiable {
     let grantId, cosmeticId: Int64
+    let textOnly: Bool?
     let assetId, revision: Int64?
     var art: DecorationKey? {
-        guard let assetId, let revision, assetId > 0, revision > 0 else { return nil }
+        guard textOnly != true, let assetId, let revision, assetId > 0, revision > 0 else { return nil }
         return DecorationKey(assetId: assetId, revision: revision)
     }
     let kind, name: String
@@ -405,6 +423,7 @@ enum NativeEvent: Decodable {
     case media(MediaUpdate)
     case messages(Timeline?, ReadingPosition?, Bool), submission(String, Bool), topicGone(Destination)
     case messagePosition(Destination, MessagePosition)
+    case mention(Destination, Int64)
     case profileResult(ProfileResult)
     case messageSearch(Destination, MessageMatch)
     case management(UInt32)
@@ -458,6 +477,7 @@ enum NativeEvent: Decodable {
         case "admin_directory": try .directory(value(.directory))
         case "channel_profile": try .channel(value(.channel))
         case "events": try .connectivity(value(.online))
+        case "mention": try .mention(value(.destination), value(.message))
         case "admin_feedback": try .notice(value(.message), !value(.success))
         case "notice", "failure": try .notice(value(.message), type == "failure")
         default: .unknown

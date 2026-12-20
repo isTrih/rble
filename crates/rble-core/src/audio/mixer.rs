@@ -31,6 +31,8 @@ const ADJUST_INTERVAL: u8 = 18;
 
 pub struct Microphone {
     encoder: Encoder,
+    speech_power: f32,
+    peak: f32,
     packet_ticks: usize,
     pending: [f32; TICK * 4],
     used: usize,
@@ -82,6 +84,8 @@ impl Microphone {
         }
         Ok(Self {
             encoder,
+            speech_power: 0.,
+            peak: 0.,
             packet_ticks: ticks as usize,
             pending: [0.; TICK * 4],
             used: 0,
@@ -97,7 +101,19 @@ impl Microphone {
     pub fn stop(&mut self) -> bool {
         self.previous = 0.;
         self.filtered = 0.;
+        self.speech_power = 0.;
+        self.peak = 0.;
         self.finish()
+    }
+
+    /// Negative dBFS as a positive magnitude. Also reserve 2 dB of peak
+    /// headroom at the managed server's -20 dBFS target. No PCM is retained.
+    pub fn speech_db(&self) -> u32 {
+        if self.speech_power == 0. {
+            return 0;
+        }
+        let power = self.speech_power.max(self.peak * self.peak * 0.015849);
+        (-10. * power.log10()).round().clamp(1., 42.) as u32
     }
     // Automatic silence ends an Opus talkspurt, but the microphone is
     // still live. Resetting the DC blocker would turn a fixed input bias
@@ -131,6 +147,7 @@ impl Microphone {
         push_to_talk: bool,
     ) -> Result<Option<Vec<u8>>> {
         let mut energy = 0f32;
+        let mut peak = 0f32;
         for sample in samples.iter_mut() {
             let x = if sample.is_finite() {
                 sample.clamp(-1., 1.)
@@ -142,11 +159,26 @@ impl Microphone {
             self.previous = x;
             *sample = self.filtered.clamp(-1., 1.);
             energy += *sample * *sample;
+            peak = peak.max(sample.abs());
         }
         if self.filtered.abs() < 1e-18 {
             self.filtered = 0.;
         }
-        if push_to_talk || energy > FRAME as f32 * 0.0000631 {
+        let power = energy / FRAME as f32;
+        if power > 0.0000631 {
+            // Rapid attack and gradual release. Do not boost silence, PTT
+            // room tone or a pause in the talkspurt.
+            let weight = if self.speech_power == 0. {
+                1.
+            } else if power > self.speech_power {
+                0.20
+            } else {
+                0.012
+            };
+            self.speech_power += (power - self.speech_power) * weight;
+            self.peak = peak.max(self.peak * 0.99);
+        }
+        if push_to_talk || power > 0.0000631 {
             // -42 dBFS
             self.hangover = 20;
         } else if self.hangover > 0 {
@@ -582,6 +614,8 @@ struct Recent {
 }
 
 pub struct Mixer {
+    chime_frame: usize,
+    last_join: Option<Instant>,
     speakers: HashMap<u32, Speaker>,
     levels: BTreeMap<u32, u16>,
     limiter: SoftClip,
@@ -594,6 +628,8 @@ pub struct Mixer {
 impl Default for Mixer {
     fn default() -> Self {
         Self {
+            chime_frame: 0,
+            last_join: None,
             speakers: HashMap::new(),
             levels: BTreeMap::new(),
             limiter: SoftClip::new(Channels::Mono),
@@ -604,6 +640,37 @@ impl Default for Mixer {
     }
 }
 impl Mixer {
+    /// A short, quiet rising dyad. Synthesized after voice decode, before
+    /// limiting, and never queued for the microphone encoder.
+    pub fn joined(&mut self) {
+        if self
+            .last_join
+            .is_none_or(|at| at.elapsed() >= Duration::from_millis(700))
+        {
+            self.chime_frame = 16;
+            self.last_join = Some(Instant::now());
+        }
+    }
+
+    fn chime(&mut self, mono: &mut [f32; TICK]) {
+        if self.chime_frame == 0 {
+            return;
+        }
+        let start = (16 - self.chime_frame) * TICK;
+        for (i, sample) in mono.iter_mut().enumerate() {
+            let t = (start + i) as f32 / RATE as f32;
+            let note = |t: f32, hz: f32| {
+                if !(0.0..0.1).contains(&t) {
+                    return 0.;
+                }
+                let shape = (t * 160.).min(1.) * (1. - t * 10.).powi(2);
+                (std::f32::consts::TAU * hz * t).sin() * shape
+            };
+            *sample += 0.07 * (note(t, 740.) + note(t - 0.06, 988.));
+        }
+        self.chime_frame -= 1;
+    }
+
     pub fn totals(&self) -> Totals {
         self.totals
     }
@@ -665,7 +732,7 @@ impl Mixer {
         })
     }
     pub fn silent(&self) -> bool {
-        self.speakers.is_empty()
+        self.speakers.is_empty() && self.chime_frame == 0
     }
     // A device stall can leave both encoded packets and partly decoded
     // multi-tick PCM. Count only packets that never reached the decoder.
@@ -675,6 +742,7 @@ impl Mixer {
         queued
     }
     pub fn clear(&mut self) {
+        self.chime_frame = 0;
         self.speakers.clear();
         self.recent.clear();
         self.limiter = SoftClip::new(Channels::Mono);
@@ -711,6 +779,7 @@ impl Mixer {
             }
             live
         });
+        self.chime(&mut mono);
         for sample in &mut mono {
             if !sample.is_finite() {
                 *sample = 0.
@@ -726,9 +795,55 @@ impl Mixer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "audio"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chime_is_local_finite_and_cancelled_by_room_changes() {
+        let mut mixer = Mixer::default();
+        mixer.joined();
+        for _ in 0..16 {
+            let block = mixer.mix();
+            assert!(block.iter().all(|v| v.is_finite() && v.abs() < 0.10));
+            assert!(block.iter().any(|v| v.abs() > 0.00001));
+        }
+        assert!(mixer.silent());
+        assert_eq!(mixer.totals().received, 0);
+        mixer.joined();
+        assert!(mixer.silent());
+        let mut mixer = Mixer::default();
+        mixer.joined();
+        mixer.clear();
+        assert!(mixer.silent());
+    }
+
+    #[test]
+    fn speech_level_ignores_silence_and_resets_on_mute() {
+        let mut mic = Microphone::new().unwrap();
+        mic.encode(&mut [0.; TICK], true).unwrap();
+        assert_eq!(mic.speech_db(), 0);
+        for amplitude in [0.0283, 0.1414, 0.707] {
+            for _ in 0..80 {
+                let mut pcm = std::array::from_fn(|i| {
+                    amplitude * (std::f32::consts::TAU * 600. * i as f32 / RATE as f32).sin()
+                });
+                mic.encode(&mut pcm, false).unwrap();
+            }
+            let db = mic.speech_db();
+            assert!(
+                db.abs_diff(if amplitude < 0.1 {
+                    34
+                } else if amplitude < 0.5 {
+                    20
+                } else {
+                    6
+                }) <= 1
+            );
+            mic.stop();
+            assert_eq!(mic.speech_db(), 0);
+        }
+    }
 
     fn tone() -> [f32; FRAME] {
         std::array::from_fn(|i| {

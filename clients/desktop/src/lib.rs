@@ -214,6 +214,10 @@ pub enum Update {
         success: bool,
     },
     ReleaseChanged,
+    Mention {
+        destination: chat::Destination,
+        message: i64,
+    },
     Appearance {
         theme: Box<Appearance>,
     },

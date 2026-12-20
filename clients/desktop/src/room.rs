@@ -552,7 +552,11 @@ async fn connected(
             incoming=voice.next_timed()=>match incoming?{
                 (_, Event::Changed)=>{
                     let visit = roster.visit;
-                    roster=voice.roster();
+                    let next = voice.roster();
+                    if moving.is_none() && intent.audio.join_sound && next.heard_join(&roster) {
+                        audio.joined();
+                    }
+                    roster=next;
                     let channel=roster.current().map(|m|m.channel);
                     let switched = *last_channel != channel || visit != roster.visit;
                     if switched {

@@ -68,6 +68,8 @@ pub struct Grant {
     pub expires_at: Option<i64>,
     pub asset_id: i64,
     #[serde(default)]
+    pub text_only: bool,
+    #[serde(default)]
     pub revision: i64,
 }
 #[derive(Clone, Serialize, Deserialize)]

@@ -88,6 +88,10 @@ pub enum Operation {
         id: u64,
         action: AccountAction,
     },
+    VoiceMute {
+        id: u64,
+        muted: bool,
+    },
     Level {
         id: u64,
         body: Value,
@@ -244,6 +248,11 @@ impl Session {
                 (Method::POST, format!("admin/users/{id}/{op}"), None)
             }
             Level { id, body } => (Method::PATCH, format!("admin/users/{id}"), Some(body)),
+            VoiceMute { id, muted } => (
+                Method::PUT,
+                format!("admin/users/{id}/voice-mute"),
+                Some(json!({"muted":muted})),
+            ),
             Invite {
                 label,
                 max_uses,

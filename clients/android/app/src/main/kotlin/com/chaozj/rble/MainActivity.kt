@@ -1,6 +1,7 @@
 package com.chaozj.rble
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.app.PictureInPictureUiState
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        MentionAlerts.receive(intent)
         hideInSwitcher = getPreferences(MODE_PRIVATE).getBoolean("hideInSwitcher", false)
         applyPreviewPolicy()
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
@@ -112,6 +114,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        MentionAlerts.receive(intent)
     }
 
     override fun onStop() {
@@ -196,7 +203,7 @@ internal fun Pane(modifier: Modifier = Modifier, content: @Composable ColumnScop
 }
 
 private enum class Tab(val label: String, val icon: Int) {
-    Channels("频道", R.drawable.ic_radio), Chat("消息", R.drawable.ic_messages_square), Profile("我的", R.drawable.ic_user_round)
+    Channels("会话", R.drawable.ic_radio), Chat("消息", R.drawable.ic_messages_square), Profile("我的", R.drawable.ic_user_round)
 }
 
 @Composable
@@ -207,6 +214,23 @@ private fun Rble(picture: CallPicture) {
     val snackbar = remember { SnackbarHostState() }
     val account = state.account
     var tab by rememberSaveable(account?.id) { mutableStateOf(Tab.Channels) }
+    val link = MentionAlerts.pending
+    LaunchedEffect(link, account?.id, state.places != null, state.chat?.destination) {
+        if (link == null || account == null || state.places == null) return@LaunchedEffect
+        if (link.account != account.id || link.host != state.host ||
+            state.places.orEmpty().none { it.destination == link.dest.copy(topic = null) && it.mode != "voice_only" }) {
+            MentionAlerts.consume()
+            return@LaunchedEffect
+        }
+        if (Calls.browse(link.dest)) {
+            tab = Tab.Chat
+            val page = Calls.current.chat
+            if (page?.destination == link.dest) {
+                MentionAlerts.consume()
+                Calls.chat(page, obj("kind" to "locate", "id" to link.message))
+            }
+        } else MentionAlerts.consume()
+    }
     LaunchedEffect(state.phase, state.audio.muted, picture.enabled, state.room?.title) {
         picture.refresh(state)
     }
@@ -242,8 +266,8 @@ private fun Rble(picture: CallPicture) {
         }
     }
     LaunchedEffect(ChannelFiles.shown) { if (!ChannelFiles.shown) ChannelFiles.receipt = "" }
-    LaunchedEffect(state.phase) {
-        if (Build.VERSION.SDK_INT >= 33 && state.phase == "connected" && !requestedNotice && !waitingForMic &&
+    LaunchedEffect(account?.id) {
+        if (Build.VERSION.SDK_INT >= 33 && account != null && !requestedNotice && !waitingForMic &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestedNotice = true
             alerts.launch(Manifest.permission.POST_NOTIFICATIONS)

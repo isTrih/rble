@@ -120,6 +120,53 @@ pub fn update_account(
     Ok(json!({"ok":true}))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceMute {
+    muted: bool,
+}
+
+pub fn voice_mute(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    id: i64,
+    input: VoiceMute,
+) -> Result<Value> {
+    actor.require(P::USERS_MANAGE)?;
+    actor.manage(db, id)?;
+    if db
+        .prepare_cached("SELECT 1 FROM user_roles WHERE account=? AND role=?")?
+        .exists(params![id, policy::OWNER])?
+    {
+        return Err(Error::FORBIDDEN);
+    }
+    let changed = if input.muted {
+        db.execute(
+            "INSERT INTO voice_mutes(account,created_at) VALUES(?,?) ON CONFLICT DO NOTHING",
+            params![id, now],
+        )?
+    } else {
+        db.execute("DELETE FROM voice_mutes WHERE account=?", [id])?
+    };
+    if changed != 0 {
+        events::record(
+            db,
+            now,
+            Some(actor.id),
+            if input.muted {
+                "voice.muted"
+            } else {
+                "voice.unmuted"
+            },
+            id,
+            Some(id),
+            json!({"muted":input.muted}),
+        )?;
+    }
+    Ok(json!({"ok":true}))
+}
+
 pub fn manage(db: &Connection, now: i64, actor: &Actor, id: i64, action: &str) -> Result<Value> {
     if matches!(action, "promote" | "demote") {
         return policy::set_role(db, now, actor, id, policy::OWNER, action == "promote");
@@ -267,7 +314,8 @@ pub fn list_users(
 ) -> Result<Value> {
     actor.require(P::MEMBERS_VIEW)?;
     let mut stmt=db.prepare("SELECT a.id,a.username,a.nickname,a.disabled,a.level,a.xp,a.created_at,a.last_login,a.metadata,
-        EXISTS(SELECT 1 FROM voice_sessions v WHERE v.account=a.id AND v.joined_at IS NOT NULL AND v.last_seen>?),a.bio
+        EXISTS(SELECT 1 FROM voice_sessions v WHERE v.account=a.id AND v.joined_at IS NOT NULL AND v.last_seen>?),a.bio,
+        EXISTS(SELECT 1 FROM voice_mutes WHERE account=a.id)
         FROM accounts a WHERE id>? AND NOT EXISTS(SELECT 1 FROM extensions WHERE id=a.id) AND (instr(login,?) OR instr(lower(nickname),?) OR CAST(id AS TEXT)=?)
         ORDER BY id LIMIT ?")?;
     let search = page.q.to_ascii_lowercase();
@@ -291,6 +339,9 @@ pub fn list_users(
             "createdAt":r.get::<_,i64>(6)?,"lastLoginAt":r.get::<_,Option<i64>>(7)?,
             "voice_online":presence.then_some(r.get::<_,bool>(9)?),"ws_online":online.contains_key(&id)});
         if actor.permissions.contains(P::USERS_MANAGE) {
+            let target = policy::resolve(db, id, String::new(), &[])?;
+            u["voice_muted"] = json!(r.get::<_, bool>(11)?);
+            u["can_voice_mute"] = json!(!target.owner && actor.can_manage(&target));
             u["bio"] = json!(r.get::<_, String>(10)?);
             u["metadata"] = serde_json::from_str(&r.get::<_, String>(8)?)?;
             u["devices"]=Value::Array(devices.query_map(params![id,now],|d|Ok(json!({"device_id":d.get::<_,String>(0)?,

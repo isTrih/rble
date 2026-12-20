@@ -3631,6 +3631,58 @@
         }
       }
     },
+    "/api/v1/admin/users/{id}/voice-mute": {
+      "put": {
+        "operationId": "putAdminUsersIdVoiceMute",
+        "summary": "Mute a lower-ranked member on every device, or remove only that restriction. Never changes their local microphone.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceMute"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "USERS_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/admin/users/{id}/connections": {
       "get": {
         "operationId": "getAdminUsersIdConnections",
@@ -4337,7 +4389,7 @@
       },
       "post": {
         "operationId": "postAdminCosmetics",
-        "summary": "Create a cosmetic using object keys only",
+        "summary": "Create a cosmetic using object keys, or a text title without media",
         "tags": [
           "Administration"
         ],
@@ -7257,7 +7309,15 @@
             "maximum": 9007199254740991
           },
           "asset": {
-            "$ref": "#/components/schemas/AssetDescriptor"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssetDescriptor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."
           },
           "static_file": {
             "anyOf": [
@@ -7830,6 +7890,21 @@
           "latest": {
             "type": "string"
           },
+          "latest_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "latest_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Unix time in seconds (UTC)"
+          },
+          "latest_by": {
+            "type": "string",
+            "maxLength": 48
+          },
           "unread": {
             "type": "integer",
             "minimum": 0,
@@ -7860,6 +7935,9 @@
           "description",
           "members",
           "latest",
+          "latest_id",
+          "latest_at",
+          "latest_by",
           "unread",
           "mentions",
           "mention_topic"
@@ -8735,6 +8813,14 @@
                       "minLength": 1,
                       "maxLength": 64,
                       "description": "Title text"
+                    },
+                    "color": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                    },
+                    "text_only": {
+                      "type": "boolean",
+                      "description": "Render label locally. Do not request art for this asset_id."
                     }
                   },
                   "required": [
@@ -9118,6 +9204,7 @@
               "macos",
               "android",
               "ios",
+              "watchos",
               "unknown"
             ]
           },
@@ -9384,6 +9471,7 @@
                     "macos",
                     "android",
                     "ios",
+                    "watchos",
                     "unknown",
                     "web_admin"
                   ]
@@ -9886,6 +9974,14 @@
                             "minLength": 1,
                             "maxLength": 64,
                             "description": "Title text"
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                          },
+                          "text_only": {
+                            "type": "boolean",
+                            "description": "Render label locally. Do not request art for this asset_id."
                           }
                         },
                         "required": [
@@ -10036,9 +10132,19 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 4294967295
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32,
+            "pattern": "^[a-fA-F0-9]{32}$"
+          },
+          "takeover": {
+            "type": "boolean"
           }
         },
-        "required": []
+        "required": [],
+        "description": "With an instance, require this exact voice room. An active call on another device returns 409 voice_in_use. Only after member confirmation, request a fresh ticket with takeover=true. A later change of active device invalidates this handoff."
       },
       "VoiceTicket": {
         "type": "object",
@@ -10350,6 +10456,14 @@
                   "minLength": 1,
                   "maxLength": 64,
                   "description": "The same plain-text fallback shown on public member cards."
+                },
+                "color": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                },
+                "text_only": {
+                  "type": "boolean",
+                  "description": "Render label locally. Do not request art for this asset_id."
                 }
               },
               "required": [
@@ -10898,7 +11012,15 @@
             "maxLength": 512
           },
           "asset": {
-            "$ref": "#/components/schemas/AssetDescriptor"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssetDescriptor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."
           },
           "style": {
             "$ref": "#/components/schemas/Style"
@@ -10914,8 +11036,7 @@
         },
         "required": [
           "kind",
-          "name",
-          "asset"
+          "name"
         ],
         "allOf": [
           {
@@ -10942,6 +11063,16 @@
                       "maxLength": 64
                     }
                   }
+                }
+              }
+            },
+            "else": {
+              "required": [
+                "asset"
+              ],
+              "properties": {
+                "asset": {
+                  "$ref": "#/components/schemas/AssetDescriptor"
                 }
               }
             }
@@ -11025,7 +11156,15 @@
                   "maxLength": 512
                 },
                 "asset": {
-                  "$ref": "#/components/schemas/AssetDescriptor"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AssetDescriptor"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."
                 },
                 "style": {
                   "$ref": "#/components/schemas/Style"
@@ -11162,6 +11301,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 9007199254740991
+          },
+          "text_only": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -11173,7 +11315,8 @@
           "kind",
           "name",
           "asset_id",
-          "revision"
+          "revision",
+          "text_only"
         ]
       },
       "Inventory": {
@@ -11260,6 +11403,12 @@
               }
             ]
           },
+          "voice_muted": {
+            "type": "boolean"
+          },
+          "can_voice_mute": {
+            "type": "boolean"
+          },
           "metadata": {
             "type": "object",
             "description": "UTF-8 JSON object, at most 4096 encoded bytes."
@@ -11294,6 +11443,7 @@
                     "macos",
                     "android",
                     "ios",
+                    "watchos",
                     "unknown",
                     "web_admin"
                   ]
@@ -11406,6 +11556,18 @@
           "presence",
           "invites",
           "audit"
+        ]
+      },
+      "VoiceMute": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "muted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "muted"
         ]
       },
       "EditAccount": {

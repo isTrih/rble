@@ -25,20 +25,22 @@ const color = {...text(),pattern:"^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"};
 const num = (minimum:number,maximum:number)=>({type:"number",minimum,maximum});
 const kind = enumeration("avatar","avatar_frame","badge","title","chat_bubble","profile_background","ui_background");
 const meta = {type:"object",description:"UTF-8 JSON object, at most 4096 encoded bytes."};
-const device = {device_id:{...text(96),pattern:"^[A-Za-z0-9._-]*$"},platform:enumeration("windows","macos","android","ios","unknown"),app_version:text(48),icon_pack_version:integer(0,4294967295)};
+const device = {device_id:{...text(96),pattern:"^[A-Za-z0-9._-]*$"},platform:enumeration("windows","macos","android","ios","watchos","unknown"),app_version:text(48),icon_pack_version:integer(0,4294967295)};
 const savedDevice={...device,platform:enumeration(...device.platform.enum,"web_admin")};
 const equip = (priv:boolean) => {
   const item={id,asset_id:id,revision:id,...(priv?{grant_id:id,expires_at:optional(stamp)}:{})};
   return object(Object.fromEntries(kind.enum.map(k=>{
     const shown = k==="badge" || k==="title";
     const props = shown ? {...item,label:{...text(64,1),description:priv?"The same plain-text fallback shown on public member cards.":k==="title"?"Title text":"Badge name"}} : item;
-    return [k,list(object(props,Object.keys(priv?item:props)), k==="badge"?16:1)];
+    const title = k==="title" ? {color,text_only:{...flag,description:"Render label locally. Do not request art for this asset_id."}} : {};
+    return [k,list(object({...props,...title},Object.keys(priv?item:props)), k==="badge"?16:1)];
   })),[]);
 };
 const account = {id,username,nickname:text(48),level:integer(),xp:integer(),disabled:flag,createdAt:stamp,lastLoginAt:optional(stamp)};
 const newLogin={username,password,device:ref("Device"),remember:flag};
 const role={name:text(48,1),priority:{type:"integer",description:"Zero only for the existing built-in Member role. Custom roles start at 1.",minimum:0,maximum:999999},permissions:mask,metadata:meta};
-const cosmetics = {kind,name:text(64,1),description:text(512),asset:ref("AssetDescriptor"),style:ref("Style"),sort_order:integer(-2147483648,2147483647),active:flag};
+const visual = {...optional(ref("AssetDescriptor")),description:"Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."};
+const cosmetics = {kind,name:text(64,1),description:text(512),asset:visual,style:ref("Style"),sort_order:integer(-2147483648,2147483647),active:flag};
 const listUsers={users:list(ref("Account"),100),serverTime:stamp,presence:flag};
 const invites={invites:list(ref("Invite"),100)}, audit={audit:list(ref("Audit"),100)};
 const style = {
@@ -163,7 +165,7 @@ const schemas:Record<string,Schema>={
   MediaObject:object({kind:part,key,metadata:ref("FileMeta")}),
   Media:object({id,purpose:enumeration(...mediaPurpose.enum,"file"),objects:list(ref("MediaObject"),2,1),public_base_url:httpLink,confirmed_at:stamp}),
   Avatar:object({upload_id:id}),
-  Asset:object({id,revision:id,asset:ref("AssetDescriptor"),static_file:optional(ref("FileMeta")),
+  Asset:object({id,revision:id,asset:visual,static_file:optional(ref("FileMeta")),
     resources:{type:"object",additionalProperties:ref("FileMeta"),maxProperties:10,
       description:"Confirmed files bound to this public visual, including its animation, frame layers or bubble corner. The static_file field is retained for older clients. Unmanaged paths have no download metadata."},
     cosmetic:{...optional(object({id,kind,revision:id,style:ref("Style")})),
@@ -181,7 +183,8 @@ const schemas:Record<string,Schema>={
   Directory:object(directory),
   LinkQuality:{...object({grade:enumeration("good","fair","poor"),transport:enumeration("udp","tls"),rtt_ms:integer(0,10000),loss_per_mille:optional(integer(0,1000)),late_per_mille:optional(integer(0,1000))}),description:"Recent client-reported RTT and server-observed uplink rates per thousand packets. No sample is shown while unknown. Rates are null on TLS and sparse UDP traffic."},
   Preview:object({can_join:flag,can_browse:flag,announcement:text(512),description:text(1024),
-    members:list(object({id,nickname:text(48),quality:ref("LinkQuality")},fields("id nickname"))),latest:text(),unread:integer(0,100),mentions:integer(),mention_topic:optional(id)}),
+    members:list(object({id,nickname:text(48),quality:ref("LinkQuality")},fields("id nickname"))),
+    latest:text(),latest_id:integer(),latest_at:stamp,latest_by:text(48),unread:integer(0,100),mentions:integer(),mention_topic:optional(id)}),
   Direct:object({room:listing,preview:ref("Preview")}),
   Community:object({...directory,previews:{type:"object",propertyNames:instance,additionalProperties:ref("Preview")},direct:list(ref("Direct"))},fields("layout channels previews")),
   Mention:{oneOf:[object({kind:enumeration("member","role"),id}),object({kind:{const:"everyone"}})]},
@@ -226,7 +229,8 @@ const schemas:Record<string,Schema>={
   Members:object({ids:list(id,100,1)}),
   MemberCards:object({members:list(object({id,nickname:text(48),level:integer(),profile_revision:id,
     location:optional(object({country_code:text(2,2),flag:text(),area:text(),label:text()})),equipment:equip(false),avatar_asset_id:optional(id)}),100),attribution:text(),source_url:text()}),
-  IssueVoice:object({server:integer(1,4294967295)},[]),
+  IssueVoice:{...object({server:integer(1,4294967295),instance,takeover:flag},[]),
+    description:"With an instance, require this exact voice room. An active call on another device returns 409 voice_in_use. Only after member confirmation, request a fresh ticket with takeover=true. A later change of active device invalidates this handoff."},
   VoiceTicket:object({ticket:{...text(),pattern:"^rble-v1:[A-Za-z0-9_-]{43}$"},server:id,expires_at:stamp}),
   WebTicket:object({ticket:token,expires_at:stamp}),
   Event:object({cursor:id,event_id:token,schema_version:id,type:text(),occurred_at:stamp,aggregate_type:text(),
@@ -247,20 +251,22 @@ const schemas:Record<string,Schema>={
   Render:object({duration_ms:optional(integer(1,120000)),looping:flag,opacity:optional(num(0,1)),scale:optional(num(0.05,8)),
     offset_x:optional(num(-4096,4096)),offset_y:optional(num(-4096,4096)),anchor:optional(list(num(0,1),2,2))},[]),
   Style:{...object(style,[]),description:"Nine-slice insets and content padding are [top,right,bottom,left] in source pixels. Opposite insets must sum to less than the corresponding dimension. Layers apply only to avatar frames."},
-  Cosmetic:{...object(cosmetics,fields("kind name asset")),
+  Cosmetic:{...object(cosmetics,fields("kind name")),
     allOf:[
-      {if:{properties:{kind:{const:"title"}}},then:{required:["style"],properties:{style:{required:["text"],properties:{text:text(64,1)}}}}},
+      {if:{properties:{kind:{const:"title"}}},then:{required:["style"],properties:{style:{required:["text"],properties:{text:text(64,1)}}}},
+        else:{required:["asset"],properties:{asset:ref("AssetDescriptor")}}},
       {if:{properties:{kind:{const:"chat_bubble"}}},then:{required:["style"],properties:{style:{required:fields("insets padding text_color link_color"),properties:{insets:{type:"array"},padding:{type:"array"},text_color:color,link_color:color}}}}}
     ]
   },
   Catalog:object({items:list(object({id,...cosmetics,asset_id:id,revision:id}),100)}),
   GrantInput:object({cosmetic_id:id,expires_at:optional(stamp)},["cosmetic_id"]),
   Grant:object({grant_id:id,cosmetic_id:id,source:enumeration("admin","level","plugin"),granted_at:stamp,expires_at:optional(stamp),
-    kind,name:text(64),asset_id:id,revision:id}),
+    kind,name:text(64),asset_id:id,revision:id,text_only:flag}),
   Inventory:object({grants:list(ref("Grant"),100),equipment:ref("Equipment")}),
-  Account:object({...account,ws_online:flag,voice_online:optional(flag),metadata:meta,bio:text(512),roles:list(id),devices:list(object({...savedDevice,last_seen:stamp}),8)},
+  Account:object({...account,ws_online:flag,voice_online:optional(flag),voice_muted:flag,can_voice_mute:flag,metadata:meta,bio:text(512),roles:list(id),devices:list(object({...savedDevice,last_seen:stamp}),8)},
     [...Object.keys(account),"ws_online","voice_online"]),
   Users:object(listUsers),Admin:object({...listUsers,...invites,...audit}),
+  VoiceMute:object({muted:flag}),
   EditAccount:object({level:integer(0,1000000),xp:integer(),metadata:meta},[]),
   Managed:{oneOf:[ref("Ok"),object({resetCode:token,expiresAt:stamp})]},
   RoleInput:object(role,fields("name priority permissions")),
@@ -413,6 +419,7 @@ operation("post","ws/tickets","Issue one 20-second browser ticket bound to the a
 operation("get","admin","Read the first page of users, invites and audit","Admin",undefined,"MEMBERS_VIEW + INVITES_MANAGE + AUDIT_READ");
 operation("get","admin/users","Search by login, nickname or ID. USERS_MANAGE also reveals metadata and devices.","Users",undefined,"MEMBERS_VIEW");
 operation("patch","admin/users/{id}","Update level, XP or private metadata","Ok","EditAccount","USERS_MANAGE");
+operation("put","admin/users/{id}/voice-mute","Mute a lower-ranked member on every device, or remove only that restriction. Never changes their local microphone.","Ok","VoiceMute","USERS_MANAGE");
 operation("get","admin/users/{id}/connections","Audited access to another account's private IP history","Connections",undefined,"Owner + IP_HISTORY_VIEW");
 operation("post","admin/users/{id}/{action}","Disable, enable, sign out, reset or change administrator status","Managed",undefined,"USERS_MANAGE or Owner for promote/demote");
 operation("get","admin/roles","List roles and decimal permission masks","Roles",undefined,"ROLES_MANAGE");
@@ -430,7 +437,7 @@ operation("post","admin/invites/{id}/revoke","Permanently revoke a non-bootstrap
 operation("get","admin/status","Read service uptime, heartbeat, online counts and storage configuration status","ServerStatus",undefined,"STATUS_VIEW");
 operation("get","admin/audit","Read the audit log from newest to oldest","Audits",undefined,"AUDIT_READ");
 operation("get","admin/cosmetics","List the appearance catalog including inactive items","Catalog",undefined,"COSMETICS_MANAGE");
-operation("post","admin/cosmetics","Create a cosmetic using object keys only","Id","Cosmetic","COSMETICS_MANAGE");
+operation("post","admin/cosmetics","Create a cosmetic using object keys, or a text title without media","Id","Cosmetic","COSMETICS_MANAGE");
 operation("put","admin/cosmetics/{id}","Replace an item of the same kind. Inactive items are unequipped.","Id","Cosmetic","COSMETICS_MANAGE");
 operation("get","admin/users/{id}/grants","Read a member's active inventory","Inventory",undefined,"COSMETICS_GRANT");
 operation("post","admin/users/{id}/grants","Grant a cosmetic, optionally until an expiry time","Id","GrantInput","COSMETICS_GRANT");

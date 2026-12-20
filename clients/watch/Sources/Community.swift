@@ -1,0 +1,300 @@
+import Foundation
+import Network
+import Security
+
+enum WatchFailure: Error, LocalizedError, Equatable {
+    case address, access, expired, busy, request, network, storage, locked, invalid, stale, handoff, microphone, systemCall, sound, disconnected
+
+    var errorDescription: String? {
+        switch self {
+        case .address: "请填写域名或 IP，不含端口。"
+        case .access: "没有此操作的权限"
+        case .expired: "登录已失效，请重新登录。"
+        case .busy: "操作频繁，请稍后重试。"
+        case .request: "请检查输入的内容"
+        case .network: "无法连接社区，请检查手表网络。"
+        case .storage: "无法保存登录状态"
+        case .locked: "请先解锁手表"
+        case .invalid: "服务器响应异常"
+        case .stale: "频道已更新，请重新打开。"
+        case .handoff: "另一台设备正在通话"
+        case .microphone: "请在系统设置中允许麦克风访问"
+        case .systemCall: "系统无法开始通话"
+        case .sound: "无法启用音频，请检查耳机或扬声器。"
+        case .disconnected: "通话已结束，请重新加入。"
+        }
+    }
+}
+
+struct Credential: Codable, Sendable {
+    let host, device, renewal: String
+    let deadline: Int64
+
+    // No synchronizable item, password or live access token. A new installation
+    // on the phone cannot accidentally rotate this watch's device grant.
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.chaozj.rble.watchkitapp",
+         kSecAttrAccount as String: "renewal-v1", kSecAttrSynchronizable as String: false]
+    }
+
+    static func load() throws -> Credential? {
+        var request = query
+        request[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        if status == errSecInteractionNotAllowed { throw WatchFailure.locked }
+        guard status == errSecSuccess, let data = item as? Data,
+              let credential = try? JSONDecoder().decode(Self.self, from: data) else { throw WatchFailure.storage }
+        return credential
+    }
+
+    func save() throws {
+        let fields: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: try JSONEncoder().encode(self)
+        ]
+        var status = SecItemUpdate(Self.query as CFDictionary, fields as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(Self.query.merging(fields) { _, new in new } as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw WatchFailure.storage }
+    }
+
+    static func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw WatchFailure.storage }
+    }
+}
+
+private final class SameServer: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+struct WatchProfile: Decodable, Sendable {
+    let id: Int64
+    let nickname, username: String
+}
+
+struct AccountSession: Decodable, Sendable {
+    let token, deviceId, resumeToken: String
+    let expiresAt, resumeUntil: Int64
+    let user: WatchProfile
+
+    // Some servers also emit the legacy camel-case expiry key.
+    enum CodingKeys: String, CodingKey {
+        case token, user
+        case deviceId = "device_id", resumeToken = "resume_token", expiresAt = "expires_at", resumeUntil = "resume_until"
+    }
+}
+
+struct Room: Decodable, Hashable, Identifiable, Sendable {
+    let id: UInt32
+    let instance, mode, nickname, name, avatar: String
+    var title: String { nickname.isEmpty ? name : nickname }
+    var isForum: Bool { mode == "forum" }
+    var isVoice: Bool { mode == "mixed" || mode == "voice_only" }
+    var symbol: String { isForum ? "text.bubble" : mode == "direct" ? "person" : "waveform" }
+
+    func path(_ suffix: String = "", topic: Int64? = nil) throws -> String {
+        guard instance.utf8.count == 32, instance.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) || (65...70).contains($0) }),
+              (topic ?? 1) > 0 else { throw WatchFailure.invalid }
+        return "channels/\(id)\(suffix)?instance=\(instance)" + (topic.map { "&topic=\($0)" } ?? "")
+    }
+}
+
+struct RoomPreview: Decodable, Sendable {
+    struct Member: Decodable, Identifiable, Sendable { let id: Int64; let nickname: String }
+    let canJoin, canBrowse: Bool
+    let announcement, latest: String
+    let latestId: Int64?
+    let latestBy: String?
+    let unread, mentions: Int
+    let members: [Member]
+}
+
+struct Community: Decodable, Sendable {
+    struct Direct: Decodable, Sendable { let room: Room; let preview: RoomPreview }
+    struct Layout: Decodable, Sendable {
+        struct Section: Decodable, Sendable { let channels: [String] }
+        let sections: [Section]
+    }
+    let channels: [Room]
+    let previews: [String: RoomPreview]
+    let direct: [Direct]?
+    let layout: Layout
+
+    var entries: [Room] {
+        var seen = Set<String>()
+        let directory = Dictionary(channels.map { ($0.instance, $0) }, uniquingKeysWith: { first, _ in first })
+        let ordered = layout.sections.flatMap(\.channels).compactMap { directory[$0] }
+        let pairs = direct ?? []
+        let activity = previews.mapValues { $0.latestId ?? 0 }.merging(
+            pairs.map { ($0.room.instance, $0.preview.latestId ?? 0) }, uniquingKeysWith: max)
+        return (ordered + channels + pairs.map(\.room))
+            .filter { seen.insert($0.instance).inserted }
+            .sorted { activity[$0.instance, default: 0] > activity[$1.instance, default: 0] }
+    }
+    func preview(_ room: Room) -> RoomPreview? {
+        previews[room.instance] ?? direct?.first(where: { $0.room.instance == room.instance })?.preview
+    }
+}
+
+struct WatchMessage: Decodable, Identifiable, Sendable {
+    struct Content: Decodable, Sendable {
+        struct Run: Decodable, Sendable { let text: String }
+        struct Card: Decodable, Sendable { let title: String }
+        let text: String
+        let runs: [Run]?
+        let card: Card?
+    }
+    let id, author, createdAt: Int64
+    let nickname: String
+    let content: Content?
+    let floor: Int?
+    var summary: String {
+        guard let content else { return "已撤回" }
+        if let title = content.card?.title { return title }
+        if let runs = content.runs, !runs.isEmpty { return runs.map(\.text).joined() }
+        return content.text.isEmpty ? "媒体附件 · 请在手机上查看" : content.text
+    }
+}
+struct WatchTopic: Decodable, Identifiable, Sendable {
+    let id: Int64
+    let title, summary: String
+    let replies: Int
+    let locked, archived: Bool
+}
+struct History: Decodable, Sendable {
+    struct Access: Decodable, Sendable { let send: Bool }
+    struct Channel: Decodable, Sendable { let id: UInt32; let instance: String }
+    let channel: Channel
+    let access: Access
+    let messages: [WatchMessage]
+    let topics: [WatchTopic]
+    let topic: WatchTopic?
+    let pins: [WatchMessage]
+    let opener: WatchMessage?
+    var rows: [WatchMessage] {
+        guard let opener, !messages.contains(where: { $0.id == opener.id }) else { return messages }
+        return [opener] + messages
+    }
+}
+
+struct WatchAPI: Sendable {
+    private static let network: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 12
+        configuration.timeoutIntervalForResource = 18
+        return URLSession(configuration: configuration, delegate: SameServer(), delegateQueue: nil)
+    }()
+    static let defaultHost = "chat.trih.top"
+    let host: String
+    private let root: String
+
+    init(_ raw: String) throws {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let address = value.isEmpty ? Self.defaultHost : value
+        let literal = address.hasPrefix("[") && address.hasSuffix("]") ? String(address.dropFirst().dropLast()) : address
+        if let v6 = IPv6Address(literal), !literal.contains("%"), !v6.isMulticast, literal != "::" {
+            host = literal
+            root = "https://[\(literal)]:64739/api/v1/"
+        } else {
+            let labels = address.split(separator: ".", omittingEmptySubsequences: false)
+            let ip = IPv4Address(address)
+            guard address.utf8.count <= 253, address != "0.0.0.0", ip?.isMulticast != true,
+                  ip != nil || address.utf8.contains(where: { (97...122).contains($0) }),
+                  labels.allSatisfy({ part in
+                    !part.isEmpty && part.utf8.count <= 63 && part.first != "-" && part.last != "-" &&
+                        part.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+                  }) else { throw WatchFailure.address }
+            host = address
+            root = "https://\(address):64739/api/v1/"
+        }
+    }
+
+    private func request<T: Decodable & Sendable>(_ route: String, method: String = "GET", token: String? = nil,
+                                                   body: Data? = nil) async throws -> T {
+        guard let url = URL(string: root + route) else { throw WatchFailure.address }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.httpBody = body
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await Self.network.data(for: req)
+        guard let http = response as? HTTPURLResponse, http.url == url, data.count <= 4 * 1024 * 1024 else {
+            throw WatchFailure.invalid
+        }
+        switch http.statusCode {
+        case 200, 201: break
+        case 401: throw route == "login" ? WatchFailure.request : WatchFailure.expired
+        case 403: throw WatchFailure.access
+        case 409 where route == "voice/tickets": throw WatchFailure.handoff
+        case 404, 409: throw WatchFailure.stale
+        case 429: throw WatchFailure.busy
+        case 500...599: throw WatchFailure.network
+        default: throw WatchFailure.request
+        }
+        let decoder = JSONDecoder()
+        if T.self != AccountSession.self { decoder.keyDecodingStrategy = .convertFromSnakeCase }
+        do { return try decoder.decode(T.self, from: data) }
+        catch { throw WatchFailure.invalid }
+    }
+
+    func authenticate(device: String, login: (String, String, String)? = nil,
+                      renewal: String? = nil, active: String? = nil) async throws -> AccountSession {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        var body: [String: Any] = ["device": ["device_id": device, "platform": "watchos",
+                                            "app_version": version, "icon_pack_version": 0] as [String: Any]]
+        var route = "session/resume"
+        if let (username, password, invite) = login {
+            body["username"] = username
+            body["password"] = password
+            body["remember"] = true
+            route = invite.isEmpty ? "login" : "register"
+            if !invite.isEmpty { body["invite_code"] = invite }
+        } else if let active { body["active_token"] = active }
+        let result: AccountSession = try await request(route, method: "POST", token: renewal,
+                                                       body: JSONSerialization.data(withJSONObject: body))
+        guard result.deviceId == device, result.token.utf8.count == 43, result.resumeToken.utf8.count == 43,
+              result.user.id > 0, result.expiresAt <= result.resumeUntil else { throw WatchFailure.invalid }
+        return result
+    }
+    private struct OK: Decodable { let ok: Bool }
+    private struct Ticket: Decodable { let ticket: String }
+    private struct Sent: Decodable { let id: Int64 }
+
+    func logout(_ token: String) async throws {
+        let _: OK = try await request("logout", method: "POST", token: token)
+    }
+    func directory(_ token: String) async throws -> Community {
+        try await request("community?inbox=true", token: token)
+    }
+    func voiceTicket(_ token: String, room: Room, takeover: Bool) async throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: ["takeover": takeover, "instance": room.instance] as [String: Any])
+        let response: Ticket = try await request("voice/tickets", method: "POST", token: token, body: data)
+        return response.ticket
+    }
+    func history(_ token: String, room: Room, topic: Int64?) async throws -> History {
+        let page: History = try await request(room.path(topic: topic), token: token)
+        guard page.channel.instance == room.instance, page.channel.id == room.id, page.topic?.id == topic else {
+            throw WatchFailure.stale
+        }
+        return page
+    }
+    func send(_ token: String, room: Room, topic: Int64?, text: String, nonce: String) async throws -> Int64 {
+        let data = try JSONSerialization.data(withJSONObject: ["nonce": nonce, "body": ["text": text]] as [String: Any])
+        let result: Sent = try await request(room.path("/messages", topic: topic), method: "POST", token: token, body: data)
+        return result.id
+    }
+    func read(_ token: String, room: Room, topic: Int64?, through: Int64) async throws {
+        let _: OK = try await request(room.path("/read/\(through)", topic: topic), method: "PUT", token: token)
+    }
+}

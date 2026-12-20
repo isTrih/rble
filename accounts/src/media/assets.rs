@@ -49,6 +49,12 @@ pub(crate) fn asset(db: &Connection, id: i64) -> Result<Value> {
         .as_deref()
         .map(serde_json::from_str::<Value>)
         .transpose()?;
+    if descriptor.is_null() && cosmetic.as_ref().is_some_and(|c| c["kind"] == "title") {
+        return Ok(
+            json!({"id":id, "revision":revision, "asset":null, "static_file":null,
+            "cosmetic":cosmetic, "resources":{}}),
+        );
+    }
     // Only follow confirmed upload groups bound when the asset was saved.
     // A descriptor is never an authority to read arbitrary object metadata.
     let mut files = Resources::new();

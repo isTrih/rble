@@ -282,6 +282,8 @@ impl Manager {
                 let me = self.access.account as u64 == selected;
                 form.set_is_me(me);
                 form.set_disabled(v["disabled"] == true);
+                form.set_can_voice_mute(v["can_voice_mute"] == true && !me);
+                form.set_voice_muted(v["voice_muted"] == true);
                 form.set_editable(self.access.has(2) && !me);
                 let mut details = vec![line("成员 ID", selected)];
                 if self.access.has(1) {

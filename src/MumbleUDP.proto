@@ -51,6 +51,10 @@ message Audio {
 
 	// A flag indicating whether this audio packet represents the end of transmission for the current audio stream
 	bool is_terminator = 16;
+
+	// Rble uplink only. Smoothed active speech attenuation in dBFS (1..42).
+	// Absent/zero means unknown. The relay selects and bounds the actual gain.
+	uint32 rble_speech_db = 1001;
 }
 
 /**

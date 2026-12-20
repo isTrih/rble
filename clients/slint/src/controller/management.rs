@@ -88,6 +88,7 @@ enum Proposal {
 fn bind(window: &AdminWindow) {
     let ui = window.global::<State>();
     ui.on_pieces(view::pieces);
+    ui.on_title_paint(|hex| view::title_paint(&hex));
     ui.on_skin(media::ornaments::get);
     ui.on_load_skin(media::ornaments::request);
     ui.on_choose(|kind| {

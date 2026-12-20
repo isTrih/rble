@@ -93,11 +93,11 @@ async fn return_to_same_channel_never_plays_or_sends_previous_visit() {
     // an earlier room cannot send into this one. The new frame must pass.
     let epoch = tx.capture_epoch();
     assert!(
-        tx.send_captured(epoch, original, 2, SILENCE.to_vec(), false)
+        tx.send_captured(epoch, original, 2, SILENCE.to_vec(), false, 0)
             .unwrap()
     );
     assert!(
-        tx.send_captured(epoch, current, 3, SILENCE.to_vec(), true)
+        tx.send_captured(epoch, current, 3, SILENCE.to_vec(), false, 26)
             .unwrap()
     );
     assert!(rx.send_opus(4, SILENCE.to_vec(), true).unwrap());
@@ -106,15 +106,27 @@ async fn return_to_same_channel_never_plays_or_sends_previous_visit() {
             loop {
                 if let Event::Audio { packet, via_udp } = voice.next().await.unwrap() {
                     assert!(!via_udp);
-                    break packet.frame_number;
+                    assert_eq!(packet.opus_data, SILENCE);
+                    assert_eq!(
+                        packet.rble_speech_db, 0,
+                        "capture metadata stays on the uplink"
+                    );
+                    break (packet.frame_number, packet.volume_adjustment);
                 }
             }
         })
         .await
         .expect("visit media timed out")
     };
-    assert_eq!(first(&mut a).await, 4);
-    assert_eq!(first(&mut b).await, 3);
+    // Legacy frames carry no gain override. A -26 dBFS voice receives +6 dB
+    // from the relay, without decoding or modifying a byte of the Opus data.
+    assert_eq!(first(&mut a).await, (4, 0.));
+    assert_eq!(first(&mut b).await, (3, 2.));
+    assert!(
+        tx.send_captured(epoch, current, 5, SILENCE.to_vec(), false, 5)
+            .unwrap()
+    );
+    assert_eq!(first(&mut b).await, (5, 0.25));
     assert_eq!(a.quality().local_send_drops, 0);
     assert_eq!(a.quality().local_receive_drops, 0);
     alice.logout().await.unwrap();

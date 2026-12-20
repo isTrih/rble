@@ -3,6 +3,7 @@ use crate::{Lane, Member};
 use rble_desktop::{ChatAction, Command, MessageMatch, Place, emoji};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::collections::VecDeque;
+use time::OffsetDateTime;
 
 #[derive(Default)]
 pub(super) struct Inbox {
@@ -10,6 +11,8 @@ pub(super) struct Inbox {
     current: Option<chat::Destination>,
     drafts: VecDeque<Saved>,
     last_seen: Option<i64>,
+    alerts: VecDeque<(u64, chat::Destination, i64)>,
+    mentioned: Option<i64>,
     pub(super) reading: Option<rble_desktop::ReadingPosition>,
     pub(super) trail: Vec<i64>,
 }
@@ -50,10 +53,112 @@ fn matches(p: &Place, d: &chat::Destination) -> bool {
     p.id == Some(d.channel) && p.instance == d.instance
 }
 
-fn lane(p: &Place, draft: bool) -> Lane {
+fn filtered<'a>(places: &'a [Place], filter: i32, query: &str) -> Vec<&'a Place> {
+    let query = query.trim().to_lowercase();
+    let hit = |s: &str| s.to_lowercase().contains(&query);
+    let mut rows = Vec::new();
+    let mut heading = None;
+    for place in places {
+        if place.id.is_none() {
+            heading = (filter == 2).then_some(place);
+            continue;
+        }
+        let view = &place.preview;
+        let include = match filter {
+            1 => view.unread > 0 || view.mentions > 0,
+            2 => place.mode != chat::Mode::Direct,
+            3 => place.mode == chat::Mode::Direct,
+            4 => {
+                matches!(place.mode, chat::Mode::Mixed | chat::Mode::VoiceOnly)
+                    && (view.can_join || !view.members.is_empty())
+            }
+            _ => true,
+        };
+        if !include
+            || !(query.is_empty()
+                || hit(&place.name)
+                || hit(&view.announcement)
+                || hit(&view.latest)
+                || hit(&view.latest_by)
+                || view.members.iter().any(|m| hit(&m.nickname)))
+        {
+            continue;
+        }
+        rows.extend(heading.take());
+        rows.push(place);
+    }
+    if filter != 2 {
+        rows.sort_by_key(|p| std::cmp::Reverse(p.preview.latest_id));
+    }
+    rows
+}
+
+#[test]
+fn inbox_order_preserves_the_directory_and_keeps_empty_sections_out_of_search() {
+    let row = |id, name: &str, mode, latest_id| Place {
+        id,
+        name: name.into(),
+        instance: name.into(),
+        avatar: String::new(),
+        mode,
+        preview: chat::Preview {
+            can_browse: id.is_some(),
+            latest_id,
+            ..Default::default()
+        },
+    };
+    let mut list = [
+        row(None, "游戏", chat::Mode::Mixed, 0),
+        row(Some(0), "Root", chat::Mode::Mixed, 0),
+        row(Some(1), "训练", chat::Mode::Mixed, 2),
+        row(None, "其他", chat::Mode::Mixed, 0),
+        row(Some(2), "日程", chat::Mode::Forum, 7),
+        row(None, "私聊", chat::Mode::Mixed, 0),
+        row(Some(3), "云雀", chat::Mode::Direct, 5),
+    ];
+    list[1].preview.can_join = true;
+    list[2].preview.mentions = 1;
+    list[4].preview.unread = 3;
+    list[4].preview.announcement = "比赛".into();
+    let names = |filter, query: &str| {
+        filtered(&list, filter, query)
+            .into_iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(0, ""), ["日程", "云雀", "训练", "Root"]);
+    assert_eq!(names(1, ""), ["日程", "训练"]);
+    assert_eq!(names(2, ""), ["游戏", "Root", "训练", "其他", "日程"]);
+    assert_eq!(names(2, " 比赛 "), ["其他", "日程"]);
+    assert_eq!(names(3, ""), ["云雀"]);
+    assert_eq!(names(4, "root"), ["Root"]);
+}
+
+fn activity(timestamp: i64, now: OffsetDateTime) -> SharedString {
+    let Ok(date) = OffsetDateTime::from_unix_timestamp(timestamp) else {
+        return "".into();
+    };
+    if timestamp <= 0 {
+        return "".into();
+    }
+    let date = date.to_offset(now.offset());
+    match (now.date() - date.date()).whole_days() {
+        0 => format!("{:02}:{:02}", date.hour(), date.minute()).into(),
+        1 => "昨天".into(),
+        _ => format!("{}/{}", date.month() as u8, date.day()).into(),
+    }
+}
+
+fn lane(p: &Place, draft: bool, now: OffsetDateTime) -> Lane {
     let view = &p.preview;
     let hint = if !view.can_browse {
         "仅限频道内成员".into()
+    } else if !view.latest.is_empty() {
+        if p.mode == chat::Mode::Direct || view.latest_by.is_empty() {
+            view.latest.clone()
+        } else {
+            format!("{} · {}", view.latest_by, view.latest)
+        }
     } else if !view.announcement.is_empty() {
         format!("公告 · {}", view.announcement)
     } else if !view.members.is_empty() {
@@ -63,8 +168,6 @@ fn lane(p: &Place, draft: bool) -> Lane {
             .map(|m| m.nickname.as_str())
             .collect::<Vec<_>>()
             .join("、")
-    } else if !view.latest.is_empty() {
-        view.latest.clone()
     } else {
         match p.mode {
             chat::Mode::VoiceOnly => "纯语音",
@@ -77,6 +180,7 @@ fn lane(p: &Place, draft: bool) -> Lane {
     Lane {
         id: p.id.map_or(-1, |v| v as i32),
         label: p.name.as_str().into(),
+        activity: activity(view.latest_at, now),
         draft,
         heading: p.id.is_none(),
         avatar: p.avatar.as_str().into(),
@@ -98,6 +202,48 @@ fn lane(p: &Place, draft: bool) -> Lane {
 }
 
 impl Controller {
+    pub(super) fn mention(&mut self, dest: chat::Destination, message: i64) {
+        if self.account_id <= 0 {
+            return;
+        }
+        let key = u64::from_str_radix(&chat::nonce()[..16], 16).unwrap_or_default();
+        if self.inbox.alerts.len() >= 32 {
+            self.inbox.alerts.pop_front();
+        }
+        self.inbox.alerts.push_back((key, dest, message));
+        crate::mentions::post(key, self.room.is_some());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn open_mention(&mut self, key: u64) {
+        let Some(index) = self.inbox.alerts.iter().position(|a| a.0 == key) else {
+            return;
+        };
+        let Some((_, dest, message)) = self.inbox.alerts.remove(index) else {
+            return;
+        };
+        self.show();
+        if !self
+            .inbox
+            .places
+            .iter()
+            .any(|p| matches(p, &dest) && p.preview.can_browse && p.mode != chat::Mode::VoiceOnly)
+        {
+            self.update_error("无法打开此会话，频道或权限已变化。");
+            return;
+        }
+        self.browse(dest.channel as i32, dest.topic);
+        if self.inbox.current.as_ref() == Some(&dest) {
+            if self.snapshot.is_some() {
+                self.chat(ChatAction::Locate {
+                    id: message,
+                    origin: None,
+                });
+            } else {
+                self.inbox.mentioned = Some(message);
+            }
+        }
+    }
     pub(super) fn selected_place(&self) -> Option<&Place> {
         let d = self.inbox.current.as_ref()?;
         self.inbox.places.iter().find(|p| matches(p, d))
@@ -138,18 +284,36 @@ impl Controller {
         ui.set_members(ModelRc::new(VecModel::from(peers)));
     }
 
-    pub(super) fn render_community(&self) {
+    pub(crate) fn render_lanes(&self) {
         if !self.visible {
             return;
         }
         let ui = self.window.global::<State>();
+        let rows = filtered(
+            &self.inbox.places,
+            ui.get_inbox_filter(),
+            &ui.get_inbox_query(),
+        );
+        let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
         ui.set_lanes(ModelRc::new(VecModel::from(
-            self.inbox
-                .places
-                .iter()
-                .map(|p| lane(p, self.inbox.drafts.iter().any(|d| matches(p, &d.target))))
+            rows.into_iter()
+                .map(|p| {
+                    lane(
+                        p,
+                        self.inbox.drafts.iter().any(|d| matches(p, &d.target)),
+                        now,
+                    )
+                })
                 .collect::<Vec<_>>(),
         )));
+    }
+
+    pub(super) fn render_community(&self) {
+        if !self.visible {
+            return;
+        }
+        self.render_lanes();
+        let ui = self.window.global::<State>();
         ui.set_browsing(self.inbox.current.as_ref().map_or(-1, |d| d.channel as i32));
         if let Some(place) = self.selected_place() {
             ui.set_destination(place.name.as_str().into());
@@ -218,6 +382,7 @@ impl Controller {
         if self.inbox.current.as_ref() == Some(&dest) {
             return;
         }
+        self.inbox.mentioned = None;
         if !self.desktop.dispatch(Command::Browse {
             destination: allowed.then(|| dest.clone()),
         }) {
@@ -391,6 +556,9 @@ impl Controller {
             }
         }
         self.snapshot = Some(page);
+        if let Some(id) = self.inbox.mentioned.take() {
+            self.chat(ChatAction::Locate { id, origin: None });
+        }
         self.seen();
     }
 

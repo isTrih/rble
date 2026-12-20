@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -25,11 +26,17 @@ internal data class DecorationKey(val asset: Long, val revision: Long, val motio
     fun json() = obj("asset_id" to asset, "revision" to revision, "motion" to motion)
 }
 internal fun JSONObject.decorationKey(): DecorationKey? {
+    if (optBoolean("text_only") || (has("asset") && isNull("asset"))) return null
     val asset = number("asset_id") ?: return null
     val revision = number("revision") ?: return null
     return if (asset > 0 && revision >= 0) DecorationKey(asset, revision, optBoolean("motion")) else null
 }
-internal data class Emblem(val key: DecorationKey?, val label: String)
+internal fun String.titleInk(): Color? {
+    if (length !in listOf(7, 9) || !startsWith('#')) return null
+    return substring(1, 7).toIntOrNull(16)?.let { Color(0xFF000000.toInt() or it) }
+}
+
+internal data class Emblem(val key: DecorationKey?, val label: String, val color: Color? = null)
 internal data class Worn(
     val avatar: DecorationKey? = null, val frame: DecorationKey? = null,
     val title: Emblem? = null, val badges: List<Emblem> = emptyList(),
@@ -39,7 +46,7 @@ internal fun JSONObject.equipment(): Worn {
     val data = optJSONObject("equipment") ?: return Worn()
     fun one(name: String) = data.optJSONArray(name)?.optJSONObject(0)?.decorationKey()
     fun named(name: String) = data.rows(name) {
-        Emblem(it.decorationKey(), it.text("label").trim())
+        Emblem(it.decorationKey(), it.text("label").trim(), it.text("color").titleInk())
     }.filter { it.label.isNotEmpty() && it.label.length <= 128 && it.label.none(Char::isISOControl) }
     return Worn(one("avatar"), one("avatar_frame"), named("title").firstOrNull(),
         named("badge").take(16), one("chat_bubble"), one("profile_background"), one("ui_background"))
@@ -102,11 +109,17 @@ internal fun Nameplate(worn: Worn, all: Boolean = false) {
             worn.title?.let { title ->
                 val plate = decoration(title.key)
                 val gradient = plate?.gradient.orEmpty().map { it.copy(alpha = 0.11f) }
-                Box(Modifier.widthIn(max = 112.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFFEDEEFE))) {
+                val ink = plate?.ink ?: title.color ?: Color(0xFF383B8C)
+                val surface = when {
+                    title.key != null || ink.luminance() <= 0.13f -> Color(0xFFEDEEFE)
+                    ink.luminance() >= 0.18f -> Color.Black
+                    else -> Color.White
+                }
+                Box(Modifier.widthIn(max = if (all) 240.dp else 148.dp).clip(RoundedCornerShape(5.dp)).background(surface)) {
                     if (gradient.size > 1) Box(Modifier.matchParentSize().background(Brush.horizontalGradient(gradient)))
                     if (plate != null) Art(plate.base, Modifier.matchParentSize(), 0.12f)
                     Text(title.label, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, color = plate?.ink ?: Color(0xFF383B8C),
+                        overflow = TextOverflow.Ellipsis, color = ink,
                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 }
             }

@@ -48,9 +48,25 @@
 		C9CB3724CC4CCE1D017BBE93 /* VoiceAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34AC372793A6491B3AD8881E /* VoiceAttributes.swift */; };
 		F2303012ED780E853EAB116D /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EDAC571BDBE7F87CA8A1927 /* Components.swift */; };
 		FA37F602BCF101D101E3FC63 /* AudioSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8C08F391FE32791F5AC1EB3 /* AudioSession.swift */; };
+		1122FE529DC4DBB11A07517A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C25549F7B6B8F8AC22FEC03A /* Assets.xcassets */; };
+		28438EDBA20670FAE5888E85 /* WatchStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3339334DD9957853B214A29E /* WatchStore.swift */; };
+		88E473D5D16CA1F6F956AFF7 /* Community.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB7AB27837A45304D501916C /* Community.swift */; };
+		9E001F0537BC2C722CD6CDAC /* WatchCall.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAC80293D647D2C09CA8137A /* WatchCall.swift */; };
+		BD4F604814BFC1CAC246BC67 /* WatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA95A79101DB62223C879645 /* WatchApp.swift */; };
+		BDD759C33A3A608D4C72A79E /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9CBFA7AFF4EF69C933E60290 /* PrivacyInfo.xcprivacy */; };
+		E3E2E00DC43365C7160B6176 /* Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADBB159BD4315968AD6CB489 /* Transport.swift */; };
+		EC7707723B86E9421AF79D8F /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A1D6AA7C769BAEB4568E9782 /* LICENSE */; };
+		FBF95F9D207916D7BD0C5A9C /* RbleWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 25584D41BFD467F78F9C7878 /* RbleWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		4061E9A771CB5F360B13FF46 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8A2642D2C03E7E8C52A7A9CD /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A7E374FC7B710251E2AD4F58;
+			remoteInfo = RbleWatch;
+		};
 		5CCC6956486C274D8502C4C7 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 8A2642D2C03E7E8C52A7A9CD /* Project object */;
@@ -70,6 +86,17 @@
 				B1F46B532A9BDD66D8D8EE93 /* VoiceActivity.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		97E8BC0BA06A56B93472DF6F /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				FBF95F9D207916D7BD0C5A9C /* RbleWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -120,6 +147,16 @@
 		E10630873DE7CC2AFEA9D87E /* App.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		E8ED9D70AA91514644DC1565 /* Types.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Types.swift; sourceTree = "<group>"; };
 		EED2554E3F128B7ACB29F3C8 /* Settings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
+		0949FDDD4F0AD4BEFDC48967 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		25584D41BFD467F78F9C7878 /* RbleWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RbleWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3339334DD9957853B214A29E /* WatchStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WatchStore.swift; sourceTree = "<group>"; };
+		64FAE8CDBBA50D7DC6C2F674 /* RbleWatch.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = RbleWatch.h; sourceTree = "<group>"; };
+		ADBB159BD4315968AD6CB489 /* Transport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Transport.swift; sourceTree = "<group>"; };
+		BB7AB27837A45304D501916C /* Community.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Community.swift; sourceTree = "<group>"; };
+		C25549F7B6B8F8AC22FEC03A /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		CD01E30D9E2AF875062E3F01 /* build-core.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = "build-core.sh"; sourceTree = "<group>"; };
+		DAC80293D647D2C09CA8137A /* WatchCall.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WatchCall.swift; sourceTree = "<group>"; };
+		EA95A79101DB62223C879645 /* WatchApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WatchApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -139,6 +176,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		92D4AE4139E5D0E92EE8CACA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -149,6 +193,32 @@
 				64DAD77C508FFBB6B4FCDC72 /* Foundation.framework */,
 			);
 			name = iOS;
+			sourceTree = "<group>";
+		};
+		3DFECC4B87DCD9D67E9448E1 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				BB7AB27837A45304D501916C /* Community.swift */,
+				ADBB159BD4315968AD6CB489 /* Transport.swift */,
+				EA95A79101DB62223C879645 /* WatchApp.swift */,
+				DAC80293D647D2C09CA8137A /* WatchCall.swift */,
+				3339334DD9957853B214A29E /* WatchStore.swift */,
+			);
+			name = Sources;
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		5FD5D00451B5EF94F92B9031 /* Watch */ = {
+			isa = PBXGroup;
+			children = (
+				3DFECC4B87DCD9D67E9448E1 /* Sources */,
+				64FAE8CDBBA50D7DC6C2F674 /* RbleWatch.h */,
+				0949FDDD4F0AD4BEFDC48967 /* Info.plist */,
+				CD01E30D9E2AF875062E3F01 /* build-core.sh */,
+				C25549F7B6B8F8AC22FEC03A /* Assets.xcassets */,
+			);
+			name = Watch;
+			path = ../watch;
 			sourceTree = "<group>";
 		};
 		948DAB6D559627B445FC39E7 /* VoiceActivity */ = {
@@ -167,6 +237,7 @@
 			children = (
 				796A577470F694CEA1391357 /* Rble.app */,
 				8C8E5F2DDAF1051CBC37D37A /* VoiceActivity.appex */,
+				25584D41BFD467F78F9C7878 /* RbleWatch.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -224,6 +295,7 @@
 				52A2B0BFBC7B818FF78615CF /* build-core.sh */,
 				D294D8C798E68E075580C6F7 /* Rble.h */,
 				948DAB6D559627B445FC39E7 /* VoiceActivity */,
+				5FD5D00451B5EF94F92B9031 /* Watch */,
 			);
 			sourceTree = "<group>";
 		};
@@ -255,6 +327,24 @@
 			productReference = 8C8E5F2DDAF1051CBC37D37A /* VoiceActivity.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A7E374FC7B710251E2AD4F58 /* RbleWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D4874BB17E968B583C979C1D /* Build configuration list for PBXNativeTarget "RbleWatch" */;
+			buildPhases = (
+				B4BEC0506953BB3D33C9EE45 /* Build Rust watch voice core */,
+				192B21EF385CA1C16A701903 /* Sources */,
+				92D4AE4139E5D0E92EE8CACA /* Frameworks */,
+				19A202C81005C7137235ACFE /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RbleWatch;
+			productName = RbleWatch;
+			productReference = 25584D41BFD467F78F9C7878 /* RbleWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
 		EDB776532C6AE58C17D16587 /* Rble */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = F9E321ADCA95E5A99D09C7F7 /* Build configuration list for PBXNativeTarget "Rble" */;
@@ -264,11 +354,13 @@
 				50BB4E1D5D8BA881E9FB507E /* Frameworks */,
 				BB620B32CDC21BF103684FBD /* Resources */,
 				847102FA5FF37661D5E27396 /* Embed App Extensions */,
+				97E8BC0BA06A56B93472DF6F /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				5674F836796590F4F7A4B198 /* PBXTargetDependency */,
+				64083B63CCB44CA3020BBB7F /* PBXTargetDependency */,
 			);
 			name = Rble;
 			productName = Rble;
@@ -302,11 +394,22 @@
 			targets = (
 				EDB776532C6AE58C17D16587 /* Rble */,
 				208E3137D6BDC5E74054E1CF /* VoiceActivity */,
+				A7E374FC7B710251E2AD4F58 /* RbleWatch */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		19A202C81005C7137235ACFE /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1122FE529DC4DBB11A07517A /* Assets.xcassets in Resources */,
+				BDD759C33A3A608D4C72A79E /* PrivacyInfo.xcprivacy in Resources */,
+				EC7707723B86E9421AF79D8F /* LICENSE in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		2466D77C82398FEE636D5F97 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -349,9 +452,42 @@
 			shellScript = "\"/bin/sh\" \"$SRCROOT/build-core.sh\"";
 			showEnvVarsInLog = 0;
 		};
+		B4BEC0506953BB3D33C9EE45 /* Build Rust watch voice core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust watch voice core";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/librble_watch.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/../watch/build-core.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		192B21EF385CA1C16A701903 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				88E473D5D16CA1F6F956AFF7 /* Community.swift in Sources */,
+				E3E2E00DC43365C7160B6176 /* Transport.swift in Sources */,
+				BD4F604814BFC1CAC246BC67 /* WatchApp.swift in Sources */,
+				9E001F0537BC2C722CD6CDAC /* WatchCall.swift in Sources */,
+				28438EDBA20670FAE5888E85 /* WatchStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		26CBFE9E85728B83DE1826DD /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -408,9 +544,46 @@
 			target = 208E3137D6BDC5E74054E1CF /* VoiceActivity */;
 			targetProxy = 5CCC6956486C274D8502C4C7 /* PBXContainerItemProxy */;
 		};
+		64083B63CCB44CA3020BBB7F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = RbleWatch;
+			target = A7E374FC7B710251E2AD4F58 /* RbleWatch */;
+			targetProxy = 4061E9A771CB5F360B13FF46 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		0B33C9C551018B85E13000C8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 21;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ../watch/Info.plist;
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)",
+				);
+				MARKETING_VERSION = 0.2.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lrble_watch",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.chaozj.rble.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				"EXCLUDED_ARCHS[sdk=watchsimulator*]" = x86_64;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_OBJC_BRIDGING_HEADER = ../watch/RbleWatch.h;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
 		16E1656EB6D801789BC1FFD2 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -419,7 +592,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -435,7 +608,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/../../target/aarch64-apple-ios-sim/release",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lrble_desktop",
@@ -531,6 +704,38 @@
 			};
 			name = Debug;
 		};
+		59E751CC1A9CB512D8334B52 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 21;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ../watch/Info.plist;
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)",
+				);
+				MARKETING_VERSION = 0.2.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lrble_watch",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.chaozj.rble.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				"EXCLUDED_ARCHS[sdk=watchsimulator*]" = x86_64;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_OBJC_BRIDGING_HEADER = ../watch/RbleWatch.h;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				VALIDATE_PRODUCT = YES;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
 		9497ABFFC2A5DF880DA7B45D /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -595,7 +800,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -611,7 +816,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/../../target/aarch64-apple-ios-sim/debug",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lrble_desktop",
@@ -649,13 +854,13 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chaozj.rble.VoiceActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -676,13 +881,13 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chaozj.rble.VoiceActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -715,6 +920,15 @@
 			buildConfigurations = (
 				FAB95850496CAE84E55A8CFD /* Release */,
 				CACE681D788598D2A3A0EFE4 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D4874BB17E968B583C979C1D /* Build configuration list for PBXNativeTarget "RbleWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59E751CC1A9CB512D8334B52 /* Release */,
+				0B33C9C551018B85E13000C8 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

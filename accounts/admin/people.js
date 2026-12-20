@@ -97,8 +97,14 @@ function accountActions(row,reload) {
     }
   }),key==="enable"?"":"danger")
   const disconnect=t("所有已登录设备、语音和消息连接将被断开。","All sessions, voice and messaging connections will close.")
+  const mute=row.voice_muted?t("解除禁麦","Lift server mute"):t("全服禁麦","Server mute")
+  const voice=row.can_voice_mute&&button(mute,()=>confirm(mute+" · "+row.nickname,
+    t("保留通话和收听，解除限制不会打开成员主动关闭的麦克风。","Listening remains active. Lifting this restriction preserves the member’s own mute."),async()=>{
+      await api("admin/users/"+row.id+"/voice-mute","PUT",{muted:!row.voice_muted})
+      return reload
+    }))
   return row.disabled ? action("enable",t("启用账号","Enable"),t("该成员可再次登录。","This member will be able to sign in again.")):
-    group(action("signout",t("强制下线","Sign out everywhere"),disconnect),
+    group(voice,action("signout",t("强制下线","Sign out everywhere"),disconnect),
       action("reset",t("重置密码","Reset password"),t("原密码立即失效，所有设备下线。请在 15 分钟内安全交付一次性重置码。","This invalidates the password and all sessions. Deliver the reset code securely within 15 minutes.")),
       action("disable",t("禁用账号","Disable"),disconnect))
 }

@@ -1,0 +1,16 @@
+[package]
+name = "rble-watch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[target.'cfg(target_os = "watchos")'.dependencies]
+rble-core = { path = "../../crates/rble-core", default-features = false, features = ["voice-codec"] }
+tokio = { version="1",features=["rt","macros","sync","time"] }
+zeroize.workspace = true

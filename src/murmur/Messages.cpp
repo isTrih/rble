@@ -328,6 +328,17 @@ void Server::finishAuthentication(ServerUser *uSource, MumbleProto::Authenticate
 			}
 		}
 	}
+	// An explicitly chosen channel must still be the same instance and admit
+	// this member. Never displace a live device to fall back into another room.
+	if (uSource->accountStrictChannel && (!lc || !hasPermission(uSource, lc, ChanACL::Enter)
+										   || isChannelFull(lc, uSource))) {
+		MumbleProto::Reject denied;
+		denied.set_reason("Voice destination unavailable");
+		denied.set_type(MumbleProto::Reject_RejectType_ServerFull);
+		sendMessage(uSource, denied);
+		uSource->rejectConnection();
+		return;
+	}
 	const int lastChannelID = lc ? -1 : readLastChannel(uSource->iId);
 	if (lastChannelID >= 0) {
 		lc = qhChannels.value(static_cast< unsigned int >(lastChannelID));
@@ -472,6 +483,8 @@ void Server::finishAuthentication(ServerUser *uSource, MumbleProto::Authenticate
 
 	mpus.set_session(uSource->uiSession);
 	mpus.set_name(u8(uSource->qsName));
+	if (uSource->accountVoiceMuted)
+		mpus.set_mute(true);
 	if (uSource->iId >= 0) {
 		mpus.set_user_id(static_cast< unsigned int >(uSource->iId));
 
@@ -534,7 +547,7 @@ void Server::finishAuthentication(ServerUser *uSource, MumbleProto::Authenticate
 			mpus.set_channel_id(u->cChannel->iId);
 		if (u->bDeaf)
 			mpus.set_deaf(true);
-		else if (u->bMute)
+		if (u->bMute || u->accountVoiceMuted)
 			mpus.set_mute(true);
 		if (u->bSuppress)
 			mpus.set_suppress(true);
@@ -1046,6 +1059,8 @@ void Server::msgUserState(ServerUser *uSource, MumbleProto::UserState &msg) {
 				msg.set_deaf(false);
 				pDstServerUser->bDeaf = false;
 			}
+			if (pDstServerUser->accountVoiceMuted)
+				msg.set_mute(true);
 		}
 		if (msg.has_suppress())
 			pDstServerUser->bSuppress = msg.suppress();

@@ -271,7 +271,14 @@ impl Controller {
             && form.get_dirty()
             && matches!(
                 op,
-                "reset" | "disable" | "enable" | "signout" | "assignments" | "assign" | "unassign"
+                "reset"
+                    | "disable"
+                    | "enable"
+                    | "signout"
+                    | "voice-mute"
+                    | "assignments"
+                    | "assign"
+                    | "unassign"
             )
         {
             return issue(&ui, "请先保存资料，或刷新以放弃修改。");
@@ -379,7 +386,7 @@ impl Controller {
                 ui.set_catalog_target(member.to_string().into());
             }
             "save" | "remove" | "assign" | "unassign" | "disable" | "enable" | "signout"
-            | "reset" => {
+            | "reset" | "voice-mute" => {
                 let result = self.manager.operation(page, &form, op, key);
                 match result {
                     Ok((action, title, note)) => {

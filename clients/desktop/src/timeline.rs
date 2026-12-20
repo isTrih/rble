@@ -119,6 +119,7 @@ pub struct ReadingPosition {
 pub(super) struct Selection {
     pub current: watch::Sender<Option<Destination>>,
     positions: RefCell<VecDeque<(Destination, ReadingPosition)>>,
+    mentions: RefCell<VecDeque<(Destination, i64)>>,
 }
 
 impl Selection {
@@ -126,6 +127,7 @@ impl Selection {
         Self {
             current: watch::Sender::new(None),
             positions: RefCell::default(),
+            mentions: RefCell::default(),
         }
     }
 
@@ -133,18 +135,42 @@ impl Selection {
         let visible = |p: &Place, d: &Destination| {
             p.id == Some(d.channel) && p.instance == d.instance && p.preview.can_browse
         };
-        self.positions.borrow_mut().retain(|(d, _)| {
+        let can_read = |d: &Destination| {
             places.iter().any(|p| {
                 visible(p, d)
                     && p.mode != Mode::VoiceOnly
                     && (p.mode != Mode::Forum || d.topic.is_some())
             })
-        });
+        };
+        self.positions.borrow_mut().retain(|(d, _)| can_read(d));
+        self.mentions.borrow_mut().retain(|(d, _)| can_read(d));
         self.current.send_if_modified(|current| {
             current
                 .take_if(|d| !places.iter().any(|p| visible(p, d)))
                 .is_some()
         });
+    }
+
+    // Notification taps can outlive the initial history page. Only accept a
+    // message observed on this account's authenticated stream, in this visit's
+    // exact channel instance and thread. History still rechecks the server ACL.
+    pub(super) fn note_mention(&self, dest: &Destination, id: i64) -> bool {
+        let mut items = self.mentions.borrow_mut();
+        if items.iter().any(|(_, m)| *m == id) {
+            return false;
+        }
+        if items.len() >= 128 {
+            items.pop_front();
+        }
+        items.push_back((dest.clone(), id));
+        true
+    }
+
+    fn mentioned(&self, dest: &Destination, id: i64) -> bool {
+        self.mentions
+            .borrow()
+            .iter()
+            .any(|(d, m)| d == dest && *m == id)
     }
 
     fn read(&self, dest: &Destination) -> Option<ReadingPosition> {
@@ -533,7 +559,10 @@ impl Visit<'_> {
                 let referenced = view.messages.iter().chain(&view.pins).any(|row| {
                     Some(row.id) == *origin && row.quote.as_ref().is_some_and(|q| q.id == *id)
                 });
-                if !contains(view, *id) && !referenced && !view.pins.iter().any(|row| row.id == *id)
+                if !contains(view, *id)
+                    && !referenced
+                    && !view.pins.iter().any(|row| row.id == *id)
+                    && !self.selection.mentioned(&self.dest, *id)
                 {
                     return Err(Error::Api(409, "channel_changed".into()));
                 }
@@ -697,6 +726,25 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mention_navigation_is_bound_to_session_channel_and_thread() {
+        let selected = Selection::new();
+        let mut dest = Destination {
+            channel: 2,
+            instance: "room".into(),
+            topic: Some(9),
+        };
+        assert!(selected.note_mention(&dest, 11));
+        assert!(!selected.note_mention(&dest, 11));
+        assert!(selected.mentioned(&dest, 11));
+        assert!(!Selection::new().mentioned(&dest, 11));
+        dest.topic = None;
+        assert!(!selected.mentioned(&dest, 11));
+        dest.topic = Some(9);
+        selected.restrict(&[]);
+        assert!(!selected.mentioned(&dest, 11));
+    }
+
     #[test]
     fn queued_receipts_never_target_another_instance_or_topic() {
         let read = ChatRequest {

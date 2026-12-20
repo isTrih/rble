@@ -5,6 +5,7 @@ mod devices;
 mod dsp;
 pub mod mixer;
 mod port;
+mod samples;
 mod sound_check;
 use crate::{Error, Result, media::Audio, voice::VoiceSender};
 pub use devices::{Devices, devices};
@@ -41,6 +42,7 @@ pub struct Options {
     pub ptt_key: String,
     pub noise_suppression: bool,
     pub echo_cancellation: bool,
+    pub join_sound: bool,
     #[serde(skip)]
     pub pressed: bool,
 }
@@ -57,6 +59,7 @@ impl Default for Options {
             pressed: false,
             noise_suppression: true,
             echo_cancellation: true,
+            join_sound: true,
         }
     }
 }
@@ -241,7 +244,7 @@ pub struct Engine {
     sender: VoiceSender,
     gate: Arc<Gate>,
     settings: Arc<Mutex<Settings>>,
-    packets: mpsc::SyncSender<(u64, Instant, Audio)>,
+    packets: mpsc::SyncSender<(u64, Instant, Option<Audio>)>,
     levels: watch::Sender<BTreeMap<u32, u16>>,
     worker: thread::JoinHandle<()>,
     status: watch::Receiver<Status>,
@@ -337,14 +340,20 @@ impl Engine {
         self.worker.thread().unpark();
     }
     pub fn receive(&self, at: Instant, packet: Audio) {
+        self.enqueue(at, Some(packet));
+    }
+    pub fn joined(&self) {
+        self.enqueue(Instant::now(), None);
+    }
+    fn enqueue(&self, at: Instant, packet: Option<Audio>) {
         let epoch = self.gate.revision();
         if epoch & DEAF != 0 {
             return;
         }
         match self.packets.try_send((room(epoch), at, packet)) {
             Ok(()) => self.worker.thread().unpark(),
-            Err(mpsc::TrySendError::Full(_)) => self.sender.receive_drops(1),
-            Err(mpsc::TrySendError::Disconnected(_)) => {}
+            Err(mpsc::TrySendError::Full((_, _, Some(_)))) => self.sender.receive_drops(1),
+            Err(_) => {}
         }
     }
     pub fn playback(&self) -> Playback {
@@ -402,7 +411,7 @@ struct Worker {
     meter: Arc<Meter>,
     gate: Arc<Gate>,
     settings: Arc<Mutex<Settings>>,
-    rx: mpsc::Receiver<(u64, Instant, Audio)>,
+    rx: mpsc::Receiver<(u64, Instant, Option<Audio>)>,
     levels: watch::Receiver<BTreeMap<u32, u16>>,
     tx: watch::Sender<Status>,
     sender: VoiceSender,
@@ -535,9 +544,9 @@ impl Worker {
             let limit = self.sender.max_bandwidth();
             if reset || limit != bandwidth {
                 if mic.as_mut().is_some_and(Microphone::stop) && visit == previous_visit {
-                    let _ = self
-                        .sender
-                        .send_captured(capture_epoch, visit, seq, Vec::new(), true);
+                    let _ =
+                        self.sender
+                            .send_captured(capture_epoch, visit, seq, Vec::new(), true, 0);
                     seq += 1;
                 }
                 if limit != bandwidth {
@@ -564,6 +573,12 @@ impl Worker {
             for (channel, at, packet) in self.rx.try_iter().take(96) {
                 if output.stream.is_some() && channel == room(revision) {
                     let delay = at.elapsed();
+                    let Some(packet) = packet else {
+                        if opts.join_sound && !opts.deaf && delay <= crate::voice::MAX_QUEUE_AGE {
+                            mixer.joined();
+                        }
+                        continue;
+                    };
                     self.meter
                         .receive_queue_peak_us
                         .fetch_max(delay.as_micros() as u64, Ordering::Relaxed);
@@ -630,8 +645,14 @@ impl Worker {
                             && self.gate.revision() == revision
                         {
                             let last = payload.is_empty();
-                            self.sender
-                                .send_captured(capture_epoch, visit, seq, payload, last)?;
+                            self.sender.send_captured(
+                                capture_epoch,
+                                visit,
+                                seq,
+                                payload,
+                                last,
+                                mic.speech_db(),
+                            )?;
                             seq += if last { 1 } else { mic.packet_ticks() };
                         }
                         if processing.elapsed() >= Duration::from_millis(10) {
@@ -643,9 +664,14 @@ impl Worker {
                 if transmit().is_err() {
                     input.lost(now);
                     if mic.stop() {
-                        let _ =
-                            self.sender
-                                .send_captured(capture_epoch, visit, seq, Vec::new(), true);
+                        let _ = self.sender.send_captured(
+                            capture_epoch,
+                            visit,
+                            seq,
+                            Vec::new(),
+                            true,
+                            0,
+                        );
                         seq += 1;
                     }
                 }

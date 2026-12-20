@@ -112,12 +112,16 @@ impl Actor {
         let other = resolve(db, target, String::new(), &[])?;
         // A password reset or role reassignment must never grant a privilege
         // through a lower-ranked account that the actor doesn't have.
-        if !self.permissions.contains(other.permissions)
-            || (other.priority >= self.priority && !(self.owner && other.owner))
-        {
+        if !self.can_manage(&other) {
             return Err(Error::FORBIDDEN);
         }
         Ok(())
+    }
+
+    pub(crate) fn can_manage(&self, other: &Actor) -> bool {
+        self.id != other.id
+            && self.permissions.contains(other.permissions)
+            && (other.priority < self.priority || (self.owner && other.owner))
     }
 }
 
@@ -310,6 +314,9 @@ pub fn set_role(
             "INSERT OR IGNORE INTO user_roles(account,role) VALUES(?,?)",
             params![user, role],
         )?;
+        if role == OWNER {
+            db.execute("DELETE FROM voice_mutes WHERE account=?", [user])?;
+        }
         // An explicit administrative grant takes precedence over an earlier
         // automatic reward. A later plugin command cannot revoke this grant.
         db.execute(

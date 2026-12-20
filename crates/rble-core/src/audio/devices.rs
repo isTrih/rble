@@ -1,5 +1,6 @@
 //! Device callbacks only convert interleaved samples and access lock-free rings.
 //! Resampling, Opus, network and UI notifications happen off the audio thread.
+use super::samples::{MAX_AGE_MS, Reader, Sample, filter, fresh};
 use super::{
     Gate, Meter,
     mixer::{FRAME, RATE, TICK},
@@ -10,10 +11,7 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
-use rubato::{
-    Resampler, SincFixedIn, SincFixedOut, SincInterpolationParameters, SincInterpolationType,
-    WindowFunction,
-};
+use rubato::{Resampler, SincFixedIn};
 use serde::Serialize;
 use std::sync::{
     Arc,
@@ -91,19 +89,6 @@ fn select(name: &str, input: bool) -> Result<(Device, SupportedStreamConfig)> {
         return Err(Error::AudioDevice);
     }
     Ok((device, config))
-}
-
-// Only non-native device rates pay for this. A short windowed sinc keeps
-// energy above the lower Nyquist limit out of the audible band. Bound
-// filter delay at two milliseconds even for Bluetooth telephony rates.
-fn filter(input: u32, output: u32) -> SincInterpolationParameters {
-    SincInterpolationParameters {
-        sinc_len: (64 * input.div_ceil(output)).min(input / 250) as usize,
-        f_cutoff: 0.9,
-        oversampling_factor: 64,
-        interpolation: SincInterpolationType::Linear,
-        window: WindowFunction::Blackman,
-    }
 }
 
 struct Convert {
@@ -203,115 +188,6 @@ impl Notify {
     }
 }
 
-// A callback already in progress when PTT is released may finish writing
-// after the worker has drained the ring. Keep its epoch on the sample.
-#[derive(Clone, Copy)]
-struct Sample {
-    epoch: u64,
-    value: f32,
-    // Reuse the alignment padding. Time is sampled once per callback or
-    // worker block, never per sample. Queues span at most a few milliseconds.
-    at_ms: u32,
-}
-
-const MAX_AGE_MS: u32 = crate::voice::MAX_QUEUE_AGE.as_millis() as u32;
-fn fresh(now: u32, at: u32, limit: u32) -> bool {
-    // The producer can publish a newer block while the consumer is reading.
-    // Signed subtraction also handles the low millisecond word wrapping.
-    (now.wrapping_sub(at) as i32) <= limit as i32
-}
-
-struct Reader {
-    start: Instant,
-    oldest: Option<u32>,
-    ring: Consumer<Sample>,
-    raw: Vec<f32>,
-    period: usize,
-    fill: usize,
-    convert: Option<SincFixedOut<f32>>,
-    epoch: u64,
-}
-impl Reader {
-    fn new(rate: u32) -> Result<(Producer<Sample>, Self)> {
-        let period = rate as usize / 100;
-        let convert = if rate == RATE {
-            None
-        } else {
-            Some(
-                SincFixedOut::new(RATE as f64 / rate as f64, 1., filter(rate, RATE), TICK, 1)
-                    .map_err(|_| Error::AudioDevice)?,
-            )
-        };
-        let max = convert.as_ref().map_or(TICK, Resampler::input_frames_max);
-        let (tx, ring) = RingBuffer::new(period * 12);
-        let mut reader = Self {
-            start: Instant::now(),
-            oldest: None,
-            ring,
-            raw: vec![0.; max],
-            period,
-            fill: 0,
-            convert,
-            epoch: 0,
-        };
-        reader.clear();
-        Ok((tx, reader))
-    }
-    fn clear(&mut self) {
-        self.oldest = None;
-        self.fill = 0;
-        if let Some(convert) = self.convert.as_mut() {
-            convert.reset();
-            // Prime the short filter with silence instead of waiting for
-            // another 10 ms of live speech after opening or a gate change.
-            self.fill = convert.input_frames_next().saturating_sub(self.period);
-            self.raw[..self.fill].fill(0.);
-        }
-    }
-    fn read(&mut self, epoch: u64) -> Result<Option<[f32; TICK]>> {
-        self.read_at(epoch, self.start.elapsed().as_millis() as u32)
-    }
-    fn read_at(&mut self, epoch: u64, now: u32) -> Result<Option<[f32; TICK]>> {
-        if self.epoch != epoch || self.oldest.is_some_and(|at| !fresh(now, at, MAX_AGE_MS)) {
-            self.clear();
-            self.epoch = epoch;
-        }
-        let n = self.ring.slots();
-        if n > self.period * 5 {
-            // Drop latency after a stalled device callback. Keep the newest
-            // two ticks and never carry old resampler state through the gap.
-            if let Ok(block) = self.ring.read_chunk(n - self.period * 2) {
-                block.commit_all();
-            }
-            self.clear();
-        }
-        let needed = self
-            .convert
-            .as_ref()
-            .map_or(TICK, Resampler::input_frames_next);
-        while self.fill < needed {
-            let Ok(sample) = self.ring.pop() else {
-                return Ok(None);
-            };
-            if sample.epoch == epoch && fresh(now, sample.at_ms, MAX_AGE_MS) {
-                self.oldest.get_or_insert(sample.at_ms);
-                self.raw[self.fill] = sample.value;
-                self.fill += 1;
-            }
-        }
-        self.fill = 0;
-        self.oldest = None;
-        let mut out = [0.; TICK];
-        if let Some(convert) = &mut self.convert {
-            convert
-                .process_into_buffer(&[&self.raw[..needed]], &mut [&mut out], None)
-                .map_err(|_| Error::AudioDevice)?;
-        } else {
-            out.copy_from_slice(&self.raw);
-        }
-        Ok(Some(out))
-    }
-}
 pub(super) struct Input {
     failed: Arc<AtomicBool>,
     reader: Reader,

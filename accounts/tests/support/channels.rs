@@ -70,6 +70,131 @@ fn draft(n: u32, text: &str) -> Value {
 }
 
 #[tokio::test]
+async fn moderation_restricts_voice_without_revoking_device_or_overriding_owner() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let admin = f.admin().await;
+    let user = f.register("alice", SEED, 201).await;
+    let path = format!("admin/users/{}/voice-mute", id(&user));
+    let mute = json!({"muted":true});
+    f.call("PUT", &path, token(&user), mute.clone(), 403).await;
+    f.call(
+        "PUT",
+        &format!("admin/users/{}/voice-mute", id(&admin)),
+        token(&admin),
+        mute.clone(),
+        409,
+    )
+    .await;
+    f.admit(&user, ALICE, ROOT).await;
+    let refresh = json!({"op":"refresh","server":1,"connections":[{"connection":ALICE,"sequence":2,
+          "channel":0,"instance":ROOT,"text":true}]});
+    for _ in 0..2 {
+        f.call("PUT", &path, token(&admin), mute.clone(), 200).await;
+    }
+    let users = f
+        .get(&format!("admin/users?q={}", id(&user)), token(&admin), 200)
+        .await;
+    assert_eq!(users["users"][0]["voice_muted"], true);
+    assert_eq!(users["users"][0]["can_voice_mute"], true);
+    let reply = f.voice_request(refresh.clone()).await;
+    assert_eq!(reply["live"], json!([ALICE]));
+    assert_eq!(reply["muted"], json!([ALICE]));
+    assert_eq!(f.connect(&user, PC).await["voice_muted"], true);
+    f.call("PUT", &path, token(&admin), json!({"muted":false}), 200)
+        .await;
+    assert_eq!(f.voice_request(refresh).await["muted"], json!([]));
+    assert!(f.presence(PC, 1, ROOT, true).await);
+    assert_eq!(
+        f.db()
+            .query_row(
+                "SELECT count(*) FROM audit_log WHERE action IN ('voice.muted','voice.unmuted')",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    f.call("PUT", &path, token(&admin), mute.clone(), 200).await;
+    f.post(
+        &format!("admin/users/{}/promote", id(&user)),
+        token(&admin),
+        json!({}),
+        200,
+    )
+    .await;
+    f.call("PUT", &path, token(&admin), mute, 403).await;
+    assert_eq!(
+        f.db()
+            .query_row("SELECT count(*) FROM voice_mutes", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn watch_handoff_is_explicit_and_bound_to_the_observed_call() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let user = f.register("alice", SEED, 201).await;
+    let watch = f
+        .post(
+            "login",
+            "",
+            json!({"username":"alice","password":PW,"remember":true,
+        "device":{"device_id":"separate-watch","platform":"watchos","app_version":"0.2.0"}}),
+            200,
+        )
+        .await;
+    let pc = f.login("alice", PW, 200).await;
+    let m = token(&watch);
+    f.admit(&user, ALICE, ROOT).await;
+    f.post("voice/tickets", m, json!({"instance":LOUNGE}), 409)
+        .await;
+    assert!(f.presence(ALICE, 2, ROOT, true).await);
+    let ticket = f
+        .post(
+            "voice/tickets",
+            m,
+            json!({"instance":LOUNGE,"takeover":true}),
+            200,
+        )
+        .await;
+    f.admit(&pc, PC, ROOT).await;
+    let failed = f
+        .voice_request(json!({"op":"authenticate","server":1,"connection":BOB,
+        "username":"alice","password":ticket["ticket"]}))
+        .await;
+    assert_ne!(failed["ok"], true);
+    assert!(f.presence(PC, 2, ROOT, true).await);
+    let new = f
+        .post(
+            "voice/tickets",
+            m,
+            json!({"instance":LOUNGE,"takeover":true}),
+            200,
+        )
+        .await;
+    let accepted = f
+        .voice_request(json!({"op":"authenticate","server":1,"connection":BOB,
+        "username":"alice","password":new["ticket"]}))
+        .await;
+    assert_eq!(accepted["strict_channel"], true);
+    assert_eq!(accepted["default_channel"], LOUNGE);
+    assert!(f.presence(PC, 3, ROOT, true).await);
+    assert!(f.presence(BOB, 1, LOUNGE, true).await);
+    assert!(!f.presence(PC, 4, ROOT, true).await);
+    assert_eq!(
+        f.db()
+            .query_row("SELECT count(*) FROM voice_ticket_routes", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn one_voice_device_ordered_membership_acl_and_directory() {
     let f = Fixture::new();
     f.bridge().await;
@@ -328,23 +453,27 @@ async fn websocket_invalidations_only_reach_the_active_channel_and_never_carry_t
     f.post(
         "channels/0/messages",
         token(&u),
-        draft(2, "next message"),
+        draft(2, &format!("next message @{{member:{}}}", id(&v))),
         200,
     )
     .await;
-    timeout(Duration::from_secs(2), async {
-        while !different
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .to_text()
-            .unwrap()
-            .contains("message.sent")
-        {}
-    })
-    .await
-    .unwrap();
+    for (member, expected) in [(&mut different, true), (&mut active, false)] {
+        let payload = timeout(Duration::from_secs(2), async {
+            loop {
+                let evt = member.next().await.unwrap().unwrap();
+                let raw = evt.to_text().unwrap();
+                assert!(!raw.contains("next message"));
+                let data: Value = serde_json::from_str(raw).unwrap();
+                if data["type"] == "message.sent" {
+                    break data["payload"].clone();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(payload["mentioned"] == true, expected);
+        assert_eq!(payload["instance"] == ROOT, expected);
+    }
     server.abort();
 }
 
@@ -824,6 +953,9 @@ async fn browse_and_send_without_voice_or_in_another_channel() {
     let peek = f.get("community", b, 200).await;
     assert_eq!(peek["previews"][LOUNGE]["unread"], 1);
     assert_eq!(peek["previews"][LOUNGE]["latest"], "先到大厅");
+    assert_eq!(peek["previews"][LOUNGE]["latest_id"], sent["id"]);
+    assert_eq!(peek["previews"][LOUNGE]["latest_by"], "alice");
+    assert!(peek["previews"][LOUNGE]["latest_at"].as_i64().unwrap() > 0);
     f.call(
         "PUT",
         &format!("channels/1/read/{}?instance={LOUNGE}", sent["id"]),
@@ -977,6 +1109,22 @@ async fn text_forums_and_message_threads_share_moderation_but_not_the_timeline()
         .as_i64()
         .unwrap();
     let board = f.get(&route, m, 200).await;
+    let preview = &f.get("community", a, 200).await["previews"][key];
+    assert_eq!(preview["latest_id"], reply);
+    assert_eq!(preview["latest"], "收到");
+    assert_eq!(preview["unread"], 3);
+    f.call(
+        "PUT",
+        &format!("{route}/read/{reply}?instance={key}&topic={topic}"),
+        a,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        f.get("community", a, 200).await["previews"][key]["unread"],
+        1
+    );
     assert_eq!(board["messages"], json!([]));
     assert_eq!(board["topics"][0]["id"], topic);
     assert_eq!(board["topics"][0]["replies"], 1);
@@ -1015,6 +1163,9 @@ async fn text_forums_and_message_threads_share_moderation_but_not_the_timeline()
     )
     .await;
     f.get(&format!("{route}?topic={topic}"), m, 404).await;
+    let preview = &f.get("community", a, 200).await["previews"][key];
+    assert_eq!(preview["latest"], "第二个帖子");
+    assert_ne!(preview["latest_id"], reply);
     for suffix in [String::new(), format!("?topic={topic}")] {
         f.call(
             "PATCH",
@@ -1103,6 +1254,14 @@ async fn private_pair_cannot_be_read_or_moderated_by_an_outsider() {
         )
         .await;
     assert_eq!(reciprocal["room"]["instance"], key);
+    assert_eq!(reciprocal["preview"]["latest_by"], "alice");
+    assert_eq!(reciprocal["preview"]["latest_id"], sent);
+    assert!(
+        !f.get("community?inbox=true", admin, 200)
+            .await
+            .to_string()
+            .contains("内部私聊")
+    );
     f.call(
         "DELETE",
         &format!("{base}/messages/{sent}?instance={key}"),

@@ -199,15 +199,28 @@ struct Emblem: View {
     }
 }
 
+extension Color {
+    static func titleInk(_ hex: String?) -> Color? {
+        guard let hex, [7, 9].contains(hex.utf8.count), hex.hasPrefix("#"),
+              let rgb = UInt32(hex.dropFirst().prefix(6), radix: 16) else { return nil }
+        return .artwork(rgb)
+    }
+}
+
 struct TitlePlate: View {
     let item: Equipment.Item
     var body: some View {
         DecorationReader(key: item.art) { skin in
+            let color = skin?.textColor.map(Color.artwork) ?? Color.titleInk(item.color) ?? .iris
             Glyphs.label(item.text ?? "").fontWeight(.semibold)
-                .foregroundStyle(skin?.textColor.map(Color.artwork) ?? Color.iris)
+                .foregroundStyle(color)
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background {
-                    Color.softIris
+                    if item.textOnly == true {
+                        color.titleSurface
+                    } else {
+                        Color.softIris
+                    }
                     if let skin {
                         if !skin.gradient.isEmpty {
                             LinearGradient(colors: skin.gradient.map(Color.artwork), startPoint: .leading, endPoint: .trailing)

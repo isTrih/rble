@@ -137,6 +137,7 @@ namespace Protocol {
 		bool containsPositionalData       = false;
 		std::array< float, 3 > position   = { 0, 0, 0 };
 		VolumeAdjustment volumeAdjustment = VolumeAdjustment::fromFactor(1.0f);
+		std::uint32_t speechAttenuation = 0;
 
 		friend bool operator==(const AudioData &lhs, const AudioData &rhs);
 		friend bool operator!=(const AudioData &lhs, const AudioData &rhs);

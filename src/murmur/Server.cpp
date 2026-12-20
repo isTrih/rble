@@ -43,6 +43,7 @@
 #include <tracy/TracyC.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <vector>
 
@@ -1170,7 +1171,7 @@ void Server::processMsg(ServerUser *u, Mumble::Protocol::AudioData audioData, Au
 	// this function.
 	// This function is currently called from Server::msgUDPTunnel, Server::run and
 	// Server::message
-	if (u->sState != ServerUser::Authenticated || u->bMute || u->bSuppress || u->bSelfMute)
+	if (u->sState != ServerUser::Authenticated || u->bMute || u->accountVoiceMuted || u->bSuppress || u->bSelfMute)
 		return;
 
 	// Check the voice data rate limit.
@@ -1315,6 +1316,18 @@ void Server::processMsg(ServerUser *u, Mumble::Protocol::AudioData audioData, Au
 
 	bool isFirstIteration = true;
 	QByteArray tcpCache;
+	// Same target (-20 dBFS) for each managed talker. Never decode Opus,
+	// update a shared DSP state, or trust a client-supplied gain. Unknown or
+	// legacy levels leave the listener's existing adjustment untouched.
+	const auto level = audioData.speechAttenuation;
+	const int balance = !u->accountConnection.isEmpty() && level > 0 && level <= 42
+							? qBound(-12, static_cast<int>(level) - 20, 6) : 0;
+	static const auto gains = []() {
+		std::array<VolumeAdjustment, 19> table;
+		for (int db = -12; db <= 6; ++db)
+			table[static_cast< std::size_t >(db + 12)] = VolumeAdjustment::fromDBAdjustment(db);
+		return table;
+	}();
 	for (bool includePositionalData : { true, false }) {
 		std::vector< AudioReceiver > &receiverList = buffer.getReceivers(includePositionalData);
 
@@ -1350,6 +1363,11 @@ void Server::processMsg(ServerUser *u, Mumble::Protocol::AudioData audioData, Au
 
 			audioData.targetOrContext  = currentRange.begin->getContext();
 			audioData.volumeAdjustment = currentRange.begin->getVolumeAdjustment();
+			if (balance != 0) {
+				const auto &gain = gains[static_cast< std::size_t >(balance + 12)];
+				const float listener = audioData.volumeAdjustment.factor;
+				audioData.volumeAdjustment = listener == 1.0f ? gain : VolumeAdjustment::fromFactor(listener * gain.factor);
+			}
 
 			// Update data
 			TracyCZoneN(__tracy_zone, TracyConstants::AUDIO_UPDATE, true);

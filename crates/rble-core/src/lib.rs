@@ -1,28 +1,43 @@
 //! Rble's platform-independent native client. No upstream client or SDK is linked.
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_os = "watchos"))]
 pub mod admin;
+#[cfg(not(target_os = "watchos"))]
 mod api;
 #[cfg(feature = "audio")]
 pub mod audio;
+#[cfg(all(feature = "voice-codec", not(feature = "audio")))]
+#[path = "audio/portable.rs"]
+pub mod audio;
 #[cfg(feature = "cache")]
 pub mod cache;
+#[cfg(not(target_os = "watchos"))]
 pub mod chat;
+#[cfg(not(target_os = "watchos"))]
 mod check;
+#[cfg(not(target_os = "watchos"))]
 pub mod files;
+#[cfg(not(target_os = "watchos"))]
 pub mod pictures;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "watchos")))]
 pub mod updates;
+#[cfg(not(target_os = "watchos"))]
 pub mod upload;
+#[cfg(not(target_os = "watchos"))]
 pub use check::ConnectionCheck;
 mod crypto;
+#[cfg(not(target_os = "watchos"))]
 mod endpoint;
+#[cfg(not(target_os = "watchos"))]
 pub mod render;
 pub mod voice;
+#[cfg(not(target_os = "watchos"))]
 use rble_protocol::release::Channel;
 
 // Selected at build time. Neither a community nor a remote theme can opt
 // someone into another channel.
+#[cfg(not(target_os = "watchos"))]
 pub fn release_channel() -> Channel {
     const TRACK: Channel = match option_env!("RBLE_RELEASE_CHANNEL") {
         None => Channel::Preview,
@@ -36,11 +51,14 @@ pub fn release_channel() -> Channel {
     TRACK
 }
 
+#[cfg(not(target_os = "watchos"))]
 pub use api::{
     Client, ConnectionRecord, Device, EventSocket, Grant, Identity, Inventory, Location,
     LoginDevice, MemberCard, Renewal, Session,
 };
+#[cfg(not(target_os = "watchos"))]
 pub use endpoint::ServerAddress;
+#[cfg(not(target_os = "watchos"))]
 pub use rble_protocol::{CosmeticRef, Equipment, config};
 
 #[allow(clippy::all)]
@@ -95,6 +113,7 @@ impl From<tokio::time::error::Elapsed> for Error {
         Self::Timeout
     }
 }
+#[cfg(not(target_os = "watchos"))]
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         if e.is_timeout() {

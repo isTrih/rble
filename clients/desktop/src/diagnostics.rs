@@ -234,6 +234,7 @@ impl Trace {
             Update::SignedOut => "signed_out",
             Update::Events { online: true } => "ws_online",
             Update::Events { .. } => "ws_offline",
+            Update::Mention { .. } => "mention",
             Update::Quality { state } => return self.sample(*state),
             Update::Voice { phase, room } => {
                 return self.log(Record::Voice {

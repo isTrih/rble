@@ -23,6 +23,8 @@ export global Console {
     in-out property <bool> creating;
     in-out property <bool> editable;
     in-out property <bool> disabled;
+    in-out property <bool> can-voice-mute;
+    in-out property <bool> voice-muted;
     in-out property <bool> is-me;
     in-out property <bool> owner;
     in-out property <bool> can-list;
@@ -212,6 +214,12 @@ component UserForm inherits VerticalLayout {
     }
     if Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history: VerticalLayout {
         spacing:11px;
+        if Console.can-voice-mute: HorizontalLayout {
+            spacing:8px;height:36px;
+            Caption {text:Console.voice-muted?"已禁麦 · 所有频道":"语音发言";vertical-alignment:center;}
+            Action {label:Console.voice-muted?"解除禁麦":"全服禁麦";enabled:!Console.dirty && !Console.busy;
+                clicked=>{Console.act("voice-mute","");}}
+        }
         HorizontalLayout {spacing:10px;
             Field {caption:"等级";value<=>Console.level;modified=>{Console.dirty=true;}}
             Field {caption:"经验";value<=>Console.xp;modified=>{Console.dirty=true;}}

@@ -9,6 +9,7 @@ compile_error!("Desktop releases target macOS 26 and Windows 10 22H2 x64 or newe
 mod checks;
 mod controller;
 mod media;
+mod mentions;
 mod messages;
 mod movie;
 mod platform;
@@ -98,6 +99,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_pieces(view::pieces);
     ui.on_open(|panel| with_app(|c| c.open(panel, None)));
     ui.on_browse(|id, key| with_app(|c| c.browse(id, key.parse().ok())));
+    ui.on_filter_inbox(|| with_app(|c| c.render_lanes()));
     ui.on_join(|id| {
         with_app(|c| {
             c.dispatch(Command::Join {
@@ -215,6 +217,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         std::env::set_var("WGPU_BACKEND", "metal");
     }
+    #[cfg(windows)]
+    let _notifications = mentions::notifications();
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name(

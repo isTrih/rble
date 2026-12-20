@@ -246,20 +246,35 @@ fn preview(
            .collect::<rusqlite::Result<_>>()?;
     }
     if c.mode != Mode::VoiceOnly {
-        p.latest = db
+        // A withdrawn thread root hides its entire branch, including the
+        // author's name, last activity and unread count.
+        (p.latest, p.latest_id, p.latest_at, p.latest_by) = db
             .prepare_cached(
-                "SELECT m.summary FROM messages m WHERE m.instance=? AND m.content IS NOT NULL
-            AND m.topic IS NULL ORDER BY m.id DESC LIMIT 1",
+                "SELECT m.summary,m.id,m.created_at,a.nickname FROM messages m
+                 JOIN accounts a ON a.id=m.author WHERE m.instance=?1 AND m.content IS NOT NULL
+                 AND (m.topic IS NULL OR EXISTS(SELECT 1 FROM messages root
+                    WHERE root.id=m.topic AND root.instance=?1 AND root.content IS NOT NULL))
+                 ORDER BY m.id DESC LIMIT 1",
             )?
-            .query_row([&c.instance], |r| r.get(0))
+            .query_row([&c.instance], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()?
             .unwrap_or_default();
         (p.mentions, p.mention_topic) = crate::chat::mentions::unread(db, &c.instance, account)?;
         // Cap the badge without walking old scrollback on every invalidation.
-        p.unread=db.prepare_cached("SELECT count(*) FROM (SELECT 1 FROM messages m
-            WHERE m.instance=?1 AND m.author<>?2 AND m.content IS NOT NULL AND m.topic IS NULL
+        p.unread = db.prepare_cached("SELECT count(*) FROM (
+            SELECT 1 FROM messages m WHERE m.instance=?1 AND m.author<>?2
+            AND m.content IS NOT NULL AND m.topic IS NULL
             AND m.id>coalesce((SELECT message FROM channel_reads WHERE instance=?1 AND account=?2),0)
-            LIMIT 100)")?.query_row(params![c.instance,account],|r|r.get(0))?;
+            AND (?3=0 OR NOT EXISTS(SELECT 1 FROM topic_reads WHERE topic=m.id AND account=?2))
+            UNION ALL
+            SELECT 1 FROM topics t JOIN messages root ON root.id=t.id
+            LEFT JOIN topic_reads r ON r.topic=t.id AND r.account=?2
+            JOIN messages m ON m.instance=t.instance AND m.topic=t.id AND m.id>coalesce(r.message,0)
+            WHERE t.instance=?1 AND root.content IS NOT NULL AND t.last_message>coalesce(r.message,t.id)
+            AND m.author<>?2 AND m.content IS NOT NULL LIMIT 100)")?
+            .query_row(params![c.instance,account,c.mode==Mode::Forum],|r|r.get(0))?;
     }
     Ok(p)
 }

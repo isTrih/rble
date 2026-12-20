@@ -1,5 +1,5 @@
 use crate::{Result, security::random_key};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 /// Public data only. An absent recipient means internal/admin only, never broadcast.
@@ -91,9 +91,31 @@ pub fn visible(
             continue;
         }
         let raw: String = r.get(8)?;
+        let mut payload = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
+        // Personalize only after the live visibility check. A replay after
+        // read/withdrawal cannot reconstruct an old notification or its text.
+        if matches!(
+            kind.as_str(),
+            "message.sent" | "message.replied" | "message.edited"
+        ) && let Some(instance) = r.get::<_, Option<String>>(9)?
+            && let Some(topic) = db
+                .prepare_cached(
+                    "SELECT m.topic FROM message_mentions n
+                JOIN messages m ON m.id=n.message AND m.instance=n.instance
+                WHERE n.account=? AND n.instance=? AND n.message=? AND m.content IS NOT NULL",
+                )?
+                .query_row(params![actor.id, instance, r.get::<_, i64>(6)?], |row| {
+                    row.get::<_, Option<i64>>(0)
+                })
+                .optional()?
+        {
+            payload["mentioned"] = json!(true);
+            payload["instance"] = json!(instance);
+            payload["topic"] = json!(topic);
+        }
         result.push(json!({"cursor":after,"event_id":r.get::<_,String>(1)?,"schema_version":r.get::<_,i64>(2)?,
             "type":kind,"occurred_at":r.get::<_,i64>(4)?,"aggregate_type":r.get::<_,String>(5)?,
-            "aggregate_id":r.get::<_,i64>(6)?,"aggregate_revision":r.get::<_,i64>(7)?,"payload":serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null)}));
+            "aggregate_id":r.get::<_,i64>(6)?,"aggregate_revision":r.get::<_,i64>(7)?,"payload":payload}));
     }
     Ok((result, after))
 }

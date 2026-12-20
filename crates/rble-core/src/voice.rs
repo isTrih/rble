@@ -1,5 +1,5 @@
 //! Rble 1.5 control and media transport. One task owns both sockets and packet counters.
-use crate::{Client, Error, Result, control as tcp, crypto::Cipher, media as udp};
+use crate::{Error, Result, control as tcp, crypto::Cipher, media as udp};
 use bytes::{Buf, BytesMut};
 use prost::Message;
 use serde::Serialize;
@@ -13,12 +13,22 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    net::{TcpStream, UdpSocket},
     sync::{mpsc, watch},
     task::JoinHandle,
     time::{Instant, sleep_until, timeout},
 };
-use tokio_rustls::{TlsConnector, client::TlsStream};
+#[cfg(not(target_os = "watchos"))]
+use {
+    crate::Client,
+    tokio::net::{TcpStream, UdpSocket},
+    tokio_rustls::{TlsConnector, client::TlsStream},
+};
+#[cfg(not(target_os = "watchos"))]
+type ControlStream = TlsStream<TcpStream>;
+#[cfg(target_os = "watchos")]
+pub mod apple;
+#[cfg(target_os = "watchos")]
+use apple::{ControlStream, UdpSocket};
 
 const VERSION: u64 = 1 << 48 | 5 << 32 | 939 << 16;
 const MAX_FRAME: usize = 1024 * 1024;
@@ -149,6 +159,26 @@ impl Roster {
     pub fn current(&self) -> Option<&Member> {
         self.members.get(&self.session)
     }
+
+    /// A roster refresh, my own room switch or a reconnect is silent.
+    pub fn heard_join(&self, previous: &Self) -> bool {
+        let Some(me) = self.current() else {
+            return false;
+        };
+        self.session == previous.session
+            && self.visit == previous.visit
+            && previous.current().is_some_and(|p| p.channel == me.channel)
+            && !me.deafened
+            && !me.self_deafened
+            && self.members.iter().any(|(id, member)| {
+                *id != self.session
+                    && member.channel == me.channel
+                    && previous
+                        .members
+                        .get(id)
+                        .is_none_or(|p| p.channel != me.channel)
+            })
+    }
 }
 
 pub enum Event {
@@ -217,12 +247,13 @@ impl VoiceSender {
             frame,
             data,
             last,
+            0,
         )
     }
     pub(crate) fn capture_epoch(&self) -> u64 {
         self.shared.capture.load(Ordering::Acquire)
     }
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "voice-codec")]
     pub(crate) fn invalidate_capture(&self) {
         self.shared.capture.fetch_add(1, Ordering::AcqRel);
     }
@@ -239,6 +270,7 @@ impl VoiceSender {
         frame: u64,
         data: Vec<u8>,
         last: bool,
+        speech_db: u32,
     ) -> Result<bool> {
         if data.len() > MAX_MEDIA - 32 || (data.is_empty() && !last) {
             return Err(Error::Protocol);
@@ -252,6 +284,7 @@ impl VoiceSender {
                 data
             },
             is_terminator: last,
+            rble_speech_db: if last { 0 } else { speech_db },
             ..Default::default()
         };
         match self
@@ -304,6 +337,7 @@ impl Drop for Voice {
     }
 }
 impl Voice {
+    #[cfg(not(target_os = "watchos"))]
     pub async fn connect(client: &Client, username: &str, credential: &str) -> Result<Self> {
         let link = timeout(
             Duration::from_secs(12),
@@ -425,7 +459,7 @@ impl Heartbeat {
 }
 
 struct Link {
-    tcp: TlsStream<TcpStream>,
+    tcp: ControlStream,
     buf: BytesMut,
     udp: Option<UdpSocket>,
     wire: Vec<u8>,
@@ -463,7 +497,7 @@ async fn frame(
         }
     }
 }
-async fn receive_udp(udp: Option<&UdpSocket>, buffer: &mut [u8]) -> std::io::Result<usize> {
+async fn receive_udp(udp: Option<&mut UdpSocket>, buffer: &mut [u8]) -> std::io::Result<usize> {
     match udp {
         Some(socket) => socket.recv(buffer).await,
         None => std::future::pending().await,
@@ -471,8 +505,10 @@ async fn receive_udp(udp: Option<&UdpSocket>, buffer: &mut [u8]) -> std::io::Res
 }
 // RFC 4594 telephony, expedited forwarding. Only voice UDP uses this
 // class. Never require elevated privileges or change a system-wide policy.
+#[cfg(not(target_os = "watchos"))]
 const VOICE_CLASS: u32 = 46 << 2;
 
+#[cfg(not(target_os = "watchos"))]
 async fn connect_udp(peer: std::net::SocketAddr) -> std::io::Result<UdpSocket> {
     let socket = UdpSocket::bind(if peer.is_ipv6() {
         "[::]:0"
@@ -494,13 +530,18 @@ async fn connect_udp(peer: std::net::SocketAddr) -> std::io::Result<UdpSocket> {
 }
 // Stop before writing any application data. The signed-out check and the
 // real authenticated link must agree on both TLS trust and protocol version.
-pub(crate) async fn greeting(client: &Client) -> Result<(TlsStream<TcpStream>, BytesMut)> {
+#[cfg(not(target_os = "watchos"))]
+pub(crate) async fn greeting(client: &Client) -> Result<(ControlStream, BytesMut)> {
     let socket = TcpStream::connect((client.server.host(), client.server.voice_port())).await?;
     socket.set_nodelay(true)?;
-    let mut tcp = TlsConnector::from(client.tls.clone())
+    let tcp = TlsConnector::from(client.tls.clone())
         .connect(client.server.server_name()?, socket)
         .await
         .map_err(|_| Error::Certificate)?;
+    server_version(tcp).await
+}
+
+async fn server_version(mut tcp: ControlStream) -> Result<(ControlStream, BytesMut)> {
     let mut buf = BytesMut::with_capacity(8192);
     let (kind, raw) = frame(&mut tcp, &mut buf).await?;
     if kind != 0 || tcp::Version::decode(raw)?.version_v2.unwrap_or_default() < (1 << 48 | 5 << 32)
@@ -511,9 +552,19 @@ pub(crate) async fn greeting(client: &Client) -> Result<(TlsStream<TcpStream>, B
 }
 
 impl Link {
+    #[cfg(not(target_os = "watchos"))]
     async fn handshake(client: &Client, username: &str, credential: &str) -> Result<Self> {
         let (tcp, buf) = greeting(client).await?;
         let udp = connect_udp(tcp.get_ref().0.peer_addr()?).await.ok();
+        Self::authenticate(tcp, buf, udp, username, credential).await
+    }
+    async fn authenticate(
+        tcp: ControlStream,
+        buf: BytesMut,
+        udp: Option<UdpSocket>,
+        username: &str,
+        credential: &str,
+    ) -> Result<Self> {
         let mut link = Self {
             tcp,
             udp,
@@ -879,7 +930,7 @@ impl Link {
                     let (kind,msg)=packet?;
                     self.control(kind,msg).await?
                 }
-                datagram=receive_udp(self.udp.as_ref(),&mut buf), if !self.read_paused=>{
+                datagram=receive_udp(self.udp.as_mut(),&mut buf), if !self.read_paused=>{
                     match datagram{
                         Ok(n) if (5..=MAX_MEDIA+4).contains(&n)=>{
                             if let Some(plain)=self.cipher.as_mut().and_then(|c|c.open(&mut buf[..n])){
@@ -935,6 +986,7 @@ impl Link {
                     }
                     if !self.force_tunnel {
                         self.read_paused=false;
+                        #[cfg(not(target_os = "watchos"))]
                         if self.udp.is_none() {
                             self.udp=connect_udp(self.tcp.get_ref().0.peer_addr()?).await.ok();
                         }
@@ -1006,6 +1058,39 @@ mod recovery;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_arrivals_in_the_same_active_visit_chime() {
+        let mut a = Roster {
+            session: 1,
+            visit: 4,
+            ..Roster::default()
+        };
+        a.members.insert(
+            1,
+            Member {
+                session: 1,
+                ..Member::default()
+            },
+        );
+        assert!(!a.heard_join(&Roster::default()));
+        let mut b = a.clone();
+        b.members.insert(
+            2,
+            Member {
+                session: 2,
+                channel: 1,
+                ..Member::default()
+            },
+        );
+        assert!(!b.heard_join(&a));
+        let mut c = b.clone();
+        c.members.get_mut(&2).unwrap().channel = 0;
+        assert!(c.heard_join(&b) && c.heard_join(&a));
+        assert!(!c.heard_join(&c) && !a.heard_join(&c));
+        c.visit += 1;
+        assert!(!c.heard_join(&b));
+    }
     #[tokio::test]
     async fn voice_class_is_socket_local_on_loopback() {
         for address in ["127.0.0.1:0", "[::1]:0"] {

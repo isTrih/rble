@@ -1,0 +1,166 @@
+//! C boundary for the watchOS Network.framework and AVAudioEngine adapters.
+#![cfg(target_os = "watchos")]
+
+use rble_core::{
+    Error,
+    audio::watch::Device,
+    voice::apple::{Connection, Input},
+};
+use std::{slice, str, sync::Arc, thread};
+use tokio::{runtime, sync::oneshot};
+use zeroize::Zeroizing;
+
+type Send = extern "C" fn(usize, bool, *const u8, usize) -> bool;
+type Changed = extern "C" fn(usize, u32, u32, bool, bool);
+
+pub struct Call {
+    audio: Arc<Device>,
+    net: Input,
+    stop: oneshot::Sender<()>,
+    worker: thread::JoinHandle<()>,
+}
+
+/// # Safety
+/// Both strings must be readable for their specified lengths. The host keeps
+/// context and callbacks alive until close returns. Callbacks never call close
+/// synchronously on the worker, and copy outgoing bytes before returning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_start(
+    context: usize,
+    user: *const u8,
+    user_len: usize,
+    credentials: *const u8,
+    length: usize,
+    channel: u32,
+    send: Send,
+    changed: Changed,
+) -> *mut Call {
+    if user.is_null() || credentials.is_null() || !(1..=128).contains(&user_len) || length != 51 {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the host supplies two immutable UTF-8 buffers for this call only.
+    let (Ok(name), Ok(ticket)) = (
+        unsafe { str::from_utf8(slice::from_raw_parts(user, user_len)) },
+        unsafe { str::from_utf8(slice::from_raw_parts(credentials, length)) },
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let name = name.to_owned();
+    let ticket = Zeroizing::new(ticket.to_owned());
+    let (net, socket) =
+        Connection::open(move |udp, packet| send(context, udp, packet.as_ptr(), packet.len()));
+    let (audio, engine) = Device::pair();
+    let (stop, closed) = oneshot::channel();
+    let Ok(worker) = thread::Builder::new()
+        .name("rble.watch".into())
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            let Ok(runtime) = runtime::Builder::new_current_thread().enable_time().build() else {
+                changed(context, 2, 0, false, false);
+                return;
+            };
+            runtime.block_on(async move {
+                let run = async move {
+                    let voice = socket.connect(&name, &ticket).await?;
+                    drop(ticket);
+                    engine
+                        .run(voice, channel, |s| {
+                            changed(
+                                context,
+                                u32::from(s.joined),
+                                s.participants,
+                                s.blocked,
+                                s.udp,
+                            )
+                        })
+                        .await
+                };
+                tokio::select! {
+                    biased;
+                    _ = closed => {},
+                    result = run => {
+                        let code = match result {
+                            Err(Error::Revoked | Error::Rejected(_)) => 3,
+                            Err(Error::AudioDevice | Error::Codec) => 4,
+                            _ => 2,
+                        };
+                        changed(context, code, 0, false, false);
+                    }
+                }
+            });
+        })
+    else {
+        return std::ptr::null_mut();
+    };
+    Box::into_raw(Box::new(Call {
+        audio,
+        net,
+        stop,
+        worker,
+    }))
+}
+
+/// # Safety
+/// Call is live for the duration and data is readable for length bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_receive(
+    call: &Call,
+    udp: bool,
+    data: *const u8,
+    length: usize,
+) -> bool {
+    if data.is_null() || !(1..=65536).contains(&length) {
+        return false;
+    }
+    // SAFETY: borrowed for the synchronous receive call; the channel owns a copy.
+    call.net
+        .receive(udp, unsafe { slice::from_raw_parts(data, length) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rble_watch_configure(call: &Call, rate: u32, muted: bool, deaf: bool) {
+    call.audio.configure(rate, muted, deaf);
+}
+
+/// # Safety
+/// Live call and readable interleaved float samples for the callback duration.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_capture(
+    call: &Call,
+    samples: *const f32,
+    count: usize,
+    stride: usize,
+) {
+    if samples.is_null() || count > 65536 {
+        return;
+    }
+    // SAFETY: AVAudioSinkNode owns the input buffer until this call returns.
+    call.audio
+        .capture(unsafe { slice::from_raw_parts(samples, count) }, stride);
+}
+
+/// # Safety
+/// Live call and exclusive writable float samples for the callback duration.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_render(call: &Call, samples: *mut f32, count: usize) {
+    if samples.is_null() || count > 65536 {
+        return;
+    }
+    // SAFETY: AVAudioSourceNode supplies the exclusive mono output buffer.
+    call.audio
+        .render(unsafe { slice::from_raw_parts_mut(samples, count) });
+}
+
+/// # Safety
+/// Exactly once per successful start, after all host reads and audio
+/// callbacks have ended. No callback can outlive the joined worker.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_close(call: *mut Call) {
+    if call.is_null() {
+        return;
+    }
+    // SAFETY: exclusive ownership of the pointer returned by rble_watch_start.
+    let Call { stop, worker, .. } = *unsafe { Box::from_raw(call) };
+    let _ = stop.send(());
+    let _ = worker.join();
+}

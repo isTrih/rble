@@ -474,7 +474,7 @@ async fn signed_in(
     let result = tokio::select! {
         result=actions=>result,
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
-        result=stream(session,emit,&tx,&notify,voice,&selected.current,&theme)=>result,
+        result=stream(session,emit,&tx,&notify,voice,&selected,&theme)=>result,
         result=super::appearance::follow(session,&login.device,cache,directory,emit,appearance)=>result,
         result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone(),direct)=>result,
         result=super::community::search(session,emit,search)=>result,
@@ -525,7 +525,7 @@ async fn stream(
     tx: &mpsc::Sender<Command>,
     changes: &watch::Sender<timeline::Invalidation>,
     voice: &watch::Sender<Intent>,
-    selected: &watch::Sender<Option<rble_core::chat::Destination>>,
+    selected: &timeline::Selection,
     theme: &watch::Sender<()>,
 ) -> Result<()> {
     let mut cursor = None;
@@ -554,6 +554,27 @@ async fn stream(
                 delay = 1;
                 cursor = event["cursor"].as_u64().or(cursor);
                 let kind = event["type"].as_str().unwrap_or("");
+                let payload = &event["payload"];
+                if kind.starts_with("message.")
+                    && payload["mentioned"] == true
+                    && let Some(message) = event["aggregate_id"].as_i64().filter(|id| *id > 0)
+                    && let Some(channel) = payload["channel"]
+                        .as_u64()
+                        .and_then(|v| u32::try_from(v).ok())
+                    && let Some(instance) = payload["instance"].as_str()
+                {
+                    let destination = rble_core::chat::Destination {
+                        channel,
+                        instance: instance.into(),
+                        topic: payload["topic"].as_i64(),
+                    };
+                    if destination.valid() && selected.note_mention(&destination, message) {
+                        emit(Update::Mention {
+                            destination,
+                            message,
+                        });
+                    }
+                }
                 #[cfg(not(target_os = "ios"))]
                 if kind == "release.changed"
                     && event["payload"]["channel"] == rble_core::updates::channel().name()
@@ -580,6 +601,7 @@ async fn stream(
                     || kind == "direct.read"
                 {
                     let visible = selected
+                        .current
                         .borrow()
                         .as_ref()
                         .is_some_and(|d| event["payload"]["channel"] == d.channel);

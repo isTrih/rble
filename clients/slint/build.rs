@@ -15,11 +15,19 @@ fn main() {
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/movie/apple.m");
+        println!("cargo:rerun-if-changed=src/mentions.m");
         cc::Build::new()
             .file("src/movie/apple.m")
+            .file("src/mentions.m")
             .flag("-fobjc-arc")
             .compile("rble_player");
-        for kit in ["AppKit", "AVKit", "AVFoundation", "CoreMedia"] {
+        for kit in [
+            "AppKit",
+            "AVKit",
+            "AVFoundation",
+            "CoreMedia",
+            "UserNotifications",
+        ] {
             println!("cargo:rustc-link-lib=framework={kit}");
         }
     }

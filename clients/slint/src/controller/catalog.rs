@@ -49,6 +49,9 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 fn key(v: &Value) -> slint::SharedString {
+    if v["text_only"] == true || v.get("asset").is_some_and(Value::is_null) {
+        return Default::default();
+    }
     if v["active"] == false || !v["asset_id"].is_u64() || !v["revision"].is_u64() {
         return Default::default();
     }
@@ -97,6 +100,8 @@ impl Catalog {
         ui.set_catalog_detail("".into());
         ui.set_catalog_style("".into());
         ui.set_catalog_title("".into());
+        ui.set_catalog_color("".into());
+        ui.set_catalog_illustrated(false);
         ui.set_catalog_summary("".into());
         ui.set_catalog_preview(Image::default());
     }
@@ -155,17 +160,41 @@ impl Catalog {
         ui.set_catalog_active(item["active"] == true);
         ui.set_catalog_style(pretty(&item["style"]));
         ui.set_catalog_title(text(&item["style"], "text").into());
-        if existing {
+        let style = &item["style"];
+        ui.set_catalog_color(
+            style["text_color"]
+                .as_str()
+                .or(style["color"].as_str())
+                .unwrap_or_default()
+                .into(),
+        );
+        if item["asset"].is_object() {
+            ui.set_catalog_illustrated(true);
             Self::picture(ui, &item["asset"]);
         }
         ui.set_catalog_edit(true);
     }
     fn operation(&self, ui: &State<'_>) -> Option<Operation> {
         let kind = KINDS.get(ui.get_catalog_kind() as usize)?.0;
-        let asset = json_object(&ui.get_catalog_asset())?;
+        let asset = if kind == "title" && !ui.get_catalog_illustrated() {
+            Value::Null
+        } else {
+            json_object(&ui.get_catalog_asset())?
+        };
         let mut style = json_object(&ui.get_catalog_style())?;
         if kind == "title" {
             style["text"] = json!(ui.get_catalog_title().trim());
+            let hex = ui.get_catalog_color();
+            let hex = hex.trim();
+            if !hex.is_empty()
+                && !(matches!(hex.len(), 7 | 9)
+                    && hex.starts_with('#')
+                    && hex.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit))
+            {
+                return None;
+            }
+            style["color"] = json!((!hex.is_empty()).then_some(hex));
+            style["text_color"] = Value::Null;
         }
         let sort = ui.get_catalog_order().trim().parse::<i32>().ok()?;
         let body = json!({"kind":kind,"name":ui.get_catalog_name().trim(),"description":ui.get_catalog_detail().trim(),
@@ -393,6 +422,8 @@ impl Controller {
                 if let Some((kind, _)) = KINDS.get(ui.get_catalog_kind() as usize) {
                     ui.set_catalog_style(pretty(&style(kind)));
                     ui.set_catalog_title("".into());
+                    ui.set_catalog_color("#394CC2".into());
+                    ui.set_catalog_illustrated(!ui.get_catalog_asset().is_empty());
                 }
                 return;
             }

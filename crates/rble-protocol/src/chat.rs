@@ -364,6 +364,14 @@ pub struct Preview {
     pub description: String,
     pub members: Vec<Occupant>,
     pub latest: String,
+    /// Zero / empty for a new, guarded, or voice-only conversation. The
+    /// global message sequence is stable across same-second deliveries.
+    #[serde(default)]
+    pub latest_id: i64,
+    #[serde(default)]
+    pub latest_at: i64,
+    #[serde(default)]
+    pub latest_by: String,
     pub unread: u32,
     #[serde(default)]
     pub mentions: u32,

@@ -244,10 +244,10 @@ pub(crate) fn unread(db: &Connection, key: &str, account: i64) -> Result<(u32, O
     let mut count = 0;
     let mut latest = None;
     while let Some(row) = rows.next()? {
-        count += 1;
-        if latest.is_none() {
+        if count == 0 {
             latest = row.get(0)?;
         }
+        count += 1;
     }
     Ok((count, latest))
 }

@@ -7,6 +7,7 @@ export struct Piece {
 export struct Lane {
     id: int,
     label: string,
+    activity: string,
     depth: int,
     browse: bool,
     forum: bool,
@@ -36,7 +37,9 @@ export struct Skin {
     top: int, right: int, bottom: int, left: int,
     ink: color, link: color, fade-from: color, fade-to: color,
 }
+export struct TitlePaint { ink: color, surface: color }
 export struct Labels {
+    title-paint: TitlePaint,
     title-art: string, badge-art: [string], frame: string, bubble: string,
     avatar: string, profile: string, backdrop: string,
     title: string,
@@ -141,7 +144,7 @@ export global State {
     in-out property <bool> direct;
     in-out property <bool> debug-enabled:true;
     in-out property <bool> about;
-    in-out property <string> build-label: "0.1.0 · 预览版 6";
+    in-out property <string> build-label: "Rble";
     in-out property <string> update-label: "检查更新";
     in-out property <string> update-note;
     in-out property <bool> updating;
@@ -193,6 +196,9 @@ export global State {
     in-out property <string> driver;
     in-out property <string> local-drops;
     in-out property <[Lane]> lanes;
+    in-out property <string> inbox-query;
+    in-out property <int> inbox-filter;
+    callback filter-inbox();
     in-out property <[Member]> members;
     in-out property <[ListRow]> devices;
     in-out property <[ListRow]> history;
@@ -210,6 +216,7 @@ export global State {
     in-out property <bool> pressing;
     in-out property <bool> tunnel;
     in-out property <bool> denoise: true;
+    in-out property <bool> join-sound: true;
     in-out property <bool> echo: true;
     in-out property <int> hotkey;
     in-out property <bool> hotkey-ready;
@@ -284,6 +291,9 @@ export global State {
     in-out property <string> catalog-name;
     in-out property <string> catalog-order;
     in-out property <string> catalog-title;
+    in-out property <string> catalog-color;
+    in-out property <bool> catalog-illustrated;
+    pure callback title-paint(string) -> TitlePaint;
     in-out property <string> catalog-detail;
     in-out property <string> catalog-style;
     in-out property <string> catalog-asset;

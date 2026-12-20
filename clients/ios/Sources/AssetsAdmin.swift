@@ -81,7 +81,7 @@ struct CosmeticsAdmin: View {
                 NavigationLink {
                     AssetEditor(page: page, original: row)
                 } label: {
-                    if row.flag("active") {
+                    if row.flag("active"), !row.object("asset").isEmpty {
                         Emblem(key: DecorationKey(assetId: row.number("asset_id"), revision: row.number("revision")), size: 38)
                     }
                     VStack(alignment: .leading, spacing: 3) {
@@ -116,6 +116,8 @@ private struct AssetEditor: View {
     @State private var width = "128"
     @State private var height = "128"
     @State private var style = "{}"
+    @State private var illustrated = false
+    private var needsImage: Bool { kind != "title" || illustrated }
     @State private var render = "{}"
     @State private var confirm = false
     @State private var preview = ""
@@ -148,13 +150,32 @@ private struct AssetEditor: View {
         })
     }
 
+    private var titleColor: Binding<Color> {
+        Binding(get: {
+            let options = Entry.parse(style)
+            return Color.titleInk((options?["text_color"] as? String) ?? (options?["color"] as? String)) ?? .iris
+        }, set: { color in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+            guard var options = Entry.parse(style), UIColor(color).getRed(&r, green: &g, blue: &b, alpha: nil) else { return }
+            func byte(_ x: CGFloat) -> Int { min(255, max(0, Int((x * 255).rounded()))) }
+            options.removeValue(forKey: "text_color")
+            options["color"] = String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
+            style = Entry(raw: ["style": options]).json("style")
+        })
+    }
+
     private func payload() -> Fields? {
-        guard let w = Int(width), let h = Int(height), let sort = Int(order), let render = Entry.parse(render),
-              let style = Entry.parse(style) else { model.error("请检查图片尺寸、排序和 JSON 格式。"); return nil }
+        guard let sort = Int(order), let style = Entry.parse(style) else { model.error("请检查排序和样式。"); return nil }
+        var body: Fields = ["kind": kind, "name": name, "description": details, "active": active,
+                            "sort_order": sort, "style": style]
+        guard needsImage else { return body }
+        guard let w = Int(width), let h = Int(height), let render = Entry.parse(render) else {
+            model.error("请检查图片尺寸和渲染参数。"); return nil
+        }
         var asset: Fields = ["width": w, "height": h, "render": render, "static_key": key, "static_format": format]
         if !animation.isEmpty { asset["animated_key"] = animation; asset["animated_format"] = animationFormat }
-        return ["kind": kind, "name": name, "description": details, "active": active,
-                "sort_order": sort, "style": style, "asset": asset]
+        body["asset"] = asset
+        return body
     }
     private func save() {
         guard let body = payload() else { return }
@@ -169,14 +190,16 @@ private struct AssetEditor: View {
         active = original.flag("active")
         details = original.text("description")
         order = String(original.number("sort_order"))
+        style = original.json("style")
         let asset = Entry(raw: original.object("asset"))
+        illustrated = !asset.raw.isEmpty
+        guard illustrated else { return }
         key = asset.text("static_key")
         format = asset.text("static_format")
         animation = asset.text("animated_key")
         if !animation.isEmpty { animationFormat = asset.text("animated_format") }
         width = String(asset.number("width"))
         height = String(asset.number("height"))
-        style = original.json("style")
         render = asset.json("render")
     }
     private func parameter(_ label: String, _ value: Binding<String>) -> some View {
@@ -192,57 +215,66 @@ private struct AssetEditor: View {
                     ForEach(categories.keys.sorted(), id: \.self) { Text(categories[$0] ?? "").tag($0) }
                 }.disabled(original != nil)
                 TextField("名称", text: $name)
-                if kind == "title" { TextField("头衔文字", text: titleText) }
+                if kind == "title" {
+                    TextField("头衔文字", text: titleText)
+                    ColorPicker("主题色", selection: titleColor, supportsOpacity: false)
+                    Glyphs.label(titleText.wrappedValue).fontWeight(.semibold)
+                        .foregroundStyle(titleColor.wrappedValue).padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(titleColor.wrappedValue.titleSurface, in: .rect(cornerRadius: 6))
+                    Toggle("使用图片底板", isOn: $illustrated).disabled(model.files.importingArt)
+                }
                 TextField("说明", text: $details, axis: .vertical)
                 LabeledContent("排序") { TextField("排序", text: $order).multilineTextAlignment(.trailing) }
                 Toggle("上架", isOn: $active)
             }
-            Section("装扮素材") {
-                if model.files.enabled {
-                    HStack {
-                        if let thumbnail {
-                            ThemeArtwork(path: thumbnail, cover: false).frame(width: 46, height: 46)
-                        } else if let original, original.flag("active"), key == Entry(raw: original.object("asset")).text("static_key") {
-                            Emblem(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision")), size: 46)
-                        }
-                        if model.files.importingArt {
-                            ProgressView()
-                            Button("取消上传") { model.files.cancel() }.buttonStyle(.borderless)
-                        } else {
-                            Button(key.isEmpty ? "选择图片" : "更换图片", systemImage: "photo") {
-                                chooserUser = model.account?.id
-                                importing = true
-                            }.buttonStyle(.borderless).disabled(model.files.busy || page.busy)
-                        }
-                        Spacer()
-                        Button("上传帮助", systemImage: "questionmark.circle") { help = true }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
-                            .popover(isPresented: $help) {
-                                Text("可选择 PNG、JPEG 或 WebP。动态 WebP 会自动生成静态首帧。选取后将直传素材，保存装扮后才上架。")
-                                    .padding().presentationCompactAdaptation(.popover)
+            if needsImage {
+                Section("装扮素材") {
+                    if model.files.enabled {
+                        HStack {
+                            if let thumbnail {
+                                ThemeArtwork(path: thumbnail, cover: false).frame(width: 46, height: 46)
+                            } else if let original, original.flag("active"), !key.isEmpty, key == Entry(raw: original.object("asset")).text("static_key") {
+                                Emblem(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision")), size: 46)
                             }
+                            if model.files.importingArt {
+                                ProgressView()
+                                Button("取消上传") { model.files.cancel() }.buttonStyle(.borderless)
+                            } else {
+                                Button(key.isEmpty ? "选择图片" : "更换图片", systemImage: "photo") {
+                                    chooserUser = model.account?.id
+                                    importing = true
+                                }.buttonStyle(.borderless).disabled(model.files.busy || page.busy)
+                            }
+                            Spacer()
+                            Button("上传帮助", systemImage: "questionmark.circle") { help = true }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                .popover(isPresented: $help) {
+                                    Text("可选择 PNG、JPEG 或 WebP。动态 WebP 会自动生成静态首帧。选取后将直传素材，保存装扮后才上架。")
+                                        .padding().presentationCompactAdaptation(.popover)
+                                }
+                        }
                     }
-                }
-                if !key.isEmpty {
-                    Text("\(width) × \(height) · \(animation.isEmpty ? format.uppercased() : animationFormat)")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                DisclosureGroup("手动配置") {
-                    TextField("对象路径", text: $key).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    Picker("格式", selection: $format) {
-                        ForEach(["webp", "avif", "png", "jpeg"], id: \.self) { Text($0).tag($0) }
+                    if !key.isEmpty {
+                        Text("\(width) × \(height) · \(animation.isEmpty ? format.uppercased() : animationFormat)")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    HStack {
-                        Text("像素")
-                        TextField("宽", text: $width).multilineTextAlignment(.trailing)
-                        Text("×")
-                        TextField("高", text: $height).multilineTextAlignment(.trailing)
-                    }.keyboardType(.numberPad)
-                    TextField("对象路径（可选）", text: $animation).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    if !animation.isEmpty {
-                        Picker("格式", selection: $animationFormat) {
-                            ForEach(["rive", "dotlottie", "animated_webp", "animated_avif", "hevc_alpha", "webm_alpha"], id: \.self) {
-                                Text($0).tag($0)
+                    DisclosureGroup("手动配置") {
+                        TextField("对象路径", text: $key).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Picker("格式", selection: $format) {
+                            ForEach(["webp", "avif", "png", "jpeg"], id: \.self) { Text($0).tag($0) }
+                        }
+                        HStack {
+                            Text("像素")
+                            TextField("宽", text: $width).multilineTextAlignment(.trailing)
+                            Text("×")
+                            TextField("高", text: $height).multilineTextAlignment(.trailing)
+                        }.keyboardType(.numberPad)
+                        TextField("对象路径（可选）", text: $animation).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        if !animation.isEmpty {
+                            Picker("格式", selection: $animationFormat) {
+                                ForEach(["rive", "dotlottie", "animated_webp", "animated_avif", "hevc_alpha", "webm_alpha"], id: \.self) {
+                                    Text($0).tag($0)
+                                }
                             }
                         }
                     }
@@ -250,7 +282,7 @@ private struct AssetEditor: View {
             }
             Section {
                 parameter("样式 · JSON", $style)
-                parameter("渲染参数 · JSON", $render)
+                if needsImage { parameter("渲染参数 · JSON", $render) }
                 Button("预览元数据") {
                     if let data = payload() { preview = Entry(raw: ["data": data]).json("data") }
                 }
@@ -266,7 +298,10 @@ private struct AssetEditor: View {
         }
         .onChange(of: kind) { _, next in
             guard original == nil else { return }
-            if next == "title" { style = #"{"text":"头衔"}"# }
+            if next == "title" {
+                illustrated = !key.isEmpty
+                style = ##"{"text":"","color":"#394CC2"}"##
+            }
             else if next == "chat_bubble" {
                 style = ##"{"text_color":"#1E2233","link_color":"#394CC2","insets":[12,12,12,12],"padding":[8,12,8,12]}"##
             } else { style = "{}" }
@@ -274,7 +309,8 @@ private struct AssetEditor: View {
         .toolbar {
             Button("保存") {
                 if original?.flag("active") == true && !active { confirm = true } else { save() }
-            }.disabled(page.busy || model.files.importingArt || key.isEmpty || name.isEmpty)
+            }.disabled(page.busy || model.files.importingArt || (needsImage && key.isEmpty) || name.isEmpty ||
+                       (kind == "title" && titleText.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
         .confirmationDialog("下架会让所有成员立即卸下此装扮。", isPresented: $confirm, titleVisibility: .visible) {
             Button("下架", role: .destructive) { save() }

@@ -18,8 +18,13 @@ pub struct CosmeticRef {
     /// Plain text fallback for a badge or title. Older servers omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// A text title has a stable catalog revision, but no artwork to request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Shared by login validation and native device identification. Tools running
 /// on server operating systems use the explicit fallback.
-pub const DEVICE_PLATFORMS: &[&str] = &["windows", "macos", "android", "ios", "unknown"];
+pub const DEVICE_PLATFORMS: &[&str] = &["windows", "macos", "android", "ios", "watchos", "unknown"];

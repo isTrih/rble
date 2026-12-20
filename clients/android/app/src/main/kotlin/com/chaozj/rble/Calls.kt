@@ -19,6 +19,7 @@ internal object Calls {
 
     fun initialize(application: Application) { app = application; MediaFiles.initialize(application); ChannelFiles.initialize(application) }
     fun hasMic() = app.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    fun mention(state: CallState, dest: Destination, message: Long) = MentionAlerts.post(app, state, dest, message)
     fun notice(message: String) { state.value = current.copy(notice = message, noticeOnPage = false) }
 
     fun output(route: CallRoute) {
@@ -38,6 +39,7 @@ internal object Calls {
         if (next === before) return
         if (next.inCall && !requested) return
         if (before.account?.id != next.account?.id) {
+            if (before.account != null) MentionAlerts.clear(app)
             Recipients.clear()
             MediaFiles.clear(true)
             ChannelFiles.reset()

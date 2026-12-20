@@ -25,11 +25,58 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
 internal fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(time))
+
+internal enum class InboxFilter(val label: String) {
+    All("全部"), Unread("未读"), Channels("频道"), Direct("私聊"), Voice("语音");
+
+    fun rows(places: List<Place>, query: String): List<Place> {
+        val needle = query.trim()
+        val result = ArrayList<Place>()
+        var heading: Place? = null
+        for (place in places) {
+            if (place.id == null) {
+                if (this == Channels) heading = place
+                continue
+            }
+            val include = when (this) {
+                All -> true
+                Unread -> place.unread > 0 || place.mentions > 0
+                Channels -> !place.direct
+                Direct -> place.direct
+                Voice -> !place.forum && !place.direct && (place.join || place.people.isNotEmpty())
+            }
+            if (!include) continue
+            if (needle.isNotEmpty() && !place.name.contains(needle, true) && !place.announcement.contains(needle, true)
+                && !place.excerpt.contains(needle, true) && place.people.none { it.name.contains(needle, true) }) continue
+            heading?.let(result::add)
+            heading = null
+            result.add(place)
+        }
+        if (this != Channels) result.sortByDescending { it.latestId }
+        return result
+    }
+}
+
+private val inboxClock = DateTimeFormatter.ofPattern("HH:mm")
+private val inboxDate = DateTimeFormatter.ofPattern("M/d")
+private fun activityTime(at: Long): String {
+    val date = Instant.ofEpochSecond(at).atZone(ZoneId.systemDefault())
+    val today = LocalDate.now()
+    return when (date.toLocalDate()) {
+        today -> date.format(inboxClock)
+        today.minusDays(1) -> "昨天"
+        else -> date.format(inboxDate)
+    }
+}
 
 @Composable
 private fun LinkBadge(quality: VoiceLink?) {
@@ -53,6 +100,9 @@ private fun LinkBadge(quality: VoiceLink?) {
 @Composable
 internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () -> Unit) {
     val room = state.room
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(InboxFilter.All) }
+    val list = remember(state.places, filter, query) { state.places?.let { filter.rows(it, query) } }
     var composing by remember { mutableStateOf(false) }
     if (composing) NewConversation({ composing = false }, chat)
     var selected by remember(room?.channel) { mutableStateOf<Long?>(null) }
@@ -93,7 +143,7 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Heading("频道")
+                Heading("会话")
                 IconButton(onClick = { composing = true }) { Glyph(R.drawable.ic_message_circle_plus, "发起私聊") }
                 Spacer(Modifier.weight(1f))
                 if (state.inCall) Small(if (room == null) state.phaseText else "语音 · " + room.title, maxLines = 1)
@@ -132,10 +182,29 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                 }
             }
         }
-        val list = state.places
+        item("inbox-filter") {
+            Column {
+                OutlinedTextField(value = query, onValueChange = { query = it.take(128) },
+                    placeholder = { Text("搜索会话、成员、公告或摘要", maxLines = 1) },
+                    singleLine = true, shape = RoundedCornerShape(22.dp),
+                    leadingIcon = { Glyph(R.drawable.ic_search, "搜索会话", 18) },
+                    trailingIcon = if (query.isNotEmpty()) ({
+                        IconButton(onClick = { query = "" }) { Glyph(R.drawable.ic_x, "清除搜索", 18) }
+                    }) else null, modifier = Modifier.fillMaxWidth().testTag("inbox-query"))
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(InboxFilter.entries, key = { it.name }) { choice ->
+                        FilterChip(selected = filter == choice, onClick = { filter = choice }, label = { Text(choice.label) })
+                    }
+                }
+            }
+        }
         if (list == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         else if (list.isEmpty()) item {
-            Small("暂无可浏览的频道")
+            Small(when {
+                query.isNotBlank() -> "没有匹配的会话"
+                filter == InboxFilter.Unread -> "没有未读消息"
+                else -> "暂无会话"
+            })
             TextButton(onClick = { Native.command("refresh_community") }) { Text("刷新") }
         } else {
             list.forEachIndexed { index, lane ->
@@ -206,8 +275,11 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: (Long?) -> Unit) {
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(lane.name, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold,
+                    Text(lane.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (lane.latestAt > 0) Text(activityTime(lane.latestAt), maxLines = 1,
+                        color = if (lane.unread > 0) colors.primary else colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall)
                     if (lane.mentions > 0) Badge(Modifier.clickable(onClickLabel = "查看提及") { browse(lane.mentionTopic) }) {
                         Text("@ " + lane.mentions)
                     }
@@ -219,7 +291,7 @@ private fun PlaceRow(lane: Place, active: Boolean, browse: (Long?) -> Unit) {
                 } else Small(when {
                     lane.mode == "voice_only" -> "纯语音"
                     !lane.browse -> "仅限频道内成员"
-                    lane.latest.isNotBlank() -> lane.latest
+                    lane.latest.isNotBlank() -> lane.excerpt
                     lane.forum -> "文字论坛"
                     else -> lane.description.ifBlank { "暂无消息" }
                 }, maxLines = 1)

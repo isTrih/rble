@@ -62,8 +62,39 @@ pub fn stamp(t: i64) -> String {
         d.minute()
     )
 }
+pub fn title_paint(hex: &str) -> crate::TitlePaint {
+    let rgb = hex
+        .strip_prefix('#')
+        .filter(|s| matches!(s.len(), 6 | 8) && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .and_then(|s| u32::from_str_radix(&s[..6], 16).ok())
+        .unwrap_or(0x383b8c);
+    let [r, g, b] = [16, 8, 0].map(|shift| {
+        let x = ((rgb >> shift) & 255) as f32 / 255.;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let bg = if luminance >= 0.18 {
+        0x000000
+    } else if luminance <= 0.13 {
+        0xedeefe
+    } else {
+        0xffffff
+    };
+    crate::TitlePaint {
+        ink: slint::Color::from_argb_encoded(0xff00_0000 | rgb),
+        surface: slint::Color::from_argb_encoded(0xff00_0000 | bg),
+    }
+}
+
 pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
     let key = |item: &rble_desktop::CosmeticRef| {
+        if item.text_only {
+            return SharedString::default();
+        }
         SharedString::from(format!("{}/{}", item.asset_id, item.revision))
     };
     let first = |slot: &str| {
@@ -87,6 +118,13 @@ pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
     let (badges, images): (Vec<_>, Vec<_>) = named("badge").take(16).unzip();
     let (title, title_art) = named("title").next().unwrap_or_default();
     Labels {
+        title_paint: title_paint(
+            equipment
+                .get("title")
+                .and_then(|v| v.first())
+                .and_then(|t| t.color.as_deref())
+                .unwrap_or_default(),
+        ),
         title: title.into(),
         title_art,
         frame: first("avatar_frame"),
@@ -247,7 +285,7 @@ pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
                 crate::WardrobeRow {
                     earlier: false,
                     later: false,
-                    art: if grant.revision > 0 {
+                    art: if !grant.text_only && grant.revision > 0 {
                         format!("{}/{}", grant.asset_id, grant.revision).into()
                     } else {
                         Default::default()
@@ -335,6 +373,7 @@ mod tests {
             name: String::new(),
             expires_at: None,
             asset_id: 1,
+            text_only: false,
             revision: 1,
         }
     }
@@ -345,6 +384,8 @@ mod tests {
             asset_id: id,
             revision: 1,
             label: label.map(String::from),
+            text_only: false,
+            color: None,
         };
         let data = rble_desktop::Equipment::from([
             ("title".into(), vec![item(3, Some("领航员"))]),

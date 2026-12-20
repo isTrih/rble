@@ -1,8 +1,86 @@
 import AVFAudio
 import Combine
 import SwiftUI
+import UserNotifications
+import CryptoKit
+
+/// Only a destination and an opaque account scope cross the OS boundary.
+/// Message text and the identity of the sender stay inside the conversation.
+struct MentionLink: Codable, Sendable {
+    let scope: String
+    let destination: Destination
+    let message: Int64
+
+    static func scope(_ host: String, _ id: Int64) -> String {
+        Data(SHA256.hash(data: Data("\(host.lowercased())/\(id)".utf8))).base64EncodedString()
+    }
+}
+
+final class MentionAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    static func enable() {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment.keys.contains(where: { $0.hasPrefix("RBLE_") }) { return }
+        #endif
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .notDetermined else { return }
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+    }
+
+    static func post(_ link: MentionLink, inCall: Bool) {
+        guard let data = try? JSONEncoder().encode(link) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Rble"
+        content.body = "有人在会话中提到了你"
+        content.threadIdentifier = link.destination.instance
+        content.userInfo = ["mention": data]
+        if !inCall { content.sound = .default }
+        let request = UNNotificationRequest(identifier: "mention.\(link.message)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
+    }
+
+    static func clear() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                             withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completion([.banner, .list])
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                             withCompletionHandler completion: @escaping () -> Void) {
+        defer { completion() }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let data = response.notification.request.content.userInfo["mention"] as? Data else { return }
+        Task { @MainActor in
+            if let link = try? JSONDecoder().decode(MentionLink.self, from: data) { Model.shared.followMention(link) }
+        }
+    }
+}
 
 extension Color {
+    var titleSurface: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        guard UIColor(self).getRed(&r, green: &g, blue: &b, alpha: nil) else { return .softIris }
+        func linear(_ value: CGFloat) -> Double {
+            let x = Double(value)
+            return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        if luminance >= 0.18 { return .black }
+        return luminance <= 0.13 ? .softIris : .white
+    }
+
     static func artwork(_ rgb: UInt32) -> Color {
         Color(.sRGB, red: Double(rgb >> 16 & 255) / 255,
               green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
@@ -50,6 +128,7 @@ final class SwitcherPreview {
 }
 
 @main struct RbleApp: App {
+    @UIApplicationDelegateAdaptor(MentionAlerts.self) private var alerts
     @State private var model = Model.shared
     @State private var preview = SwitcherPreview()
     @AppStorage("hideInSwitcher") private var hideInSwitcher = false

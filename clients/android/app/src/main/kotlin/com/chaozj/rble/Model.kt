@@ -4,10 +4,10 @@ import org.json.JSONObject
 
 internal data class AudioOptions(
     val muted: Boolean = true, val deaf: Boolean = false, val ptt: Boolean = false,
-    val denoise: Boolean = true, val echo: Boolean = true,
+    val denoise: Boolean = true, val echo: Boolean = true, val joinSound: Boolean = true,
 ) {
     fun json(): JSONObject = obj("muted" to muted, "deaf" to deaf, "push_to_talk" to ptt,
-        "noise_suppression" to denoise, "echo_cancellation" to echo)
+        "noise_suppression" to denoise, "echo_cancellation" to echo, "join_sound" to joinSound)
 }
 
 internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int,
@@ -41,10 +41,12 @@ internal data class Place(
     val join: Boolean, val browse: Boolean, val announcement: String, val description: String,
     val people: List<Occupant>, val latest: String, val unread: Int,
     val mentions: Int = 0, val mentionTopic: Long? = null,
+    val latestId: Long = 0, val latestAt: Long = 0, val latestBy: String = "",
 ) {
     val destination get() = id?.takeIf { browse }?.let { Destination(it, instance) }
     val forum get() = mode == "forum"
     val direct get() = mode == "direct"
+    val excerpt get() = if (direct || latestBy.isBlank() || latest.isBlank()) latest else "$latestBy · $latest"
     val canForward get() = destination != null && !forum && mode != "voice_only"
 }
 internal data class Topic(
@@ -263,10 +265,16 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         }
     }
     "signed_out" -> change { CallState(host = it.host, ready = true) }
+    "mention" -> {
+        val d = event.getJSONObject("destination")
+        val destination = Destination(d.getLong("channel"), d.getString("instance"), d.number("topic"))
+        val message = event.getLong("message")
+        change { Calls.mention(it, destination, message); it }
+    }
     "preferences" -> {
         val o = event.getJSONObject("options")
         val audio = AudioOptions(o.getBoolean("muted"), o.getBoolean("deaf"), o.getBoolean("push_to_talk"),
-            o.getBoolean("noise_suppression"), o.getBoolean("echo_cancellation"))
+            o.getBoolean("noise_suppression"), o.getBoolean("echo_cancellation"), o.optBoolean("join_sound", true))
         change { it.copy(audio = audio) }
     }
     "voice" -> {
@@ -279,7 +287,8 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         val places = event.rows("items") { p -> Place(p.number("id"), p.text("instance"), p.text("name"),
             p.text("avatar"), p.text("mode"), p.optBoolean("can_join"), p.optBoolean("can_browse"),
             p.text("announcement"), p.text("description"), p.rows("members", ::occupant),
-            p.text("latest"), p.optInt("unread"), p.optInt("mentions"), p.number("mention_topic")) }
+            p.text("latest"), p.optInt("unread"), p.optInt("mentions"), p.number("mention_topic"),
+            p.optLong("latest_id"), p.optLong("latest_at"), p.text("latest_by")) }
         change { state ->
             val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
             state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid },

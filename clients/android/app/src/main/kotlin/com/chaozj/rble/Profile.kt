@@ -168,6 +168,7 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                 Option("按住说话", audio.ptt) { Calls.audio(audio.copy(ptt = it)) }
                 Option("噪声抑制", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }
                 Option("回声消除", audio.echo) { Calls.audio(audio.copy(echo = it)) }
+                Option("同频道入场提示音", audio.joinSound) { Calls.audio(audio.copy(joinSound = it)) }
                 if (state.inCall) {
                     OutputMenu(state)
                     ActionRow(R.drawable.ic_audio_lines, "通话质量") { Native.command("diagnostics") }

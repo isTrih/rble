@@ -119,6 +119,9 @@ public:
 	std::atomic< bool > was_authenticated{ false };
 	QString accountConnection;
 	QString accountDefaultChannel;
+	bool accountStrictChannel = false;
+	// Separate from a native ACL mute and from the user's own microphone.
+	bool accountVoiceMuted = false;
 	QElapsedTimer accountLease;
 	bool accountCanViewIp = false;
 	quint64 accountRosterVersion = 0;

@@ -1,21 +1,49 @@
 import SwiftUI
 
+private enum InboxFilter: String, CaseIterable {
+    case all = "全部", unread = "未读", channels = "频道", direct = "私聊", voice = "语音"
+
+    func includes(_ place: Place) -> Bool {
+        switch self {
+        case .all: place.id != nil
+        case .unread: place.unread > 0 || (place.mentions ?? 0) > 0
+        case .channels: !place.direct
+        case .direct: place.direct
+        case .voice: place.id != nil && !place.direct && !place.forum && (place.canJoin || !place.members.isEmpty)
+        }
+    }
+}
+
 /// Render names and announcements directly from the permission-filtered
 /// directory. Viewing another channel never changes the active call.
 struct CommunityList: View {
     @Environment(Model.self) private var model
     var openSettings: () -> Void = {}
     @State private var query = ""
+    @State private var filter = InboxFilter.all
     @State private var preview: String?
 
-    private var results: [Place] {
+    private var results: [(key: String, place: Place)] {
         let items = model.places ?? []
-        guard !query.isEmpty else { return items }
-        return items.filter { place in
-            place.id != nil && (place.name.localizedCaseInsensitiveContains(query)
-                || place.announcement.localizedCaseInsensitiveContains(query)
-                || place.members.contains { $0.nickname.localizedCaseInsensitiveContains(query) })
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var results = [(key: String, place: Place)]()
+        var heading: (String, Place)?
+        for (index, place) in items.enumerated() {
+            if place.id == nil {
+                heading = filter == .channels ? ("section-\(index)", place) : nil
+                continue
+            }
+            guard filter.includes(place) else { continue }
+            if !needle.isEmpty && ![place.name, place.announcement, place.excerpt].contains(where: {
+                $0.localizedCaseInsensitiveContains(needle)
+            }) && !place.members.contains(where: { $0.nickname.localizedCaseInsensitiveContains(needle) }) {
+                continue
+            }
+            if let section = heading { results.append(section); heading = nil }
+            results.append((place.instance, place))
         }
+        if filter != .channels { results.sort { ($0.place.latestId ?? 0) > ($1.place.latestId ?? 0) } }
+        return results
     }
 
     var body: some View {
@@ -72,15 +100,24 @@ struct CommunityList: View {
                     }
                 }
             }
+            Picker("会话筛选", selection: $filter) {
+                ForEach(InboxFilter.allCases, id: \.self) { choice in
+                    Text(choice.rawValue).tag(choice)
+                }
+            }.pickerStyle(.segmented)
+                .listRowInsets(.init(top: 2, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            let rows = results
             if model.places == nil {
                 HStack { Spacer(); ProgressView("正在同步频道"); Spacer() }.listRowBackground(Color.clear)
-            } else if results.isEmpty {
+            } else if rows.isEmpty {
                 if query.isEmpty {
-                    ContentUnavailableView("暂无可见频道", systemImage: "bubble.left.and.bubble.right",
-                                           description: Text("下拉刷新频道列表"))
+                    ContentUnavailableView(filter == .unread ? "没有未读消息" : "暂无\(filter == .all ? "" : filter.rawValue)会话",
+                                           systemImage: filter == .unread ? "checkmark.circle" : "bubble.left.and.bubble.right")
                 } else { ContentUnavailableView.search(text: query) }
             } else {
-                ForEach(Array(results.enumerated()), id: \.offset) { _, place in
+                ForEach(rows, id: \.key) { item in
+                    let place = item.place
                     if place.id == nil {
                         Text(place.name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                             .accessibilityAddTraits(.isHeader)
@@ -106,7 +143,7 @@ struct CommunityList: View {
             }
         }
         .listSectionSpacing(10)
-        .searchable(text: $query, prompt: "搜索频道、成员或公告")
+        .searchable(text: $query, prompt: "搜索会话、成员、公告或摘要")
         .refreshable { model.send("refresh_community") }
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             PlaceInfo(instance: preview ?? "")
@@ -148,6 +185,11 @@ private struct ChannelRow: View {
                         if place.forum { Text("论坛").font(.caption).foregroundStyle(Color.iris) }
                         if !place.canBrowse { Image(systemName: "lock.fill").foregroundStyle(.secondary).font(.caption) }
                         Spacer(minLength: 0)
+                        if let activity = place.activity {
+                            Text(activity).font(.caption2).monospacedDigit()
+                                .foregroundStyle(place.unread > 0 ? Color.iris : .secondary)
+                                .lineLimit(1).fixedSize().layoutPriority(-1)
+                        }
                         if let count = place.mentions, count > 0 {
                             Text("@\(count)").font(.caption.bold()).foregroundStyle(Color.iris)
                         }
@@ -158,13 +200,13 @@ private struct ChannelRow: View {
                         }
                     }
                     if !place.announcement.isEmpty {
-                        Label { Glyphs.label(place.announcement).lineLimit(2) } icon: { Image(systemName: "megaphone") }
+                        Label { Glyphs.label(place.announcement).lineLimit(1) } icon: { Image(systemName: "megaphone") }
                             .font(.footnote).foregroundStyle(Color.iris)
                     }
                     if place.canBrowse && !place.voiceOnly && model.hasDraft(in: place.instance) {
                         Label("草稿", systemImage: "pencil").font(.subheadline.weight(.semibold)).foregroundStyle(Color.iris)
                     } else if !place.latest.isEmpty {
-                        Glyphs.label(place.latest).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
+                        Glyphs.label(place.excerpt).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
                     } else if place.members.isEmpty {
                         Text(!place.canBrowse ? "仅限频道内成员" : place.voiceOnly ? "纯语音" :
                             place.forum ? "还没有帖子" : "暂无消息").font(.subheadline).foregroundStyle(.secondary)

@@ -231,12 +231,12 @@ export component Nameplate inherits Rectangle {
         x:0px;
         visible:root.titled; height:root.height;
         width:root.title-width;
-        background:#edeefe;border-radius:5px;clip:true;
+        background:root.labels.title-paint.surface;border-radius:5px;clip:true;
         if plaque.ready: Rectangle {background:@linear-gradient(110deg,plaque.skin.fade-from,plaque.skin.fade-to);opacity:0.11;}
         plaque:=Ornament {key:root.labels.title-art;opacity:0.12;}
         title-label:=Rich {
             x:6px;width:max(0px,parent.width - 12px);height:parent.height;value:root.labels.title;
-            size:12px;weight:620;ink:plaque.ready?plaque.skin.ink:#383b8c;
+            size:12px;weight:620;ink:plaque.ready?plaque.skin.ink:root.labels.title-paint.ink;
         }
         Tooltip {text:@markdown("\{root.labels.title}");}
     }

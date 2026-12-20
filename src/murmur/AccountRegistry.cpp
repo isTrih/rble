@@ -79,6 +79,7 @@ void catalog(Server *server, QJsonArray channels, bool removed = false) {
 
 void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
     QJsonArray keys;
+    QHash<QString, quint64> revisions;
     for (auto it = batch.cbegin(); it != batch.cend(); ++it) {
         auto *user = server->qhUsers.value(it.value());
         if (!user || !user->cChannel || user->accountConnection != it.key())
@@ -89,6 +90,7 @@ void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
         QJsonObject entry;
         entry.insert(QStringLiteral("connection"), it.key());
         entry.insert(QStringLiteral("sequence"), static_cast<qint64>(++user->accountRosterVersion));
+        revisions.insert(it.key(), user->accountRosterVersion);
         entry.insert(QStringLiteral("channel"), static_cast<qint64>(channel->iId));
         entry.insert(QStringLiteral("instance"), channel->property("rbleInstance").toString());
         entry.insert(QStringLiteral("text"), server->hasPermission(user, channel, ChanACL::TextMessage));
@@ -113,7 +115,7 @@ void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
     QJsonObject query;
     query.insert(QStringLiteral("op"), QStringLiteral("refresh"));
     query.insert(QStringLiteral("connections"), keys);
-    request(server, query, 1200, [server, batch](const QJsonObject &reply) {
+    request(server, query, 1200, [server, batch, revisions](const QJsonObject &reply) {
         const bool valid = reply.value(QStringLiteral("ok")).toBool() && reply.value(QStringLiteral("live")).isArray();
         const auto job = reply.value(QStringLiteral("job")).toObject();
         if (valid && !job.isEmpty()) {
@@ -132,12 +134,28 @@ void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
         const auto values = reply.value(QStringLiteral("live")).toArray();
         for (const auto &v : values)
             live.insert(v.toString());
+        QSet<QString> muted;
+        const auto restrictions = reply.value(QStringLiteral("muted"));
+        for (const auto &v : restrictions.toArray())
+            muted.insert(v.toString());
         for (auto it = batch.cbegin(); it != batch.cend(); ++it) {
             ServerUser *user = server->qhUsers.value(it.value());
             if (!user || user->sState != ServerUser::Authenticated || user->accountConnection != it.key())
                 continue;
             if (valid && live.contains(it.key())) {
                 user->accountLease.restart();
+                const bool blocked = muted.contains(it.key());
+                if (restrictions.isArray() && user->accountRosterVersion == revisions.value(it.key())
+                    && user->accountVoiceMuted != blocked) {
+                    MumbleProto::UserState state;
+                    state.set_session(user->uiSession);
+                    {
+                        QWriteLocker lock(&server->qrwlVoiceThread);
+                        user->accountVoiceMuted = blocked;
+                        state.set_mute(blocked || user->bMute || user->bDeaf);
+                    }
+                    server->sendAll(state);
+                }
                 continue;
             }
             // An explicit revocation applies on the first reply. A transient
@@ -244,6 +262,8 @@ void AccountRegistry::verify(Server *server, ServerUser *user, const QString &pa
         guard->qsName = name;
         guard->accountCanViewIp = reply.value(QStringLiteral("view_ip")).toBool();
         guard->accountDefaultChannel = reply.value(QStringLiteral("default_channel")).toString();
+        guard->accountStrictChannel = reply.value(QStringLiteral("strict_channel")).toBool();
+        guard->accountVoiceMuted = reply.value(QStringLiteral("voice_muted")).toBool();
         guard->accountLease.start();
         complete(id);
     });

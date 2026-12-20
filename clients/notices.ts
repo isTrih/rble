@@ -20,9 +20,10 @@ export function notices(cwd:string, target:string, destination:string) {
   }
   const report: Report=JSON.parse(about.stdout);
   const names=(pkg:Crate)=>pkg.name+" "+pkg.version;
-  const parts=["Rble · https://github.com/isTrih/rble",
-    "Third-party notices for "+target, "Emoji designed by OpenMoji · https://openmoji.org/ · CC BY-SA 4.0"];
-  parts.push("Fluent Emoji · https://github.com/microsoft/fluentui-emoji · https://github.com/lobehub/fluent-emoji",
+  const watch=target.endsWith("-watchos");
+  const parts=["Rble · https://github.com/isTrih/rble","Third-party notices for "+target];
+  if(!watch) parts.push("Emoji designed by OpenMoji · https://openmoji.org/ · CC BY-SA 4.0",
+    "Fluent Emoji · https://github.com/microsoft/fluentui-emoji · https://github.com/lobehub/fluent-emoji",
     ...["microsoft.txt","lobe.txt"].map(file=>readFileSync(join(import.meta.dir,"assets/fluent",file),"utf8")));
   const own=report.crates.map(v=>v.package);
   const slint=own.find(pkg=>pkg.name==="slint");
@@ -36,8 +37,8 @@ export function notices(cwd:string, target:string, destination:string) {
   if(!opus) throw new Error("The audio codec is missing from the dependency graph.");
   parts.push("libopus · https://opus-codec.org/",readFileSync(join(dirname(opus.manifest_path),"opus/COPYING"),"utf8"));
   const webp=own.find(pkg=>pkg.name==="libwebp-sys");
-  if(!webp) throw new Error("The WebP encoder is missing from the dependency graph.");
-  parts.push("libwebp · https://chromium.googlesource.com/webm/libwebp/",
+  if(!webp&&!watch) throw new Error("The WebP encoder is missing from the dependency graph.");
+  if(webp) parts.push("libwebp · https://chromium.googlesource.com/webm/libwebp/",
     ...["COPYING","PATENTS"].map(name=>readFileSync(join(dirname(webp.manifest_path),"vendor",name),"utf8")));
   if(target.endsWith("-android")) parts.push("AndroidX Media3 · https://github.com/androidx/media · Apache License 2.0");
   const neteq=own.find(pkg=>pkg.name==="neteq");

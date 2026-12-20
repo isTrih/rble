@@ -10,7 +10,7 @@ struct Lounge: View {
         @Bindable var library = model.library
         NavigationStack(path: $state.path) {
             CommunityList { settings = true }
-                .navigationTitle("频道")
+                .navigationTitle("会话")
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("发起私聊", systemImage: "square.and.pencil") { direct = true }

@@ -192,6 +192,7 @@ struct SoundPreferences: View {
                 Toggle("按住说话", isOn: preference(\.pushToTalk))
                 Toggle("降噪", isOn: preference(\.noiseSuppression))
                 Toggle("回声消除", isOn: preference(\.echoCancellation))
+                Toggle("同频道入场提示音", isOn: preference(\.joinSound))
                 if model.microphone.denied {
                     Button("前往设置允许使用麦克风") { model.microphone.settings() }
                 }

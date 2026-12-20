@@ -190,7 +190,7 @@ pub struct Cosmetic {
     name: String,
     #[serde(default)]
     description: String,
-    asset: AssetDescriptor,
+    asset: Option<AssetDescriptor>,
     #[serde(default)]
     style: Style,
     #[serde(default)]
@@ -203,7 +203,11 @@ fn enabled() -> bool {
 }
 impl Cosmetic {
     fn validate(&self) -> Result<()> {
-        self.asset.validate()?;
+        if let Some(asset) = &self.asset {
+            asset.validate()?;
+        } else {
+            check(self.kind == "title")?;
+        }
         let s = &self.style;
         check(
             valid_text(&self.name, 64)
@@ -230,10 +234,11 @@ impl Cosmetic {
         }
         match self.kind.as_str() {
             "chat_bubble" => {
+                let asset = self.asset.as_ref().ok_or(Error::bad("invalid_cosmetic"))?;
                 let [t, r, b, l] = s.insets.ok_or(Error::bad("missing_insets"))?.map(u32::from);
                 check(
-                    l + r < self.asset.width
-                        && t + b < self.asset.height
+                    l + r < asset.width
+                        && t + b < asset.height
                         && s.padding.is_some_and(|p| p.iter().all(|v| *v <= 1024))
                         && s.text_color.is_some()
                         && s.link_color.is_some(),
@@ -266,14 +271,13 @@ pub fn save(
     actor.require(P::COSMETICS_MANAGE)?;
     i.validate()?;
     let mut sources = BTreeSet::new();
-    for descriptor in std::iter::once(&i.asset)
-        .chain(&i.style.corner)
-        .chain(&i.style.layers)
-    {
+    for descriptor in i.asset.iter().chain(&i.style.corner).chain(&i.style.layers) {
         if let Some(upload) = descriptor.managed_upload(db)? {
             sources.insert(upload);
         }
     }
+    // Keep the catalog identity stable when adding/removing a title plate.
+    // JSON null represents no media. Never invent a placeholder object key.
     let asset = serde_json::to_string(&i.asset)?;
     let style = serde_json::to_string(&i.style)?;
     let id = if let Some(id) = id {
@@ -457,27 +461,21 @@ pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 pub fn inventory(db: &Connection, now: i64, user: i64, page: &Page) -> Result<Value> {
-    let mut q=db.prepare("SELECT g.id,g.cosmetic,g.source,g.granted_at,g.expires_at,c.kind,c.name,c.asset_id,c.revision
-        FROM cosmetic_grants g JOIN cosmetics c ON g.cosmetic=c.id WHERE g.account=? AND g.revoked_at IS NULL
+    let mut q=db.prepare("SELECT g.id,g.cosmetic,g.source,g.granted_at,g.expires_at,c.kind,c.name,c.asset_id,c.revision,a.descriptor='null'
+        FROM cosmetic_grants g JOIN cosmetics c ON g.cosmetic=c.id JOIN assets a ON a.id=c.asset_id
+        WHERE g.account=? AND g.revoked_at IS NULL
         AND (g.expires_at IS NULL OR g.expires_at>?) AND c.active AND g.id>? ORDER BY g.id LIMIT ?")?;
     let grants=q.query_map(params![user,now,page.cursor,page.limit()?],|r|Ok(json!({"grant_id":r.get::<_,i64>(0)?,
         "cosmetic_id":r.get::<_,i64>(1)?,"source":r.get::<_,String>(2)?,"granted_at":r.get::<_,i64>(3)?,
         "expires_at":r.get::<_,Option<i64>>(4)?,"kind":r.get::<_,String>(5)?,"name":r.get::<_,String>(6)?,
-        "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?,"text_only":r.get::<_,bool>(9)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"grants":grants,"equipment":equipment(db,user,now)?}))
 }
 pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
     let private = loadout(db, user, now, |r| {
-        let mut item = json!({
-            "id": r.get::<_,i64>(1)?, "asset_id": r.get::<_,i64>(2)?,
-            "revision": r.get::<_,i64>(3)?, "grant_id": r.get::<_,i64>(4)?,
-            "expires_at": r.get::<_,Option<i64>>(5)?
-        });
-        // Use the same fallback text in the wearer's own profile as other
-        // members see. Ownership fields still exist only in this projection.
-        if let Some(label) = r.get::<_, Option<String>>(6)? {
-            item["label"] = Value::String(label);
-        }
+        let mut item = json!(reference(r)?);
+        item["grant_id"] = json!(r.get::<_, i64>(4)?);
+        item["expires_at"] = json!(r.get::<_, Option<i64>>(5)?);
         Ok(item)
     })?;
     Ok(json!(private))
@@ -485,13 +483,17 @@ pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
 
 /// A public card can be sent to the UI before an asset is cached.
 pub fn public_equipment(db: &Connection, user: i64, now: i64) -> Result<rble_protocol::Equipment> {
-    loadout(db, user, now, |r| {
-        Ok(rble_protocol::CosmeticRef {
-            id: r.get(1)?,
-            asset_id: r.get(2)?,
-            revision: r.get(3)?,
-            label: r.get(6)?,
-        })
+    loadout(db, user, now, reference)
+}
+
+fn reference(r: &rusqlite::Row<'_>) -> rusqlite::Result<rble_protocol::CosmeticRef> {
+    Ok(rble_protocol::CosmeticRef {
+        id: r.get(1)?,
+        asset_id: r.get(2)?,
+        revision: r.get(3)?,
+        label: r.get(6)?,
+        text_only: r.get(7)?,
+        color: r.get(8)?,
     })
 }
 
@@ -504,9 +506,12 @@ fn loadout<T>(
     let mut q = db.prepare_cached(
         "SELECT e.kind, e.cosmetic, c.asset_id, c.revision, e.grant_id, g.expires_at,
          CASE WHEN c.kind='title' THEN json_extract(c.style,'$.text')
-              WHEN c.kind='badge' THEN c.name END
+              WHEN c.kind='badge' THEN c.name END,
+         a.descriptor='null',
+         CASE WHEN c.kind='title' THEN coalesce(json_extract(c.style,'$.text_color'),json_extract(c.style,'$.color')) END
          FROM equipped_cosmetics e
          JOIN cosmetic_grants g ON g.id=e.grant_id JOIN cosmetics c ON c.id=e.cosmetic
+         JOIN assets a ON a.id=c.asset_id
          WHERE e.account=?1 AND c.active AND g.revoked_at IS NULL
          AND (g.expires_at IS NULL OR g.expires_at>?2) ORDER BY e.kind,e.position",
     )?;

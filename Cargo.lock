@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "rble-accounts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "axum",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "rble-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "audio_thread_priority",
@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "rble-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "emojis",
  "image",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "rble-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -2741,6 +2741,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "rble-watch"
+version = "0.2.0"
+dependencies = [
+ "rble-core",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

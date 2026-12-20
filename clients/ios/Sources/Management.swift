@@ -316,7 +316,9 @@ private struct MemberControl: View {
     @State private var action = ""
     @State private var confirm = false
     @State private var edit = false
-    private let titles = ["reset": "重置密码", "signout": "强制下线", "disable": "禁用账号", "enable": "启用账号"]
+    private let titles = ["reset": "重置密码", "signout": "强制下线", "disable": "禁用账号", "enable": "启用账号",
+                          "mute": "全服禁麦", "unmute": "解除禁麦"]
+    private var isVoiceAction: Bool { action == "mute" || action == "unmute" }
     private var member: Entry { page.rows.first { $0.id == original.id } ?? original }
     private var target: String {
         let name = member.text("username")
@@ -360,6 +362,12 @@ private struct MemberControl: View {
                         }
                         if actor.has(2) {
                             Button("等级、经验与扩展资料") { edit = true }
+                            if member.flag("can_voice_mute") {
+                                let muted = member.flag("voice_muted")
+                                Button(muted ? "解除禁麦" : "全服禁麦", systemImage: muted ? "mic" : "mic.slash") {
+                                    ask(muted ? "unmute" : "mute")
+                                }
+                            }
                             if !member.flag("disabled") {
                                 Button("强制下线") { ask("signout") }
                                 Button("重置密码", role: .destructive) { ask("reset") }
@@ -376,9 +384,16 @@ private struct MemberControl: View {
         .confirmationDialog("\(titles[action] ?? "") · \(target)？",
                             isPresented: $confirm, titleVisibility: .visible) {
             Button(titles[action] ?? "确认", role: .destructive) {
-                page.mutate(model, ["kind": "account", "action": action, "id": member.id])
+                if isVoiceAction {
+                    page.mutate(model, ["kind": "voice_mute", "muted": action == "mute", "id": member.id])
+                } else {
+                    page.mutate(model, ["kind": "account", "action": action, "id": member.id])
+                }
             }
-        } message: { Text(action == "reset" ? "旧密码和所有登录会话将立即失效。请先核实身份，再将 15 分钟内有效的一次性重置码私下交给本人。" : "该成员的现有会话会失效。") }
+        } message: {
+            if isVoiceAction { Text("对所有设备生效。保留通话和收听，解除限制不会打开成员主动关闭的麦克风。") }
+            else { Text(action == "reset" ? "旧密码和所有登录会话将立即失效。请先核实身份，再将 15 分钟内有效的一次性重置码私下交给本人。" : "该成员的现有会话会失效。") }
+        }
     }
 }
 

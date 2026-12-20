@@ -868,6 +868,8 @@ namespace Protocol {
 		m_audioData.payload = gsl::span< byte >(reinterpret_cast< byte * >(&audioPayload[0]), audioPayload.size());
 
 		m_audioData.isLastFrame = m_audioMessage.is_terminator();
+		if (role == Role::Server)
+			m_audioData.speechAttenuation = m_audioMessage.rble_speech_db();
 
 		if (m_audioMessage.positional_data_size() != 0) {
 			if (m_audioMessage.positional_data_size() != 3) {

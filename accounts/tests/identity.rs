@@ -613,6 +613,80 @@ fn item(kind: &str) -> Value {
     json!({"name":"测试","kind":kind,"asset":asset(),"style":style})
 }
 #[tokio::test]
+async fn text_titles_need_no_image_and_preserve_grants_when_restyled() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let member = f.register("title_member", SEED, 201).await;
+    let (a, m) = (token(&admin), token(&member));
+    let mut title =
+        json!({"name":"值班","kind":"title","style":{"text":"🌙 夜班","color":"#2855BC"}});
+    f.post("admin/cosmetics", m, title.clone(), 403).await;
+    for kind in [
+        "avatar",
+        "badge",
+        "avatar_frame",
+        "chat_bubble",
+        "ui_background",
+        "profile_background",
+    ] {
+        let mut bad = item(kind);
+        bad["asset"] = Value::Null;
+        f.post("admin/cosmetics", a, bad, 400).await;
+    }
+    for invalid in [
+        json!({"text":" "}),
+        json!({"text":"星","color":"red"}),
+        json!({}),
+    ] {
+        let mut bad = title.clone();
+        bad["style"] = invalid;
+        f.post("admin/cosmetics", a, bad, 400).await;
+    }
+    let cosmetic = f.post("admin/cosmetics", a, title.clone(), 200).await;
+    let grant = f
+        .post(
+            &format!("admin/users/{}/grants", id(&member)),
+            a,
+            json!({"cosmetic_id":cosmetic["id"]}),
+            200,
+        )
+        .await;
+    let loadout = f
+        .call(
+            "PUT",
+            "me/equipment",
+            m,
+            json!({"grant_ids":[grant["id"]]}),
+            200,
+        )
+        .await;
+    let worn = &loadout["equipment"]["title"][0];
+    assert_eq!(worn["text_only"], true);
+    assert_eq!(worn["label"], "🌙 夜班");
+    assert_eq!(worn["color"], "#2855BC");
+    let key = &worn["asset_id"];
+    let path = format!("admin/cosmetics/{}", cosmetic["id"]);
+    f.call("PUT", &path, a, item("title"), 200).await;
+    let illustrated = f.get("me/cosmetics", m, 200).await;
+    assert_eq!(illustrated["grants"][0]["text_only"], false);
+    assert_eq!(illustrated["equipment"]["title"][0]["asset_id"], *key);
+    title["asset"] = Value::Null;
+    f.call("PUT", &path, a, title, 200).await;
+    let card = f
+        .post("members/cards", a, json!({"ids":[id(&member)]}), 200)
+        .await;
+    let public = &card["members"][0]["equipment"]["title"][0];
+    assert!(public.get("grant_id").is_none());
+    assert_eq!(public["label"], worn["label"]);
+    assert_eq!(public["color"], worn["color"]);
+    assert_eq!(public["text_only"], true);
+    assert_eq!(public["revision"], 3);
+    let meta = f.get(&format!("assets/{key}"), m, 200).await;
+    assert!(meta["asset"].is_null());
+    assert_eq!(meta["resources"], json!({}));
+}
+
+#[tokio::test]
 async fn all_cosmetics_validate_ownership_order_and_expiry() {
     let f = Fixture::new();
     let admin = f.admin().await;

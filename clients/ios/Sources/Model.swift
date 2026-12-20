@@ -66,6 +66,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var inventory = [Grant]()
     var equipped = [Int64]()
     var places: [Place]?
+    @ObservationIgnored private var pendingMention: MentionLink?
     @ObservationIgnored lazy var recipients = RecipientPicker(self)
     var path: [Destination] = [] {
         didSet { if oldValue.last != path.last { selectPage(from: oldValue.last) } }
@@ -626,6 +627,23 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         send("wear", ["grant_ids": selected])
     }
 
+    func followMention(_ link: MentionLink) {
+        pendingMention = link
+        resolveMention()
+    }
+
+    private func resolveMention() {
+        guard let link = pendingMention, let account, let places else { return }
+        let dest = link.destination
+        guard link.scope == MentionLink.scope(host, account.id),
+              let place = places.first(where: { $0.id == dest.channel && $0.instance == dest.instance }),
+              place.canBrowse, !place.voiceOnly else { pendingMention = nil; return }
+        if path.last != dest { browse(place, topic: dest.topic) }
+        guard timeline != nil, path.last == dest else { return }
+        pendingMention = nil
+        _ = messageAction(["kind": "locate", "id": link.message])
+    }
+
     func browse(_ place: Place, topic: Int64? = nil) {
         guard let id = place.id, place.canBrowse else { return }
         let base = Destination(channel: id, instance: place.instance)
@@ -635,6 +653,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     }
 
     private func selectPage(from old: Destination?) {
+        if pendingMention?.destination != path.last { pendingMention = nil }
         if !failed && !message.isEmpty { clearMessage() }
         let next = drafts.firstIndex { $0.destination == path.last }.map { drafts.remove(at: $0).draft }
         if let old, account != nil, draft.unsaved,
@@ -739,6 +758,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             if account != nil && theme != value { theme = value }
         case .profileResult(let result): profileResult = result
         case .account(let user):
+            if account == nil { MentionAlerts.enable() }
             if let old = account, old.permissions != user.permissions || old.roles != user.roles || old.id != user.id {
                 admin.reset()
             }
@@ -752,6 +772,8 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .files(let event): library.receive(event)
         case .media(let event): files.receive(event)
         case .signedOut:
+            pendingMention = nil
+            MentionAlerts.clear()
             profileResult = nil
             theme = ServerTheme()
             library.reset()
@@ -850,6 +872,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
                     $0.canBrowse && !$0.voiceOnly }
             }
             if !path.isEmpty && selected?.canBrowse != true { path = [] }
+            resolveMention()
             if selected?.voiceOnly == true {
                 if draft.unsaved { draft = Draft() }
                 closeFind()
@@ -870,6 +893,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
                     quoteTrail.removeAll { !ids.contains($0) }
                 }
                 if view.channel.profile.voiceOnly { draft = Draft(); closeFind() }
+                resolveMention()
             } else { timeline = nil; restoring = nil; messagePosition = nil; clearTrail(); closeFind() }
         case .messagePosition(let destination, let position):
             if path.last == destination, timeline != nil {
@@ -908,6 +932,11 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .directory(let value): if account?.canManageChannels == true { directory = value }
         case .channel(let value): if account?.canManageChannels == true { channel = value }
         case .connectivity(let up): online = up
+        case .mention(let destination, let message):
+            if let account {
+                MentionAlerts.post(MentionLink(scope: MentionLink.scope(host, account.id),
+                                               destination: destination, message: message), inCall: inCall)
+            }
         case .notice(let text, let isError): failed = isError; message = text
         case .unknown: break
         }

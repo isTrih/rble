@@ -389,6 +389,7 @@ impl Controller {
                 .into(),
             noise_suppression: ui.get_denoise(),
             echo_cancellation: ui.get_echo(),
+            join_sound: ui.get_join_sound(),
             pressed: false,
         };
         self.tray.set_mic(!self.audio.muted);
@@ -641,6 +642,7 @@ impl Controller {
             Update::Account { user } => {
                 let opening = self.account_id == 0;
                 if opening {
+                    crate::mentions::start();
                     let login = self.login.global::<State>();
                     ui.set_host(login.get_host());
                     login.set_signed_in(true);
@@ -686,6 +688,7 @@ impl Controller {
                 }
             }
             Update::SignedOut => {
+                crate::mentions::clear();
                 self.appearance(Default::default());
                 self.close_admin();
                 self.manager = Default::default();
@@ -737,6 +740,8 @@ impl Controller {
                 ui.set_tunnel(false);
                 ui.set_members(ModelRc::default());
                 ui.set_lanes(ModelRc::default());
+                ui.set_inbox_query("".into());
+                ui.set_inbox_filter(0);
                 ui.set_devices(ModelRc::default());
                 ui.set_wardrobe(ModelRc::default());
                 ui.set_can_view_ip(false);
@@ -963,6 +968,7 @@ impl Controller {
                 ui.set_deaf(options.deaf);
                 ui.set_ptt(options.push_to_talk);
                 ui.set_echo(options.echo_cancellation);
+                ui.set_join_sound(options.join_sound);
                 ui.set_denoise(options.noise_suppression);
                 let (inputs, i) = view::device_options(Vec::new(), &options.input);
                 let (outputs, o) = view::device_options(Vec::new(), &options.output);
@@ -1053,6 +1059,10 @@ impl Controller {
             }
             Update::ReleaseChanged => self.release_changed(),
             Update::Events { online } => ui.set_online(online),
+            Update::Mention {
+                destination,
+                message,
+            } => self.mention(destination, message),
             Update::AdminFeedback { success, message } => {
                 if let Some(window) = &self.admin {
                     let ui = window.global::<State>();

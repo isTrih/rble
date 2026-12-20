@@ -24,7 +24,41 @@ use tokio::{
 #[serde(deny_unknown_fields)]
 pub struct TicketInput {
     server: Option<u32>,
+    instance: Option<String>,
+    #[serde(default)]
+    takeover: bool,
 }
+
+fn route(db: &Connection, account: i64, server: u32, instance: &str) -> Result<()> {
+    check_connection(instance)?;
+    let channel: u32 = db.prepare_cached(
+        "SELECT channel FROM channels WHERE server=? AND instance=? AND NOT archived AND NOT forum"
+    )?.query_row(params![server,instance], |row| row.get(0))?;
+    policy::resolve(
+        db,
+        account,
+        String::new(),
+        &[("server", server.into()), ("channel", channel.into())],
+    )?
+    .require(P::CHANNEL_VIEW | P::VOICE_CONNECT)
+}
+
+fn other_connection(
+    db: &Connection,
+    now: i64,
+    account: i64,
+    server: u32,
+    session: &str,
+) -> Result<Option<String>> {
+    Ok(db
+        .prepare_cached(
+            "SELECT connection FROM voice_sessions WHERE account=? AND server=?
+        AND parent_session IS NOT ? AND instance IS NOT NULL AND last_seen>?",
+        )?
+        .query_row(params![account, server, session, now - 10], |r| r.get(0))
+        .optional()?)
+}
+
 pub fn ticket(db: &Connection, now: i64, actor: &Actor, input: TicketInput) -> Result<Value> {
     let server = input.server.unwrap_or(1);
     if server == 0 {
@@ -32,15 +66,35 @@ pub fn ticket(db: &Connection, now: i64, actor: &Actor, input: TicketInput) -> R
     }
     policy::resolve(db, actor.id, String::new(), &[("server", server.into())])?
         .require(P::VOICE_CONNECT)?;
+    let previous = if let Some(instance) = &input.instance {
+        route(db, actor.id, server, instance)?;
+        let previous = other_connection(db, now, actor.id, server, &actor.session)?;
+        if previous.is_some() && !input.takeover {
+            return Err(Error::conflict("voice_in_use"));
+        }
+        previous
+    } else {
+        if input.takeover {
+            return Err(Error::bad("missing_voice_destination"));
+        }
+        None
+    };
     let ticket = random_key();
+    let hash = digest(&ticket);
     db.execute(
         "DELETE FROM voice_tickets WHERE expires_at<=? OR (session_id=? AND server=?)",
         params![now, actor.session, server],
     )?;
     db.execute(
         "INSERT INTO voice_tickets VALUES(?,?,?,?)",
-        params![digest(&ticket), actor.session, server, now + 30],
+        params![hash, actor.session, server, now + 30],
     )?;
+    if let Some(instance) = input.instance {
+        db.execute(
+            "INSERT INTO voice_ticket_routes VALUES(?,?,?)",
+            params![hash, instance, previous],
+        )?;
+    }
     Ok(json!({"ticket":format!("rble-v1:{ticket}"),"expires_at":now+30,"server":server}))
 }
 #[derive(Deserialize)]
@@ -200,6 +254,16 @@ fn renew(
     let channel = presence.map(|p| p.channel);
     if let Some(p) = presence {
         if previous.as_ref() != Some(&p.instance) {
+            db.execute("INSERT INTO channels(instance,server,channel) VALUES(?,?,?) ON CONFLICT(instance) DO NOTHING",
+                params![p.instance,server,p.channel])?;
+            if !db
+                .prepare_cached(
+                    "SELECT 1 FROM channels WHERE instance=? AND server=? AND channel=? AND NOT forum AND NOT archived",
+                )?
+                .exists(params![p.instance, server, p.channel])?
+            {
+                return Ok(false);
+            }
             if previous.is_none() {
                 // A failed new login must not evict the existing device. Only
                 // switch ownership on the first successful native admission.
@@ -217,16 +281,6 @@ fn renew(
                     }
                     finish(db, now, server, &other_key)?;
                 }
-            }
-            db.execute("INSERT INTO channels(instance,server,channel) VALUES(?,?,?) ON CONFLICT(instance) DO NOTHING",
-                params![p.instance,server,p.channel])?;
-            if !db
-                .prepare_cached(
-                    "SELECT 1 FROM channels WHERE instance=? AND server=? AND channel=? AND NOT forum AND NOT archived",
-                )?
-                .exists(params![p.instance, server, p.channel])?
-            {
-                return Ok(false);
             }
         }
         if let (Some(old), Some(start)) = (previous.as_deref(), since)
@@ -321,11 +375,22 @@ impl Service {
                     )
                 };
                 self.write(move|db,now|{
+                    let mut requested = None;
                     let (id,revision,parent)=if let Some(hash)=ticket{
                         let row:Option<(i64,i64,String)>=db.query_row("SELECT s.account,s.revision,s.id FROM voice_tickets t JOIN sessions s ON t.session_id=s.id
                             WHERE t.digest=? AND t.server=? AND t.expires_at>? AND s.expires_at>? AND s.revoked_at IS NULL",
                             params![hash,server,now,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
                         let (id,rev,sid)=row.ok_or(Error::LOGIN)?;
+                        if let Some((instance, previous)) = db.query_row(
+                            "SELECT instance,previous_connection FROM voice_ticket_routes WHERE ticket=?", [&hash],
+                            |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).optional()? {
+                            route(db,id,server,&instance)?;
+                            if let Some(active) = other_connection(db,now,id,server,&sid)?
+                                && Some(active) != previous {
+                                return Err(Error::LOGIN);
+                            }
+                            requested = Some(instance);
+                        }
                         db.execute("DELETE FROM voice_tickets WHERE digest=?",[hash])?;
                         (id,rev,Some(sid))
                     }else{
@@ -343,7 +408,10 @@ impl Service {
                     let default_channel:Option<String>=db.query_row(
                         "SELECT c.instance FROM channel_layout l JOIN channels c ON c.instance=l.default_instance
                          WHERE c.server=? AND l.server=c.server AND NOT c.archived AND NOT c.forum",[server],|r|r.get(0)).optional()?;
-                    Ok(json!({"ok":true,"id":id,"username":name,"revision":revision,"default_channel":default_channel,
+                    let strict = requested.is_some();
+                    let muted = db.prepare_cached("SELECT 1 FROM voice_mutes WHERE account=?")?.exists([id])?;
+                    Ok(json!({"ok":true,"id":id,"username":name,"revision":revision,"default_channel":requested.or(default_channel),
+                        "strict_channel":strict,"voice_muted":muted,
                         "view_ip":actor.permissions.contains(P::IP_HISTORY_VIEW)}))
                 }).await
             }
@@ -380,6 +448,8 @@ impl Service {
                     .store(crate::db::now(), std::sync::atomic::Ordering::Relaxed);
                 self.write(move |db, now| {
                     let mut live = Vec::with_capacity(connections.len());
+                    let mut muted = Vec::new();
+                    let mut restriction = db.prepare_cached("SELECT 1 FROM voice_mutes m JOIN voice_sessions v ON m.account=v.account WHERE v.connection=?")?;
                     for entry in connections {
                         let (key, presence) = match &entry {
                             RosterEntry::Current(p) => (&p.connection, Some(p)),
@@ -388,11 +458,14 @@ impl Service {
                         check_connection(key)?;
                         if renew(db, now, server, key, presence)? {
                             live.push(key.clone());
+                            if restriction.exists([key])? {
+                                muted.push(key.clone());
+                            }
                         } else {
                             finish(db, now, server, key)?;
                         }
                     }
-                    Ok(json!({"ok":true,"live":live,"job":crate::channel_jobs::pending(db,now,server)?}))
+                    Ok(json!({"ok":true,"live":live,"muted":muted,"job":crate::channel_jobs::pending(db,now,server)?}))
                 })
                 .await
             }

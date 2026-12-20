@@ -144,6 +144,149 @@ async fn acl_and_credential_replay() {
 }
 
 #[tokio::test]
+#[ignore = "requires isolated native channel fixtures and the managed relay"]
+async fn watch_handoff_checks_native_acl_before_replacing_live_phone() {
+    let lab = Lab::start();
+    let (phone, password) = lab.member().await;
+    let watch = lab
+        .client
+        .login(
+            &phone.user.username,
+            &password,
+            &Device {
+                platform: "watchos".into(),
+                device_id: "cellular-watch".into(),
+                app_version: "0.2.0".into(),
+                icon_pack_version: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let mut call = phone.voice().await.unwrap();
+    await_channel(&mut call, 0).await;
+    channel_ready(&phone, 0).await;
+    let directory = watch.directory().await.unwrap();
+    let request = async |channel: u32, takeover| {
+        let room = directory.channels.iter().find(|r| r.id == channel).unwrap();
+        lab.http
+            .post("https://127.0.0.1:64739/api/v1/voice/tickets")
+            .bearer_auth(watch.credential())
+            .json(&json!({"instance":room.instance, "takeover": takeover}))
+            .send()
+            .await
+            .unwrap()
+    };
+    assert_eq!(request(101, false).await.status(), 409);
+    let join = async |channel| {
+        let response = request(channel, true).await;
+        assert_eq!(response.status(), 200);
+        let grant: Value = response.json().await.unwrap();
+        Voice::connect(
+            &lab.client,
+            &watch.user.username,
+            grant["ticket"].as_str().unwrap(),
+        )
+        .await
+    };
+    assert!(matches!(join(102).await, Err(Error::Rejected(_))));
+    // This is an actual round trip on the original call, not a cached roster.
+    call.sender().mute(true, false).await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        while !call.roster().current().unwrap().self_muted {
+            call.next().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let handoff = join(101).await.unwrap();
+    assert_eq!(handoff.roster().current().unwrap().channel, 101);
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match call.next().await {
+                Ok(_) => continue,
+                Err(Error::Revoked) => break,
+                Err(_) => panic!("old device did not receive explicit revocation"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    phone.profile().await.unwrap();
+    watch.logout().await.unwrap();
+    phone.logout().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable private test-admin registration"]
+async fn voice_mute_reaches_the_relay_but_cannot_open_a_personal_mic() {
+    let lab = Lab::start();
+    let admin = lab.owner().await;
+    let (member, _) = lab.member().await;
+    let mut sender = member.voice().await.unwrap();
+    let mut listener = admin.voice().await.unwrap();
+    // The persistent test moderator may resume a different native room.
+    let channel = sender.roster().current().unwrap().channel;
+    listener.sender().join(channel).await.unwrap();
+    await_channel(&mut listener, channel).await;
+    let id = u64::try_from(member.user.id).unwrap();
+    let session = sender.roster().session;
+    let set = async |muted| {
+        admin
+            .administer(rble_core::admin::Operation::VoiceMute { id, muted })
+            .await
+            .unwrap();
+    };
+    let expect = async |voice: &mut Voice, muted: bool, personal: bool| {
+        timeout(Duration::from_secs(5), async {
+            while !voice
+                .roster()
+                .members
+                .get(&session)
+                .is_some_and(|user| user.muted == muted && user.self_muted == personal)
+            {
+                voice.next().await.unwrap();
+            }
+        })
+        .await
+        .expect("voice mute publication timed out");
+    };
+    let packet = async |receiver: &mut Voice| loop {
+        if let Event::Audio { packet, .. } = receiver.next().await.unwrap()
+            && packet.sender_session == session
+        {
+            break packet.frame_number;
+        }
+    };
+    let tx = sender.sender();
+    let send = |frame| assert!(tx.send_opus(frame, vec![0xf0, 0xff, 0xfe], false).unwrap());
+    set(true).await;
+    expect(&mut sender, true, false).await;
+    expect(&mut listener, true, false).await;
+    send(10);
+    assert!(
+        timeout(Duration::from_millis(220), packet(&mut listener))
+            .await
+            .is_err()
+    );
+    tx.mute(true, false).await.unwrap();
+    expect(&mut sender, true, true).await;
+    set(false).await;
+    expect(&mut sender, false, true).await;
+    expect(&mut listener, false, true).await;
+    tx.mute(false, false).await.unwrap();
+    expect(&mut sender, false, false).await;
+    send(11);
+    assert_eq!(
+        timeout(Duration::from_secs(2), packet(&mut listener))
+            .await
+            .unwrap(),
+        11
+    );
+    member.logout().await.unwrap();
+    admin.logout().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires disposable private test-admin registration"]
 async fn administrative_actions_revoke_live_devices_and_voice() {
     let lab = Lab::start();

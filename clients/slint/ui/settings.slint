@@ -93,6 +93,8 @@ component AudioSettings inherits ScrollView {
         HorizontalLayout {height:30px;spacing:5px;alignment:start;
             CheckBox {text:"背景降噪";checked<=>State.denoise;toggled=>{State.audio();}}
             Hint {help:"在本机减少风扇、空调等持续底噪。";}
+            CheckBox {text:"入场提示音";checked<=>State.join-sound;toggled=>{State.audio();}}
+            Hint {help:"其他人加入你正在通话的频道时播放。";}
         }
         HorizontalLayout {height:30px;spacing:5px;alignment:start;
             CheckBox {text:"消除回声";checked<=>State.echo;toggled=>{State.audio();}}

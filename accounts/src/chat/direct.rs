@@ -15,8 +15,8 @@ pub(crate) const FIRST_DIRECT: u32 = 2_100_000_000;
 // request and WebSocket replay. No administrator bypasses the pair check.
 const PAIR: &str = " FROM direct_pairs d
     JOIN channels c ON c.instance=d.instance AND c.server=0 AND NOT c.archived
-    JOIN accounts a ON a.id=CASE WHEN d.low=?1 THEN d.high ELSE d.low END
-    WHERE (d.low=?1 OR d.high=?1) AND NOT a.disabled";
+    JOIN accounts a ON a.id=CASE WHEN d.low=?1 THEN d.high ELSE d.low END";
+const PARTICIPANT: &str = " WHERE (d.low=?1 OR d.high=?1) AND NOT a.disabled";
 
 pub(super) fn current(
     db: &Connection,
@@ -28,7 +28,7 @@ pub(super) fn current(
     let (name, revision, peer_read) = db
         .prepare_cached(&format!(
             "SELECT a.nickname,c.revision,(SELECT message FROM channel_reads
-          WHERE account=a.id AND instance=d.instance) {PAIR} AND c.channel=?2 AND c.instance=?3"
+          WHERE account=a.id AND instance=d.instance) {PAIR} {PARTICIPANT} AND c.channel=?2 AND c.instance=?3"
         ))?
         .query_row(params![actor.id, id, key], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -66,18 +66,20 @@ pub(crate) fn is_private(db: &Connection, key: &str) -> Result<bool> {
 
 fn items(db: &Connection, account: i64, one: Option<&str>) -> Result<Vec<Direct>> {
     let sql = format!(
-        "SELECT c.channel,c.instance,a.nickname,
-       (SELECT m.summary FROM messages m WHERE m.instance=d.instance
-         AND m.content IS NOT NULL ORDER BY m.id DESC LIMIT 1),
+        "SELECT c.channel,c.instance,a.nickname,last.summary,
        (SELECT count(*) FROM (SELECT 1 FROM messages m WHERE m.instance=d.instance
          AND m.author=a.id AND m.content IS NOT NULL AND m.id>coalesce(
            (SELECT message FROM channel_reads WHERE account=?1 AND instance=d.instance),0)
          LIMIT 100)),
-       (SELECT max(id) FROM messages WHERE instance=d.instance) AS last
-       {PAIR} AND (?2 IS NULL OR d.instance=?2)
+       last.id,last.created_at,sender.nickname
+       {PAIR}
+       LEFT JOIN messages last ON last.id=(SELECT m.id FROM messages m WHERE m.instance=d.instance
+         AND m.content IS NOT NULL ORDER BY m.id DESC LIMIT 1)
+       LEFT JOIN accounts sender ON sender.id=last.author
+       {PARTICIPANT} AND (?2 IS NULL OR d.instance=?2)
        AND (CASE WHEN d.low=?1 THEN d.opened_low ELSE d.opened_high END OR
           EXISTS(SELECT 1 FROM messages WHERE instance=d.instance))
-       ORDER BY last DESC,c.channel DESC"
+       ORDER BY last.id DESC,c.channel DESC"
     );
     let mut stmt = db.prepare_cached(&sql)?;
     let list = stmt
@@ -95,6 +97,9 @@ fn items(db: &Connection, account: i64, one: Option<&str>) -> Result<Vec<Direct>
                     can_browse: true,
                     latest: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     unread: r.get(4)?,
+                    latest_id: r.get::<_, Option<i64>>(5)?.unwrap_or_default(),
+                    latest_at: r.get::<_, Option<i64>>(6)?.unwrap_or_default(),
+                    latest_by: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
                     ..Default::default()
                 },
             })

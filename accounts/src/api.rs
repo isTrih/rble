@@ -492,6 +492,8 @@ pub fn router_with_admin(
             s.edit(k,move|d,t,a|config::rollback(d,t,a,i)).await}))
         .route("/admin/status",get(status))
         .route("/admin/users",get(list_users))
+        .route("/admin/users/{id}/voice-mute",put(|State(s):App,k:Bearer,Path(id):Path<i64>,Input(i):Input<users::VoiceMute>|async move{
+            s.edit(k,move|d,t,a|users::voice_mute(d,t,a,id,i)).await}))
         .route("/admin/users/{id}",patch(|State(s):App,k:Bearer,Path(id):Path<i64>,Input(i):Input<users::AdminProfile>|async move{
             s.edit(k,move|d,t,a|users::update_account(d,t,a,id,i)).await}))
         .route("/admin/users/{id}/{action}",post(|State(s):App,k:Bearer,Path((id,action)):Path<(i64,String)>|async move{
