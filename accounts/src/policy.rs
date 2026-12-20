@@ -64,6 +64,16 @@ pub struct Actor {
     pub owner: bool,
 }
 impl Actor {
+    fn can_edit_permissions(&self, id: i64, priority: i64, bits: i64, protected: bool) -> bool {
+        match id {
+            OWNER => false,
+            // Ownership is established from user_roles during authentication.
+            // Even the union of every delegable bit cannot confer it.
+            MEMBER => self.owner,
+            _ => !protected && priority < self.priority && bits & !self.permissions.bits() == 0,
+        }
+    }
+
     pub fn can_administer(&self) -> bool {
         self.permissions.intersects(
             P::MEMBERS_VIEW
@@ -211,7 +221,14 @@ pub fn save_role(
     actor.require(P::ROLES_MANAGE)?;
     let bits = mask(&input.permissions)?;
     let meta = metadata(&input.metadata)?;
-    if !valid_text(&input.name, 48) || input.name.trim().is_empty() || input.priority < 1 {
+    let member = id == Some(MEMBER);
+    if id == Some(OWNER) || (member && !actor.owner) {
+        return Err(Error::FORBIDDEN);
+    }
+    if !valid_text(&input.name, 48)
+        || input.name.trim().is_empty()
+        || (!member && input.priority < 1)
+    {
         return Err(Error::bad("invalid_role"));
     }
     if input.priority >= actor.priority
@@ -220,19 +237,33 @@ pub fn save_role(
     {
         return Err(Error::FORBIDDEN);
     }
-    if db
-        .prepare("SELECT 1 FROM roles WHERE name=? AND id<>?")?
-        .exists(params![input.name, id.unwrap_or(0)])?
+    if !member
+        && db
+            .prepare("SELECT 1 FROM roles WHERE name=? AND id<>?")?
+            .exists(params![input.name, id.unwrap_or(0)])?
     {
         return Err(Error::conflict("role_exists"));
     }
-    let role = if let Some(id) = id {
+    let role = if member {
+        // The implicit role stays protected from assignment and plugin grants.
+        // Only its permission mask is mutable, even through a hand-written PUT.
+        if input.priority != 0
+            || db.execute(
+                "UPDATE roles SET permissions=? WHERE id=1 AND protected=1 AND priority=0
+             AND name=? COLLATE BINARY AND metadata=?",
+                params![bits.bits(), input.name, meta],
+            )? != 1
+        {
+            return Err(Error::FORBIDDEN);
+        }
+        MEMBER
+    } else if let Some(id) = id {
         let (rank, old, protected): (i64, i64, bool) = db.query_row(
             "SELECT priority,permissions,protected FROM roles WHERE id=?",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        if protected || rank >= actor.priority || (old & !actor.permissions.bits()) != 0 {
+        if !actor.can_edit_permissions(id, rank, old, protected) {
             return Err(Error::FORBIDDEN);
         }
         db.execute(
@@ -308,10 +339,12 @@ pub fn roles(db: &Connection, actor: &Actor) -> Result<Value> {
     let mut q=db.prepare("SELECT id,name,priority,permissions,metadata,protected FROM roles ORDER BY priority DESC,id")?;
     let values = q
         .query_map([], |r| {
-            Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,
-        "priority":r.get::<_,i64>(2)?,"permissions":r.get::<_,i64>(3)?.to_string(),
-        "metadata":serde_json::from_str::<Value>(&r.get::<_,String>(4)?).unwrap_or_default(),
-        "protected":r.get::<_,bool>(5)?}))
+            let (id, priority, bits, protected) = (r.get(0)?, r.get(2)?, r.get(3)?, r.get(5)?);
+            let editable = actor.can_edit_permissions(id, priority, bits, protected);
+            Ok(json!({"id":id,"name":r.get::<_,String>(1)?,
+                "priority":priority,"permissions":bits.to_string(),
+                "metadata":serde_json::from_str::<Value>(&r.get::<_,String>(4)?).unwrap_or_default(),
+                "protected":protected, "can_edit_permissions":editable}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"roles":values}))
@@ -361,6 +394,9 @@ pub fn set_override(db: &Connection, now: i64, actor: &Actor, i: OverrideInput) 
         return Err(Error::FORBIDDEN);
     }
     match i.subject.as_str() {
+        "role" if i.subject_id == OWNER || (i.subject_id == MEMBER && !actor.owner) => {
+            return Err(Error::FORBIDDEN);
+        }
         "role" => {
             let rank: i64 = db.query_row(
                 "SELECT priority FROM roles WHERE id=?",

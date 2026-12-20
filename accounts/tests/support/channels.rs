@@ -527,6 +527,16 @@ async fn media_grants_follow_active_voice_and_effective_upload_policy() {
     let input = json!({"purpose":"image","channel":ROOT,"primary":image,"variant":image});
     f.post("media/uploads", m, input.clone(), 409).await;
     f.admit(&member, ALICE, ROOT).await;
+    assert_eq!(f.get("channels/0", m, 200).await["access"]["upload"], true);
+    f.post("media/uploads", m, input.clone(), 201).await;
+    f.call(
+        "PUT",
+        "admin/roles/1",
+        a,
+        json!({"name":"Member","priority":0,"permissions":"1793"}),
+        200,
+    )
+    .await;
     f.post("media/uploads", m, input.clone(), 403).await;
     let policy = |allow: &str, deny: &str| json!({"scope":"channel","resource":0,"subject":"user","subject_id":id(&member),"allow":allow,"deny":deny});
     f.call("PUT", "admin/overrides", a, policy("2048", "0"), 200)
@@ -583,6 +593,15 @@ async fn attachments_require_the_real_publisher_room_and_an_active_post() {
         msg
     };
     let external = json!({"kind":"external_image","url":"https://cdn.invalid/photo.webp"});
+    f.call(
+        "PUT",
+        "admin/overrides",
+        a,
+        json!({"scope":"channel","resource":0,"subject":"user",
+        "subject_id":id(&alice),"allow":"0","deny":"2048"}),
+        200,
+    )
+    .await;
     f.post(path, m, post(1, json!([external])), 403).await;
     assert_eq!(f.get("channels/0", m, 200).await["access"]["upload"], false);
     let allow = json!({"scope":"channel","resource":0,"subject":"user","subject_id":id(&alice),"allow":"2048","deny":"0"});

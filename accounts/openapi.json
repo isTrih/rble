@@ -3824,7 +3824,8 @@
     "/api/v1/admin/roles/{id}": {
       "put": {
         "operationId": "putAdminRolesId",
-        "summary": "Replace an unprotected subordinate role",
+        "summary": "Replace a subordinate role or, as Owner, edit default Member permissions",
+        "description": "Role 2 (Owner) is immutable. For role 1 (Member) only an actual Owner can replace permissions. Send the unchanged name, priority 0 and metadata. MEDIA_UPLOAD (bit 11) is included by default, FILES_UPLOAD (bit 23) is separate. No role can grant IP_HISTORY_VIEW.",
         "tags": [
           "Administration"
         ],
@@ -4029,6 +4030,7 @@
       "put": {
         "operationId": "putAdminOverrides",
         "summary": "Set scoped allow and deny masks. Zero both to clear the effect.",
+        "description": "Owner roles cannot be targeted. Only an actual Owner may create, replace or clear a rule for the default Member role.",
         "tags": [
           "Administration"
         ],
@@ -11467,7 +11469,8 @@
           },
           "priority": {
             "type": "integer",
-            "minimum": 1,
+            "description": "Zero only for the existing built-in Member role. Custom roles start at 1.",
+            "minimum": 0,
             "maximum": 999999
           },
           "permissions": {
@@ -11525,6 +11528,11 @@
                   "maximum": 9007199254740991
                 },
                 "protected": {
+                  "description": "Built-in identity. Assignment, name and priority are protected.",
+                  "type": "boolean"
+                },
+                "can_edit_permissions": {
+                  "description": "Whether this actor may edit this role's permission bits. Owner is always false.",
                   "type": "boolean"
                 }
               },
@@ -11534,7 +11542,8 @@
                 "permissions",
                 "metadata",
                 "id",
-                "protected"
+                "protected",
+                "can_edit_permissions"
               ]
             }
           }

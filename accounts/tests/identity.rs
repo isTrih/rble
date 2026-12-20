@@ -359,6 +359,131 @@ async fn devices_password_resets_and_disable_are_transactional() {
 }
 
 #[tokio::test]
+async fn only_the_actual_owner_controls_default_member_permissions_and_overrides() {
+    let f = Fixture::new();
+    let owner = f.admin().await;
+    let delegate = f.register("delegated", SEED, 201).await;
+    let member = f.register("ordinary", SEED, 201).await;
+    let (a, m) = (token(&owner), token(&member));
+    let baseline = Permissions::VOICE_CONNECT
+        | Permissions::CHANNEL_VIEW
+        | Permissions::MESSAGES_SEND
+        | Permissions::THREADS_CREATE;
+    let original = baseline | Permissions::MEDIA_UPLOAD;
+    let defaults = |permissions: Permissions| {
+        json!({
+            "name":"Member","priority":0,"permissions":permissions.bits().to_string(),"metadata":{}
+        })
+    };
+    let rules = |role: i64, deny: &str| {
+        json!({
+            "scope":"channel","resource":0,"subject":"role","subject_id":role,"allow":"0","deny":deny
+        })
+    };
+    let path = "admin/roles/1";
+    let check = |data: Value, id: i64| {
+        data["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["id"] == id)
+            .unwrap()["can_edit_permissions"]
+            .as_bool()
+            .unwrap()
+    };
+    let me = f.get("me", m, 200).await;
+    assert_eq!(me["user"]["permissions"], original.bits().to_string());
+    assert!(!original.contains(Permissions::FILES_UPLOAD));
+    assert!(check(f.get("admin/roles", a, 200).await, 1));
+    assert!(!check(f.get("admin/roles", a, 200).await, 2));
+    let delegated = (Permissions::all() - Permissions::IP_HISTORY_VIEW).bits();
+    let role = f
+        .post(
+            "admin/roles",
+            a,
+            json!({"name":"Delegated owner", "priority":999999,
+        "permissions":delegated.to_string()}),
+            200,
+        )
+        .await;
+    f.call(
+        "PUT",
+        &format!("admin/users/{}/roles/{}", id(&delegate), role["id"]),
+        a,
+        json!({}),
+        200,
+    )
+    .await;
+    let delegate = f.login("delegated", PW, 200).await;
+    let d = token(&delegate);
+    assert!(!check(f.get("admin/roles", d, 200).await, 1));
+    assert!(!check(f.get("admin/roles", d, 200).await, 2));
+    for actor in [m, d] {
+        f.call("PUT", path, actor, defaults(baseline), 403).await;
+        for deny in ["2048", "0"] {
+            f.call("PUT", "admin/overrides", actor, rules(1, deny), 403)
+                .await;
+        }
+    }
+    for actor in [a, d] {
+        f.call("PUT", "admin/roles/2", actor, defaults(original), 403)
+            .await;
+        f.call("PUT", "admin/overrides", actor, rules(2, "2048"), 403)
+            .await;
+        f.call(
+            "PUT",
+            &format!("admin/users/{}/roles/1", id(&member)),
+            actor,
+            json!({}),
+            403,
+        )
+        .await;
+    }
+    for (name, value) in [
+        ("priority", json!(1)),
+        ("name", json!("Staff")),
+        ("metadata", json!({"changed":true})),
+    ] {
+        let mut body = defaults(original);
+        body[name] = value;
+        f.call("PUT", path, a, body, 403).await;
+    }
+    f.call(
+        "PUT",
+        path,
+        a,
+        defaults(original | Permissions::IP_HISTORY_VIEW),
+        403,
+    )
+    .await;
+    f.call("PUT", path, a, defaults(baseline), 200).await;
+    assert_eq!(
+        f.get("me", m, 200).await["user"]["permissions"],
+        baseline.bits().to_string()
+    );
+    let fresh = f.register("later", SEED, 201).await;
+    assert_eq!(
+        f.get("me", token(&fresh), 200).await["user"]["permissions"],
+        baseline.bits().to_string()
+    );
+    assert_eq!(
+        f.get("me", a, 200).await["user"]["permissions"],
+        Permissions::all().bits().to_string()
+    );
+    f.call("PUT", path, a, defaults(original), 200).await;
+    f.call("PUT", "admin/overrides", a, rules(1, "2048"), 200)
+        .await;
+    f.call("PUT", "admin/overrides", d, rules(1, "0"), 403)
+        .await;
+    f.call("PUT", "admin/overrides", a, rules(1, "0"), 200)
+        .await;
+    assert_eq!(
+        f.get("me", m, 200).await["user"]["permissions"],
+        original.bits().to_string()
+    );
+}
+
+#[tokio::test]
 async fn role_priority_and_scoped_permissions() {
     let f = Fixture::new();
     let admin = f.admin().await;

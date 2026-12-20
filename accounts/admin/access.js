@@ -17,7 +17,6 @@ const labels=()=>[
   t("公共置顶","Pin channel messages"),t("管理媒体","Manage media"),t("查看运行状态","View service status"),
   t("上传频道文件","Upload channel files"),
 ]
-const reserved = new Set([15])
 const scoped = [0,8,9,10,11,12,13,20,23]
 const bit = n=>1n<<BigInt(n)
 const on = (mask,n)=>Boolean(BigInt(mask ?? 0)&bit(n))
@@ -26,24 +25,34 @@ function bits(mask) {
   return expand(t("已选 ","Selected ")+items.length,box("stack",hint(t("掩码 ","Mask ")+mask),items.join(" · ")))
 }
 function roleForm(roles,reload,r) {
+  const member=r?.id===1
   const ceiling = Math.max(...roles.filter(a=>user().roles.includes(a.id)).map(a=>a.priority))
   const name=t("角色名","Role name")
   const controls=labels().map((label,i)=>el("label",{class:"choice"},
     input("bit"+i,"1",{type:"checkbox",checked:on(r?.permissions,i),disabled:i===18||!has(i)}),
-    label, reserved.has(i)?hint(t("预留","Reserved")):null))
-  edit(r?t("编辑角色","Edit role"):t("新建角色","New role"),[
+    label))
+  edit(member?t("默认成员权限","Default member permissions"):r?t("编辑角色","Edit role"):t("新建角色","New role"),[
+    member?hint(t("影响全体现有及新成员。上传媒体包含图片、视频和头像。上传频道文件需单独授权。",
+      "Applies to current and future members. Media includes photos, videos and avatars. Channel files require a separate grant.")):
     box("grid",field(name,input("name",r?.name,{required:true,maxlength:48})),
       field(t("优先级","Priority"),number("priority",r?.priority??1,1,ceiling-1),
         t("数值越高，权限覆写越晚应用。同级冲突以拒绝为准。","Higher priorities apply later. Deny wins at the same priority."))),
     box("grid",controls),
-    expand(t("扩展数据","Metadata"),jsonField("JSON","metadata",r?.metadata??{})),
+    member?null:expand(t("扩展数据","Metadata"),jsonField("JSON","metadata",r?.metadata??{})),
   ],async v=>{
     let permissions=0n
     for (let i=0;i<controls.length;i++) if (v["bit"+i]) permissions|=bit(i)
-    await api("admin/roles"+(r?"/"+r.id:""),r?"PUT":"POST",{
+    const save=async()=>{
+      await api("admin/roles"+(r?"/"+r.id:""),r?"PUT":"POST",member?{
+        name:r.name,priority:r.priority,permissions:String(permissions),metadata:r.metadata,
+      }:{
       name:v.name.trim(),priority:+v.priority,permissions:String(permissions),metadata:object(v.metadata),
-    })
-    return reload
+      })
+      return reload
+    }
+    if(member) return ()=>confirm(t("更新默认成员权限","Update default member permissions"),
+      t("确认将所选权限应用到全体成员？","Apply the selected permissions to all members?"),save)
+    return save()
   })
 }
 export async function roles(panel,actions,reload) {
@@ -51,15 +60,16 @@ export async function roles(panel,actions,reload) {
   const priority=Math.max(...roles.filter(r=>user().roles.includes(r.id)).map(r=>r.priority))
   actions.append(button(t("新建角色","New role"),()=>roleForm(roles,reload),"primary",{disabled:priority<=1}))
   panel.append(table([t("角色名","Role name"),"ID",t("优先级","Priority"),t("权限","Permissions"),t("操作","Action")],
-    roles.map(r=>[r.name,r.id,r.priority,bits(r.permissions),
-      r.protected?badge(t("内置","Built-in")):r.priority>=priority || (BigInt(r.permissions)&~BigInt(user().permissions))!==0n?
-      "—":button(t("编辑","Edit"),()=>roleForm(roles,reload,r))])))
+    roles.map(r=>[r.id===1?t("默认成员","Member"):r.name,r.id,r.priority,bits(r.permissions),
+      r.can_edit_permissions?button(t("编辑","Edit"),()=>roleForm(roles,reload,r)):
+      r.protected?badge(t("内置 · 只读","Built-in · Read only")):"—"])))
 }
 const scopes=()=>[
   ["server",t("服务器","Server")],["channel",t("频道","Channel")],
   ["group",t("分组（预留）","Group (reserved)")],["resource",t("资源（预留）","Resource (reserved)")],
 ]
 const subjects=()=>[["role",t("角色","Role")],["user",t("成员","Member")]]
+const lockedTarget=(subject,id)=>subject==="role" && (+id===2 || (+id===1 && !user().roles.includes(2)))
 const caption=(names,value)=>names.find(a=>a[0]===value)?.[1]??value
 function overrideForm(reload,r) {
   const target = (key,node)=>{node.disabled=Boolean(r);return field(key,node)}
@@ -75,6 +85,7 @@ function overrideForm(reload,r) {
   ],async v=>{
     const mask=choice=>String(scoped.reduce((m,i)=>v["permission"+i]===choice?m|bit(i):m,0n))
     const {scope,resource,subject,subject_id}=r??v
+    if(lockedTarget(subject,subject_id)) throw new Error("forbidden")
     const allow=mask("allow"),deny=mask("deny")
     if (!r && allow==="0" && deny==="0") throw new Error("invalid_override")
     await api("admin/overrides","PUT",{scope,resource:+resource,subject,subject_id:+subject_id,allow,deny})
@@ -87,7 +98,7 @@ export async function overrides(panel,actions) {
   ],rows.map(({id,...r})=>{
     const resource=caption(scopes(),r.scope)+" #"+r.resource
     const subject=caption(subjects(),r.subject)+" #"+r.subject_id
-    const locked=((BigInt(r.allow)|BigInt(r.deny))&~BigInt(user().permissions))!==0n
+    const locked=lockedTarget(r.subject,r.subject_id)||((BigInt(r.allow)|BigInt(r.deny))&~BigInt(user().permissions))!==0n
     return [resource,subject,bits(r.allow),bits(r.deny),
       group(button(t("编辑","Edit"),()=>overrideForm(reload,r),"",{disabled:locked}),
         button(t("移除","Remove"),()=>confirm(t("移除覆写","Remove override"),

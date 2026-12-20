@@ -37,7 +37,7 @@ async fn permissions_quota_and_signed_headers() {
     let admin = f.admin().await;
     let input = json!({"purpose":"avatar","primary":file(b"1234567")});
     f.post("media/uploads", "", input.clone(), 401).await;
-    f.post("media/uploads", token(&member), input.clone(), 403)
+    f.post("media/uploads", token(&member), input.clone(), 201)
         .await;
     f.get("admin/media", token(&member), 403).await;
     let a = token(&admin);
