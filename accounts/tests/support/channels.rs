@@ -857,6 +857,53 @@ async fn browse_and_send_without_voice_or_in_another_channel() {
 }
 
 #[tokio::test]
+async fn retired_creator_preserves_archive_rights_only_for_managed_channels() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let owner = f.admin().await;
+    let a = token(&owner);
+    let created = f
+        .post(
+            "admin/channels",
+            a,
+            json!({"name":"论坛","forum":true}),
+            202,
+        )
+        .await;
+    let instance = created["instance"].as_str().unwrap();
+    let db = f.db();
+    assert!(
+        db.execute("UPDATE channel_jobs SET actor=NULL", [])
+            .is_err()
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE channel_jobs SET actor=NULL,session_id='' WHERE instance=?",
+            [instance],
+        )
+        .unwrap(),
+        1
+    );
+    for change in ["state='pending'", "action='archive'", "session_id='stale'"] {
+        assert!(
+            db.execute(&format!("UPDATE channel_jobs SET {change}"), [])
+                .is_err()
+        );
+    }
+    let member = f.register("alice", SEED, 201).await;
+    let route = format!("admin/channels/{instance}/archive");
+    f.post(&route, token(&member), json!({}), 403).await;
+    f.post(
+        &format!("admin/channels/{LOUNGE}/archive"),
+        a,
+        json!({}),
+        409,
+    )
+    .await;
+    f.post(&route, a, json!({}), 202).await;
+}
+
+#[tokio::test]
 async fn text_forums_and_message_threads_share_moderation_but_not_the_timeline() {
     let f = Fixture::new();
     f.bridge().await;

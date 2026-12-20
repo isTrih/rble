@@ -30,6 +30,7 @@ Use a free port on a development host. In a second shell, check `/healthz`, `/re
 - 生产环境取消本地明文开关，在私有目录放置可信的 `cert.pem` 与 `key.pem`。目录权限 0700，私密文件 0600。默认 HTTPS 和 WSS 使用 64739，语音使用 64738 TCP 和 UDP。配置同源 `RBLE_ADMIN_ORIGIN` 才会开放 `/admin/`，浏览器许可信任来源另设 `RBLE_CORS_ORIGINS`。
 - 普通邀请优先用管理员 API。可用 `RBLE_INVITE_CODE_FILE` 从受保护的文件引导，或在受控进程环境使用 `RBLE_INVITE_CODE`，二者互斥。`RBLE_INVITE_USES` 和 `RBLE_INVITE_HOURS` 限制次数和期限。同一值不会自动刷新。
 - `serve` 只打开已有库，按顺序校验和应用 [SQL 迁移](migrations)。升级前停止写入并保留完整恢复点。不要修改已发布迁移文件。升级后在隔离环境验证会话、权限、资产和两个服务的互认。
+- 版本 17 保留已有频道任务的全部记录。仅对已生效的建频道记录，离线维护时允许同时清除操作者和会话引用，保留频道来源供管理员归档。待执行任务仍须绑定操作者并通过实时权限校验。升级本身不会清除任何账号或消息。
 - `import-legacy` 只用于匹配原 Node 原型结构的 SQLite 副本。先停写，使用 SQLite backup 把副本存成新目录中的 `registry.sqlite`，权限 0600，指定新的私有目录，在离线实例执行导入。旧会话、重置凭据均需重建。核对管理员、禁用状态和剩余邀请次数，保留原库。导入与初始化不能重复执行。
 
 ## Access and privacy
