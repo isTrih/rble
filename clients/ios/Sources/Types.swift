@@ -36,6 +36,7 @@ struct Account: Decodable, Identifiable {
 struct AudioOptions: Codable {
     var muted = true
     var deaf = false
+    var temporaryDeaf: Bool?
     var pushToTalk = false
     var noiseSuppression = true
     var echoCancellation = true
@@ -50,6 +51,7 @@ struct VoiceQuality: Decodable {
     struct Playback: Decodable {
         let receivedMs, concealedMs, recoveredMs, driverXruns: UInt64
         let inputCallbacks, outputCallbacks: UInt64
+        let inputSignal, outputSignal: UInt64
         let inputUs, outputUs: UInt64?
 
         func driverDelay(_ microseconds: UInt64?) -> String {

@@ -103,7 +103,7 @@ try {
   const outcome = readFileSync(result, "utf8");
   if (outcome !== "PASS") throw Error(/^FAIL [a-z ]+$/.test(outcome) ? outcome : "Smoke test failed");
   if (switchApps && !switched) throw Error("App switch was not exercised.");
-  if (switchApps) console.log("PASS listen-only routes, transient focus, draft and call continuity");
+  if (switchApps) console.log("PASS listen-only media, duplex speaker configuration, simulated HFP handoff, missing headset rejection, playback callbacks, output recovery, transient focus, draft and call continuity");
   if(media) {
     const sizes=readFileSync(join(dir,"movie-bytes"),"utf8");
     if(!/^\d+ \d+$/.test(sizes))throw Error("Simulator video metrics");

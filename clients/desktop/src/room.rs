@@ -206,6 +206,7 @@ pub(super) struct Intent {
     pub refresh: u64,
     pub changed_member: Option<i64>,
     pub diagnostics: u64,
+    pub routing: bool,
     pub route: u64,
     pub attempt: u64,
     pub wake: u64,
@@ -224,6 +225,7 @@ impl Default for Intent {
             refresh: 0,
             changed_member: None,
             diagnostics: 0,
+            routing: false,
             route: 0,
             attempt: 0,
             wake: 0,
@@ -256,10 +258,12 @@ impl Intent {
     }
     pub(super) fn leave(&mut self) {
         self.suspend(true);
+        self.routing = false;
         self.enabled = false;
         self.channel = None;
         self.audio.pressed = false;
         self.audio.muted = true;
+        self.audio.clear_safety_pause();
     }
 
     pub(super) fn refresh_cards(&mut self, member: Option<i64>) {
@@ -276,6 +280,11 @@ impl Intent {
     }
     fn effective(&self, roster: &Roster, switching: bool) -> Options {
         let mut options = self.audio.clone();
+        if self.routing {
+            options.muted = true;
+            options.deaf = true;
+            return options;
+        }
         // Keep the input stream warm, but no samples may enter the encoder
         // until the relay confirms the actual destination. Do not change the
         // user's mute, output or PTT preferences.
@@ -846,5 +855,13 @@ mod tests {
         let pending = intent.effective(&r, true);
         assert!(pending.push_to_talk && !pending.pressed && !pending.muted && pending.deaf);
         assert_eq!(intent.effective(&r, false), restored);
+        let mut changing = intent.clone();
+        changing.audio.deaf = false;
+        changing.routing = true;
+        let stopped = changing.effective(&r, false);
+        assert!(stopped.deaf && stopped.muted);
+        assert!(!changing.audio.deaf && !changing.audio.muted);
+        changing.routing = false;
+        assert_eq!(changing.effective(&r, false), changing.audio);
     }
 }

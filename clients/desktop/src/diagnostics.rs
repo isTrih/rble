@@ -172,6 +172,7 @@ impl Trace {
             Command::Join { .. } => "join",
             Command::Leave => "leave",
             Command::WakeVoice => "foreground",
+            Command::PrepareAudio => "route_pending",
             Command::ReopenAudio => "route",
             Command::Tunnel { enabled: true } => "force_tcp",
             Command::Tunnel { .. } => "auto_udp",

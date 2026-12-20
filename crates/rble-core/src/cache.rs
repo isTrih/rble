@@ -169,7 +169,9 @@ impl Cache {
         listener: i64,
         options: &crate::audio::Options,
     ) -> Result<()> {
-        let text = serde_json::to_string(options).map_err(|_| Error::Cache)?;
+        let mut saved = options.clone();
+        saved.clear_safety_pause();
+        let text = serde_json::to_string(&saved).map_err(|_| Error::Cache)?;
         if text.len() > 4096 {
             return Err(Error::Cache);
         }
@@ -283,6 +285,13 @@ mod tests {
         let stored = cache.audio(&server, 1).unwrap();
         assert!(stored.deaf && stored.push_to_talk && stored.muted && !stored.pressed);
         assert_eq!(stored.ptt_key, "F9");
+        let paused = crate::audio::Options {
+            temporary_deaf: true,
+            ..options
+        };
+        cache.set_audio(&server, 1, &paused).unwrap();
+        let recovered = cache.audio(&server, 1).unwrap();
+        assert!(paused.deaf && recovered.muted && !recovered.deaf && !recovered.temporary_deaf);
         assert_eq!(
             cache.audio(&server, 2).unwrap(),
             crate::audio::Options::default()

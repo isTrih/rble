@@ -197,6 +197,7 @@ pub enum Command {
     Lifecycle {
         state: Lifecycle,
     },
+    PrepareAudio,
     ReopenAudio,
     WakeVoice,
     Refresh,
@@ -585,9 +586,19 @@ impl Desktop {
             Command::WakeVoice => self.voice.send_modify(|state| {
                 state.wake = state.wake.wrapping_add(1);
             }),
+            // Do not change the member's mute state, save new preferences or
+            // signal a network leave while iOS renegotiates a headset.
+            Command::PrepareAudio => self.voice.send_modify(|state| {
+                if state.enabled {
+                    state.suspend(true);
+                    state.audio.pressed = false;
+                    state.routing = true;
+                }
+            }),
             Command::ReopenAudio => self.voice.send_modify(|state| {
                 state.suspend(true);
                 state.audio.pressed = false;
+                state.routing = false;
                 state.route = state.route.wrapping_add(1);
             }),
             Command::Diagnostics => self.voice.send_modify(|state| {
@@ -657,11 +668,20 @@ mod tests {
         assert_eq!(state.borrow().wake, 1);
         assert_eq!(state.borrow().channel, Some(11));
         assert_eq!(state.borrow().audio, options);
+        assert!(app.dispatch(Command::PrepareAudio));
+        assert!(state.borrow().routing);
+        assert_eq!(state.borrow().audio, options);
+        assert!(app.dispatch(Command::ReopenAudio));
+        assert!(!state.borrow().routing);
+        assert_eq!(state.borrow().audio, options);
+        assert_eq!(state.borrow().attempt, attempt);
         options.muted = true;
         assert!(app.dispatch(Command::Audio { options }));
         assert!(app.dispatch(Command::Press { down: true }));
         assert!(state.borrow().audio.muted && !state.borrow().audio.pressed);
+        assert!(app.dispatch(Command::PrepareAudio));
         assert!(app.dispatch(Command::Leave));
+        assert!(!state.borrow().routing);
         assert!(app.dispatch(Command::WakeVoice));
         assert!(!state.borrow().enabled && state.borrow().channel.is_none());
     }

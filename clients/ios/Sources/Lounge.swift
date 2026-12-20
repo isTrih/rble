@@ -298,8 +298,11 @@ struct OutputMenu: View {
         Menu {
             ForEach(model.callDevices) { device in
                 Button(device.label, systemImage: model.usingDevice(device) ? "checkmark" : "headphones") {
-                    model.selectDevice(.device(device.id))
+                    model.selectDevice(.device(device))
                 }
+            }
+            if !model.callDevices.contains(where: \.handsFree) {
+                Button("蓝牙耳机", systemImage: "headphones") { model.selectDevice(.bluetooth) }
             }
             if input {
                 Button("内置麦克风", systemImage: model.inputDevice?.type == .builtInMic ? "checkmark" : "mic") {
@@ -322,7 +325,7 @@ struct OutputMenu: View {
                 Image(systemName: "chevron.up.chevron.down").font(.caption)
             }.frame(minHeight: 44)
         }
-        .disabled(model.interrupted || !model.connected || model.switchingDevice)
+        .disabled(model.interrupted || !model.connected || model.switchingDevice || model.openingMic)
         .accessibilityLabel(input ? "通话麦克风" : "通话输出")
         .accessibilityValue(name)
         .accessibilityIdentifier(input ? "call-input" : "call-output")
@@ -337,13 +340,13 @@ struct VoiceBar: View {
                 Button("恢复通话音频", systemImage: "speaker.wave.2") { model.restoreAudio(manual: true) }
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             } else if model.pausedAfterUnplug {
-                Button("耳机已断开，恢复声音", systemImage: "speaker.wave.2") { model.toggleOutput() }
+                Button("音频已暂停，恢复收听", systemImage: "speaker.wave.2") { model.toggleOutput() }
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             } else if model.microphone.denied {
                 Button("前往设置允许使用麦克风", systemImage: "gear") { model.microphone.settings() }
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
-            } else if model.sound.inputError || model.sound.outputError {
-                Button(model.sound.inputError ? "重试麦克风" : "重试播放", systemImage: "arrow.clockwise") {
+            } else if model.audioNeedsRetry {
+                Button("重新接通音频", systemImage: "arrow.clockwise") {
                     model.restoreAudio(manual: true)
                 }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }
@@ -359,7 +362,7 @@ struct VoiceBar: View {
                        systemImage: model.audio.muted ? "mic.slash.fill" : "mic.fill") {
                     model.setMuted(!model.audio.muted)
                 }.tint(model.audio.muted ? Color.secondary : .leaf)
-                    .disabled(model.interrupted || model.microphone.pending || model.openingMic)
+                    .disabled(model.interrupted || model.microphone.pending || model.openingMic || model.switchingDevice)
                 Button(model.outputMuted ? "打开声音" : "关闭声音",
                        systemImage: model.outputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") {
                     model.toggleOutput()

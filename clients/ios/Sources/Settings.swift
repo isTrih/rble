@@ -1,4 +1,12 @@
+import AVKit
 import SwiftUI
+
+// An output-only session has no availableInputs. The system picker can
+// still select Bluetooth media outputs even when the microphone is closed.
+private struct SystemOutputPicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView { AVRoutePickerView() }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
 
 private struct LocalDiagnostics: View {
     @Environment(Model.self) private var model
@@ -174,13 +182,16 @@ struct SoundPreferences: View {
                 if model.microphone.denied {
                     Button("前往设置允许使用麦克风") { model.microphone.settings() }
                 }
-                if model.sound.inputError || model.sound.outputError || model.interrupted {
-                    Button("重新连接音频设备") { model.restoreAudio(manual: true) }
-                }
             }
             Section("输出") {
                 if model.inCall {
                     LabeledContent("通话设备") { OutputMenu() }
+                    if model.audio.muted && !model.interrupted {
+                        LabeledContent("系统播放设备") {
+                            SystemOutputPicker().frame(width: 44, height: 44)
+                                .accessibilityLabel("选择系统播放设备")
+                        }
+                    }
                 }
                 if UIDevice.current.userInterfaceIdiom == .phone {
                     Picker("无耳机时首选", selection: Binding(
@@ -203,6 +214,9 @@ struct SoundPreferences: View {
                 LabeledContent("语音连接", value: model.status)
                 LabeledContent("本次通话重连", value: "\(model.reconnects) 次")
                 if let room = model.room {
+                    LabeledContent("音频模式", value: model.audioPath)
+                    if model.audioRate > 0 { LabeledContent("设备采样率", value: "\(model.audioRate) Hz") }
+                    if let result = model.callbackStatus { LabeledContent("音频回调", value: result) }
                     LabeledContent(room.udp ? "UDP 往返时间" : "TCP 往返时间",
                                    value: model.quality?.delay(udp: room.udp) ?? "测量中")
                     if let quality = model.quality {
@@ -214,11 +228,15 @@ struct SoundPreferences: View {
                         LabeledContent("本机队列丢包", value: "发送 \(quality.localSendDrops) · 接收 \(quality.localReceiveDrops)")
                             .accessibilityHint("仅统计队列已满或等待超时的包，切频道和闭麦时主动清理的音频不计入")
                         let io = quality.playback
+                        LabeledContent("有声音的回调", value: "采集 \(io.inputSignal) · 播放 \(io.outputSignal)")
+                            .accessibilityHint("通话期间累计。静音与无人说话时不会增加。")
                         LabeledContent("驱动估算采集延迟", value: io.driverDelay(io.inputUs))
                         LabeledContent("驱动估算播放延迟", value: io.driverDelay(io.outputUs))
                         LabeledContent("设备缓冲异常", value: "\(io.driverXruns) 次")
                     }
-                    Button("刷新语音数据", systemImage: "arrow.clockwise") { model.send("diagnostics") }
+                    Button("刷新语音数据", systemImage: "arrow.clockwise") { model.checkAudio() }
+                    Button("重新接通音频", systemImage: "headphones") { model.restoreAudio(manual: true) }
+                        .disabled(model.switchingDevice || model.openingMic)
                 }
                 Toggle("只使用 TCP", isOn: Binding(
                     get: { model.tunnel },

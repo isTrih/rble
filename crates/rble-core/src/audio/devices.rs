@@ -1,4 +1,4 @@
-//! CPAL callbacks only convert interleaved samples and access lock-free rings.
+//! Device callbacks only convert interleaved samples and access lock-free rings.
 //! Resampling, Opus, network and UI notifications happen off the audio thread.
 use super::{
     Gate, Meter,
@@ -20,6 +20,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "ios")]
+pub(super) mod ios;
 
 #[derive(Clone, Default, Serialize)]
 pub struct Devices {
@@ -314,52 +317,73 @@ pub(super) struct Input {
     reader: Reader,
 }
 
-fn capture<T: SizedSample>(
-    device: &Device,
-    config: StreamConfig,
-    mut ring: Producer<Sample>,
+struct Recorder {
+    channels: usize,
+    ring: Producer<Sample>,
     start: Instant,
     gate: Arc<Gate>,
     notify: Notify,
+}
+// Approximately one 16-bit PCM step. This is a diagnostics counter, never
+// a speech gate: keep sending quiet samples through the normal DSP.
+const SIGNAL: f32 = 1. / 32768.;
+impl Recorder {
+    fn accept<T: SizedSample>(&mut self, data: &[T], delay_us: u64)
+    where
+        f32: FromSample<T>,
+    {
+        let meter = &self.notify.meter;
+        meter.input_callbacks.fetch_add(1, Ordering::Relaxed);
+        let epoch = self.gate.revision();
+        if epoch & super::RECORD == 0 {
+            return;
+        }
+        let at_ms = self.start.elapsed().as_millis() as u32;
+        meter.input_us.store(delay_us, Ordering::Relaxed);
+        let mut signal = false;
+        for frame in data.chunks_exact(self.channels) {
+            let value =
+                frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / self.channels as f32;
+            signal |= value.abs() >= SIGNAL;
+            if self
+                .ring
+                .push(Sample {
+                    epoch,
+                    value,
+                    at_ms,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+        if signal {
+            meter.input_signal.fetch_add(1, Ordering::Relaxed);
+        }
+        self.notify.worker.unpark();
+    }
+}
+
+fn capture<T: SizedSample>(
+    device: &Device,
+    config: StreamConfig,
+    mut recorder: Recorder,
 ) -> Result<Stream>
 where
     f32: FromSample<T>,
 {
-    let channels = config.channels as usize;
-    let worker = notify.worker.clone();
-    let meter = notify.meter.clone();
+    let error = recorder.notify.error();
     device
         .build_input_stream(
             config,
             move |data: &[T], info| {
-                meter.input_callbacks.fetch_add(1, Ordering::Relaxed);
-                let epoch = gate.revision();
-                if epoch & super::RECORD == 0 {
-                    return;
-                }
-                let at_ms = start.elapsed().as_millis() as u32;
                 let ts = info.timestamp();
-                meter.input_us.store(
+                recorder.accept(
+                    data,
                     ts.callback.duration_since(ts.capture).as_micros() as u64,
-                    Ordering::Relaxed,
                 );
-                for frame in data.chunks_exact(channels) {
-                    let value =
-                        frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / channels as f32;
-                    if ring
-                        .push(Sample {
-                            epoch,
-                            value,
-                            at_ms,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                worker.unpark();
             },
-            notify.error(),
+            error,
             None,
         )
         .map_err(|_| Error::AudioDevice)
@@ -373,22 +397,35 @@ impl Input {
     ) -> Result<(Stream, Self)> {
         let (dev, spec) = select(name, true)?;
         let config = spec.config();
-        let (tx, reader) = Reader::new(config.sample_rate)?;
+        let (recorder, input) = Self::prepare(
+            config.channels as usize,
+            config.sample_rate,
+            gate,
+            worker,
+            meter,
+        )?;
+        let stream = stream!(spec.sample_format(), capture, &dev, config, recorder)?;
+        stream.play().map_err(|_| Error::AudioDevice)?;
+        Ok((stream, input))
+    }
+    fn prepare(
+        channels: usize,
+        rate: u32,
+        gate: Arc<Gate>,
+        worker: std::thread::Thread,
+        meter: Arc<Meter>,
+    ) -> Result<(Recorder, Self)> {
+        let (ring, reader) = Reader::new(rate)?;
         meter.input_us.store(0, Ordering::Relaxed);
         let notify = Notify::new(worker, meter);
-        let stream = stream!(
-            spec.sample_format(),
-            capture,
-            &dev,
-            config,
-            tx,
-            reader.start,
-            gate,
-            notify.clone()
-        )?;
-        stream.play().map_err(|_| Error::AudioDevice)?;
         Ok((
-            stream,
+            Recorder {
+                channels,
+                ring,
+                start: reader.start,
+                gate,
+                notify: notify.clone(),
+            },
             Self {
                 failed: notify.failed,
                 reader,
@@ -518,6 +555,7 @@ impl Renderer {
         let epoch = gate.revision();
         let enabled = epoch & super::DEAF == 0;
         let consumed = !ring.is_empty();
+        let mut signal = false;
         #[cfg(test)]
         let (mut read, mut rendered) = (0, 0);
         for frame in data.chunks_exact_mut(channels) {
@@ -534,6 +572,7 @@ impl Renderer {
                 rendered += usize::from(valid.is_some());
             }
             let value = valid.map_or(0., |item| item.value);
+            signal |= value.abs() >= SIGNAL;
             frame.fill(T::from_sample(value));
             if epoch & super::REFERENCE != 0 {
                 let _ = reference.push(Sample {
@@ -552,6 +591,9 @@ impl Renderer {
                 .discarded
                 .fetch_add(read - rendered, Ordering::Relaxed);
             schedule.rendered.fetch_add(rendered, Ordering::Release);
+        }
+        if signal {
+            meter.output_signal.fetch_add(1, Ordering::Relaxed);
         }
         if consumed {
             self.notify.worker.unpark();
@@ -611,6 +653,26 @@ impl Output {
             }
             (1, RATE)
         };
+        let (renderer, output) = Self::prepare(channels, rate, gate, worker, meter)?;
+        #[cfg(not(target_os = "android"))]
+        let stream = stream!(
+            spec.sample_format(),
+            playback,
+            &dev,
+            spec.config(),
+            renderer
+        )?;
+        #[cfg(target_os = "android")]
+        let stream = android::playback(renderer)?;
+        Ok((stream, output))
+    }
+    fn prepare(
+        channels: usize,
+        rate: u32,
+        gate: Arc<Gate>,
+        worker: std::thread::Thread,
+        meter: Arc<Meter>,
+    ) -> Result<(Renderer, Self)> {
         let capacity = rate as usize / 10;
         let (samples, rx) = RingBuffer::new(capacity);
         let (tap, mut reference) = Reader::new(rate)?;
@@ -628,18 +690,8 @@ impl Output {
             notify: notify.clone(),
             cadence: Cadence::default(),
         };
-        #[cfg(not(target_os = "android"))]
-        let stream = stream!(
-            spec.sample_format(),
-            playback,
-            &dev,
-            spec.config(),
-            renderer
-        )?;
-        #[cfg(target_os = "android")]
-        let stream = android::playback(renderer)?;
         Ok((
-            stream,
+            renderer,
             Self {
                 failed: notify.failed,
                 samples,
@@ -711,6 +763,58 @@ mod driver_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn headset_and_phone_buses_pass_audio_in_both_directions_and_respect_mute() {
+        use crate::audio::{Options, RECORD};
+        for rate in [8_000, 16_000, 24_000, 32_000, 44_100, 48_000] {
+            for (mic, speaker) in [(1, 1), (1, 2), (2, 2)] {
+                let gate = Arc::new(Gate(AtomicU64::new(RECORD)));
+                let meter = Arc::new(Meter::default());
+                let thread = std::thread::current();
+                let (mut recorder, mut input) =
+                    Input::prepare(mic, rate, gate.clone(), thread.clone(), meter.clone()).unwrap();
+                let (mut renderer, mut output) =
+                    Output::prepare(speaker, rate, gate.clone(), thread, meter.clone()).unwrap();
+                let frames = rate as usize / 100;
+                let signal: Vec<_> = (0..frames * mic)
+                    .map(|i| {
+                        (std::f32::consts::TAU * 5. * (i / mic) as f32 / frames as f32).sin() * 0.3
+                    })
+                    .collect();
+                let mut rendered = vec![0_f32; frames * speaker];
+                for _ in 0..6 {
+                    recorder.accept(&signal, 1_000);
+                    let pcm = input.frame(RECORD).unwrap().unwrap();
+                    assert!(pcm.iter().any(|x| x.abs() > 0.1));
+                    output.send(RECORD, &pcm).unwrap();
+                    renderer.fill(&mut rendered, 2_000);
+                    assert!(rendered.iter().any(|x| x.abs() > 0.1));
+                    assert!(
+                        rendered
+                            .chunks_exact(speaker)
+                            .all(|c| c[0] == c[speaker - 1])
+                    );
+                }
+                assert_eq!(meter.snapshot().input_callbacks, 6);
+                assert_eq!(meter.snapshot().output_callbacks, 6);
+                assert_eq!(meter.snapshot().input_signal, 6);
+                assert_eq!(meter.snapshot().output_signal, 6);
+                recorder.accept(&signal, 1_000);
+                output.send(RECORD, &[0.7; TICK]).unwrap();
+                gate.set(&Options {
+                    deaf: true,
+                    ..Default::default()
+                });
+                recorder.accept(&signal, 1_000);
+                assert!(input.frame(gate.revision()).unwrap().is_none());
+                renderer.fill(&mut rendered, 2_000);
+                assert!(rendered.iter().all(|x| *x == 0.));
+                assert_eq!(meter.snapshot().input_signal, 7);
+                assert_eq!(meter.snapshot().output_signal, 6);
+            }
+        }
+    }
+
     /// Exercise an actual output callback and the worker's wake-up path.
     /// Never open an input device or change the volume or nominal sample rate.
     #[test]

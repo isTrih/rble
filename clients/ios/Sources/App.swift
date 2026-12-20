@@ -127,11 +127,13 @@ final class SwitcherPreview {
                 let resume = AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume)
                 let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
                 if type == .began && reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue {
-                    model.routeChanged(disconnected: true)
+                    model.routeNotice(disconnected: true, added: false)
                     return
                 }
                 model.interruption(began: type == .began, shouldResume: resume)
             }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.availableInputsChangeNotification)
+                .receive(on: DispatchQueue.main)) { _ in model.inputsChanged() }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
                 .receive(on: DispatchQueue.main)) { note in
                 let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
@@ -141,7 +143,7 @@ final class SwitcherPreview {
                 let lost = reason == .oldDeviceUnavailable && CallRoute.lostAccessory(
                     previous: previous?.outputs.first?.portType, current: current.outputs.first?.portType,
                     input: current.inputs.first?.portType, selectingPhone: model.selectingPhone)
-                model.routeChanged(disconnected: lost, added: reason == .newDeviceAvailable)
+                model.routeNotice(disconnected: lost, added: reason == .newDeviceAvailable)
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
                 .receive(on: DispatchQueue.main)) { _ in

@@ -33,6 +33,9 @@ pub struct Options {
     pub output: String,
     pub muted: bool,
     pub deaf: bool,
+    /// A headset safety pause must not replace the user's saved output mute.
+    #[serde(skip_serializing)]
+    pub temporary_deaf: bool,
     pub push_to_talk: bool,
     /// Platform clients select only shortcuts from their local allowlist.
     pub ptt_key: String,
@@ -46,6 +49,7 @@ impl Default for Options {
         Self {
             muted: true,
             deaf: false,
+            temporary_deaf: false,
             input: String::new(),
             output: String::new(),
             push_to_talk: false,
@@ -57,6 +61,12 @@ impl Default for Options {
     }
 }
 impl Options {
+    pub fn clear_safety_pause(&mut self) {
+        if self.temporary_deaf {
+            self.deaf = false;
+            self.temporary_deaf = false;
+        }
+    }
     pub fn listen_only() -> Self {
         Self::default()
     }
@@ -163,6 +173,10 @@ pub struct Playback {
     pub output_us: Option<u64>,
     pub input_callbacks: u64,
     pub output_callbacks: u64,
+    /// Callbacks containing non-silent PCM at the driver boundary. No samples
+    /// or levels leave the audio worker. A quiet room need not advance these.
+    pub input_signal: u64,
+    pub output_signal: u64,
     pub driver_xruns: u64,
     pub input_stalls: u64,
     pub output_stalls: u64,
@@ -178,6 +192,8 @@ struct Meter {
     output_us: AtomicU64,
     input_callbacks: AtomicU64,
     output_callbacks: AtomicU64,
+    input_signal: AtomicU64,
+    output_signal: AtomicU64,
     driver_xruns: AtomicU64,
     input_stalls: AtomicU64,
     output_stalls: AtomicU64,
@@ -200,6 +216,8 @@ impl Meter {
             output_us: delay(&self.output_us),
             input_callbacks: self.input_callbacks.load(Ordering::Relaxed),
             output_callbacks: self.output_callbacks.load(Ordering::Relaxed),
+            input_signal: self.input_signal.load(Ordering::Relaxed),
+            output_signal: self.output_signal.load(Ordering::Relaxed),
             driver_xruns: self.driver_xruns.load(Ordering::Relaxed),
             input_stalls: self.input_stalls.load(Ordering::Relaxed),
             output_stalls: self.output_stalls.load(Ordering::Relaxed),
@@ -406,16 +424,28 @@ impl Worker {
         let mut revision = 0;
         let mut visit = 0;
         let mut opts = Options::listen_only();
-        let listener = self.gate.clone();
-        let render_meter = self.meter.clone();
-        let mut output = Port::new("rble-output", move |name, worker| {
-            Output::open(name, listener.clone(), worker, render_meter.clone())
-        });
-        let recorder = self.gate.clone();
-        let capture_meter = self.meter.clone();
-        let mut input = Port::new("rble-input", move |name, worker| {
-            Input::open(name, recorder.clone(), worker, capture_meter.clone())
-        });
+        let gate = self.gate.clone();
+        let meter = self.meter.clone();
+        #[cfg(not(target_os = "ios"))]
+        let (mut input, mut output) = {
+            let recorder = gate.clone();
+            let capture_meter = meter.clone();
+            let output = Port::new("rble-output", move |name, worker| {
+                Output::open(name, gate.clone(), worker, meter.clone())
+            });
+            let input = Port::new("rble-input", move |name, worker| {
+                Input::open(name, recorder.clone(), worker, capture_meter.clone())
+            });
+            (input, output)
+        };
+        #[cfg(target_os = "ios")]
+        let (mut driver, mut input, mut output) = (
+            Port::new("rble-ios-io", move |mode, worker| {
+                devices::ios::open(mode, gate.clone(), worker, meter.clone())
+            }),
+            port::paired::Side::<Input>::new(),
+            port::paired::Side::<Output>::new(),
+        );
         #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
         let _scheduling = Scheduling::for_mixer();
         let mut seq = 0;
@@ -460,17 +490,32 @@ impl Worker {
                 opts = settings;
                 revision = next;
             }
-            if output.stream.as_ref().is_some_and(Output::failed) {
-                output.lost(now);
-                mixer.clear();
-                reset = true;
+            #[cfg(not(target_os = "ios"))]
+            {
+                if output.stream.as_ref().is_some_and(Output::failed) {
+                    output.lost(now);
+                    mixer.clear();
+                    reset = true;
+                }
+                if input.stream.as_ref().is_some_and(Input::failed) {
+                    input.lost(now);
+                    reset = true;
+                }
+                reset |= output.update(now, !opts.deaf, new_output, &opts.output);
+                reset |= input.update(now, !opts.muted, new_input, &opts.input);
             }
-            if input.stream.as_ref().is_some_and(Input::failed) {
-                input.lost(now);
-                reset = true;
+            #[cfg(target_os = "ios")]
+            {
+                reset |= port::paired::update(
+                    &mut driver,
+                    &mut input,
+                    &mut output,
+                    now,
+                    new_input || new_output,
+                    !opts.muted,
+                    !opts.deaf,
+                );
             }
-            reset |= output.update(now, !opts.deaf, new_output, &opts.output);
-            reset |= input.update(now, !opts.muted, new_input, &opts.input);
             if stalled(&mut last_mix, now) && !mixer.silent() {
                 self.meter.output_stalls.fetch_add(1, Ordering::Relaxed);
                 // Drop queued old words before draining new socket arrivals.

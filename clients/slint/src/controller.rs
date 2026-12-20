@@ -361,6 +361,7 @@ impl Controller {
             output: device(ui.get_outputs(), ui.get_output_index()),
             muted: ui.get_muted(),
             deaf: ui.get_deaf(),
+            temporary_deaf: false,
             push_to_talk: ui.get_ptt(),
             ptt_key: platform::CHOICES
                 .get(ui.get_hotkey() as usize)

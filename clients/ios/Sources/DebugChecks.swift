@@ -64,10 +64,53 @@ enum DebugChecks {
     }
 
     private static func routes() throws {
+        guard CallAudioProfile.resolve(recording: false, request: .automatic, defaultSpeaker: true, externalOutput: false) == .media,
+              CallAudioProfile.resolve(recording: false, request: .speaker, defaultSpeaker: false, externalOutput: false) == .media,
+              CallAudioProfile.resolve(recording: true, request: .speaker, defaultSpeaker: false, externalOutput: false) == .loudspeaker,
+              CallAudioProfile.resolve(recording: false, request: .speaker, defaultSpeaker: true, externalOutput: true) == .loudspeaker,
+              CallAudioProfile.resolve(recording: true, request: .automatic, defaultSpeaker: true, externalOutput: true) == .duplex,
+              CallAudioProfile.resolve(recording: false, request: .receiver, defaultSpeaker: true, externalOutput: false) == .duplex,
+              CallAudioProfile.duplex.options.contains([.allowBluetoothHFP, .allowBluetoothA2DP]),
+              !CallAudioProfile.duplex.options.contains(.defaultToSpeaker)
+        else { throw Failure(step: "session profiles") }
         let phone = CallDevice(id: "phone", name: "", type: .builtInMic)
         let headset = CallDevice(id: "headset", name: "Audio", type: .bluetoothHFP)
         let media = CallDevice(id: "media", name: "Audio", type: .bluetoothA2DP)
-        let device = CallRoute.device(headset.id)
+        let device = CallRoute.device(headset)
+        let other = CallDevice(id: "another", name: "Audio", type: .bluetoothHFP)
+        guard CallAudioProfile.resolve(recording: true, request: device, defaultSpeaker: true, externalOutput: false) == .handsFree,
+              CallAudioProfile.handsFree.options.contains(.allowBluetoothHFP),
+              !CallAudioProfile.handsFree.options.contains(.allowBluetoothA2DP),
+              !media.selectable, !CallDevice(id: "LE", name: "LE", type: .bluetoothLE).selectable,
+              CallRoute.bluetooth.resolved(inputs: [phone], current: phone, output: .builtInSpeaker, defaultSpeaker: true) == .bluetooth,
+              CallRoute.bluetooth.resolved(inputs: [phone, headset], current: phone, output: .bluetoothA2DP, defaultSpeaker: true) == device,
+              !device.matches(input: other, output: other),
+              !CallRoute.bluetooth.matches(input: phone, output: media)
+        else { throw Failure(step: "hands-free pairing") }
+        var state = RouteState(input: headset, output: headset, rate: 16_000, inputs: 1, outputs: 1,
+                               period: 0.01, category: .playAndRecord, mode: .default)
+        let paired = state
+        guard paired.ready(for: device, recording: true), paired.sameStreams(as: state)
+        else { throw Failure(step: "hands-free buses") }
+        state.rate = 8_000
+        guard !paired.sameStreams(as: state) else { throw Failure(step: "hands-free clock") }
+        state.inputs = 0
+        guard !state.ready(for: device, recording: true), state.ready(for: device, recording: false)
+        else { throw Failure(step: "hands-free microphone") }
+        state.outputs = 0
+        guard !state.ready(for: device, recording: false) else { throw Failure(step: "hands-free output") }
+        var handoff = HeadsetHandoff(.bluetooth)
+        var changing = RouteState(input: phone, output: media, rate: 48_000,
+                                  inputs: 1, outputs: 2, period: 0.005, category: .playAndRecord, mode: .default)
+        guard !handoff.discover(changing), !handoff.stable(changing, recording: true)
+        else { throw Failure(step: "media is not duplex") }
+        changing.devices = [phone, headset]
+        guard handoff.discover(changing), handoff.target == device else { throw Failure(step: "delayed headset") }
+        changing.devices = [phone, other]
+        guard !handoff.discover(changing), handoff.target == device,
+              !handoff.stable(paired, recording: true), !handoff.stable(changing, recording: true),
+              !handoff.stable(paired, recording: true), handoff.stable(paired, recording: true)
+        else { throw Failure(step: "interrupted headset pairing") }
         guard CallRoute.automatic.resolved(inputs: [phone], current: phone, output: .builtInReceiver, defaultSpeaker: true) == .speaker,
               CallRoute.automatic.resolved(inputs: [phone, headset], current: phone, output: .builtInSpeaker, defaultSpeaker: true) == device,
               CallRoute.speaker.resolved(inputs: [headset], current: headset, output: .bluetoothHFP, defaultSpeaker: false) == .speaker,
@@ -81,6 +124,7 @@ enum DebugChecks {
               CallRoute.lostAccessory(previous: .bluetoothHFP, current: .builtInSpeaker, input: .builtInMic, selectingPhone: false),
               !CallRoute.lostAccessory(previous: .bluetoothHFP, current: .builtInSpeaker, input: .builtInMic, selectingPhone: true),
               !CallRoute.lostAccessory(previous: .bluetoothA2DP, current: .bluetoothHFP, input: .bluetoothHFP, selectingPhone: false),
+              !CallRoute.lostAccessory(previous: .bluetoothHFP, current: .bluetoothA2DP, input: nil, selectingPhone: false),
               !CallRoute.lostAccessory(previous: .builtInSpeaker, current: .builtInSpeaker, input: .builtInMic, selectingPhone: false)
         else { throw Failure(step: "route decisions") }
     }
@@ -136,8 +180,9 @@ enum DebugChecks {
         try await wait("output route") { model.route != .idle }
         let port = sessionAPI.currentRoute.outputs.first
         guard model.route == CallOutput(port: port?.portType, name: port?.portName ?? ""),
-              sessionAPI.category == .playAndRecord,
-              sessionAPI.categoryOptions.contains(.defaultToSpeaker) else { throw Failure(step: "actual output") }
+              sessionAPI.category == .playback, sessionAPI.mode == .default,
+              model.route == .speaker, model.audioPath == "媒体播放", model.audioRate > 0
+        else { throw Failure(step: "actual output") }
         for _ in 0..<5 {
             model.protect(true)
             model.protect(false)
@@ -149,7 +194,8 @@ enum DebugChecks {
         }
         model.defaultSpeaker = false
         try await wait("listen only receiver request") { !model.switchingDevice }
-        guard !sessionAPI.categoryOptions.contains(.defaultToSpeaker) else { throw Failure(step: "receiver preference") }
+        guard sessionAPI.category == .playAndRecord, sessionAPI.mode == .default,
+              !sessionAPI.categoryOptions.contains(.defaultToSpeaker) else { throw Failure(step: "receiver preference") }
         // Simulator may expose a speaker with no receiver. In that case
         // require an explicit refusal and keep displaying the actual port.
         if sessionAPI.currentRoute.outputs.first?.portType != .builtInReceiver {
@@ -162,10 +208,21 @@ enum DebugChecks {
         }
         model.defaultSpeaker = true
         try await wait("listen only speaker request") { !model.switchingDevice }
-        guard sessionAPI.categoryOptions.contains(.defaultToSpeaker),
+        guard sessionAPI.category == .playback, sessionAPI.mode == .default,
               !model.failed, model.route == .speaker, sessionAPI.currentRoute.outputs.first?.portType == .builtInSpeaker
         else { throw Failure(step: "speaker routing") }
         guard model.audio.muted && !model.audio.deaf else { throw Failure(step: "independent output") }
+        // A missing UID must not open a different microphone or leak speech.
+        // The next explicit speaker selection must undo only this safety pause.
+        let missing = CallDevice(id: "rble-missing-hfp", name: "Unavailable", type: .bluetoothHFP)
+        model.selectDevice(.device(missing))
+        try await wait("unavailable headset") { !model.switchingDevice }
+        guard model.failed, model.audio.muted, model.audio.deaf, model.pausedAfterUnplug, model.route == .idle
+        else { throw Failure(step: "headset rejection") }
+        model.selectOutput(true)
+        try await wait("headset failure recovery") { !model.switchingDevice }
+        guard !model.failed, !model.pausedAfterUnplug, !model.audio.deaf, model.audio.muted, model.route == .speaker
+        else { throw Failure(step: "headset rejection recovery") }
         // Simulate a real disconnect after the call is active. Selecting a
         // device must reactivate listening but must never reopen a closed mic.
         model.routeChanged(disconnected: true)
@@ -181,8 +238,15 @@ enum DebugChecks {
         guard model.audio.deaf, model.audio.muted else { throw Failure(step: "silent preference") }
         model.toggleOutput()
         try await Task.sleep(for: .milliseconds(500))
+        guard sessionAPI.category == .playback, sessionAPI.mode == .default, model.route == .speaker,
+              sessionAPI.currentRoute.outputs.first?.portType == .builtInSpeaker
+        else { throw Failure(step: "speaker after RemoteIO restart") }
         model.send("diagnostics")
         try await wait("playback") { (model.quality?.playback.outputCallbacks ?? 0) > 0 }
+        model.checkAudio()
+        try await wait("device callback verification") { model.callbackStatus == "播放正常" }
+        guard !model.audioNeedsRetry, model.quality?.playback.inputSignal == 0
+        else { throw Failure(step: "listen-only callbacks") }
         let initial = model.quality?.playback.outputCallbacks ?? 0
         let capability = !model.picture.supported ? "unsupported" : model.picture.possible ? "ready" : "unavailable"
         try capability.write(to: base.appending(path: "picture"), atomically: true, encoding: .utf8)
@@ -212,6 +276,9 @@ enum DebugChecks {
         model.send("diagnostics")
         try await wait("live playback") { (model.quality?.playback.outputCallbacks ?? 0) > resumed }
         guard model.quality?.playback.inputCallbacks == 0 else { throw Failure(step: "mic privacy") }
+        guard sessionAPI.category == .playback, sessionAPI.mode == .default,
+              sessionAPI.currentRoute.outputs.first?.portType == .builtInSpeaker
+        else { throw Failure(step: "speaker after foreground") }
         model.toggleOutput()
     }
 
@@ -522,6 +589,7 @@ enum DebugChecks {
                 try await wait("bootstrap") { model.host == "127.0.0.1" && !model.protected }
                 try presentation()
                 try await permissions()
+                guard try await AudioSession.checkSpeakerProfile() else { throw Failure(step: "duplex speaker configuration") }
                 let checks = model.checks
                 checks.open()
                 checks.network()
