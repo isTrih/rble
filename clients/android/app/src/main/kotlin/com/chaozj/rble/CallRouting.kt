@@ -33,7 +33,7 @@ internal data class CallRoute(
         ?: choices.firstOrNull { it.accessory } ?: choices.firstOrNull { it.speaker } ?: actual
 }
 
-private fun AudioDeviceInfo.callDevice() = CallDevice(id, type)
+internal fun AudioDeviceInfo.callDevice() = CallDevice(id, type)
 
 /** All actions and Android callbacks run on the foreground service main looper.
  * setCommunicationDevice only accepts a request. The reported route may change

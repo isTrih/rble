@@ -52,7 +52,7 @@ internal fun Option(label: String, checked: Boolean, toggle: (Boolean) -> Unit) 
 internal fun date(seconds: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(seconds * 1000))
 
 @Composable
-private fun About(close: () -> Unit) {
+internal fun About(close: () -> Unit, showUpdate: Boolean = true) {
     val uri = LocalUriHandler.current
     val context = LocalContext.current
     var credits by remember { mutableStateOf<List<String>?>(null) }
@@ -60,8 +60,12 @@ private fun About(close: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Brand(58)
             Text("Rble ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · arm64")
-            if (credits == null) UpdateButton()
+            if (credits == null && showUpdate) UpdateButton()
             TextButton(onClick = { runCatching { uri.openUri("https://github.com/isTrih/rble") } }) { Text("三氢 @istrih ↗") }
+            TextButton(onClick = {
+                runCatching { uri.openUri("https://istrih.github.io/rble-docs/documentation/using/privacy/") }
+                    .onFailure { Calls.notice("无法打开隐私说明") }
+            }) { Text("隐私与数据使用 ↗") }
             Small("IP 归属地数据由纯真 CZ88 提供")
             Small("Fluent Emoji · MIT / OpenMoji · CC BY-SA 4.0")
             if (credits == null) {

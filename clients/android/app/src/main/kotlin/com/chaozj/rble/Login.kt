@@ -40,7 +40,14 @@ internal fun Login(state: CallState) {
     var rememberLogin by rememberSaveable { mutableStateOf(true) }
     var register by rememberSaveable { mutableStateOf(false) }
     var reset by rememberSaveable { mutableStateOf(false) }
-    val enabled = state.ready && !state.busy
+    var checks by remember(state.ready, state.busy, state.inCall) { mutableStateOf(false) }
+    var about by remember { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    if (checks) {
+        DeviceCheckScreen(host.trim().ifEmpty { "chat.trih.top" }) { checks = false }
+        return
+    }
+    val enabled = state.ready && !state.busy && !state.inCall
     val submit = enabled && !AppUpdates.required && (reset || username.isNotBlank()) && password.text.isNotEmpty() &&
         ((!register && !reset) || invite.text.isNotBlank())
     val focus = LocalFocusManager.current
@@ -60,12 +67,21 @@ internal fun Login(state: CallState) {
         }
     }
     Column(
-        Modifier.widthIn(max = 440.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().verticalScroll(scroll)
             .padding(horizontal = 28.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Brand(84)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Brand(84)
+            IconButton(onClick = { focus.clearFocus(); checks = true }, enabled = enabled,
+                modifier = Modifier.align(Alignment.TopStart)) {
+                Glyph(R.drawable.ic_headphones, "连接与声音", 24, colors.primary)
+            }
+            IconButton(onClick = { focus.clearFocus(); about = true }, modifier = Modifier.align(Alignment.TopEnd)) {
+                Glyph(R.drawable.ic_info, "关于 Rble", 24, colors.primary)
+            }
+        }
         Text("Rble", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
         if (showHost) {
             OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), label = { Text("服务器域名或 IP") },
@@ -127,4 +143,5 @@ internal fun Login(state: CallState) {
         }
         if (AppUpdates.required || (!register && !reset)) UpdateButton(editing = username.isNotEmpty() || password.text.isNotEmpty() || invite.text.isNotEmpty() || showHost)
     }
+    if (about) About(close = { about = false }, showUpdate = false)
 }

@@ -36,6 +36,8 @@ Open 我的 → 媒体缓存 to view or clear this server account's cached media
 
 ## Phone checks
 
+From the upper left of the sign-in screen, open **连接与声音**. Tap **检测连接** to check account HTTPS, the voice TLS greeting and one UDP round trip. No account or microphone access is needed. Tap **录 3 秒并回放** to grant microphone access and listen to a three-second Opus sample. Compare the output label with the actual device. The sample stays in memory and is discarded on completion, cancellation or interruption. The upper-right **关于 Rble** button opens the privacy guide and license information.
+
 1. Confirm the server hostname. Log in to the test community and tap **连接语音**. Grant notifications to see your channel, headcount, elapsed time and call controls. Recording starts only when enabled. Denying microphone access must still allow listening.
 2. Switch between two accessible channels. The call keeps its microphone and output choices. Tap a participant to adjust local playback. Try **消息**, reply to a message and check the shared pins. A voice-only room has no composer.
 3. Test both muted and open microphone with another device. Switch apps and lock the screen for at least a minute. Verify the session and clock, UDP status and both directions on return. Press-to-talk must release on departure from the foreground. Disconnect a headset and take a phone call. The microphone must never automatically reopen after interruption.
@@ -47,6 +49,6 @@ The system photo picker needs no blanket storage or photo library permission. Me
 
 ## Isolated instrumentation
 
-The `VoiceTest` instrumented test is designed for a dedicated ARM64 emulator with a disposable local Rble installation. It requires the development-only CA and a temporary invitation fixture in app-private storage. The host harness injects them over standard input. The test creates a random local member, exercises the real TLS and voice stack, and logs out. It does not use an external test account. Debug builds restrict the test CA to the emulator host alias. Both release variants exclude that trust path.
+The instrumented tests use a dedicated ARM64 emulator with a disposable local Rble installation. `DeviceCheckTest` requires only the development CA and runs before the host supplies an invitation. It covers denied microphone access, stale callbacks, network errors, local playback, focus loss, backgrounding and cancellation. `VoiceTest` also needs a temporary invitation fixture in app-private storage. The host harness injects fixtures over standard input. The test creates a random local member, exercises the real TLS and voice stack, and logs out. It does not use an external test account. Debug builds restrict the test CA to the emulator host alias. Both release variants exclude that trust path.
 
 Only rotating session grants are saved, protected with an app-scoped Android Keystore AES-GCM key and hostname-bound associated data. Device credentials and the SQLite cache live in no-backup storage. Permissions and a secure connection are required independently of the local audio controls.

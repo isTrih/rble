@@ -121,6 +121,13 @@ fn check(gate: &Gate, deadline: Instant, failed: bool) -> Result<()> {
     Ok(())
 }
 
+// Switching from capture to playback can involve a slow device handoff.
+// Give the clip its own deadline, with at most one second of setup credit.
+// This never extends capture, adds buffering or affects a live voice stream.
+fn playback_deadline(start: Instant, ready: Instant) -> Instant {
+    ready.min(start + Duration::from_secs(1)) + MAX_PHASE
+}
+
 struct Clip {
     // Retain only Opus packets. Both cancellation and the normal end of
     // playback erase all retained bytes before the completion event.
@@ -222,10 +229,12 @@ fn record(gate: &Arc<Gate>, denoise: bool, emit: &mut impl FnMut(SoundProgress))
 fn play(gate: &Arc<Gate>, clip: &Clip, emit: &mut impl FnMut(SoundProgress)) -> Result<()> {
     let mut decoder = Decoder::new(RATE, Channels::Mono)?;
     let stats = Arc::new(Meter::default());
-    let deadline = Instant::now() + MAX_PHASE;
-    check(gate, deadline, false)?;
+    let start = Instant::now();
+    let open_deadline = start + MAX_PHASE;
+    check(gate, open_deadline, false)?;
     let (_stream, mut output) = Output::open("", gate.clone(), thread::current(), stats.clone())?;
-    check(gate, deadline, output.failed())?;
+    check(gate, open_deadline, output.failed())?;
+    let deadline = playback_deadline(start, Instant::now());
     let mut last = Instant::now();
     progress(SoundPhase::Playing, 0, 0, &mut last, emit);
     let mut pcm = Zeroizing::new([0.; TICK]);
@@ -251,6 +260,9 @@ fn play(gate: &Arc<Gate>, clip: &Clip, emit: &mut impl FnMut(SoundProgress)) -> 
     // Let the last callback reach the DAC. Cancellation wakes this wait.
     let tail = Duration::from_micros(stats.output_us.load(Ordering::Relaxed).min(250_000) + 20_000);
     let end = Instant::now() + tail;
+    // The last samples are already in the driver. Its bounded drain time
+    // is not a stalled decoder. Keep checking cancellation and device loss.
+    let deadline = deadline + tail;
     while Instant::now() < end {
         check(gate, deadline, output.failed())?;
         thread::park_timeout(end.saturating_duration_since(Instant::now()));
@@ -340,6 +352,20 @@ mod tests {
             play(&gate, &Clip::new(), &mut |_| panic!("late output")),
             Err(Error::Disconnected)
         ));
+    }
+
+    #[test]
+    fn device_handoff_does_not_consume_the_last_playback_frames() {
+        let start = Instant::now();
+        let ready = start + Duration::from_millis(270);
+        let deadline = playback_deadline(start, ready);
+        assert_eq!(deadline, ready + MAX_PHASE);
+        assert!(ready + Duration::from_millis(3750) < deadline);
+        assert_eq!(playback_deadline(start, start), start + MAX_PHASE);
+        assert_eq!(
+            playback_deadline(start, start + Duration::from_secs(3)),
+            start + MAX_PHASE + Duration::from_secs(1)
+        );
     }
 
     #[test]

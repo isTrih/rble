@@ -469,12 +469,27 @@ class VoiceTest {
         val fields = compose.onAllNodes(hasSetTextAction())
         fields.assertCountEquals(3)
         fields[0].performTextInput(name)
+        // Leave a live local recording and sign in without restarting the
+        // process. The registration form survives, the microphone does not.
+        if (InstrumentationRegistry.getArguments().getString("media") != "true") {
+            compose.onNodeWithContentDescription("连接与声音").performScrollTo().performClick()
+            compose.onNodeWithText("录 3 秒并回放").performClick()
+            compose.waitUntil(5000) { DeviceCheck.sample?.phase == "recording" }
+            icon("关闭检测")
+            fields[0].assertTextContains(name)
+            check(DeviceCheck.mode == DeviceCheck.Mode.Idle && DeviceCheck.sample == null)
+        }
         fields[1].performTextInput(seed)
         fields[2].performTextInput(UUID.randomUUID().toString())
         compose.onNodeWithText("注册并登录").assertIsEnabled().performScrollTo().performClick()
         waitFor("account") { it.account?.name == name && it.live }
         val account = checkNotNull(Calls.current.account)
         check(!account.manages && !account.has(18))
+        onMain {
+            DeviceCheck.record()
+            DeviceCheck.network("10.0.2.2")
+            check(DeviceCheck.mode == DeviceCheck.Mode.Idle)
+        }
         waitFor("directory") { state -> state.places?.any { it.id == 0L && it.browse } == true }
         val main = Calls.current.places.orEmpty().first { it.id == 0L }
         compose.waitForIdle()

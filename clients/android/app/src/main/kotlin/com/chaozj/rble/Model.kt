@@ -197,6 +197,19 @@ private fun change(block: Change) = block
 /** Keep message decoding off both the main and the audio threads. Apply only
  * immutable projections on main, in order, without polling the Rust worker. */
 internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("type")) {
+    "connection_check" -> {
+        val id = event.getInt("request")
+        fun reading(line: JSONObject) = CheckReading(line.getBoolean("ok"), line.getString("text"))
+        val report = CheckReport(reading(event.getJSONObject("accounts")), reading(event.getJSONObject("voice")),
+            event.optJSONObject("udp")?.let(::reading))
+        change { DeviceCheck.report(id, report); it }
+    }
+    "sound_check" -> {
+        val id = event.getInt("request")
+        val s = event.getJSONObject("state")
+        val sample = CheckSample(s.getString("phase"), s.getInt("progress").coerceIn(0, 100), s.getInt("level").coerceIn(0, 100))
+        change { DeviceCheck.sample(id, sample); it }
+    }
     "ready" -> change { it.copy(host = event.getString("host"), ready = true, resume = event.getBoolean("resumable")) }
     "busy" -> change { it.copy(busy = event.getBoolean("active")) }
     "appearance" -> {
