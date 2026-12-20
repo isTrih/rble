@@ -37,7 +37,7 @@ const equip = (priv:boolean) => {
 };
 const account = {id,username,nickname:text(48),level:integer(),xp:integer(),disabled:flag,createdAt:stamp,lastLoginAt:optional(stamp)};
 const newLogin={username,password,device:ref("Device"),remember:flag};
-const role={name:text(48,1),priority:integer(1,999999),permissions:mask,metadata:meta};
+const role={name:text(48,1),priority:{type:"integer",description:"Zero only for the existing built-in Member role. Custom roles start at 1.",minimum:0,maximum:999999},permissions:mask,metadata:meta};
 const cosmetics = {kind,name:text(64,1),description:text(512),asset:ref("AssetDescriptor"),style:ref("Style"),sort_order:integer(-2147483648,2147483647),active:flag};
 const listUsers={users:list(ref("Account"),100),serverTime:stamp,presence:flag};
 const invites={invites:list(ref("Invite"),100)}, audit={audit:list(ref("Audit"),100)};
@@ -264,7 +264,9 @@ const schemas:Record<string,Schema>={
   EditAccount:object({level:integer(0,1000000),xp:integer(),metadata:meta},[]),
   Managed:{oneOf:[ref("Ok"),object({resetCode:token,expiresAt:stamp})]},
   RoleInput:object(role,fields("name priority permissions")),
-  Roles:object({roles:list(object({...role,id,priority:integer(0,1000000),protected:flag}))}),
+  Roles:object({roles:list(object({...role,id,priority:integer(0,1000000),
+    protected:{description:"Built-in identity. Assignment, name and priority are protected.",...flag},
+    can_edit_permissions:{description:"Whether this actor may edit this role's permission bits. Owner is always false.",...flag}}))}),
   Override:object({scope:enumeration("server","group","channel","resource"),resource:integer(),subject:enumeration("user","role"),
     subject_id:id,allow:mask,deny:mask}),
   Overrides:object({overrides:list(object({id,scope:enumeration("server","group","channel","resource"),resource:integer(),subject:enumeration("user","role"),subject_id:id,allow:mask,deny:mask}),100)}),
@@ -282,7 +284,7 @@ const schemas:Record<string,Schema>={
 const paths: Record<string,Record<string,unknown>>={};
 const json=(schema:Schema)=>({"application/json":{schema}});
 const failure={description:"Request rejected. Only a fixed code is returned.",content:json(ref("Error"))};
-function operation(method:string,route:string,summary:string,response:string,body?:string,privilege?:string) {
+function operation(method:string,route:string,summary:string,response:string,body?:string,privilege?:string,description?:string) {
   const path=route.startsWith("/")?route:"/api/v1/"+route;
   const publicRoute=["register","login","reset","/healthz","/readyz","/openapi.json"].includes(route);
   const bot=route.startsWith("bot/");
@@ -323,7 +325,7 @@ function operation(method:string,route:string,summary:string,response:string,bod
     (route.startsWith("media")||route.startsWith("files"))?"Media":(route.startsWith("channels")||route.startsWith("community")||route.startsWith("direct/"))?"Channels":route.startsWith("voice")?"Voice":publicRoute&&route.startsWith("/")?"Service":"Identity";
   const operationId=method+route.split(/[/.{}-]/).filter(Boolean).map(word=>word[0].toUpperCase()+word.slice(1)).join("");
   (paths[path]??={})[method]={
-    operationId,summary,tags:[section],parameters,security:publicRoute?[]:bot?[{botBearer:[]}]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
+    operationId,summary,description,tags:[section],parameters,security:publicRoute?[]:bot?[{botBearer:[]}]:websocket?[{bearer:[]},{webTicket:[]}]:[{bearer:[]}],
     ...(body?{requestBody:{required:true,content:json(ref(body))}}:{}),
     ...(privilege?{"x-rble-permission":privilege}:{}),
     responses:{[websocket?101:created?201:response==="ChannelJob"&&method==="post"?202:200]:success,...(route==="client-config"?{304:{description:"Authenticated snapshot unchanged. Reuse local settings."}}:{}),default:{$ref:"#/components/responses/Error"}}
@@ -415,11 +417,13 @@ operation("get","admin/users/{id}/connections","Audited access to another accoun
 operation("post","admin/users/{id}/{action}","Disable, enable, sign out, reset or change administrator status","Managed",undefined,"USERS_MANAGE or Owner for promote/demote");
 operation("get","admin/roles","List roles and decimal permission masks","Roles",undefined,"ROLES_MANAGE");
 operation("post","admin/roles","Create a subordinate role","Id","RoleInput","ROLES_MANAGE");
-operation("put","admin/roles/{id}","Replace an unprotected subordinate role","Id","RoleInput","ROLES_MANAGE");
+operation("put","admin/roles/{id}","Replace a subordinate role or, as Owner, edit default Member permissions","Id","RoleInput","ROLES_MANAGE",
+  "Role 2 (Owner) is immutable. For role 1 (Member) only an actual Owner can replace permissions. Send the unchanged name, priority 0 and metadata. MEDIA_UPLOAD (bit 11) is included by default, FILES_UPLOAD (bit 23) is separate. No role can grant IP_HISTORY_VIEW.");
 operation("put","admin/users/{id}/roles/{role}","Grant a role and revoke sessions","Ok",undefined,"ROLES_MANAGE");
 operation("delete","admin/users/{id}/roles/{role}","Remove a role and revoke sessions","Ok",undefined,"ROLES_MANAGE");
 operation("get","admin/overrides","List scoped overrides","Overrides",undefined,"ROLES_MANAGE");
-operation("put","admin/overrides","Set scoped allow and deny masks. Zero both to clear the effect.","Ok","Override","ROLES_MANAGE");
+operation("put","admin/overrides","Set scoped allow and deny masks. Zero both to clear the effect.","Ok","Override","ROLES_MANAGE",
+  "Owner roles cannot be targeted. Only an actual Owner may create, replace or clear a rule for the default Member role.");
 operation("get","admin/invites","List invite metadata without secrets","Invites",undefined,"INVITES_MANAGE");
 operation("post","admin/invites","Create an invitation. The secret is returned only once.","CreatedInvite","CreateInvite","INVITES_MANAGE");
 operation("post","admin/invites/{id}/revoke","Permanently revoke a non-bootstrap invitation","Ok",undefined,"INVITES_MANAGE");
