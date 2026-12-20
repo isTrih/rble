@@ -90,23 +90,52 @@ pub fn authorize_mic(_request: MicRequest) -> Option<bool> {
     Some(true)
 }
 
-pub fn open_browser(target: &str) -> bool {
+pub fn web_target(target: &str) -> Option<String> {
+    rble_desktop::links::destination(target)
+        .filter(|url| matches!(url.scheme(), "https" | "http"))
+        .map(Into::into)
+}
+
+pub fn open_link(target: &str) -> bool {
     let href = match target {
         "author" => "https://github.com/isTrih",
         "repository" => "https://github.com/isTrih/rble",
         _ => target,
     };
-    if href.len() > 1024 || href.contains(['\\', '\r', '\n']) {
-        return false;
-    }
-    let Ok(url) = url::Url::parse(href) else {
+    let Some(url) = rble_desktop::links::destination(href) else {
         return false;
     };
-    matches!(url.scheme(), "http" | "https")
-        && url.host().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && webbrowser::open(url.as_str()).is_ok()
+    if matches!(url.scheme(), "http" | "https") {
+        return webbrowser::open(url.as_str()).is_ok();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::{NSString, NSURL};
+        NSURL::URLWithString(&NSString::from_str(url.as_str()))
+            .is_some_and(|target| NSWorkspace::sharedWorkspace().openURL(&target))
+    }
+    #[cfg(windows)]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let target: Vec<_> = url.as_str().encode_utf16().chain([0]).collect();
+        // SAFETY: pass a validated, NUL-terminated URL as a single target.
+        // Never concatenate a command line or supply executable arguments.
+        let result = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                windows_sys::w!("open"),
+                target.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        result as isize > 32
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    false
 }
 
 #[cfg(test)]
@@ -128,7 +157,12 @@ mod tests {
             "https://user@example.org",
             "data:text/plain,value",
         ] {
-            assert!(!open_browser(bad))
+            assert!(!open_link(bad))
         }
+        assert!(web_target("steam://connect/server").is_none());
+        assert_eq!(
+            web_target("HTTPS://rble.example").as_deref(),
+            Some("https://rble.example/")
+        );
     }
 }

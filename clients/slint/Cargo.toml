@@ -26,6 +26,8 @@ windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_Syste
 objc2-av-foundation = {version="0.3", default-features=false, features=["std","AVCaptureDevice","AVMediaFormat","block2"]}
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version="0.3", default-features=false, features=["std","NSWorkspace"] }
+objc2-foundation = { version="0.3", default-features=false, features=["std","NSURL","NSString"] }
 
 [profile.release]
 lto = "thin"

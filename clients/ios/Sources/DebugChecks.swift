@@ -676,11 +676,23 @@ enum DebugChecks {
                 try await wait("directory before voice") { model.places?.contains { $0.id == 0 && $0.canBrowse } == true }
                 guard let firstPlace = model.places?.first(where: { $0.id == 0 }), !model.connected else { throw Failure(step: "home") }
                 if env["RBLE_SCREENSHOT"] == "1" {
+                    model.clearMessage()
                     try "ready".write(to: base.appending(path: "home"), atomically: true, encoding: .utf8)
                     try await Task.sleep(for: .seconds(2))
                 }
                 model.browse(firstPlace)
                 try await wait("messages before voice") { model.timeline?.access.send == true }
+                if env["RBLE_SCREENSHOT"] == "1" {
+                    // The same conversation before and after joining must keep its frame.
+                    model.draft = Draft(text: "集合说明 https://rble.example/guide 和 tg://resolve?domain=rble")
+                    model.submit()
+                    try await wait("detected links") {
+                        model.draft.pending == nil && model.timeline?.messages.last?.content?.runs.compactMap(\.url)
+                            == ["https://rble.example/guide", "tg://resolve?domain=rble"]
+                    }
+                    try "ready".write(to: base.appending(path: "chat"), atomically: true, encoding: .utf8)
+                    try await wait("chat screenshot") { FileManager.default.fileExists(atPath: base.appending(path: "chat-captured").path) }
+                }
                 try interruptions(model)
                 let switchApps = env["RBLE_SWITCH_APPS"] == "1"
                 model.audio.muted = true
@@ -692,6 +704,10 @@ enum DebugChecks {
                 try await wait("udp") { model.room?.udp == true && model.timeline?.access.send == true }
                 guard let visit = model.visit, visit.count == model.room?.participants.count,
                       visit.channel == model.room?.current else { throw Failure(step: "visit") }
+                if env["RBLE_SCREENSHOT"] == "1" {
+                    try "ready".write(to: base.appending(path: "joined"), atomically: true, encoding: .utf8)
+                    try await wait("call screenshot") { FileManager.default.fileExists(atPath: base.appending(path: "joined-captured").path) }
+                }
                 let verifyActivity = env["RBLE_LIVE_ACTIVITY"] == "1"
                 if verifyActivity {
                     guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw Failure(step: "live activity disabled") }

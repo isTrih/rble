@@ -12,6 +12,51 @@ use zeroize::Zeroizing;
 
 type Send = extern "C" fn(usize, bool, *const u8, usize) -> bool;
 type Changed = extern "C" fn(usize, u32, u32, bool, bool);
+type Link = extern "C" fn(usize, usize, usize, *const u8, usize);
+
+/// # Safety
+/// The UTF-8 buffer and callback context must live until this function
+/// returns. The callback copies the target before returning to Rust.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_links(
+    context: usize,
+    bytes: *const u8,
+    length: usize,
+    explicit: bool,
+    emit: Link,
+) {
+    use rble_core::links;
+    if bytes.is_null() || !(1..=16384).contains(&length) {
+        return;
+    }
+    // SAFETY: synchronous, immutable borrow from the caller.
+    let Ok(text) = str::from_utf8(unsafe { slice::from_raw_parts(bytes, length) }) else {
+        return;
+    };
+    if explicit {
+        if let Some(url) = links::destination(text)
+            && matches!(url.scheme(), "http" | "https")
+        {
+            emit(
+                context,
+                0,
+                length,
+                url.as_str().as_ptr(),
+                url.as_str().len(),
+            );
+        }
+    } else {
+        for (range, target) in links::find(text) {
+            emit(
+                context,
+                range.start,
+                range.end,
+                target.as_ptr(),
+                target.len(),
+            );
+        }
+    }
+}
 
 pub struct Call {
     audio: Arc<Device>,

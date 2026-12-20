@@ -23,8 +23,12 @@ export component MainWindow inherits Window {
         focus-on-tab-navigation:false;
         init=>{self.focus();}
         capture-key-pressed(e)=>{
-            if State.can-find && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="f" {
-                State.post("show-find","");return accept;
+            if e.text==Key.Escape && State.account-menu {State.account-menu=false;return accept;}
+            if e.text==Key.Escape && State.details && !State.viewer && State.pending-link=="" {
+                State.details=false;return accept;
+            }
+            if !State.account-menu && State.can-find && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="f" {
+                State.details=false;State.post("show-find","");return accept;
             }
             return reject;
         }

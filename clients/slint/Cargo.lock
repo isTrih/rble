@@ -2855,6 +2855,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
+name = "linkify"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19ddb16a872aaef460efdefe77da5f20e12226d220580952710c4a9d60e1aa7c"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4459,7 +4468,9 @@ dependencies = [
  "image",
  "libloading",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
+ "objc2-foundation 0.3.2",
  "png",
  "raw-window-handle",
  "rble-desktop",
@@ -4490,6 +4501,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "image",
+ "linkify",
  "lru",
  "mp4san",
  "neteq",
@@ -4522,6 +4534,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+ "url",
  "webp",
  "webpki-roots 1.0.12",
  "windows",

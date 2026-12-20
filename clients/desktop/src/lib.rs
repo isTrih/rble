@@ -36,7 +36,7 @@ pub use find::MessageMatch;
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
     audio::{Devices, Options, Playback, SoundPhase, SoundProgress, Status},
-    chat, config, files as storage, render,
+    chat, config, files as storage, links, render,
     voice::Quality,
 };
 use rble_core::{Error, Result, ServerAddress};

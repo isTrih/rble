@@ -243,16 +243,17 @@ struct ChatSkin: ViewModifier {
             content
                 .foregroundStyle(skin?.textColor.map(Color.artwork) ?? Color.primary)
                 .tint(skin?.linkColor.map(Color.artwork) ?? Color.iris)
-                .padding(skin?.margins ?? EdgeInsets(top: forum ? 2 : 10, leading: forum ? 0 : 13,
-                                                    bottom: forum ? 2 : 10, trailing: forum ? 0 : 13))
+                .padding(skin?.margins ?? EdgeInsets(top: forum ? 2 : 8, leading: forum ? 0 : 12,
+                                                    bottom: forum ? 2 : 8, trailing: forum ? 0 : 12))
                 .frame(maxWidth: forum ? .infinity : nil, alignment: .leading)
                 .background {
                     if let skin {
                         Color.white
                         ArtworkView(art: skin.base, insets: skin.insets).opacity(0.19)
                     } else if !forum {
-                        (mine ? Color.softIris : Color(uiColor: .secondarySystemBackground))
-                            .clipShape(.rect(cornerRadius: 17))
+                        (mine ? Color(red: 0.831, green: 0.940, blue: 0.865) : .white)
+                            .clipShape(.rect(topLeadingRadius: 16, bottomLeadingRadius: mine ? 16 : 5,
+                                             bottomTrailingRadius: mine ? 5 : 16, topTrailingRadius: 16))
                     }
                 }
                 .overlay(alignment: .topTrailing) {

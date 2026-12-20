@@ -10,34 +10,48 @@ struct Lounge: View {
         @Bindable var library = model.library
         NavigationStack(path: $state.path) {
             CommunityList { settings = true }
-                .navigationTitle("会话")
+                .navigationTitle(model.online ? "会话" : "正在连接…")
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("发起私聊", systemImage: "square.and.pencil") { direct = true }
-                    }
-                    if model.files.enabled {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("服务器文件", systemImage: library.busy ? "arrow.up.arrow.down.circle" : "folder") { library.show() }
-                        }
-                    }
-                    if model.account?.manages == true {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("管理中心", systemImage: "shield.lefthalf.filled") { model.showAdmin = true }
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            settings = true
+                        Menu {
+                            Section(model.host) {
+                                Button("我的设置", systemImage: "person.crop.circle") { settings = true }
+                                if !model.inCall && model.places?.contains(where: \.canJoin) == true {
+                                    Button("加入默认语音", systemImage: "headphones") { model.join() }
+                                }
+                                if model.files.enabled {
+                                    Button(library.busy ? "文件传输中" : "服务器文件", systemImage: "folder") {
+                                        library.show()
+                                    }
+                                }
+                                if model.account?.manages == true {
+                                    Button("管理中心", systemImage: "shield.lefthalf.filled") { model.showAdmin = true }
+                                }
+                            }
                         } label: {
                             Avatar(name: model.account?.nickname ?? "", size: 32, asset: model.account?.avatarAssetId, equipment: model.account?.equipment)
-                        }.accessibilityLabel("我的设置")
+                                .overlay(alignment: .bottomTrailing) {
+                                    if library.busy {
+                                        Image(systemName: "arrow.up.arrow.down.circle.fill")
+                                            .font(.caption).symbolRenderingMode(.palette).foregroundStyle(.white, Color.iris)
+                                    }
+                                }
+                        }.accessibilityLabel("主菜单")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("发起私聊", systemImage: "square.and.pencil") { direct = true }
                     }
                 }
                 .navigationDestination(for: Destination.self) { destination in
                     ChannelScreen(destination: destination)
                 }
         }
-        .padding(.top, model.inCall && !model.path.isEmpty ? CallOverlay.dockHeight : 0)
+        // Keep one stable AVKit source across pushes, without reserving a
+        // second navigation bar or stealing touches from the conversation.
+        .overlay(alignment: .top) {
+            CallPictureSource().frame(width: 160, height: 44).allowsHitTesting(false)
+        }
         .overlay { CallOverlay() }
         .sheet(isPresented: $direct) { NewConversation().withNotices() }
         .sheet(isPresented: $library.presented) { FileBrowser() }
@@ -49,7 +63,6 @@ struct Lounge: View {
 
 private struct ChannelScreen: View {
     @Environment(Model.self) private var model
-    @Environment(\.horizontalSizeClass) private var sizeClass
     let destination: Destination
     @State private var pins = false
     @State private var info = false
@@ -63,9 +76,9 @@ private struct ChannelScreen: View {
                     MessageFindBar()
                 } else if let topic = page.topic {
                     TopicHeader(topic: topic, access: page.access)
-                } else if let place, !place.announcement.isEmpty {
+                } else if let place, !place.announcement.isEmpty, page.pins.isEmpty || place.forum || place.voiceOnly {
                     Button { info = true } label: {
-                        Label { Glyphs.label(place.announcement).lineLimit(2) } icon: { Image(systemName: "megaphone") }
+                        Label { Glyphs.label(place.announcement).lineLimit(1) } icon: { Image(systemName: "megaphone") }
                             .font(.footnote.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     }.padding(.horizontal).background(Color.softIris)
                 }
@@ -111,26 +124,46 @@ private struct ChannelScreen: View {
                 Spacer()
             }
         }
-        .navigationTitle(destination.topic == nil ? (place?.name ?? "频道") : "帖子详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if place?.canJoin == true {
-                let live = model.room?.current == destination.channel
-                Button(live ? "当前通话" : "加入语音", systemImage: live ? "waveform" : "headphones") {
-                    if live { model.callSheet = true } else { model.join(destination.channel) }
-                }.tint(live ? Color.leaf : .iris)
+            ToolbarItem(placement: .principal) {
+                Button { info = true } label: {
+                    VStack(spacing: 1) {
+                        Glyphs.label(destination.topic == nil ? place?.name ?? "频道" : "帖子详情")
+                            .font(.headline).lineLimit(1)
+                        if let place, let subtitle = subtitle(place) {
+                            Text(subtitle).font(.caption).lineLimit(1)
+                                .foregroundStyle(model.room?.current == place.id ? Color.leaf : .secondary)
+                        }
+                    }
+                    .frame(maxHeight: 44).contentShape(.rect)
+                }.buttonStyle(.plain).accessibilityHint("打开频道信息")
             }
-            if let place, !place.voiceOnly, !place.forum || destination.topic != nil,
-               model.timeline != nil && !model.finding {
-                Button("查找已加载的消息", systemImage: "magnifyingglass") { model.finding = true }
-                    .keyboardShortcut("f", modifiers: .command)
-            }
-            if let place, !place.direct {
-                if sizeClass == .compact && !place.voiceOnly && (!place.forum || destination.topic != nil) {
-                    Menu("更多频道操作", systemImage: "ellipsis") { channelActions(place) }
-                } else {
-                    channelActions(place)
+            if model.inCall {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("当前通话", systemImage: model.connected ? "waveform" : "arrow.triangle.2.circlepath") {
+                        model.callSheet = true
+                    }.tint(model.connected ? Color.leaf : .orange)
+                        .accessibilityValue(model.visit?.name ?? model.status)
+                        .accessibilityIdentifier("call-handle")
                 }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if model.inCall {
+                    if model.audio.pushToTalk && model.connected && !model.audio.muted {
+                        PushToTalk(compact: true, iconOnly: true).frame(width: 44, height: 44)
+                    } else {
+                        Button(model.audio.muted ? "打开麦克风" : "关闭麦克风",
+                               systemImage: model.audio.muted ? "mic.slash.fill" : "mic.fill") {
+                            model.setMuted(!model.audio.muted)
+                        }
+                        .tint(model.audio.muted ? Color.secondary : .leaf)
+                        .disabled(!model.connected || model.interrupted || model.openingMic || model.switchingDevice)
+                    }
+                } else if place?.canJoin == true {
+                    Button("加入语音", systemImage: "headphones") { model.join(destination.channel) }
+                }
+                if let place { Menu("更多频道操作", systemImage: "ellipsis") { channelActions(place) } }
             }
         }
         .sheet(isPresented: $info) { PlaceInfo(instance: destination.instance) }
@@ -162,11 +195,29 @@ private struct ChannelScreen: View {
         .onChange(of: model.timeline?.pins.isEmpty) { _, empty in if empty != false { pins = false } }
     }
 
+    private func subtitle(_ place: Place) -> String? {
+        if destination.topic != nil { return place.name }
+        if place.direct || place.forum { return nil }
+        if let room = model.room, room.current == place.id {
+            let speaking = room.participants.filter { model.talking.contains($0.session) }.prefix(2).map(\.display)
+            if !speaking.isEmpty { return speaking.joined(separator: "、") + " 正在说话" }
+            return "语音中 · \(room.participants.count) 人"
+        }
+        return place.members.isEmpty ? (place.voiceOnly ? "纯语音" : "频道") : "\(place.members.count) 人在语音中"
+    }
+
     @ViewBuilder private func channelActions(_ place: Place) -> some View {
+        if model.inCall && place.canJoin && model.room?.current != destination.channel {
+            Button("切换语音到此频道", systemImage: "headphones") { model.join(destination.channel) }
+        }
+        if !place.voiceOnly && (!place.forum || destination.topic != nil) && model.timeline != nil && !model.finding {
+            Button("查找已加载的消息", systemImage: "magnifyingglass") { model.finding = true }
+                .keyboardShortcut("f", modifiers: .command)
+        }
         if !place.forum && destination.topic == nil && model.timeline?.topics.isEmpty == false {
             Button("子话题", systemImage: "bubble.left.and.bubble.right") { discussions = true }
         }
-        if model.files.enabled && place.canBrowse {
+        if model.files.enabled && place.canBrowse && !place.direct {
             Button("频道文件", systemImage: "folder") { model.library.show(destination.instance) }
         }
         Button("频道信息", systemImage: "info.circle") { info = true }

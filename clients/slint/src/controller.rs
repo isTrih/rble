@@ -10,8 +10,8 @@ use std::cell::RefCell;
 fn apply_appearance(ui: &State<'_>, theme: rble_desktop::Appearance) {
     use rble_desktop::config::{Font, Shortcut};
     let color = |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb);
-    ui.set_accent(color(theme.accent.unwrap_or(0x515be2)));
-    ui.set_tint(color(theme.tint.unwrap_or(0xe7e9ff)));
+    ui.set_accent(color(theme.accent.unwrap_or(0x246eae)));
+    ui.set_tint(color(theme.tint.unwrap_or(0xe1effd)));
     ui.set_welcome(theme.welcome.into());
     ui.set_member_quality(theme.member_quality);
     ui.set_theme_animations(theme.animations);
@@ -319,6 +319,14 @@ impl Controller {
     }
     fn refresh_overlay(&self) {
         let ui = self.window.global::<State>();
+        // The compact call strip follows the active voice channel even
+        // while browsing another chat or with the separate window closed.
+        let speaker = self.room.as_ref().and_then(|r| {
+            r.members
+                .iter()
+                .find(|m| m.member.channel == r.current && self.active.contains(&m.member.session))
+        });
+        ui.set_voice_speaker(speaker.map_or("", |m| m.display.as_str()).into());
         let shown = ui.get_overlay() && ui.get_connected();
         if !shown {
             if self.overlay.window().is_visible() {
@@ -326,11 +334,6 @@ impl Controller {
             }
             return;
         }
-        let speaker = self.room.as_ref().and_then(|r| {
-            r.members
-                .iter()
-                .find(|m| m.member.channel == r.current && self.active.contains(&m.member.session))
-        });
         let label = speaker.map(|s| s.display.as_str()).unwrap_or("语音已连接");
         if let Some(room) = &self.room {
             let name = room
@@ -357,8 +360,11 @@ impl Controller {
         self.overlay.set_speaker(label.into());
         self.overlay.set_muted(ui.get_muted());
         self.overlay.set_deaf(ui.get_deaf());
-        if !self.overlay.window().is_visible() {
-            let _ = self.overlay.show();
+        if !self.overlay.window().is_visible()
+            && crate::presentation::show_overlay(self.overlay.window()).is_err()
+        {
+            ui.set_overlay(false);
+            self.update_error("未能打开语音悬浮窗，请重试。");
         }
     }
     pub fn configure(&mut self) {
@@ -713,7 +719,7 @@ impl Controller {
                 self.clear_admin();
                 ui.set_hotkey_ready(false);
                 ui.set_about(false);
-                ui.set_show_members(true);
+                ui.set_account_menu(false);
                 ui.set_game(false);
                 ui.set_can_manage(false);
                 ui.set_signed_in(false);
@@ -1258,7 +1264,7 @@ impl Controller {
         }
         ok
     }
-    fn update_error(&self, message: &str) {
+    pub(crate) fn update_error(&self, message: &str) {
         let ui = self.active_ui();
         ui.set_error(true);
         ui.set_message(message.into());
@@ -1409,6 +1415,21 @@ impl Controller {
         }
         let Some(content) = &item.content else { return };
         match op {
+            #[cfg(any(windows, target_os = "macos"))]
+            "copy" => {
+                let text = content
+                    .runs
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<String>();
+                if !text.is_empty()
+                    && arboard::Clipboard::new()
+                        .and_then(|mut clipboard| clipboard.set_text(text))
+                        .is_err()
+                {
+                    self.update_error("无法复制消息，请重试。");
+                }
+            }
             "locate" => {
                 if let Some(quote) = &item.quote {
                     self.chat(ChatAction::Locate {

@@ -29,7 +29,7 @@ pub fn avatar(id: Option<i64>) -> SharedString {
 pub fn tiles(items: &[Attachment]) -> ModelRc<Tile> {
     let items = items
         .iter()
-        .map(|part| {
+        .filter_map(|part| {
             let mut tile = Tile {
                 video: part.is_video(),
                 ..Tile::default()
@@ -38,10 +38,10 @@ pub fn tiles(items: &[Attachment]) -> ModelRc<Tile> {
                 Attachment::Image { upload_id } => tile.key = format!("image/{upload_id}").into(),
                 Attachment::Video { upload_id } => tile.key = format!("video/{upload_id}").into(),
                 Attachment::ExternalImage { url } | Attachment::ExternalVideo { url } => {
-                    tile.url = url.as_str().into()
+                    tile.url = crate::platform::web_target(url)?.into()
                 }
             }
-            tile
+            Some(tile)
         })
         .collect::<Vec<_>>();
     ModelRc::new(VecModel::from(items))

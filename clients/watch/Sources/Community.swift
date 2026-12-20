@@ -3,7 +3,8 @@ import Network
 import Security
 
 enum WatchFailure: Error, LocalizedError, Equatable {
-    case address, access, expired, busy, request, network, storage, locked, invalid, stale, handoff, microphone, systemCall, sound, disconnected
+    case address, access, expired, busy, request, network, storage, locked, invalid, stale, handoff, microphone, sound, disconnected
+    case callBusy, callDenied, callTimeout, callReset, systemCall(Int), voiceNetwork, muteFailed
 
     var errorDescription: String? {
         switch self {
@@ -19,7 +20,13 @@ enum WatchFailure: Error, LocalizedError, Equatable {
         case .stale: "频道已更新，请重新打开。"
         case .handoff: "另一台设备正在通话"
         case .microphone: "请在系统设置中允许麦克风访问"
-        case .systemCall: "系统无法开始通话"
+        case .callBusy: "手表已有通话，请先结束后再加入。"
+        case .callDenied: "watchOS 未授权本次网络通话，请检查系统限制和手表端版本。"
+        case .callTimeout: "等待手表激活通话音频超时，请重试。"
+        case .callReset: "手表通话服务已重置，请重新加入。"
+        case .systemCall(let code): "手表未能发起网络通话（W\(code)），请重新加入。"
+        case .voiceNetwork: "未能连接语音服务器，请检查手表的无线或蜂窝网络。"
+        case .muteFailed: "系统未能切换麦克风，请重试。"
         case .sound: "无法启用音频，请检查耳机或扬声器。"
         case .disconnected: "通话已结束，请重新加入。"
         }
@@ -144,9 +151,15 @@ struct Community: Decodable, Sendable {
 }
 
 struct WatchMessage: Decodable, Identifiable, Sendable {
-    struct Content: Decodable, Sendable {
-        struct Run: Decodable, Sendable { let text: String }
-        struct Card: Decodable, Sendable { let title: String }
+    struct Content: Decodable, Sendable, Equatable {
+        struct Run: Decodable, Sendable, Equatable {
+            struct Mention: Decodable, Sendable, Equatable { let kind: String }
+            let text: String
+            let code: Bool?
+            let mention: Mention?
+            let url: String?
+        }
+        struct Card: Decodable, Sendable, Equatable { let title: String }
         let text: String
         let runs: [Run]?
         let card: Card?

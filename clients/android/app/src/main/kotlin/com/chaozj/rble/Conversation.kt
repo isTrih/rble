@@ -1,11 +1,13 @@
 package com.chaozj.rble
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -109,6 +112,8 @@ private fun AnnotatedString.Builder.appendEmoji(
 private fun RichText(message: Message, skin: Decoration?) {
     val font = LocalEmojiFont.current
     val palette = colors
+    val context = LocalContext.current
+    var pending by remember(message) { mutableStateOf<String?>(null) }
     val (rich, icons) = remember(message, font, palette, skin?.ink, skin?.link) {
         val inline = mutableMapOf<String, InlineTextContent>()
         buildAnnotatedString {
@@ -122,8 +127,10 @@ private fun RichText(message: Message, skin: Decoration?) {
                     background = if (run.code) palette.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent,
                 )
                 withStyle(style) {
-                    if (safeLink(run.url)) withLink(LinkAnnotation.Url(run.url,
-                        TextLinkStyles(SpanStyle(color = skin?.link ?: palette.primary, textDecoration = TextDecoration.Underline)))) {
+                    // The shared core allows app links only on literal, visible URLs.
+                    if (run.url.isNotEmpty()) withLink(LinkAnnotation.Url(run.url,
+                        TextLinkStyles(SpanStyle(color = skin?.link ?: palette.primary, textDecoration = TextDecoration.Underline)),
+                        LinkInteractionListener { pending = run.url })) {
                         appendEmoji(run.text, font, inline)
                     } else appendEmoji(run.text, font, inline)
                 }
@@ -131,6 +138,22 @@ private fun RichText(message: Message, skin: Decoration?) {
         } to inline
     }
     if (rich.isNotEmpty()) Text(rich, inlineContent = icons, lineHeight = 24.sp)
+    pending?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("打开此链接？") },
+            text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(target) } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending = null
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+                    }.onFailure { Calls.notice("无法打开链接，请检查是否已安装对应的应用。") }
+                }) { Text("打开") }
+            },
+        )
+    }
     message.card?.let { card ->
         val uri = LocalUriHandler.current
         Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainer) {
@@ -151,62 +174,93 @@ private fun RichText(message: Message, skin: Decoration?) {
 @Composable
 private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit, edit: (Message) -> Unit,
     pinnedView: Boolean, grouped: Boolean) {
-    var menu by remember { mutableStateOf(false) }
-    var remove by remember { mutableStateOf(false) }
-    var thread by remember { mutableStateOf(false) }
+    var menu by remember(item.id) { mutableStateOf(false) }
+    var remove by remember(item.id) { mutableStateOf(false) }
+    var thread by remember(item.id) { mutableStateOf(false) }
     val mine = item.author == user
     val active = item.text != null
-    Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = if (grouped) 3.dp else 9.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (grouped) Text(clock(item.at * 1000), modifier = Modifier.width(36.dp).padding(top = 6.dp),
-            color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-        else Monogram(item.nickname, size = 36, asset = item.avatar, worn = item.worn)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!grouped) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
-                    overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                if (item.floor != null) {
-                    if (page.messages.firstOrNull()?.let { it.floor == 1 && it.author == item.author } == true) {
-                        Text("楼主", color = colors.primary, style = MaterialTheme.typography.labelSmall)
-                    }
-                    Small("${item.floor} 楼", maxLines = 1)
-                }
-                if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 15, colors.primary)
-                if (item.floor == null) Small(clock(item.at * 1000) + if (item.edited) " · 已编辑" else "", maxLines = 1)
-            }
-            if (!grouped) Nameplate(item.worn) else if (item.edited) Small("已编辑", maxLines = 1)
-            if (active) {
-                Bubble(item.worn.bubble.takeIf { item.floor == null }) { style ->
-                    item.quote?.let { quote ->
-                        val id = item.quoteId
-                        Small("┃ " + quote, Modifier.clickable(enabled = id != null, onClickLabel = "定位原消息") {
-                            Calls.chat(page, obj("kind" to "locate", "id" to id, "origin" to item.id))
-                        }.padding(vertical = 5.dp))
-                    }
-                    RichText(item, style)
-                    item.files.forEach { AttachmentTile(it) }
-                }
-            } else Small(if (item.floor != null) "本楼内容已撤回" else "消息已撤回")
-            if (pinnedView) TextButton(onClick = {
-                Calls.chat(page, obj("kind" to "locate", "id" to item.id))
-            }) { Text("查看原消息") }
-            if (item.floor != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Small(android.text.format.DateFormat.format("MM月dd日 HH:mm", item.at * 1000).toString() +
-                        if (item.edited) " · 已编辑" else "", Modifier.weight(1f), 1)
-                    if (active && page.send) TextButton(onClick = { reply(item) }) { Text("回复") }
-                }
-            } else if (mine && active && page.mode == "direct") {
-                Small(if ((page.peerRead ?: 0) >= item.id) "已读" else "未读")
-            }
+    val floor = item.floor
+    val outgoing = mine && floor == null
+    val identity = !mine && floor == null && page.mode != "direct"
+    val context = LocalContext.current
+    val stamp = remember(item.at, item.edited, page.peerRead, item.id, mine, page.mode) {
+        val status = if (mine && page.mode == "direct") {
+            if ((page.peerRead ?: 0) >= item.id) "  已读" else "  未读"
+        } else ""
+        (if (item.edited) "已编辑  " else "") + clock(item.at * 1000) + status
+    }
+    val actions = if (active) Modifier.combinedClickable(
+        onClickLabel = "消息操作", onLongClickLabel = "消息操作",
+        onClick = { menu = true }, onLongClick = { menu = true }) else Modifier
+    Row(Modifier.fillMaxWidth().padding(horizontal = if (floor != null) 15.dp else 10.dp,
+        vertical = if (floor != null) 12.dp else if (grouped) 2.dp else 5.dp),
+        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start) {
+        if (identity) {
+            if (grouped || !active) Spacer(Modifier.width(32.dp))
+            else Monogram(item.nickname, size = 32, asset = item.avatar, worn = item.worn)
+            Spacer(Modifier.width(7.dp))
         }
-        if (active && (page.send || page.pin || page.moderate || mine)) {
-            Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) {
-                    Glyph(R.drawable.ic_ellipsis, "消息操作", 18, colors.onSurfaceVariant)
+        if (outgoing) Spacer(Modifier.width(36.dp))
+        Box(if (floor != null) Modifier.fillMaxWidth() else Modifier.weight(1f, fill = false)) {
+            Bubble(item.worn.bubble.takeIf { floor == null }, mine, floor != null) { style ->
+                Column(actions.testTag("message-${item.id}"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (floor != null || (identity && !grouped && active)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (floor != null) Monogram(item.nickname, size = 30, asset = item.avatar, worn = item.worn)
+                            Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
+                                color = colors.primary, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                            if (floor != null) {
+                                if (page.messages.firstOrNull()?.let { it.floor == 1 && it.author == item.author } == true) {
+                                    Text("楼主", color = colors.primary, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Small("$floor 楼", maxLines = 1)
+                            } else Nameplate(item.worn, compact = true)
+                            if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 14, colors.primary)
+                        }
+                        if (floor != null) Nameplate(item.worn)
+                    }
+                    if (active) {
+                        item.quote?.let { quote ->
+                            val id = item.quoteId
+                            Small("┃ " + quote, Modifier.background(colors.primary.copy(alpha = 0.09f), RoundedCornerShape(7.dp))
+                                .clickable(enabled = id != null, onClickLabel = "定位原消息") {
+                                    Calls.chat(page, obj("kind" to "locate", "id" to id, "origin" to item.id))
+                                }.padding(horizontal = 7.dp, vertical = 5.dp))
+                        }
+                        val inline = floor == null && item.card == null && item.files.isEmpty() &&
+                            item.runs.isNotEmpty() && item.text.length < 36 && !item.text.contains('\n')
+                        if (inline) {
+                            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                Box(Modifier.weight(1f, fill = false)) { RichText(item, style) }
+                                Text(stamp, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            RichText(item, style)
+                            item.files.forEach { AttachmentTile(it) }
+                            if (floor == null) Text(stamp, Modifier.align(Alignment.End),
+                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        }
+                    } else Small(if (floor != null) "本楼内容已撤回" else "消息已撤回")
                 }
+                if (pinnedView) TextButton(onClick = {
+                    Calls.chat(page, obj("kind" to "locate", "id" to item.id))
+                }) { Text("查看原消息") }
+                if (floor != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Small(android.text.format.DateFormat.format("MM月dd日 HH:mm", item.at * 1000).toString() +
+                            if (item.edited) " · 已编辑" else "", Modifier.weight(1f), 1)
+                        if (active && page.send) TextButton(onClick = { reply(item) }) { Text("回复") }
+                    }
+                }
+            }
+            if (active) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (page.send) DropdownMenuItem(text = { Text("引用") }, onClick = { menu = false; reply(item) })
+                    if (item.runs.isNotEmpty()) DropdownMenuItem(text = { Text("复制消息") }, onClick = {
+                        menu = false
+                        context.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("Rble", item.runs.joinToString("") { it.text }))
+                    })
                     if (page.pin && page.topic == null) DropdownMenuItem(text = { Text(if (item.pinned) "取消置顶" else "频道置顶") }, onClick = {
                         menu = false
                         Calls.chat(page, obj("kind" to "pin", "id" to item.id, "pinned" to !item.pinned))
@@ -224,6 +278,7 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                 }
             }
         }
+        if (floor == null && !mine) Spacer(Modifier.width(24.dp))
     }
     if (thread) NewThread(page, item) { thread = false }
     if (remove) AlertDialog(onDismissRequest = { remove = false }, title = { Text("撤回这条消息？") },
@@ -375,6 +430,89 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
 }
 
 @Composable
+private fun ConversationHeader(
+    state: CallState, page: Chat, pins: Boolean, changePins: (Boolean) -> Unit,
+    back: () -> Unit, search: () -> Unit, threads: () -> Unit,
+) {
+    val lane = state.selected
+    val active = state.room?.channel == page.channel
+    var menu by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
+    if (details && lane != null) ChannelDetails(state, lane) { details = false }
+    BackHandler(pins) { changePins(false) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = {
+            if (pins) changePins(false)
+            else if (page.topic != null) Calls.browse(page.destination.copy(topic = null))
+            else back()
+        }) { Glyph(R.drawable.ic_arrow_left, "返回") }
+        Row(Modifier.weight(1f).clickable(enabled = lane != null && !pins, onClickLabel = "频道详情") { details = true }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (lane != null && !pins) ChannelMark(lane, active, 38)
+            Column(Modifier.weight(1f)) {
+                Text(if (pins) "频道置顶 · ${page.pins.size}" else page.topic?.title ?: lane?.name.orEmpty(),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                if (!pins && lane != null && !lane.direct) {
+                    val count = if (active) state.room.people.size else lane.people.size
+                    Text(when {
+                        page.topic != null -> lane.name
+                        count > 0 -> "$count 人在语音中"
+                        lane.mode == "voice_only" -> "纯语音"
+                        else -> "频道"
+                    }, color = if (active) colors.tertiary else colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (!pins && lane?.join == true && !lane.direct && !lane.forum && !active) {
+            IconButton(onClick = { Calls.join(lane.id) }) {
+                Glyph(R.drawable.ic_headphones, if (state.inCall) "切换语音" else "加入语音", color = colors.primary)
+            }
+        }
+        if (!pins && page.mode != "voice_only") IconButton(onClick = search) { Glyph(R.drawable.ic_search, "查找已加载的消息") }
+        if (page.topic != null) TopicMenu(page, page.topic)
+        else if (!pins && lane != null && !lane.direct) {
+            Box {
+                IconButton(onClick = { menu = true }) { Glyph(R.drawable.ic_ellipsis, "更多频道操作") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("频道详情") }, leadingIcon = { Glyph(R.drawable.ic_info) },
+                        onClick = { menu = false; details = true })
+                    if (state.media && lane.browse) DropdownMenuItem(text = { Text("频道文件") }, modifier = Modifier.testTag("channel-files"),
+                        leadingIcon = { Glyph(R.drawable.ic_folder) }, onClick = { menu = false; ChannelFiles.show(page.instance) })
+                    if (page.topics.isNotEmpty()) DropdownMenuItem(text = { Text("子话题") },
+                        leadingIcon = { Glyph(R.drawable.ic_messages_square) }, onClick = { menu = false; threads() })
+                    if (page.pins.isNotEmpty()) DropdownMenuItem(text = { Text("全部置顶") },
+                        leadingIcon = { Glyph(R.drawable.ic_pin) }, onClick = { menu = false; changePins(true) })
+                }
+            }
+        }
+    }
+    HorizontalDivider(color = colors.outlineVariant)
+    if (pins || page.topic != null) return
+    val pin = page.pins.firstOrNull()
+    if (pin != null || page.announcement.isNotBlank()) {
+        Row(Modifier.fillMaxWidth().clickable { if (pin != null) changePins(true) else details = true }
+            .heightIn(min = 42.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (pin != null) {
+                Glyph(R.drawable.ic_pin, "查看置顶", 16, colors.primary)
+                Text("置顶", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                val summary = remember(pin) {
+                    pin.card?.title ?: pin.runs.joinToString("") { it.text }.ifBlank { if (pin.files.isNotEmpty()) "附件" else "消息已撤回" }
+                }
+                Small("${pin.nickname} · $summary", Modifier.weight(1f), 1)
+                if (page.pins.size > 1) Small(page.pins.size.toString())
+            } else {
+                Glyph(R.drawable.ic_megaphone, "公告", 16, colors.primary)
+                Small(page.announcement, Modifier.weight(1f), 1)
+            }
+        }
+    }
+}
+
+@Composable
 private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads: () -> Unit) {
     val initial = remember { state.reading?.takeIf { page.displayIndex(it.id) != null } }
     val scroll = rememberLazyListState(
@@ -509,34 +647,15 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
     LaunchedEffect(highlight) {
         if (highlight != null) { kotlinx.coroutines.delay(1400); highlight = null }
     }
-    Column(Modifier.fillMaxSize()) {
+    LaunchedEffect(page.pins.isEmpty()) { if (page.pins.isEmpty()) pins = false }
+    Column(Modifier.fillMaxSize().background(colors.surface)) {
         val activeFind = finder
         if (activeFind != null) FindBar(page, activeFind, match) { finder = null }
-        else Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { if (page.topic != null) Calls.browse(page.destination.copy(topic = null)) else channels() }) {
-                Glyph(R.drawable.ic_arrow_left, "返回")
-            }
-            Text(page.topic?.title ?: state.selected?.name.orEmpty(), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Bold, fontSize = 21.sp)
-            if (!pins && page.mode != "voice_only") IconButton(onClick = { finder = MessageFinder() }) {
-                Glyph(R.drawable.ic_search, "查找已加载的消息")
-            }
-            if (state.media && state.selected?.mode != "direct") FilesButton(page.destination.instance)
-            if (page.topic != null) TopicMenu(page, page.topic)
-            else if (page.mode != "direct") {
-                if (page.topics.isNotEmpty()) TextButton(onClick = threads) { Text("话题") }
-                TextButton(onClick = { pins = !pins }) {
-                Glyph(R.drawable.ic_pin, size = 16)
-                    Text(if (pins) " 全部消息" else " 置顶 ${page.pins.size}")
-                }
-            }
-        }
-        if (activeFind == null && page.topic == null && page.announcement.isNotEmpty()) Small(page.announcement, Modifier.padding(16.dp, 4.dp, 16.dp, 10.dp))
+        else ConversationHeader(state, page, pins, { pins = it }, channels, { finder = MessageFinder() }, threads)
         val rows = if (pins) page.pins else page.messages
         if (topic && activeFind == null) Small("${page.topic.replies} 条回复  " + page.topic.tags.joinToString("  ") { "#$it" },
             Modifier.padding(start = 18.dp, bottom = 8.dp))
-        Surface(Modifier.fillMaxWidth().weight(1f), color = if (topic) colors.background else colors.surface) {
+        Surface(Modifier.fillMaxWidth().weight(1f), color = if (topic) colors.background else Color(0xFFE6F0F5)) {
             if (rows.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Small(if (pins) "暂无置顶消息" else "还没有消息")
             } else Box(Modifier.fillMaxSize()) {
@@ -621,8 +740,8 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
               }
             }
         }
-        if (activeFind == null && !page.send) Small("当前频道不可发言", Modifier.padding(14.dp))
-        if (activeFind == null && page.send) {
+        if (!pins && activeFind == null && !page.send) Small("当前频道不可发言", Modifier.padding(14.dp))
+        if (!pins && activeFind == null && page.send) {
             LaunchedEffect(focusOnReturn) {
                 if (focusOnReturn) {
                     focusOnReturn = false

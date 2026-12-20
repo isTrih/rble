@@ -212,6 +212,83 @@ private struct VoiceControls: View {
     }
 }
 
+/// watchOS fetches history with URLSession, so ask the same Rust scanner
+/// used by the other clients for byte ranges as each visible message changes.
+private struct MessageBody: View {
+    @Environment(\.openURL) private var openURL
+    let item: WatchMessage
+    @State private var rendered = AttributedString()
+    @State private var pending: URL?
+    private struct Hit { let start, end: Int; let target: URL }
+
+    private func format() -> AttributedString {
+        guard let content = item.content, content.card == nil else { return AttributedString(item.summary) }
+        var result = AttributedString()
+        var remaining = 32
+        func append(_ text: String, url: String? = nil) {
+            guard !text.isEmpty else { return }
+            guard remaining > 0, url != nil || text.contains("://") else {
+                result += AttributedString(text)
+                return
+            }
+            var hits = [Hit]()
+            var raw = url ?? text
+            withUnsafeMutablePointer(to: &hits) { context in
+                raw.withUTF8 { bytes in
+                    rble_watch_links(UInt(bitPattern: context), bytes.baseAddress, bytes.count, url != nil) {
+                        ctx, start, end, target, length in
+                        guard let list = UnsafeMutablePointer<[Hit]>(bitPattern: ctx), let target,
+                              let link = URL(string: String(decoding: UnsafeBufferPointer(start: target, count: length), as: UTF8.self),
+                                             encodingInvalidCharacters: false) else { return }
+                        list.pointee.append(Hit(start: start, end: end, target: link))
+                    }
+                }
+            }
+            let bytes = Array(text.utf8)
+            var cursor = 0
+            for hit in hits.prefix(remaining) {
+                let end = url == nil ? hit.end : bytes.count
+                result += AttributedString(String(decoding: bytes[cursor..<hit.start], as: UTF8.self))
+                var label = AttributedString(String(decoding: bytes[hit.start..<end], as: UTF8.self))
+                label.link = hit.target
+                label.underlineStyle = .single
+                result += label
+                cursor = end
+                remaining -= 1
+            }
+            result += AttributedString(String(decoding: bytes[cursor...], as: UTF8.self))
+        }
+        var pendingText = ""
+        for run in content.runs ?? [] {
+            if run.url == nil && run.code != true && run.mention == nil {
+                pendingText += run.text
+            } else {
+                append(pendingText)
+                pendingText = ""
+                if let url = run.url { append(run.text, url: url) }
+                else { result += AttributedString(run.text) }
+            }
+        }
+        append(content.runs?.isEmpty != false ? item.summary : pendingText)
+        return result
+    }
+
+    var body: some View {
+        Text(rendered)
+            .onChange(of: item.content, initial: true) { rendered = format() }
+            .environment(\.openURL, OpenURLAction { url in
+                guard rendered.runs.contains(where: { $0.link == url }) else { return .discarded }
+                pending = url
+                return .handled
+            })
+            .confirmationDialog("打开此链接？", isPresented: Binding(get: { pending != nil },
+                set: { if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { url in
+                Button("打开") { openURL(url) }
+                Button("取消", role: .cancel) {}
+            } message: { url in Text(verbatim: url.absoluteString) }
+    }
+}
+
 private struct Conversation: View {
     @Environment(WatchStore.self) private var store
     @Environment(\.scenePhase) private var phase
@@ -291,7 +368,8 @@ private struct Conversation: View {
                 if let page = history, canBrowse {
                     if !page.pins.isEmpty {
                         ForEach(page.pins) { pin in
-                            Label(pin.summary, systemImage: "pin.fill").font(.caption).lineLimit(3)
+                            Label { MessageBody(item: pin) } icon: { Image(systemName: "pin.fill") }
+                                .font(.caption).lineLimit(3)
                         }
                     }
                     ForEach(page.topics) { entry in
@@ -312,7 +390,7 @@ private struct Conversation: View {
                                     if let floor = item.floor { Text("\(floor) 楼") }
                                     else { Text(Date(timeIntervalSince1970: TimeInterval(item.createdAt)), style: .time) }
                                 }.font(.caption2).foregroundStyle(.secondary)
-                                Text(item.summary).font(.body)
+                                MessageBody(item: item).font(.body)
                             }.padding(.vertical, 2)
                             .listRowBackground(RoundedRectangle(cornerRadius: 14).fill(
                                 item.author == store.profile?.id ? Color.indigo.opacity(0.46) : Color.gray.opacity(0.20)))

@@ -1,6 +1,16 @@
 package com.chaozj.rble
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -99,12 +109,208 @@ private fun LinkBadge(quality: VoiceLink?) {
 
 @Composable
 internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () -> Unit) {
-    val room = state.room
-    var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(InboxFilter.All) }
+    val search = rememberTextFieldState()
+    val query = search.text.toString()
+    var filter by rememberSaveable { mutableStateOf(InboxFilter.All) }
     val list = remember(state.places, filter, query) { state.places?.let { filter.rows(it, query) } }
     var composing by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     if (composing) NewConversation({ composing = false }, chat)
+    val backdrop = decoration(state.account?.worn?.background)
+    Box(Modifier.fillMaxSize().background(colors.surface)) {
+        if (backdrop != null) {
+            Art(backdrop.base, Modifier.fillMaxSize(), 0.13f, cover = true)
+        } else if (state.theme.background.isNotBlank()) {
+            ThemeArtwork(state.theme.background, Modifier.fillMaxSize(),
+                state.theme.motion.takeIf { state.theme.animations }, alpha = 0.13f)
+        }
+        Column {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp).heightIn(min = 56.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        BadgedBox(badge = { if (AppUpdates.label != null || ChannelFiles.busy) Badge() }) {
+                            Glyph(R.drawable.ic_menu, "主菜单")
+                        }
+                    }
+                    DropdownMenu(menu, { menu = false }) {
+                        Small(state.host, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), 1)
+                        DropdownMenuItem(text = { Text("我的") }, leadingIcon = { Glyph(R.drawable.ic_user_round) },
+                            onClick = { menu = false; shortcut("profile") })
+                        if (state.media) DropdownMenuItem(text = { Text("服务器文件") }, modifier = Modifier.testTag("server-files"),
+                            leadingIcon = { Glyph(R.drawable.ic_folder) }, onClick = { menu = false; shortcut("files") })
+                        if (state.account?.manages == true) DropdownMenuItem(text = { Text("管理中心") },
+                            leadingIcon = { Glyph(R.drawable.ic_shield_check) }, onClick = { menu = false; shortcut("administration") })
+                        DropdownMenuItem(text = { Text("刷新会话") }, leadingIcon = { Glyph(R.drawable.ic_refresh_cw) },
+                            onClick = { menu = false; Native.command("refresh_community") })
+                    }
+                }
+                Text(if (state.live) "会话" else "正在连接…", Modifier.weight(1f),
+                    fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                if (!state.inCall && state.account?.has(0) == true) IconButton(onClick = { Calls.join() }) {
+                    Glyph(R.drawable.ic_headphones, "连接语音", color = colors.primary)
+                }
+                IconButton(onClick = { composing = true }) { Glyph(R.drawable.ic_square_pen, "发起私聊", color = colors.primary) }
+            }
+            LazyColumn(Modifier.fillMaxSize().testTag("channel-directory"), contentPadding = PaddingValues(bottom = 16.dp)) {
+                item("inbox-filter") {
+                    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp).background(colors.surfaceContainer, CircleShape)
+                        .heightIn(min = 42.dp).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Glyph(R.drawable.ic_search, "搜索会话", 18, colors.onSurfaceVariant)
+                        BasicTextField(state = search, inputTransformation = InputTransformation.maxLength(128),
+                            modifier = Modifier.weight(1f).testTag("inbox-query").semantics { contentDescription = "搜索会话、成员或公告" },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface), lineLimits = TextFieldLineLimits.SingleLine,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            onKeyboardAction = { focus.clearFocus() },
+                            decorator = { field ->
+                                Box(Modifier.heightIn(min = 42.dp), contentAlignment = Alignment.CenterStart) {
+                                    if (query.isEmpty()) Text("搜索会话、成员或公告", color = colors.onSurfaceVariant,
+                                        fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    field()
+                                }
+                            })
+                        if (query.isNotEmpty()) IconButton(onClick = { search.edit { replace(0, length, "") }; focus.clearFocus() }, modifier = Modifier.size(40.dp)) {
+                            Glyph(R.drawable.ic_x, "清除搜索", 18)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                        InboxFilter.entries.forEach { choice ->
+                            val selected = filter == choice
+                            Box(Modifier.weight(1f).heightIn(min = 46.dp)
+                                .selectable(selected = selected, role = Role.Tab, onClick = { filter = choice; focus.clearFocus() }),
+                                contentAlignment = Alignment.Center) {
+                                Text(choice.label, color = if (selected) colors.primary else colors.onSurfaceVariant,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, fontSize = 14.sp, maxLines = 1)
+                                if (selected) Box(Modifier.align(Alignment.BottomCenter).size(32.dp, 3.dp).background(colors.primary, CircleShape))
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
+                }
+                if (state.theme.splash.isNotBlank()) item {
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        ThemeArtwork(state.theme.splash, Modifier.fillMaxWidth().height(112.dp))
+                    }
+                }
+                if (state.theme.welcome.isNotBlank()) item {
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                        color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+                        Text(state.theme.welcome, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                    }
+                }
+                if (state.theme.iconUpdate) item {
+                    TextButton(onClick = { shortcut("profile") }) { Text("图标库有新版本，前往「我的」检查更新") }
+                }
+                if (state.theme.shortcuts.isNotEmpty()) item {
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.theme.shortcuts, key = { it }) { name ->
+                            val label = when (name) {
+                                "sound" -> "声音设置"
+                                "profile" -> "个人资料"
+                                "files" -> if (state.media) "服务器文件" else null
+                                "administration" -> if (state.account?.manages == true) "管理中心" else null
+                                else -> null
+                            }
+                            if (label != null) AssistChip(onClick = { shortcut(name) }, label = { Text(label) })
+                        }
+                    }
+                }
+                if (list == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                else if (list.isEmpty()) item {
+                    Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Small(when {
+                            query.isNotBlank() -> "没有匹配的会话"
+                            filter == InboxFilter.Unread -> "没有未读消息"
+                            else -> "暂无会话"
+                        })
+                        TextButton(onClick = { Native.command("refresh_community") }) { Text("刷新") }
+                    }
+                } else {
+                    list.forEachIndexed { index, lane ->
+                        if (lane.id == null) {
+                            item("heading$index") { Small(lane.name, Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp)) }
+                        } else item(lane.instance) {
+                            PlaceRow(state, lane) { topic -> if (Calls.browse(lane.destination?.copy(topic = topic))) chat() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChannelMark(lane: Place, active: Boolean, size: Int = 50) {
+    Box(Modifier.size(size.dp).background(if (active) colors.tertiaryContainer else colors.primaryContainer, CircleShape),
+        contentAlignment = Alignment.Center) {
+        if (lane.avatar.isNotBlank()) ChannelGlyph(lane.avatar)
+        else Glyph(when {
+            lane.direct -> R.drawable.ic_user_round
+            !lane.browse -> R.drawable.ic_lock_keyhole
+            lane.forum -> R.drawable.ic_message_square_text
+            lane.mode == "voice_only" -> R.drawable.ic_headset
+            else -> R.drawable.ic_hash
+        }, color = if (active) colors.tertiary else colors.primary)
+        if (active) Box(Modifier.align(Alignment.BottomEnd).size(18.dp).background(colors.tertiary, CircleShape),
+            contentAlignment = Alignment.Center) { Glyph(R.drawable.ic_audio_lines, "通话中", 13, colors.onTertiary) }
+    }
+}
+
+@Composable
+private fun PlaceRow(state: CallState, lane: Place, browse: (Long?) -> Unit) {
+    val active = state.room?.channel == lane.id
+    val join = lane.join && !lane.forum && !lane.direct && !active
+    var info by remember { mutableStateOf(false) }
+    val open = { if (lane.destination != null && lane.mode != "voice_only") browse(lane.mentionTopic) else info = true }
+    Row(Modifier.fillMaxWidth().combinedClickable(
+        onClick = open, onDoubleClick = if (join) ({ Calls.join(lane.id) }) else null,
+        onLongClick = { info = true }, onLongClickLabel = "频道详情")
+        .padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.clickable(enabled = !lane.direct, onClickLabel = "预览频道") { info = true }) { ChannelMark(lane, active) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(lane.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (lane.latestAt > 0) Text(activityTime(lane.latestAt), maxLines = 1,
+                    color = if (lane.unread > 0) colors.primary else colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (lane.mode != "voice_only" && lane.destination?.let(MediaFiles::hasDraft) == true) {
+                    Text("草稿", color = colors.error, style = MaterialTheme.typography.labelLarge)
+                }
+                Text(when {
+                    !lane.browse -> "仅限频道内成员"
+                    lane.latest.isNotBlank() -> lane.excerpt
+                    lane.people.isNotEmpty() -> lane.people.joinToString("、", limit = 4) { it.name }
+                    lane.announcement.isNotBlank() -> lane.announcement
+                    lane.mode == "voice_only" -> "纯语音"
+                    lane.forum -> "还没有帖子"
+                    else -> lane.description.ifBlank { "暂无消息" }
+                }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                if (lane.people.isNotEmpty() && !lane.direct) {
+                    Glyph(R.drawable.ic_audio_lines, size = 13, color = colors.tertiary)
+                    Text(lane.people.size.toString(), color = colors.tertiary, style = MaterialTheme.typography.labelMedium)
+                }
+                if (lane.mentions > 0) Text("@${lane.mentions}", color = colors.primary, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelLarge)
+                if (lane.unread > 0) Badge(containerColor = colors.primary) {
+                    Text(if (lane.unread > 99) "99+" else lane.unread.toString())
+                }
+            }
+        }
+    }
+    HorizontalDivider(Modifier.padding(start = 77.dp), color = colors.outlineVariant.copy(alpha = 0.56f))
+    if (info) ChannelDetails(state, lane) { info = false }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
+    val room = state.room?.takeIf { it.channel == lane.id }
     var selected by remember(room?.channel) { mutableStateOf<Long?>(null) }
     val target = room?.people?.find { it.user == selected && it.user != null }
     if (target != null) {
@@ -132,198 +338,72 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
             }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } })
     }
-    val backdrop = decoration(state.account?.worn?.background)
-    if (backdrop != null) {
-        Art(backdrop.base, Modifier.fillMaxSize(), 0.13f, cover = true)
-    } else if (state.theme.background.isNotBlank()) {
-        ThemeArtwork(state.theme.background, Modifier.fillMaxSize(),
-            state.theme.motion.takeIf { state.theme.animations }, alpha = 0.13f)
-    }
-    LazyColumn(Modifier.fillMaxSize().testTag("channel-directory"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Heading("会话")
-                IconButton(onClick = { composing = true }) { Glyph(R.drawable.ic_message_circle_plus, "发起私聊") }
-                Spacer(Modifier.weight(1f))
-                if (state.inCall) Small(if (room == null) state.phaseText else "语音 · " + room.title, maxLines = 1)
-                else FilledTonalButton(onClick = { Calls.join() }, enabled = state.account?.has(0) == true) {
-                    Glyph(R.drawable.ic_headphones, size = 18)
-                    Spacer(Modifier.width(6.dp))
-                    Text("连接语音")
-                }
-            }
-        }
-        if (state.theme.splash.isNotBlank()) item {
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                ThemeArtwork(state.theme.splash, Modifier.fillMaxWidth().height(112.dp))
-            }
-        }
-        if (state.theme.welcome.isNotBlank()) item {
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-                color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
-                Text(state.theme.welcome, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-            }
-        }
-        if (state.theme.iconUpdate) item {
-            TextButton(onClick = { shortcut("profile") }) { Text("图标库有新版本，前往「我的」检查更新") }
-        }
-        if (state.theme.shortcuts.isNotEmpty()) item {
-            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.theme.shortcuts, key = { it }) { name ->
-                    val label = when (name) {
-                        "sound" -> "声音设置"
-                        "profile" -> "个人资料"
-                        "files" -> if (state.media) "服务器文件" else null
-                        "administration" -> if (state.account?.manages == true) "管理中心" else null
-                        else -> null
-                    }
-                    if (label != null) AssistChip(onClick = { shortcut(name) }, label = { Text(label) })
-                }
-            }
-        }
-        item("inbox-filter") {
-            Column {
-                OutlinedTextField(value = query, onValueChange = { query = it.take(128) },
-                    placeholder = { Text("搜索会话、成员、公告或摘要", maxLines = 1) },
-                    singleLine = true, shape = RoundedCornerShape(22.dp),
-                    leadingIcon = { Glyph(R.drawable.ic_search, "搜索会话", 18) },
-                    trailingIcon = if (query.isNotEmpty()) ({
-                        IconButton(onClick = { query = "" }) { Glyph(R.drawable.ic_x, "清除搜索", 18) }
-                    }) else null, modifier = Modifier.fillMaxWidth().testTag("inbox-query"))
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(InboxFilter.entries, key = { it.name }) { choice ->
-                        FilterChip(selected = filter == choice, onClick = { filter = choice }, label = { Text(choice.label) })
+    ModalBottomSheet(onDismissRequest = close, containerColor = colors.surface) {
+        LazyColumn(Modifier.fillMaxWidth().padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    ChannelMark(lane, room != null)
+                    Text(lane.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                    if (room == null && lane.join && !lane.forum && !lane.direct) {
+                        FilledTonalButton(onClick = { close(); Calls.join(lane.id) }) { Text(if (state.inCall) "切换语音" else "加入语音") }
                     }
                 }
             }
-        }
-        if (list == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        else if (list.isEmpty()) item {
-            Small(when {
-                query.isNotBlank() -> "没有匹配的会话"
-                filter == InboxFilter.Unread -> "没有未读消息"
-                else -> "暂无会话"
-            })
-            TextButton(onClick = { Native.command("refresh_community") }) { Text("刷新") }
-        } else {
-            list.forEachIndexed { index, lane ->
-                val id = lane.id
-                if (id == null) {
-                    item("heading$index") { Small(lane.name, Modifier.padding(start = 8.dp, top = 8.dp)) }
-                } else {
-                    val active = id == room?.channel
-                    item(lane.instance) {
-                        PlaceRow(lane, active) { topic -> if (Calls.browse(lane.destination?.copy(topic = topic))) chat() }
-                    }
-                    if (active) {
-                        items(room.people, key = { "peer${it.session}" }) { member ->
-                            val speaking = member.session in state.speaking
-                            val myself = room.session == member.session
-                            Row(Modifier.fillMaxWidth().clickable(enabled = !myself && member.user != null) {
-                                selected = member.user
-                            }.padding(start = 20.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Monogram(member.display, speaking, asset = member.avatar, worn = member.worn)
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text(member.display, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (myself) Small("我", maxLines = 1)
-                                    }
-                                    Nameplate(member.worn)
-                                    if (member.location.isNotBlank()) Small(member.location)
-                                }
-                                LinkBadge(lane.people.firstOrNull { it.id == member.user }?.quality)
-                                if (member.volume != 100) Small("${member.volume}%")
-                                when {
-                                    speaking -> Glyph(R.drawable.ic_audio_lines, "正在说话", color = colors.tertiary)
-                                    member.muted -> Glyph(R.drawable.ic_mic_off, "已闭麦", 18, colors.onSurfaceVariant)
-                                    else -> Glyph(R.drawable.ic_mic, "麦克风开启", 18, colors.onSurfaceVariant)
-                                }
+            if (lane.announcement.isNotEmpty()) item {
+                Column(Modifier.padding(horizontal = 18.dp)) { Small("公告"); Text(lane.announcement) }
+            }
+            if (lane.description.isNotEmpty()) item {
+                Column(Modifier.padding(horizontal = 18.dp)) { Small("介绍"); Text(lane.description) }
+            }
+            if (state.media && lane.browse && !lane.direct) item {
+                TextButton(onClick = { close(); ChannelFiles.show(lane.instance) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Glyph(R.drawable.ic_folder); Spacer(Modifier.width(9.dp)); Text("频道文件")
+                }
+            }
+            if (!lane.forum && !lane.direct && lane.browse) item {
+                HorizontalDivider(color = colors.outlineVariant)
+                Small("语音中 · ${room?.people?.size ?: lane.people.size} 人", Modifier.padding(horizontal = 18.dp, vertical = 9.dp))
+            }
+            if (room != null) {
+                items(room.people, key = { "peer${it.session}" }) { member ->
+                    val speaking = member.session in state.speaking
+                    val myself = room.session == member.session
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !myself && member.user != null) {
+                        selected = member.user
+                    }.padding(start = 20.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Monogram(member.display, speaking, asset = member.avatar, worn = member.worn)
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(member.display, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (myself) Small("我", maxLines = 1)
                             }
+                            Nameplate(member.worn)
+                            if (member.location.isNotBlank()) Small(member.location)
+                        }
+                        LinkBadge(lane.people.firstOrNull { it.id == member.user }?.quality)
+                        if (member.volume != 100) Small("${member.volume}%")
+                        when {
+                            speaking -> Glyph(R.drawable.ic_audio_lines, "正在说话", color = colors.tertiary)
+                            member.muted -> Glyph(R.drawable.ic_mic_off, "已闭麦", 18, colors.onSurfaceVariant)
+                            else -> Glyph(R.drawable.ic_mic, "麦克风开启", 18, colors.onSurfaceVariant)
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlaceRow(lane: Place, active: Boolean, browse: (Long?) -> Unit) {
-    val join = lane.join && !lane.forum && !lane.direct && !active
-    var info by remember { mutableStateOf(false) }
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
-        color = if (active) colors.primaryContainer else colors.surface) {
-        Row(Modifier.fillMaxWidth().combinedClickable(
-            onClick = { if (lane.destination != null) browse(null) else info = true },
-            onDoubleClick = if (join) ({ Calls.join(lane.id) }) else null,
-            onLongClick = { info = true }, onLongClickLabel = "频道详情")
-            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-            Box(Modifier.size(40.dp).background(if (active) colors.surface else colors.surfaceContainer, RoundedCornerShape(13.dp)),
-                contentAlignment = Alignment.Center) {
-                if (lane.avatar.isNotBlank()) ChannelGlyph(lane.avatar)
-                else Glyph(when {
-                    lane.direct -> R.drawable.ic_user_round
-                    lane.forum -> R.drawable.ic_message_square_text
-                    lane.mode == "voice_only" -> R.drawable.ic_headset
-                    !lane.browse -> R.drawable.ic_lock_keyhole
-                    else -> R.drawable.ic_hash
-                }, color = colors.primary)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(lane.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (lane.latestAt > 0) Text(activityTime(lane.latestAt), maxLines = 1,
-                        color = if (lane.unread > 0) colors.primary else colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall)
-                    if (lane.mentions > 0) Badge(Modifier.clickable(onClickLabel = "查看提及") { browse(lane.mentionTopic) }) {
-                        Text("@ " + lane.mentions)
+            } else if (lane.browse && !lane.forum && !lane.direct) {
+                items(lane.people, key = { it.id }) { person ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Monogram(person.name, size = 36)
+                        Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        LinkBadge(person.quality)
                     }
-                    if (lane.unread > 0) Badge { Text(if (lane.unread > 99) "99+" else lane.unread.toString()) }
                 }
-                if (lane.announcement.isNotBlank()) Small("公告 · " + lane.announcement, maxLines = 1)
-                if (lane.mode != "voice_only" && lane.destination?.let(MediaFiles::hasDraft) == true) {
-                    Text("草稿", color = colors.primary, style = MaterialTheme.typography.labelLarge)
-                } else Small(when {
-                    lane.mode == "voice_only" -> "纯语音"
-                    !lane.browse -> "仅限频道内成员"
-                    lane.latest.isNotBlank() -> lane.excerpt
-                    lane.forum -> "文字论坛"
-                    else -> lane.description.ifBlank { "暂无消息" }
-                }, maxLines = 1)
-                if (!active && lane.people.isNotEmpty()) {
-                    Small(lane.people.size.toString() + " 人通话 · " + lane.people.joinToString("、", limit = 4) { it.name }, maxLines = 1)
-                }
-            }
-            when {
-                active -> IconButton(onClick = { info = true }) { Glyph(R.drawable.ic_audio_lines, "通话中", color = colors.tertiary) }
-                join -> IconButton(onClick = { Calls.join(lane.id) }) {
-                    Glyph(R.drawable.ic_headphones, "加入语音 " + lane.name, color = colors.primary)
-                }
-                lane.direct -> Glyph(R.drawable.ic_chevron_right, size = 18, color = colors.onSurfaceVariant)
-                else -> IconButton(onClick = { info = true }) { Glyph(R.drawable.ic_info, "频道详情", color = colors.onSurfaceVariant) }
             }
         }
     }
-    if (info) AlertDialog(onDismissRequest = { info = false }, title = { Text(lane.name) }, text = {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (lane.announcement.isNotEmpty()) item { Text(lane.announcement) }
-            if (lane.description.isNotEmpty()) item { Text(lane.description) }
-            if (!lane.forum && !lane.direct) item { Small(lane.people.size.toString() + " 人正在通话") }
-            items(lane.people, key = { it.id }) { person ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    LinkBadge(person.quality)
-                }
-            }
-        }
-    }, dismissButton = { TextButton(onClick = { info = false }) { Text("关闭") } }, confirmButton = {
-        if (join) TextButton(onClick = { Calls.join(lane.id); info = false }) { Text("加入语音") }
-    })
 }
 
 @Composable
@@ -367,6 +447,7 @@ internal fun VoiceBar(state: CallState, picture: CallPicture, toggleMic: () -> U
     val feedback = LocalHapticFeedback.current
     val audio = state.audio
     val room = state.room
+    val speaker = room?.people?.firstOrNull { it.session in state.speaking }
     Surface(Modifier.fillMaxWidth(), color = colors.surface) {
         Column(Modifier.padding(horizontal = 12.dp)) {
             HorizontalDivider(color = colors.outlineVariant)
@@ -378,8 +459,10 @@ internal fun VoiceBar(state: CallState, picture: CallPicture, toggleMic: () -> U
                         it.boundsInWindow().toAndroidRectF().roundOut(bounds)
                         picture.sourceChanged(bounds.takeUnless { r -> r.isEmpty })
                     }) {
-                    Text(room?.title ?: state.phaseText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                    if (room != null) Small("${room.people.size} 人 · ${clock(state.joinedAt)} 加入 · ${state.phaseText}")
+                    Text(speaker?.display ?: room?.title ?: state.phaseText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold, color = if (speaker == null) colors.onSurface else colors.tertiary)
+                    if (room != null) Small(if (speaker != null) "正在说话 · " + room.title
+                        else "${room.people.size} 人 · ${clock(state.joinedAt)} 加入", maxLines = 1)
                 }
                 OutputMenu(state, compact = true)
                 FilledTonalIconButton(onClick = toggleMic) {

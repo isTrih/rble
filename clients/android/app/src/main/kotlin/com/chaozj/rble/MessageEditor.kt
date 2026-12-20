@@ -88,7 +88,13 @@ internal fun MessageEditor(page: Chat, editor: ChatEditor, post: Boolean = false
         if (mention != null) Candidates { item ->
             change(input.replace(mention, editor.bind(item.name, item.token) + " "))
         }
+        LaunchedEffect(enabled) { if (!enabled) formats = false }
         if (formats || post) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            if (page.mode != "direct") IconButton({
+                val before = input.text.getOrNull(input.selection.min - 1)
+                val insert = if (before != null && before.code < 128 && before.isLetterOrDigit()) " @" else "@"
+                change(input.replace(input.selection.min, insert))
+            }, enabled = enabled) { Glyph(R.drawable.ic_at_sign, "提及") }
             IconButton({ change(input.format("**")) }, enabled = enabled) { Glyph(R.drawable.ic_bold, "加粗") }
             IconButton({ change(input.format("*")) }, enabled = enabled) { Glyph(R.drawable.ic_italic, "斜体") }
             IconButton({ change(input.format("~~")) }, enabled = enabled) { Glyph(R.drawable.ic_strikethrough, "删除线") }
@@ -101,15 +107,14 @@ internal fun MessageEditor(page: Chat, editor: ChatEditor, post: Boolean = false
                 Text("Aa", color = if (formats) colors.primary else colors.onSurface,
                     modifier = Modifier.testTag("text-formats"), style = MaterialTheme.typography.titleMedium)
             }
-            if (page.mode != "direct") IconButton({
-                val before = input.text.getOrNull(input.selection.min - 1)
-                val insert = if (before != null && before.code < 128 && before.isLetterOrDigit()) " @" else "@"
-                change(input.replace(input.selection.min, insert))
-            }, enabled = enabled) { Glyph(R.drawable.ic_at_sign, "提及") }
             if (media && !post && page.upload) MediaPicker(false, enabled && editor.parts.size < 4)
             OutlinedTextField(input, { change(it, false) }, Modifier.weight(1f).focusRequester(focus).testTag("composer"),
                 placeholder = { Text(if (post) "正文" else if (page.topic == null) "发送消息" else "回复帖子") },
-                shape = RoundedCornerShape(18.dp), enabled = enabled, minLines = if (post) 5 else 1, maxLines = if (post) 12 else 4)
+                shape = RoundedCornerShape(if (post) 16.dp else 24.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedContainerColor = colors.surfaceContainer, focusedContainerColor = colors.surfaceContainer,
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent, focusedBorderColor = colors.primaryContainer),
+                enabled = enabled, minLines = if (post) 5 else 1, maxLines = if (post) 12 else 4)
             send()
         }
     }

@@ -87,6 +87,9 @@ struct MessageEditor: View {
     private var formatting: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 1) {
+                if model.selected?.direct == false {
+                    Button("提及", systemImage: "at") { replace(span, with: "@") }
+                }
                 Button("加粗", systemImage: "bold") { wrap("**") }
                 Button("斜体", systemImage: "italic") { wrap("*") }
                 Button("删除线", systemImage: "strikethrough") { wrap("~~") }
@@ -104,21 +107,20 @@ struct MessageEditor: View {
             if term != nil { candidates }
             if formats || post { formatting }
             HStack(alignment: .bottom, spacing: 0) {
-                if !post {
-                    Button("文本格式", systemImage: "textformat") { formats.toggle() }
-                        .buttonStyle(EditorButton()).tint(formats ? Color.iris : .secondary)
-                }
-                if model.selected?.direct == false {
-                    Button("提及", systemImage: "at") { replace(span, with: "@") }
-                        .buttonStyle(EditorButton())
-                }
                 if !post && model.files.enabled && model.timeline?.access.upload == true {
-                    MediaPicker(avatar: false).font(.title3).frame(width: 40, height: 44)
+                    MediaPicker(avatar: false).font(.title3).frame(width: 44, height: 44)
                 }
-                TextField(prompt, text: $state.draft.text, selection: $selection, axis: .vertical)
-                    .focused($focused).lineLimit(post ? 6...18 : 1...5)
-                    .padding(.vertical, 11).padding(.horizontal, 13)
-                    .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 18))
+                HStack(alignment: .bottom, spacing: 0) {
+                    TextField(prompt, text: $state.draft.text, selection: $selection, axis: .vertical)
+                        .focused($focused).lineLimit(post ? 6...18 : 1...5)
+                        .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, post ? 14 : 2)
+                    if !post {
+                        Button { formats.toggle() } label: {
+                            Text(verbatim: "Aa").font(.body.weight(.medium)).frame(width: 44, height: 44)
+                                .contentShape(.rect)
+                        }.tint(formats ? Color.iris : .secondary).accessibilityLabel("文本格式与提及")
+                    }
+                }.background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: post ? 16 : 22))
                 if !post {
                     Button("发送", systemImage: "arrow.up.circle.fill") { model.submit() }
                         .font(.system(size: 31)).frame(width: 44, height: 44)

@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,10 +144,10 @@ class MainActivity : ComponentActivity() {
 }
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF4256CA), onPrimary = Color.White, primaryContainer = Color(0xFFE5E9FF),
-    onPrimaryContainer = Color(0xFF243685), secondaryContainer = Color(0xFFE5E9FF),
-    onSecondaryContainer = Color(0xFF23398C), background = Color(0xFFF5F6FC),
-    surface = Color.White, onSurface = Color(0xFF19213A), onBackground = Color(0xFF19213A),
+    primary = Color(0xFF246EAE), onPrimary = Color.White, primaryContainer = Color(0xFFE1EFFD),
+    onPrimaryContainer = Color(0xFF15446E), secondaryContainer = Color(0xFFE1EFFD),
+    onSecondaryContainer = Color(0xFF15446E), background = Color(0xFFF1F5F9),
+    surface = Color.White, onSurface = Color(0xFF192A3A), onBackground = Color(0xFF192A3A),
     surfaceContainer = Color(0xFFEEF0F8), surfaceContainerLow = Color(0xFFF7F8FD),
     surfaceVariant = Color(0xFFE9ECF6), onSurfaceVariant = Color(0xFF535E78),
     outline = Color(0xFF747E98), outlineVariant = Color(0xFFDDE1EF),
@@ -202,9 +203,7 @@ internal fun Pane(modifier: Modifier = Modifier, content: @Composable ColumnScop
     }
 }
 
-private enum class Tab(val label: String, val icon: Int) {
-    Channels("会话", R.drawable.ic_radio), Chat("消息", R.drawable.ic_messages_square), Profile("我的", R.drawable.ic_user_round)
-}
+private enum class Tab { Channels, Chat, Profile }
 
 @Composable
 private fun Rble(picture: CallPicture) {
@@ -307,56 +306,38 @@ private fun Rble(picture: CallPicture) {
                             Calls.history(null)
                         }
                         val keyboard = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-                        BackHandler(tab != Tab.Channels) {
+                        val saved = rememberSaveableStateHolder()
+                        BackHandler(tab != Tab.Channels && !ChannelFiles.shown) {
                             if (tab == Tab.Chat && state.selection?.topic != null) Calls.browse(state.selection?.copy(topic = null))
                             else tab = Tab.Channels
                         }
                         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                            if (tab != Tab.Chat && !keyboard && !ChannelFiles.shown) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Brand(36)
-                                    Text("Rble", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.75).sp)
-                                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        Box(Modifier.size(7.dp).background(if (state.live) colors.tertiary else colors.outline, CircleShape))
-                                        Small(state.host, Modifier.weight(1f, fill = false), 1)
-                                    }
-                                    if (state.media && tab == Tab.Channels) FilesButton()
-                                    if (account.manages && tab == Tab.Channels) {
-                                        IconButton(onClick = { manage = true }) {
-                                            Glyph(R.drawable.ic_shield_check, "管理中心", color = colors.primary)
-                                        }
-                                    }
+                            if (tab == Tab.Profile && !ChannelFiles.shown) {
+                                Row(Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { tab = Tab.Channels }) { Glyph(R.drawable.ic_arrow_left, "返回会话") }
+                                    Text("我的", style = MaterialTheme.typography.titleLarge)
                                 }
                             }
                             Box(Modifier.fillMaxWidth().weight(1f)) {
                                 if (ChannelFiles.shown) FileBrowser() else when (tab) {
-                                    Tab.Channels -> ChannelList(state, shortcut = { item ->
-                                        when (item) {
-                                            "files" -> if (state.media) ChannelFiles.show(null)
-                                            "profile", "sound" -> tab = Tab.Profile
-                                            "administration" -> if (account.manages) manage = true
-                                        }
-                                    }) { tab = Tab.Chat }
+                                    Tab.Channels -> saved.SaveableStateProvider("inbox") {
+                                        ChannelList(state, shortcut = { item ->
+                                            when (item) {
+                                                "files" -> if (state.media) ChannelFiles.show(null)
+                                                "profile", "sound" -> tab = Tab.Profile
+                                                "administration" -> if (account.manages) manage = true
+                                            }
+                                        }) { tab = Tab.Chat }
+                                    }
                                     Tab.Chat -> Conversation(state) { tab = Tab.Channels }
                                     Tab.Profile -> Profile(state, account, picture)
                                 }
                             }
-                            // Keep file actions reachable while reporting completion.
                             if (ChannelFiles.shown) SnackbarHost(snackbar, Modifier.fillMaxWidth())
-                            if (!keyboard) {
-                                if (state.inCall) VoiceBar(state, picture, toggleMic) { ChannelFiles.shown = false; tab = Tab.Channels }
-                                NavigationBar(containerColor = colors.surface, windowInsets = WindowInsets(0)) {
-                                    Tab.entries.forEach { item ->
-                                        NavigationBarItem(selected = tab == item && !ChannelFiles.shown, onClick = { ChannelFiles.shown = false; tab = item },
-                                            icon = {
-                                                BadgedBox(badge = { if (item == Tab.Profile && AppUpdates.label != null) Badge() }) {
-                                                    Glyph(item.icon)
-                                                }
-                                            }, label = { Text(item.label) })
-                                    }
-                                }
+                            if (!keyboard && state.inCall) VoiceBar(state, picture, toggleMic) {
+                                ChannelFiles.shown = false
+                                tab = Tab.Channels
                             }
                         }
                     }

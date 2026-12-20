@@ -102,6 +102,7 @@ export struct Post {
     read: string,
     body: styled-text,
     emoji-line: string,
+    simple: bool,
     plain: string,
     card-title: string,
     card-fields: [ListRow],
@@ -156,8 +157,8 @@ export global State {
     in-out property <string> removing;
     in-out property <bool> reveal;
     in-out property <bool> online;
-    in-out property <color> accent: #515be2;
-    in-out property <color> tint: #e7e9ff;
+    in-out property <color> accent: #246eae;
+    in-out property <color> tint: #e1effd;
     in-out property <string> welcome;
     in-out property <string> theme-font;
     in-out property <bool> member-quality:true;
@@ -178,6 +179,7 @@ export global State {
     in-out property <bool> may-join;
     in-out property <bool> may-browse;
     in-out property <string> destination;
+    in-out property <string> destination-avatar;
     in-out property <bool> forum;
     in-out property <bool> channel-forum;
     in-out property <bool> can-start;
@@ -190,6 +192,8 @@ export global State {
     in-out property <string> topic-tags;
     in-out property <string> thread-source;
     in-out property <string> channel-name;
+    in-out property <string> voice-speaker;
+    in-out property <bool> account-menu;
     in-out property <bool> udp;
     in-out property <string> quality;
     in-out property <string> playback;
@@ -369,7 +373,6 @@ export global State {
     in-out property <[string]> emojis;
     in-out property <bool> picker;
     in-out property <bool> details;
-    in-out property <bool> show-members: true;
     in-out property <string> server-label;
     in-out property <[ListRow]> admin-rows;
     in-out property <string> managed;

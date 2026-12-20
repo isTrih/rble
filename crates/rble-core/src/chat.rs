@@ -63,6 +63,113 @@ pub fn nonce() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
 
+/// Only display runs change. The Markdown used for editing, quoting and
+/// resending remains byte-for-byte identical, including on older messages.
+fn recognize_links(content: &mut Content) {
+    use crate::links;
+    if !content
+        .runs
+        .iter()
+        .any(|r| r.url.is_some() || r.text.contains(':'))
+    {
+        return;
+    }
+    let mut remaining = links::MAX_LINKS;
+    let mut input = std::mem::take(&mut content.runs).into_iter().peekable();
+    let out = &mut content.runs;
+    out.reserve(input.len());
+    while let Some(mut run) = input.next() {
+        if let Some(raw) = run.url.take() {
+            // Only explicit web links can have a label different from their
+            // destination. Never let a server hide an app action behind one.
+            run.url = links::destination(&raw)
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                .map(Into::into);
+            out.push(run);
+            continue;
+        }
+        if remaining == 0 || run.code || run.mention.is_some() {
+            out.push(run);
+            continue;
+        }
+        // Markdown parsers may split a query, escaped punctuation or IPv6
+        // literal over several text events without a change of style.
+        while let Some(next) = input.next_if(|next| {
+            next.url.is_none()
+                && next.mention.is_none()
+                && !next.code
+                && (next.bold, next.italic, next.strike, next.quote)
+                    == (run.bold, run.italic, run.strike, run.quote)
+        }) {
+            run.text.push_str(&next.text);
+        }
+        let hits = links::find(&run.text);
+        if hits.is_empty() {
+            out.push(run);
+            continue;
+        }
+        let source = std::mem::take(&mut run.text);
+        let mut cursor = 0;
+        for (range, target) in hits.into_iter().take(remaining) {
+            if cursor < range.start {
+                out.push(Run {
+                    text: source[cursor..range.start].into(),
+                    ..run.clone()
+                });
+            }
+            cursor = range.end;
+            out.push(Run {
+                text: source[range].into(),
+                url: Some(target),
+                ..run.clone()
+            });
+            remaining -= 1;
+        }
+        if cursor < source.len() {
+            run.text = source[cursor..].into();
+            out.push(run);
+        }
+    }
+}
+
+#[test]
+fn auto_links_keep_formatting_source_and_boundaries() {
+    let mut content: Content = serde_json::from_value(json!({
+        "text":"**看 https://rble.example/?a=1&b=2**",
+        "runs":[
+            {"text":"看 https://rble.example/?a=1","bold":true},
+            {"text":"&b=2，继续","bold":true},
+            {"text":"steam://open/games","quote":true},
+            {"text":" https://code.example","code":true},
+            {"text":"tg://mention","mention":{"kind":"member","id":3}},
+            {"text":"链接","url":"https://rble.example"},
+            {"text":"不要打开","url":"custom://hidden"},
+            {"text":"已屏蔽","url":"file:///tmp"}
+        ]
+    }))
+    .unwrap();
+    let rendered = |c: &Content| c.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+    let original = rendered(&content);
+    recognize_links(&mut content);
+    assert_eq!(rendered(&content), original);
+    assert_eq!(content.text, "**看 https://rble.example/?a=1&b=2**");
+    let urls: Vec<_> = content
+        .runs
+        .iter()
+        .filter_map(|r| r.url.as_deref())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://rble.example/?a=1&b=2",
+            "steam://open/games",
+            "https://rble.example/"
+        ]
+    );
+    assert!(content.runs[0..3].iter().all(|r| r.bold));
+    assert!(content.runs[3].quote && content.runs[4].code && content.runs[5].mention.is_some());
+}
+
 impl Session {
     pub async fn community(&self) -> Result<Community> {
         let view: Community = self.call(Method::GET, "community?inbox=true", None).await?;
@@ -169,6 +276,11 @@ impl Session {
                 return Err(Error::Protocol);
             }
             page.messages.insert(0, *first);
+        }
+        for item in page.messages.iter_mut().chain(&mut page.pins) {
+            if let Some(content) = &mut item.content {
+                recognize_links(content);
+            }
         }
         Ok(page)
     }

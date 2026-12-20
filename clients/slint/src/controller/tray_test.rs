@@ -1,6 +1,6 @@
 //! Window lifecycle smoke test for a real Win32 desktop on hosted runners.
 //! The software renderer avoids requiring a physical GPU in the runner.
-use super::{LoginWindow, MainWindow, RbleTray, with_app};
+use super::{LoginWindow, MainWindow, RbleTray, State, with_app};
 use slint::{ComponentHandle, Timer, TimerMode, Window, winit_030::WinitWindowAccessor};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,20 @@ fn reachable(window: &Window) -> bool {
                     && p.y >= origin.y - 16
                     && p.y < origin.y + end.height as i32 - 32
             })
+    }) == Some(true)
+}
+
+#[cfg(windows)]
+fn topmost(window: &Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, WS_EX_TOPMOST};
+    window.with_winit_window(|w| {
+        let RawWindowHandle::Win32(handle) = w.window_handle().unwrap().as_raw() else {
+            return false;
+        };
+        // SAFETY: read the extended style of our own live, borrowed HWND.
+        let style = unsafe { GetWindowLongW(handle.hwnd.get() as _, GWL_EXSTYLE) };
+        style as u32 & WS_EX_TOPMOST != 0
     }) == Some(true)
 }
 
@@ -71,10 +85,29 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
                 });
             }
             6 if reachable(main) => {
+                app.global::<State>().set_connected(true);
+                with_app(|c| c.float(true));
+            }
+            7 => {
+                let mut ready = false;
+                with_app(|c| {
+                    let overlay = c.overlay.window();
+                    ready = reachable(overlay);
+                    #[cfg(windows)]
+                    { ready &= topmost(overlay) && !topmost(main); }
+                    if ready { c.float(false); }
+                });
+                if !ready { return; }
+            }
+            8 => {
+                let mut destroyed = false;
+                with_app(|c| destroyed = !c.overlay.window().has_winit_window());
+                if !destroyed { return; }
+                app.global::<State>().set_connected(false);
                 cycles += 1;
                 if cycles == 3 {
                     println!(
-                        "PASS login restore and three minimize / destroy / tray restore cycles"
+                        "PASS login restore and three minimize / destroy / tray restore and topmost overlay cycles"
                     );
                     slint::quit_event_loop().unwrap();
                     return;

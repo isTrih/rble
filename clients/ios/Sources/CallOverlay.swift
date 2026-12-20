@@ -6,6 +6,7 @@ struct PushToTalk: View {
     @GestureState private var held = false
     @State private var cancelled = false
     var compact = false
+    var iconOnly = false
 
     private var title: String {
         if cancelled { return "已取消" }
@@ -14,10 +15,13 @@ struct PushToTalk: View {
     }
 
     var body: some View {
-        Text(title)
+        Group {
+            if iconOnly { Image(systemName: model.pressing ? "waveform" : "mic.fill").accessibilityLabel(title) }
+            else { Text(title) }
+        }
             .foregroundStyle(model.audio.muted && !held ? Color.secondary : .white)
             .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity, minHeight: 45)
+            .frame(maxWidth: iconOnly ? 44 : .infinity, minHeight: 44)
             .background(held && model.audio.muted ? Color.orange : model.audio.muted ? .softIris :
                             model.pressing ? .leaf : .iris, in: .capsule)
             .scaleEffect(!reduce && held ? 0.94 : 1)
@@ -68,7 +72,7 @@ struct CallTileBounds {
 }
 
 /// Keep the participant projection and AVKit bridge off the drag update path.
-private struct CallPictureSource: View {
+struct CallPictureSource: View {
     @Environment(Model.self) private var model
 
     var body: some View {
@@ -81,22 +85,19 @@ private struct CallPictureSource: View {
 
 /// Only the handle drags. Press-to-talk owns its touch-down and release.
 struct CallOverlay: View {
-    static let dockHeight: CGFloat = 56
     @Environment(Model.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.layoutDirection) private var direction
     @State private var trailing = true
     @State private var fraction: CGFloat = 1
-    @State private var compact = false
+    @State private var collapsed = false
     @GestureState private var drag: CGPoint?
-    private var docked: Bool { !model.path.isEmpty }
-    private var collapsed: Bool { compact && !docked }
 
     var body: some View {
-        if model.inCall {
+        if model.inCall && model.path.isEmpty {
             GeometryReader { geo in
                 let ptt = model.connected && model.audio.pushToTalk && !collapsed
-                let width = max(0, min(geo.size.width - 24, docked ? 570 : collapsed ? 58 : ptt ? 284 : 235))
+                let width = max(0, min(geo.size.width - 24, collapsed ? 58 : ptt ? 284 : 235))
                 let bounds = CallTileBounds(size: geo.size, width: width)
                 let right = trailing == (direction == .leftToRight)
                 let start = bounds.center(right: right, fraction: fraction)
@@ -113,43 +114,30 @@ struct CallOverlay: View {
                                 let endX = start.x + value.predictedEndTranslation.width
                                 trailing = (endX >= geo.size.width / 2) == (direction == .leftToRight)
                                 fraction = bounds.fraction(start.y + value.translation.height)
-                            }, isEnabled: !docked)
+                            })
                         .accessibilityIdentifier("call-handle")
                         .onTapGesture {
-                            if collapsed { compact = false } else { model.callSheet = true }
+                            if collapsed { collapsed = false } else { model.callSheet = true }
                         }
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { if collapsed { compact = false } else { model.callSheet = true } }
+                        .accessibilityAction { if collapsed { collapsed = false } else { model.callSheet = true } }
                     if !collapsed {
                         if ptt { PushToTalk(compact: true).frame(width: 86) }
-                        if docked {
-                            Button(model.audio.muted ? "打开麦克风" : "关闭麦克风",
-                                   systemImage: model.audio.muted ? "mic.slash.fill" : "mic.fill") {
-                                model.setMuted(!model.audio.muted)
-                            }
-                            .tint(model.audio.muted ? .secondary : Color.leaf)
-                            .frame(width: 44, height: 44).labelStyle(.iconOnly).contentShape(.rect)
-                            .disabled(!model.connected)
-                        } else {
-                            Button("收起", systemImage: "chevron.compact.right") { compact = true }
-                                .frame(width: 35, height: 48).labelStyle(.iconOnly).contentShape(.rect)
-                        }
+                        Button("收起", systemImage: "chevron.compact.right") { collapsed = true }
+                            .frame(width: 44, height: 48).labelStyle(.iconOnly).contentShape(.rect)
                     }
                 }
                 .padding(.horizontal, collapsed ? 0 : 7)
-                .frame(width: width, height: docked ? 52 : collapsed ? 58 : 66)
+                .frame(width: width, height: collapsed ? 58 : 66)
                 // A live backdrop blur resamples the scrolling list at every
                 // touch event. Translate a single opaque surface instead.
                 .background {
-                    RoundedRectangle(cornerRadius: docked ? 18 : collapsed ? 29 : 24)
+                    RoundedRectangle(cornerRadius: collapsed ? 29 : 24)
                         .fill(Color(uiColor: .systemBackground))
-                        .strokeBorder(Color.primary.opacity(0.07))
-                        .shadow(color: .black.opacity(docked ? 0.07 : 0.13), radius: docked ? 4 : 7, y: 3)
+                        .shadow(color: .black.opacity(0.13), radius: 7, y: 3)
                 }
-                .background { CallPictureSource() }
-                .offset(x: docked ? 0 : point.x - geo.size.width / 2,
-                        y: docked ? Self.dockHeight / 2 - geo.size.height / 2 : point.y - geo.size.height / 2)
-                .animation(drag == nil && !docked && !reduce ? .snappy(duration: 0.2) : nil, value: drag == nil)
+                .offset(x: point.x - geo.size.width / 2, y: point.y - geo.size.height / 2)
+                .animation(drag == nil && !reduce ? .snappy(duration: 0.2) : nil, value: drag == nil)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
         }

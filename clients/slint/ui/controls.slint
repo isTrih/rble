@@ -3,12 +3,15 @@ import { Ornament, BadgeIcon } from "ornaments.slint";
 import { LineEdit } from "std-widgets.slint";
 
 export global Colors {
-    out property <color> ink: #1c2240;
-    out property <color> subtle: #626b86;
+    out property <color> ink: #192a3a;
+    out property <color> subtle: #596d80;
     out property <color> iris: State.accent;
     out property <color> lilac: State.tint;
-    out property <color> leaf: #088562;
-    out property <color> base: #f4f6fc;
+    out property <color> leaf: #107752;
+    out property <color> base: #f1f5f9;
+    out property <color> rule: #e3e9ee;
+    out property <color> chat: #e2eef1;
+    out property <color> outgoing: #d4f6de;
     out property <color> warning: #c3394e;
 }
 export component Rich inherits Rectangle {
@@ -179,7 +182,8 @@ export component Tool inherits Rectangle {
     callback clicked();
     width: 34px; height: 34px;
     border-radius: 9px;
-    background: root.solid ? Colors.iris : root.danger && root.selected ? #ffedf1 :
+    background: touch.pressed ? (root.solid ? Colors.iris.darker(12%) : Colors.lilac) :
+        root.solid ? (touch.has-hover ? Colors.iris.darker(8%) : Colors.iris) : root.danger && root.selected ? #ffedf1 :
         root.selected ? Colors.lilac : focus.has-focus || touch.has-hover ? #e9edf9 : transparent;
     opacity: root.enabled ? 1 : 0.42;
     border-width: 1px;
@@ -220,6 +224,7 @@ export component Term inherits Text {
 export component Nameplate inherits Rectangle {
     in property <Labels> labels;
     in property <bool> compact;
+    in property <bool> inline;
     height:22px;
     min-width:0px;
     private property <bool> titled: labels.title!="" && self.width>=46px;
@@ -249,7 +254,7 @@ export component Nameplate inherits Rectangle {
             Rectangle {width:16px;BadgeIcon {key:root.labels.badge-art[0];}}
             badges:=Rich {
                 horizontal-stretch:1;height:root.height;
-                value:root.narrow&&root.titled?""+root.labels.badges.length:
+                value:root.inline && root.titled?"":root.narrow&&root.titled?""+root.labels.badges.length:
                     root.labels.badges[0]+(root.labels.badges.length>1?"  +"+(root.labels.badges.length - 1):"");
                 size:12px;ink:#176c59;weight:560;
             }

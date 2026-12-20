@@ -308,8 +308,9 @@ class VoiceTest {
 
     private fun management(user: Long) {
         check(Calls.current.host == "10.0.2.2" && File(root, "loopback.pem").isFile)
-        click("频道")
-        compose.onNodeWithContentDescription("管理中心").assertDoesNotExist()
+        icon("返回")
+        icon("主菜单")
+        compose.onNodeWithText("管理中心").assertDoesNotExist()
         click("我的")
         compose.onNodeWithText("管理中心").assertDoesNotExist()
         onMain { Native.command("logout") }
@@ -321,9 +322,11 @@ class VoiceTest {
             "password" to pass, "remember" to false) }
         waitFor("owner") { it.account?.has(19) == true && it.live && it.places != null }
         if (InstrumentationRegistry.getArguments().getString("ornaments") == "true") ornaments()
-        icon("管理中心")
+        icon("主菜单")
+        click("管理中心")
         compose.onNodeWithText("成员管理").assertIsDisplayed()
         icon("返回")
+        icon("主菜单")
         click("我的")
         compose.onNodeWithText("管理中心").performScrollTo().performClick()
         compose.onNodeWithText("成员管理").performScrollTo().performClick()
@@ -414,7 +417,7 @@ class VoiceTest {
         }
         check(list("audit").isNotEmpty())
         check(list("media", "items").isNotEmpty())
-        click("频道")
+        icon("返回会话")
         compose.onNodeWithTag("channel-directory").assertIsDisplayed()
         if (Calls.current.media) {
             onMain { Calls.join(0L) }
@@ -517,6 +520,10 @@ class VoiceTest {
             history.performScrollToIndex(checkNotNull(Calls.current.chat?.displayIndex(id)))
             compose.waitUntilExactlyOneExists(latest, 4000)
         }
+        send("集合说明 https://rble.example/guide 和 tg://resolve?domain=rble")
+        check(Calls.current.chat?.messages?.last()?.runs?.map { it.url }?.filter { it.isNotEmpty() } ==
+            listOf("https://rble.example/guide", "tg://resolve?domain=rble"))
+        screenshot("links")
         send((1..26).joinToString("\n") { "翻阅历史 · 第 $it 行" })
         scrollTo(reply.id)
         compose.onNodeWithText("┃ " + reply.quote).performClick()
@@ -657,7 +664,7 @@ class VoiceTest {
         check(Calls.current.chat?.send == true && !Calls.current.inCall)
         compose.onNode(hasSetTextAction()).performTextInput("草稿")
         icon("返回")
-        compose.onNodeWithText("连接语音").performClick()
+        icon("连接语音")
         waitFor("secure voice") { it.phase == "connected" && it.room?.udp == true && it.chat?.send == true }
         val session = checkNotNull(Calls.current.room).session
         check(!Calls.current.audio.deaf && Calls.current.audio.muted)
@@ -703,7 +710,10 @@ class VoiceTest {
         check(Calls.current.route.actual?.speaker == true)
         checkForeground(false)
         val joined = Calls.current.joinedAt
-        click("消息")
+        compose.onNodeWithTag("channel-directory").performScrollToNode(hasText(main.name))
+        compose.onNodeWithText(main.name).performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitUntilExactlyOneExists(hasTestTag("composer"), 3000)
         compose.onNode(hasSetTextAction()).assertTextContains("草稿").performTextClearance()
         val body = "Hello **Rble**"
         val composer = compose.onNodeWithTag("composer")
@@ -722,7 +732,8 @@ class VoiceTest {
         waitFor("send") { it.chat?.messages?.any { message -> message.text == body && message.author == it.account?.id } == true }
         check(Calls.current.room?.channel == other.id && Calls.current.chat?.channel == main.id)
         val original = checkNotNull(Calls.current.receipt).first
-        compose.onAllNodesWithContentDescription("消息操作").onFirst().performClick()
+        val ownPost = checkNotNull(Calls.current.chat).messages.last { it.text == body && it.author == account.id }
+        compose.onNodeWithTag("message-${ownPost.id}").performTouchInput { longClick() }
         click("引用")
         compose.onNode(hasText("引用 ", substring = true)).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("收到")
@@ -736,6 +747,7 @@ class VoiceTest {
         messageNavigation()
         check(Calls.current.room?.channel == other.id && Calls.current.room?.session == session)
         if (InstrumentationRegistry.getArguments().getString("media") == "true") {
+            click("Aa")
             icon("提及")
             compose.waitForIdle()
             compose.onNodeWithTag("composer").assertTextContains("@")

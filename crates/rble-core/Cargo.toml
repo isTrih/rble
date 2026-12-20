@@ -19,6 +19,8 @@ rand = "0.8"
 opus = "0.4"
 bytes = "1"
 lru = "0.16"
+linkify = "0.12"
+url = "2"
 rtrb = { version="0.3", optional=true }
 rubato = { version="0.16", optional=true }
 

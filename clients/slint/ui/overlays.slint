@@ -45,7 +45,7 @@ export component Confirm inherits Rectangle {
             padding:25px;spacing:15px;
             Text {
                 text:State.confirm-logout?"退出当前账号并离开语音？":State.removing!=""?"移除此设备并断开其语音连接？":
-                    State.discard!=""?"撤回这条频道消息？": State.archive!=""?"归档这个空频道？":"在默认浏览器中打开链接？";
+                    State.discard!=""?"撤回这条频道消息？": State.archive!=""?"归档这个空频道？":"打开此链接？";
                 color:Colors.ink;font-size:17px;font-weight:650;
             }
             if State.pending-link!="": Text {text:State.pending-link;color:Colors.subtle;wrap:char-wrap;max-lines:3;overflow:elide;}
@@ -74,7 +74,7 @@ export component Confirm inherits Rectangle {
 
 export component VoiceWindow inherits Window {
     width:314px; height:66px; no-frame:true; always-on-top:true;
-    title:"Rble · 悬浮窗";background:#212843;
+    title:"Rble · 悬浮窗";background:#1d3042;
     in property <string> speaker;
     in property <string> channel;
     in property <string> detail;
@@ -84,16 +84,19 @@ export component VoiceWindow inherits Window {
     callback action(string);
     WindowMoveArea {
         HorizontalLayout {
-            padding:10px;spacing:6px;
-            Image {width:21px;height:21px;source:@image-url("../../assets/lucide/audio-lines.svg");colorize:root.active?#71f3c6:#b7c0f2;}
+            padding-left:12px;padding-right:9px;padding-top:12px;padding-bottom:12px;spacing:6px;
+            Image {width:21px;image-fit:contain;source:@image-url("../../assets/lucide/audio-lines.svg");colorize:root.active?#71f3c6:#b7c0f2;}
             VerticalLayout {
                 horizontal-stretch:1;alignment:center;spacing:3px;
-                Rich {height:20px;value:root.channel+(root.active?"  ·  "+root.speaker:"");ink:white;weight:620;}
+                Rich {height:20px;value:root.active?root.speaker+"  ·  "+root.channel:root.channel;ink:white;weight:620;}
                 Rich {height:17px;value:root.detail;ink:root.active?#89ebc8:#ccd3f0;size:12px;}
             }
-            Tool {width:29px; label:root.muted?"打开麦克风":"静音";icon:root.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");ink:root.muted?#ff9baf:#89ebc8;clicked=>{root.action("mute");}}
-            Tool {width:29px;label:root.deaf?"打开扬声器":"关闭扬声器";icon:root.deaf?@image-url("../../assets/lucide/volume-x.svg"):@image-url("../../assets/lucide/volume-2.svg");ink:root.deaf?#ff9baf:#89ebc8;clicked=>{root.action("deaf");}}
-            Tool {width:25px;label:"关闭悬浮窗";icon:@image-url("../../assets/lucide/x.svg");ink:#cdd6fc;clicked=>{root.action("close");}}
+            HorizontalLayout {
+                padding-top:4px;padding-bottom:4px;spacing:5px;
+                Tool {width:30px; label:root.muted?"打开麦克风":"静音";icon:root.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");ink:root.muted?#ff9baf:#89ebc8;clicked=>{root.action("mute");}}
+                Tool {width:30px;label:root.deaf?"打开扬声器":"关闭扬声器";icon:root.deaf?@image-url("../../assets/lucide/volume-x.svg"):@image-url("../../assets/lucide/volume-2.svg");ink:root.deaf?#ff9baf:#89ebc8;clicked=>{root.action("deaf");}}
+                Tool {width:25px;label:"关闭悬浮窗";icon:@image-url("../../assets/lucide/x.svg");ink:#cdd6fc;clicked=>{root.action("close");}}
+            }
         }
     }
 }

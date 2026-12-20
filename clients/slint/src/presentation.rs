@@ -7,6 +7,22 @@ use slint::{
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+/// Slint caches the declarative level, but destroy-on-hide recreates a
+/// normal native window. Apply it once to *each* new surface. Waiting for
+/// the first draw also covers a show deferred to the next event-loop turn.
+pub fn show_overlay(window: &Window) -> Result<(), slint::PlatformError> {
+    use slint::winit_030::winit::window::WindowLevel;
+    let pending = Cell::new(true);
+    window.on_winit_window_event(move |window, event| {
+        if pending.get() && matches!(event, WindowEvent::RedrawRequested) {
+            pending.set(false);
+            window.with_winit_window(|w| w.set_window_level(WindowLevel::AlwaysOnTop));
+        }
+        EventResult::Propagate
+    });
+    window.show()
+}
+
 #[derive(Default)]
 pub struct Presentation {
     pending_hide: Cell<bool>,

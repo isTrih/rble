@@ -87,7 +87,7 @@ struct Conversation: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: topic ? 12 : 6) {
+            LazyVStack(alignment: .leading, spacing: topic ? 12 : 3) {
                 if let first = page.messages.first, topic && first.floor == 1 {
                     row(first, previous: nil)
                     HStack {
@@ -112,11 +112,11 @@ struct Conversation: View {
                 }
             }
             .scrollTargetLayout()
-            .padding(.horizontal).padding(.top)
+            .padding(.horizontal, topic ? 16 : 10).padding(.top, 10).padding(.bottom, topic ? 10 : 0)
             .coordinateSpace(name: "message-history")
         }
         .scrollPosition($scroll)
-        .background(topic ? Color(uiColor: .systemGroupedBackground) : .clear)
+        .background(topic ? Color(uiColor: .systemGroupedBackground) : Color(red: 0.916, green: 0.944, blue: 0.971))
         .defaultScrollAnchor(topic || !following || model.restoring != nil ? .top : .bottom, for: .initialOffset)
         .defaultScrollAnchor(!topic && following ? .bottom : nil, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
@@ -267,7 +267,8 @@ struct Conversation: View {
                 .modifier(LocationProbe(id: post.id, active: highlighted == post.id))
                 #endif
         }
-        .padding(.top, topic || grouped ? 0 : 9)
+        .padding(.top, topic || grouped ? 0 : 5)
+        .padding(.bottom, !topic && post.id == page.messages.last?.id ? 10 : 0)
         .id(post.id)
         .background {
             if let target = aligning, target.id == post.id {
@@ -363,11 +364,21 @@ struct MessageRow: View {
     @State private var threadTitle = ""
     @State private var external: URL?
 
-    private func rich(_ runs: [Post.Run]) -> Text {
+    private var stamp: Text {
+        let time = Date(timeIntervalSince1970: Double(post.createdAt)).formatted(date: .omitted, time: .shortened)
+        let receipt = post.author == model.account?.id && model.selected?.direct == true
+            ? ((model.timeline?.peerRead ?? 0) >= post.id ? " 已读" : " 未读") : ""
+        return Text(verbatim: (post.editedAt != nil ? "已编辑 " : "") + time + receipt)
+            .font(.caption2).foregroundStyle(.secondary)
+    }
+
+    private func rich(_ runs: [Post.Run], inlineTime: Bool) -> Text {
         var result = Text("")
         for run in runs {
             var text = Glyphs.label(run.text)
-            if let raw = run.url, let link = webLink(raw) {
+            // The shared core supplies checked destinations for visible
+            // scheme:// text. Cards and media still use webLink exclusively.
+            if let raw = run.url, let link = URL(string: raw, encodingInvalidCharacters: false) {
                 var label = AttributedString(run.text)
                 label.link = link
                 text = Text(label).underline()
@@ -380,20 +391,22 @@ struct MessageRow: View {
             if run.strike == true { text = text.strikethrough() }
             result = Text("\(result)\(text)")
         }
+        if inlineTime { result = Text("\(result)   \(stamp)") }
         return result
     }
 
     var body: some View {
         let own = post.author == model.account?.id
         let thread = post.floor != nil
-        HStack(alignment: .top, spacing: 10) {
-            if !own && !thread {
-                if grouped { Color.clear.frame(width: 36, height: 1) }
-                else { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId, equipment: post.equipment) }
+        let identity = !own && !thread && model.selected?.direct != true
+        HStack(alignment: .top, spacing: 6) {
+            if identity {
+                if grouped { Color.clear.frame(width: 32, height: 1) }
+                else { Avatar(name: post.nickname, size: 32, asset: post.avatarAssetId, equipment: post.equipment) }
             }
-            VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 5) {
-                HStack(spacing: 5) {
-                    if let floor = post.floor {
+            VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 3) {
+                if let floor = post.floor {
+                    HStack(spacing: 5) {
                         Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId, equipment: post.equipment)
                         Glyphs.label(post.nickname).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         if post.author == model.timeline?.topic?.author {
@@ -401,18 +414,20 @@ struct MessageRow: View {
                         }
                         Spacer(minLength: 4)
                         Text("\(floor) 楼").monospacedDigit().fontWeight(.medium)
-                    }
-                    if post.pinned && !thread { Image(systemName: "pin.fill").foregroundStyle(Color.iris) }
-                    if !own && !thread && !grouped { Glyphs.label(post.nickname).fontWeight(.medium).lineLimit(1) }
-                    if !thread { Text(Date(timeIntervalSince1970: Double(post.createdAt)), style: .time) }
-                    if own && model.selected?.direct == true {
-                        Text((model.timeline?.peerRead ?? 0) >= post.id ? "已读" : "未读")
-                    }
-                    if post.editedAt != nil { Text("已编辑") }
-                }.font(.caption).foregroundStyle(.secondary)
-                if !grouped { Nameplate(equipment: post.equipment) }
+                        if post.editedAt != nil { Text("已编辑") }
+                    }.font(.caption).foregroundStyle(.secondary)
+                    Nameplate(equipment: post.equipment)
+                }
                 if let content = post.content {
-                    VStack(alignment: .leading, spacing: 9) {
+                    let inlineTime = !thread && !content.runs.isEmpty && (content.attachments ?? []).isEmpty && content.card == nil
+                    VStack(alignment: .leading, spacing: thread ? 9 : 4) {
+                        if identity && !grouped {
+                            HStack(spacing: 6) {
+                                Glyphs.label(post.nickname).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.iris).lineLimit(1).layoutPriority(1)
+                                Nameplate(equipment: post.equipment)
+                            }
+                        }
                         if let quote = post.quote {
                             Button {
                                 if model.messageAction(["kind": "locate", "id": quote.id, "origin": post.id]) { dismiss?() }
@@ -427,9 +442,12 @@ struct MessageRow: View {
                             }.buttonStyle(.plain).accessibilityHint("跳转到原消息")
                         }
                         if !content.runs.isEmpty {
-                            rich(content.runs)
+                            rich(content.runs, inlineTime: inlineTime)
                                 .environment(\.openURL, OpenURLAction { url in
-                                    external = webLink(url.absoluteString)
+                                    guard content.runs.contains(where: { $0.url == url.absoluteString }) else {
+                                        return .discarded
+                                    }
+                                    external = url
                                     return .handled
                                 })
                         }
@@ -439,6 +457,7 @@ struct MessageRow: View {
                         if let card = content.card {
                             CardView(card: card) { raw in external = webLink(raw) }
                         }
+                        if !thread && !inlineTime { stamp }
                     }
                     .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own))
                     .contextMenu { actions(content, own: own) }
@@ -480,10 +499,16 @@ struct MessageRow: View {
                 _ = model.messageAction(["kind": "withdraw", "id": post.id])
             }
         }
-        .confirmationDialog("在浏览器中打开链接？", isPresented: Binding(
+        .confirmationDialog("打开此链接？", isPresented: Binding(
             get: { external != nil }, set: { if !$0 { external = nil } }
         ), titleVisibility: .visible, presenting: external) { url in
-            Button("打开") { openURL(url) }
+            Button("打开") {
+                openURL(url) { accepted in
+                    if !accepted { model.error("无法打开链接，请检查是否已安装对应的应用。") }
+                }
+            }
+            Button("复制链接") { UIPasteboard.general.string = url.absoluteString }
+            Button("取消", role: .cancel) {}
         } message: { url in
             Text(verbatim: url.absoluteString)
         }

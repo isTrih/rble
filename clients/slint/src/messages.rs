@@ -61,7 +61,12 @@ fn styled(runs: &[Run], plain: &str) -> StyledText {
         }
         if let Some(link) = &run.url {
             out.push_str("](<");
-            out.push_str(&link.replace('>', "%3E").replace('<', "%3C"));
+            out.push_str(
+                &link
+                    .replace('&', "&amp;")
+                    .replace('>', "%3E")
+                    .replace('<', "%3C"),
+            );
             out.push_str(">)");
         }
     }
@@ -127,18 +132,25 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
             "图片".into()
         };
     }
-    if content.runs.len() == 1
+    post.simple = content.runs.iter().all(|r| {
+        !r.bold
+            && !r.code
+            && !r.strike
+            && !r.italic
+            && r.url.is_none()
+            && !r.quote
+            && r.mention.is_none()
+    });
+    if post.simple
         && !text.contains('\n')
         && text.chars().count() < 21
-        && content
-            .runs
-            .iter()
-            .all(|r| !r.bold && !r.code && !r.strike && !r.italic && r.url.is_none() && !r.quote)
         && emoji::runs(&text).iter().any(|(_, is_emoji)| *is_emoji)
     {
         post.emoji_line = text.as_str().into();
     }
-    post.body = styled(&content.runs, &text);
+    if !post.simple {
+        post.body = styled(&content.runs, &text);
+    }
     post.plain = text.into();
     if let Some(card) = &content.card {
         post.card_title = format!(
@@ -148,7 +160,12 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
             card.title
         )
         .into();
-        post.card_url = card.url.as_deref().unwrap_or_default().into();
+        post.card_url = card
+            .url
+            .as_deref()
+            .and_then(crate::platform::web_target)
+            .unwrap_or_default()
+            .into();
         post.card_fields = ModelRc::new(VecModel::from(
             card.fields
                 .iter()
@@ -447,6 +464,26 @@ mod tests {
                 card: None,
                 attachments: vec![],
             }),
+        }
+    }
+
+    #[test]
+    fn styled_text_keeps_complete_urls_and_literal_labels() {
+        for target in [
+            "https://rble.example/a_(b)?k=1&copy;&n=2",
+            "tg://resolve?domain=rble",
+            "my.app://open/42#page",
+        ] {
+            let run = Run {
+                text: "打开 [文档]".into(),
+                url: Some(target.into()),
+                ..Default::default()
+            };
+            // Compare the whole Slint style, including the actual link destination.
+            let expected = format!(r"[打开 \[文档\]]({})", target.replace('&', "&#38;"));
+            let projected = styled(&[run], "打开 [文档]");
+            assert_eq!(projected, StyledText::from_markdown(&expected).unwrap());
+            assert_ne!(projected, StyledText::from_plain_text("打开 [文档]"));
         }
     }
 

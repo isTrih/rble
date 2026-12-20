@@ -317,6 +317,7 @@ impl Controller {
         ui.set_browsing(self.inbox.current.as_ref().map_or(-1, |d| d.channel as i32));
         if let Some(place) = self.selected_place() {
             ui.set_destination(place.name.as_str().into());
+            ui.set_destination_avatar(place.avatar.as_str().into());
             ui.set_direct(place.mode == chat::Mode::Direct);
             ui.set_may_join(place.preview.can_join);
             ui.set_may_browse(place.preview.can_browse);

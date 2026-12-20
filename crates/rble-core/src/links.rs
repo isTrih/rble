@@ -1,0 +1,213 @@
+//! Client-side recognition only. Never fetch a preview, modify the source
+//! message, or send the derived destinations back to the community.
+use linkify::{LinkFinder, LinkKind};
+use std::ops::Range;
+use url::Url;
+
+const MAX_URL: usize = 2048;
+pub const MAX_LINKS: usize = 32;
+
+/// The same check is used for rendering and before invoking an OS handler.
+/// App links are allowed only as visible, literal scheme:// destinations.
+pub fn destination(raw: &str) -> Option<Url> {
+    let (scheme, tail) = raw.split_once("://")?;
+    if raw.len() > MAX_URL || scheme.len() < 2
+        || raw.contains(['\\', '"', '<', '>', '\u{200b}', '\u{feff}'])
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        || raw.as_bytes().windows(3).any(|w| matches!(w, b"%00" | b"%0a" | b"%0A" | b"%0d" | b"%0D"))
+    {
+        return None;
+    }
+    // Web URLs require a host before normalization. Apps may use an empty
+    // authority (e.g. myapp:///screen) or a bare launcher like weixin://.
+    let authority = tail.split(['/', '?', '#']).next()?;
+    if authority.contains('@') || authority.ends_with(':') {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if (matches!(
+        url.scheme(),
+        "http" | "https" | "ws" | "wss" | "ftp" | "ssh"
+    ) && (authority.is_empty() || url.host().is_none()))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.as_str().len() > MAX_URL
+        || matches!(
+            url.scheme(),
+            "file"
+                | "filesystem"
+                | "smb"
+                | "afp"
+                | "nfs"
+                | "javascript"
+                | "vbscript"
+                | "data"
+                | "blob"
+                | "about"
+                | "view-source"
+                | "chrome"
+                | "chrome-extension"
+                | "edge"
+                | "resource"
+                | "content"
+                | "intent"
+                | "android-app"
+                | "android.resource"
+                | "shell"
+                | "search"
+                | "search-ms"
+                | "powershell"
+                | "cmd"
+                | "x-apple.systempreferences"
+                | "x-apple.systemsettings"
+                | "prefs"
+                | "app-prefs"
+                | "shortcuts"
+                | "x-apple.script"
+                | "applescript"
+        )
+        || url.scheme().starts_with("ms-")
+    {
+        return None;
+    }
+    Some(url)
+}
+
+/// Byte ranges always refer to the original UTF-8 string, even when the
+/// canonical destination uses a different spelling (e.g. an IDN host).
+pub fn find(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut links = Vec::new();
+    if !text.contains("://") {
+        return links;
+    }
+    let mut finder = LinkFinder::new();
+    finder.kinds(&[LinkKind::Url]);
+    // Chinese messages frequently omit spaces around quoted URLs.
+    const PUNCTUATION: &[char] = &[
+        '，', '。', '、', '！', '？', '：', '；', '（', '）', '【', '】', '《', '》', '「', '」',
+        '『', '』', '“', '”', '‘', '’', '…',
+    ];
+    let separator = |c: char| c.is_whitespace() || PUNCTUATION.contains(&c);
+    let mut start = 0;
+    for part in text.split_inclusive(separator) {
+        let word = part.trim_end_matches(separator);
+        if word.contains("://") {
+            // linkify expects a slash or query before a fragment and a
+            // nonempty authority. Map separators without moving UTF-8 byte
+            // offsets. Never use the scan copy as a destination.
+            let mut scan = std::borrow::Cow::Borrowed(word);
+            if word.contains('#') {
+                scan = word.replace('#', "?").into();
+            }
+            if word.ends_with("://") {
+                scan.to_mut().push('x');
+            }
+            for link in finder.links(&scan) {
+                let end = link.end().min(word.len());
+                if word[end..].starts_with(['%', '\\', '@', '_', '~'])
+                    || word[end..]
+                        .strip_prefix(':')
+                        .is_some_and(|tail| !tail.is_empty())
+                {
+                    continue;
+                }
+                if let Some(url) = destination(&word[link.start()..end]) {
+                    links.push((start + link.start()..start + end, url.into()));
+                }
+                if links.len() == MAX_LINKS {
+                    return links;
+                }
+            }
+        }
+        start += part.len();
+    }
+    links
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_detach_from_prose_without_damaging_the_target() {
+        let text = "看（HTTPS://例子.测试/中文?a=1&b=2），进服：steam://connect/host:27015。再试 tg://resolve?domain=rble、my.app+v2://open/42!\n(http://[::1]:8080/wiki/Rble_(app)).";
+        let links = find(text);
+        let labels: Vec<_> = links
+            .iter()
+            .map(|(range, _)| &text[range.clone()])
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "HTTPS://例子.测试/中文?a=1&b=2",
+                "steam://connect/host:27015",
+                "tg://resolve?domain=rble",
+                "my.app+v2://open/42",
+                "http://[::1]:8080/wiki/Rble_(app)"
+            ]
+        );
+        assert!(links[0].1.starts_with("https://xn--"));
+        assert!(
+            links
+                .iter()
+                .all(|(_, target)| destination(target).is_some())
+        );
+    }
+
+    #[test]
+    fn fragments_launchers_and_empty_app_authority() {
+        let text = "官网https://rble.example#install，weixin:// 另一端：rble:///channel/3";
+        let found = find(text);
+        let visible: Vec<_> = found.iter().map(|(r, _)| &text[r.clone()]).collect();
+        assert_eq!(
+            visible,
+            [
+                "https://rble.example#install",
+                "weixin://",
+                "rble:///channel/3"
+            ]
+        );
+        assert_eq!(found[0].1, "https://rble.example/#install");
+    }
+
+    #[test]
+    fn no_paths_scripts_credentials_or_control_characters() {
+        for bad in [
+            "example.org",
+            "https://",
+            "https:///host",
+            "file:///tmp/note",
+            "C://local/path",
+            "SHELL://startup",
+            "JavaScript://evil",
+            "data://test",
+            "intent://open",
+            "ms-settings://privacy",
+            "content://private",
+            "smb://host/doc",
+            "http://@site",
+            "https://user:password@host",
+            "demo://foo\\bar",
+            "demo://bad%0Aparam",
+            "demo://bad\u{202e}name",
+            "demo://host with spaces",
+            "https://host:99999",
+        ] {
+            assert!(destination(bad).is_none(), "{bad}");
+        }
+        for bad in [
+            "file:///private",
+            "JavaScript://evil",
+            "https://name@host",
+            "demo://a%0d",
+            "https://host:99999",
+            "https://user:password@host",
+            "demo://foo\\bar",
+        ] {
+            assert_eq!(find(bad), vec![], "{bad}");
+        }
+        assert!(find(&format!("test://open/{}", "a".repeat(MAX_URL))).is_empty());
+        assert_eq!(find(&"rble://join/1 ".repeat(100)).len(), MAX_LINKS);
+    }
+}

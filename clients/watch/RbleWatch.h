@@ -7,6 +7,10 @@
 typedef struct RbleWatchCall RbleWatchCall;
 typedef bool (*RbleWatchSend)(uintptr_t, bool, const uint8_t *, size_t);
 typedef void (*RbleWatchChanged)(uintptr_t, uint32_t, uint32_t, bool, bool);
+typedef void (*RbleWatchLink)(uintptr_t, size_t, size_t, const uint8_t *, size_t);
+
+// Synchronous only. Ranges index the source UTF-8, not the normalized URL.
+void rble_watch_links(uintptr_t, const uint8_t *, size_t, bool, RbleWatchLink);
 
 // Calls are independent. Only the host owns the Network.framework transports.
 RbleWatchCall *rble_watch_start(uintptr_t, const uint8_t *, size_t,

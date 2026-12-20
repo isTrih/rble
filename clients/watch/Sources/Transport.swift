@@ -134,8 +134,11 @@ final class NativeCall: Sendable {
         guard let native else { throw WatchFailure.disconnected }
         handle = native
         relay = owner
-        owner.begin(self)
     }
+
+    // NWConnection queues the initial hello until start. Do not redeem a
+    // takeover ticket if the local audio graph cannot actually run.
+    func begin() { relay.begin(self) }
 
     func configure(rate: UInt32, muted: Bool, deaf: Bool) {
         rble_watch_configure(handle, rate, muted, deaf)
@@ -152,7 +155,7 @@ final class NativeCall: Sendable {
     }
 }
 
-/// One engine for the active CallKit session. The output graph converts 48 kHz
+/// One engine for the active VoIP session. The output graph converts 48 kHz
 /// mono to the hardware format. Rust resamples native input off the audio queue.
 final class WatchGraph {
     let engine = AVAudioEngine()
@@ -162,7 +165,9 @@ final class WatchGraph {
     init(_ call: NativeCall, microphone: Bool) throws {
         self.call = call
         if microphone {
-            try engine.inputNode.setVoiceProcessingEnabled(true)
+            // Not every watch route implements the voice-processing audio
+            // unit. Keep the system voice-chat category on those routes.
+            try? engine.inputNode.setVoiceProcessingEnabled(true)
             let input = engine.inputNode.outputFormat(forBus: 0)
             guard input.commonFormat == .pcmFormatFloat32, input.channelCount > 0,
                   (8_000...192_000).contains(input.sampleRate) else { throw WatchFailure.sound }

@@ -18,6 +18,7 @@ pub mod chat;
 mod check;
 #[cfg(not(target_os = "watchos"))]
 pub mod files;
+pub mod links;
 #[cfg(not(target_os = "watchos"))]
 pub mod pictures;
 #[cfg(not(any(target_os = "ios", target_os = "watchos")))]

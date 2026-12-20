@@ -101,7 +101,7 @@ internal fun Art(art: Artwork, modifier: Modifier, alpha: Float = 1f, cover: Boo
 }
 
 @Composable
-internal fun Nameplate(worn: Worn, all: Boolean = false) {
+internal fun Nameplate(worn: Worn, all: Boolean = false, compact: Boolean = false) {
     if (worn.title == null && worn.badges.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -115,7 +115,7 @@ internal fun Nameplate(worn: Worn, all: Boolean = false) {
                     ink.luminance() >= 0.18f -> Color.Black
                     else -> Color.White
                 }
-                Box(Modifier.widthIn(max = if (all) 240.dp else 148.dp).clip(RoundedCornerShape(5.dp)).background(surface)) {
+                Box(Modifier.widthIn(max = if (all) 240.dp else if (compact) 80.dp else 148.dp).clip(RoundedCornerShape(5.dp)).background(surface)) {
                     if (gradient.size > 1) Box(Modifier.matchParentSize().background(Brush.horizontalGradient(gradient)))
                     if (plate != null) Art(plate.base, Modifier.matchParentSize(), 0.12f)
                     Text(title.label, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1,
@@ -124,7 +124,12 @@ internal fun Nameplate(worn: Worn, all: Boolean = false) {
                 }
             }
             if (!all && worn.badges.isNotEmpty()) {
-                BadgeLabel(worn.badges.first(), worn.badges.size - 1)
+                if (compact && worn.title != null) {
+                    val first = worn.badges.first()
+                    val icon = decoration(first.key)
+                    if (icon != null) Art(icon.base, Modifier.size(16.dp))
+                    else Glyph(R.drawable.ic_badge_check, first.label, 16, colors.tertiary)
+                } else BadgeLabel(worn.badges.first(), worn.badges.size - 1)
             }
         }
         if (all) worn.badges.forEach { BadgeLabel(it, 0) }
@@ -144,17 +149,23 @@ private fun BadgeLabel(badge: Emblem, more: Int) {
 }
 
 @Composable
-internal fun Bubble(key: DecorationKey?, content: @Composable (Decoration?) -> Unit) {
-    val image = decoration(key)
-    if (image == null || image.padding.size != 4) {
-        content(null)
-        return
+internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean,
+    content: @Composable ColumnScope.(Decoration?) -> Unit) {
+    val image = decoration(key)?.takeIf { !forum && it.padding.size == 4 }
+    val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
+        bottomStart = if (mine) 16.dp else 5.dp, bottomEnd = if (mine) 5.dp else 16.dp)
+    val surface = if (forum || image != null) Modifier else Modifier.clip(shape)
+    val padding = when {
+        forum -> PaddingValues(0.dp)
+        image != null -> {
+            val (top, right, bottom, left) = image.padding
+            PaddingValues(start = left.dp, end = right.dp, top = top.dp, bottom = bottom.dp)
+        }
+        else -> PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     }
-    val (top, right, bottom, left) = image.padding
-    Box(Modifier.background(colors.surface)) {
-        Art(image.base, Modifier.matchParentSize(), 0.19f, insets = image.insets)
-        Column(Modifier.padding(start = left.dp, end = right.dp, top = top.dp, bottom = bottom.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) { content(image) }
-        image.corner?.let { Art(it, Modifier.align(Alignment.TopEnd).size(18.dp)) }
+    Box(surface.background(if (mine && !forum && image == null) Color(0xFFD4F6DE) else colors.surface)) {
+        if (image != null) Art(image.base, Modifier.matchParentSize(), 0.19f, insets = image.insets)
+        Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(3.dp)) { content(image) }
+        image?.corner?.let { Art(it, Modifier.align(Alignment.TopEnd).size(18.dp)) }
     }
 }

@@ -41,7 +41,7 @@ pub fn render(
     overlay.set_speaker("摩卡 👩‍💻".into());
     overlay.set_active(true);
     overlay.set_muted(true);
-    overlay.show()?;
+    crate::presentation::show_overlay(overlay.window())?;
     let admin = crate::AdminWindow::new()?;
     if std::env::var_os("RBLE_PREVIEW_COMPACT").is_some() {
         admin
@@ -119,7 +119,9 @@ fn capture_when_ready(
             ui.set_browsing(1);
             ui.set_may_browse(true);
             ui.set_may_join(true);
-            ui.set_destination("一起打游戏 🎮".into());
+            ui.set_destination("一起打游戏".into());
+            ui.set_destination_avatar("🎮".into());
+            ui.set_voice_speaker("摩卡 👩‍💻".into());
             ui.set_udp(true);
             ui.set_playback("接收端补帧 0.12%     已回收积压 28 ms".into());
             ui.set_driver("采集 5.3 ms     播放 10.7 ms     设备缓冲异常 0 次".into());
@@ -215,6 +217,39 @@ fn capture_when_ready(
             ui.set_initial("云".into());
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
+            ui.set_connected(false);
+            ui.set_phase("offline".into());
+            snapshot(&app, &directory.join("windows-browse.png"))?;
+            ui.set_connected(true);
+            ui.set_phase("connected".into());
+            ui.set_details(true);
+            snapshot(&app, &directory.join("windows-details.png"))?;
+            ui.set_details(false);
+            ui.set_account_menu(true);
+            snapshot(&app, &directory.join("windows-menu.png"))?;
+            ui.set_account_menu(false);
+            sample_links(&ui);
+            snapshot(&app, &directory.join("windows-links.png"))?;
+            // Route a real click through the message context menu and StyledText.
+            // This stops at the preview dialog and never calls an OS URL handler.
+            if std::env::var_os("RBLE_PREVIEW_POINTER").is_some() {
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let position = slint::LogicalPosition::new(472., 139.);
+                let button = PointerEventButton::Left;
+                app.window()
+                    .dispatch_event(WindowEvent::PointerMoved { position });
+                app.window()
+                    .dispatch_event(WindowEvent::PointerPressed { position, button });
+                app.window()
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+                assert_eq!(
+                    ui.get_pending_link(),
+                    "https://rble.example/guide?lang=zh&section=voice"
+                );
+                snapshot(&app, &directory.join("windows-confirm.png"))?;
+                ui.set_pending_link("".into());
+                app.window().dispatch_event(WindowEvent::PointerExited);
+            }
             // Include short wide Latin names, a descender, small emoji,
             // a long CJK name and the fallback artwork in every GPU run.
             let saved_members = ui.get_members();
@@ -248,8 +283,10 @@ fn capture_when_ready(
             }
             ui.set_members(ModelRc::new(VecModel::from(people)));
             ui.set_nickname("Trih".into());
+            ui.set_details(true);
             crate::messages::display(&ui, &names, 1, &[]);
             snapshot(&app, &directory.join("windows-labels.png"))?;
+            ui.set_details(false);
             ui.set_members(saved_members);
             ui.set_nickname("云雀 🐣".into());
             sample_chat(&ui);
@@ -263,6 +300,7 @@ fn capture_when_ready(
             snapshot(&app, &directory.join("windows-silent.png"))?;
             ui.set_voice_only(false);
             ui.set_forum(true);
+            ui.set_destination_avatar("".into());
             ui.set_browsing(2_000_000_000);
             ui.set_may_join(false);
             ui.set_destination("战术讨论".into());
@@ -1328,6 +1366,67 @@ fn sample_equipment(author: i64) -> rble_desktop::Equipment {
     }
 }
 
+fn sample_links(ui: &State) {
+    use rble_desktop::chat::{Content, Run};
+    let mut page = sample_chat(ui);
+    page.pins.clear();
+    page.channel.profile.announcement.clear();
+    let examples = [
+        (2, "https://rble.example/guide?lang=zh&section=voice"),
+        (
+            2,
+            "可以先看看这个，或者直接打开 tg://resolve?domain=rble 。",
+        ),
+        (1, "收到，我试一下。"),
+        (
+            2,
+            "https://rble.example/assets/archives/2026/channel/weekend/notes/how-to-get-started-with-a-long-message?from=group&tab=latest",
+        ),
+        (1, "多行消息\n明天一起试试。"),
+    ];
+    for (message, (author, text)) in page.messages.iter_mut().zip(examples) {
+        message.author = author;
+        message.equipment = sample_equipment(author);
+        message.nickname = if author == 1 {
+            "云雀 🐣"
+        } else {
+            "摩卡 👩‍💻"
+        }
+        .into();
+        message.quote = None;
+        message.pinned = false;
+        let mut runs = vec![];
+        let mut offset = 0;
+        for (range, target) in rble_desktop::links::find(text) {
+            if offset < range.start {
+                runs.push(Run {
+                    text: text[offset..range.start].into(),
+                    ..Default::default()
+                });
+            }
+            offset = range.end;
+            runs.push(Run {
+                text: text[range].into(),
+                url: Some(target),
+                ..Default::default()
+            });
+        }
+        if offset < text.len() {
+            runs.push(Run {
+                text: text[offset..].into(),
+                ..Default::default()
+            });
+        }
+        message.content = Some(Content {
+            runs,
+            text: text.into(),
+            card: None,
+            attachments: vec![],
+        });
+    }
+    crate::messages::display(ui, &page, 1, &[]);
+}
+
 fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
     use rble_desktop::chat::*;
     let make = |id: i64, author, text: &str| Message {
@@ -1470,7 +1569,7 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
         move || {
             let Some(app) = weak.upgrade() else { return };
             let ui = app.global::<State>();
-            if step > 6 {
+            if step > 9 {
                 return;
             }
             if step < 0 {
@@ -1497,6 +1596,18 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                 ui.get_reading_key(),
                 ui.get_reading_offset()
             );
+            let click = |x, y| {
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let position = slint::LogicalPosition::new(x, y);
+                let button = PointerEventButton::Left;
+                for event in [
+                    WindowEvent::PointerMoved { position },
+                    WindowEvent::PointerPressed { position, button },
+                    WindowEvent::PointerReleased { position, button },
+                ] {
+                    app.window().dispatch_event(event);
+                }
+            };
             match step {
                 0 => {
                     assert!(ui.get_at_bottom());
@@ -1548,6 +1659,24 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                     assert!(ui.get_at_bottom());
                     assert_eq!(ui.get_new_count(), 0);
                     println!("PASS variable height message navigation");
+                    click(124., 30.); // Search expands filters.
+                }
+                7 => {
+                    click(95., 78.); // Unread
+                    assert_eq!(ui.get_inbox_filter(), 1);
+                }
+                8 => {
+                    let size = app.window().size().to_logical(app.window().scale_factor());
+                    let rail = (size.width * 0.284).clamp(284., 354.);
+                    click(rail - 68., 30.); // Close search.
+                    assert_eq!(ui.get_inbox_filter(), 0);
+                    assert!(!ui.get_details());
+                    click(rail + 104., 30.);
+                }
+                9 => {
+                    assert!(ui.get_details());
+                    assert!(ui.get_at_bottom());
+                    println!("PASS search filters and chat title details");
                     let _ = slint::quit_event_loop();
                 }
                 _ => unreachable!(),

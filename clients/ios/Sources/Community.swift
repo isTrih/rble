@@ -48,29 +48,6 @@ struct CommunityList: View {
 
     var body: some View {
         List {
-            Section {
-                HStack(spacing: 10) {
-                    Bird(size: 42)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(model.host).font(.headline).lineLimit(1)
-                        HStack(spacing: 6) {
-                            Circle().fill(model.online ? Color.leaf : .orange).frame(width: 7, height: 7)
-                            Text(model.online ? "已连接" : "正在恢复连接")
-                            if let places = model.places {
-                                let count = places.reduce(0) { $0 + $1.members.count }
-                                Text("·  \(count) 人在语音中")
-                            }
-                        }.font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if !model.inCall && model.places?.contains(where: \.canJoin) == true {
-                        Button("加入语音", systemImage: "headphones") { model.join() }
-                            .font(.subheadline.weight(.medium)).buttonStyle(.bordered).controlSize(.small)
-                    }
-                }
-                .padding(.vertical, 4)
-            }.listRowBackground(Color.clear).listRowInsets(.init(top: 2, leading: 1, bottom: 0, trailing: 1))
-
             if let banner = model.theme.splash {
                 ThemeArtwork(path: banner).id(banner)
                     .frame(height: 112).listRowInsets(EdgeInsets())
@@ -105,7 +82,7 @@ struct CommunityList: View {
                     Text(choice.rawValue).tag(choice)
                 }
             }.pickerStyle(.segmented)
-                .listRowInsets(.init(top: 2, leading: 0, bottom: 4, trailing: 0))
+                .listRowInsets(.init(top: 4, leading: 16, bottom: 6, trailing: 16))
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
             let rows = results
             if model.places == nil {
@@ -122,11 +99,12 @@ struct CommunityList: View {
                         Text(place.name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                             .accessibilityAddTraits(.isHeader)
                             .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                            .listRowInsets(.init(top: 14, leading: 4, bottom: 0, trailing: 4))
+                            .listRowInsets(.init(top: 12, leading: 16, bottom: 0, trailing: 16))
                     } else {
                         ChannelRow(place: place) { preview = place.instance }
-                            .listRowBackground(model.room?.current == place.id ? model.theme.surface : Color(uiColor: .secondarySystemGroupedBackground))
-                            .listRowInsets(.init(top: 13, leading: 14, bottom: 13, trailing: 8))
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(.init(top: 10, leading: 16, bottom: 10, trailing: 16))
+                            .alignmentGuide(.listRowSeparatorLeading) { _ in 62 }
                     }
                 }
             }
@@ -142,8 +120,8 @@ struct CommunityList: View {
                 }
             }
         }
-        .listSectionSpacing(10)
-        .searchable(text: $query, prompt: "搜索会话、成员、公告或摘要")
+        .listStyle(.plain)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话、成员或公告")
         .refreshable { model.send("refresh_community") }
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             PlaceInfo(instance: preview ?? "")
@@ -168,82 +146,102 @@ private struct ChannelRow: View {
         else if canCall { model.join(place.id) }
         else { open() }
     }
-    var body: some View {
-        HStack(alignment: .center, spacing: 9) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 15).fill(live ? Color.leaf.opacity(0.13) : Color.softIris)
-                    if place.avatar.isEmpty {
-                        Image(systemName: live ? "waveform" : place.icon)
-                            .font(.title3.weight(.semibold)).foregroundStyle(live ? Color.leaf : .iris)
-                    } else { Glyphs.label(place.avatar).font(.title2) }
-                }.frame(width: 45, height: 45)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Glyphs.label(place.name).font(.headline).lineLimit(1)
-                        if live { Text("通话中").font(.caption.bold()).foregroundStyle(Color.leaf) }
-                        if place.forum { Text("论坛").font(.caption).foregroundStyle(Color.iris) }
-                        if !place.canBrowse { Image(systemName: "lock.fill").foregroundStyle(.secondary).font(.caption) }
-                        Spacer(minLength: 0)
-                        if let activity = place.activity {
-                            Text(activity).font(.caption2).monospacedDigit()
-                                .foregroundStyle(place.unread > 0 ? Color.iris : .secondary)
-                                .lineLimit(1).fixedSize().layoutPriority(-1)
-                        }
-                        if let count = place.mentions, count > 0 {
-                            Text("@\(count)").font(.caption.bold()).foregroundStyle(Color.iris)
-                        }
-                        if place.unread > 0 {
-                            Text(place.unread >= 100 ? "99+" : "\(place.unread)")
-                                .monospacedDigit().font(.caption2.bold()).foregroundStyle(.white)
-                                .padding(.horizontal, 6).frame(minHeight: 19).background(Color.iris, in: .capsule)
-                        }
-                    }
-                    if !place.announcement.isEmpty {
-                        Label { Glyphs.label(place.announcement).lineLimit(1) } icon: { Image(systemName: "megaphone") }
-                            .font(.footnote).foregroundStyle(Color.iris)
-                    }
-                    if place.canBrowse && !place.voiceOnly && model.hasDraft(in: place.instance) {
-                        Label("草稿", systemImage: "pencil").font(.subheadline.weight(.semibold)).foregroundStyle(Color.iris)
-                    } else if !place.latest.isEmpty {
-                        Glyphs.label(place.excerpt).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
-                    } else if place.members.isEmpty {
-                        Text(!place.canBrowse ? "仅限频道内成员" : place.voiceOnly ? "纯语音" :
-                            place.forum ? "还没有帖子" : "暂无消息").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    if !place.members.isEmpty {
-                        HStack(spacing: 5) {
-                            Label("\(place.members.count)", systemImage: "person.2.fill").fixedSize()
-                            Text(place.members.prefix(6).map(\.nickname).joined(separator: "、")).lineLimit(1)
-                        }.font(.caption).foregroundStyle(live ? Color.leaf : .secondary)
-                    }
-                }
-            }
-            .contentShape(.rect)
-            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
-                switch result {
-                case .first: if voiceOver { open() } else { call() }
-                case .second: open()
-                }
-            })
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { open() }
-            .accessibilityAction(named: "频道信息") { info() }
-            .contextMenu {
-                if !place.direct { Button("频道信息", systemImage: "info.circle", action: info) }
-                if canCall { Button(live ? "当前通话" : "加入语音", systemImage: "headphones", action: call) }
-            }
+    private var summary: String {
+        if !place.canBrowse { return "仅限频道内成员" }
+        if !place.latest.isEmpty { return place.excerpt }
+        if !place.members.isEmpty {
+            return place.members.prefix(5).map(\.nickname).joined(separator: "、")
+        }
+        if !place.announcement.isEmpty { return place.announcement }
+        if place.voiceOnly { return "纯语音" }
+        return place.forum ? "还没有帖子" : "暂无消息"
+    }
 
-            Button {
-                if place.direct { open() } else if canCall { call() } else { info() }
-            } label: {
-                Image(systemName: place.direct ? "chevron.right" : canCall ? (live ? "waveform.circle.fill" : "headphones") : "info.circle")
-                    .foregroundStyle(live ? Color.leaf : .secondary)
-                    .frame(width: 44, height: 44).contentShape(.circle)
+    private var mark: some View {
+        let tint: Color = live ? .leaf : place.direct ? .indigo : .iris
+        return ZStack {
+            Circle().fill(tint.opacity(0.12))
+            if place.avatar.isEmpty {
+                Image(systemName: place.icon).font(.title3.weight(.medium)).foregroundStyle(tint)
+            } else { Glyphs.label(place.avatar).font(.title2).lineLimit(1) }
+        }
+        .frame(width: 50, height: 50)
+        .overlay(alignment: .bottomTrailing) {
+            if live {
+                Image(systemName: "waveform").font(.caption2.bold()).foregroundStyle(.white)
+                    .frame(width: 19, height: 19).background(Color.leaf, in: .circle)
+                    .overlay(Circle().stroke(.white, lineWidth: 2))
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(place.direct ? "打开私聊" : canCall ? (live ? "查看当前通话" : "加入\(place.name)语音") : "频道信息")
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Glyphs.label(place.name).font(.headline).lineLimit(1)
+                if !place.canBrowse {
+                    Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if let activity = place.activity {
+                    Text(activity).font(.caption).monospacedDigit()
+                        .foregroundStyle(place.unread > 0 ? Color.iris : .secondary)
+                        .lineLimit(1).fixedSize()
+                }
+            }
+            HStack(spacing: 5) {
+                if place.canBrowse && !place.voiceOnly && model.hasDraft(in: place.instance) {
+                    Text("草稿").foregroundStyle(Color.red).fixedSize()
+                }
+                Glyphs.label(summary).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                if !place.members.isEmpty && !place.direct {
+                    Label("\(place.members.count)", systemImage: "waveform")
+                        .foregroundStyle(Color.leaf).font(.caption).fixedSize()
+                }
+                if let count = place.mentions, count > 0 {
+                    Text("@\(count)").font(.caption.bold()).foregroundStyle(Color.iris).fixedSize()
+                }
+                if place.unread > 0 {
+                    Text(place.unread >= 100 ? "99+" : "\(place.unread)")
+                        .monospacedDigit().font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 6).frame(minWidth: 21, minHeight: 21).background(Color.iris, in: .capsule)
+                        .fixedSize()
+                }
+            }.font(.subheadline)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: place.direct ? open : info) { mark }
+                .buttonStyle(.plain)
+                .accessibilityLabel(place.direct ? "打开私聊" : "\(place.name)频道信息")
+            details
+                .contentShape(.rect)
+                .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
+                    switch result {
+                    case .first: if voiceOver { open() } else { call() }
+                    case .second: open()
+                    }
+                })
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { open() }
+                .accessibilityAction(named: "频道信息") { info() }
+                .accessibilityActions {
+                    if canCall { Button(live ? "查看当前通话" : "加入语音", action: call) }
+                }
+        }
+        .contextMenu {
+            if !place.direct { Button("频道信息", systemImage: "info.circle", action: info) }
+            if canCall { Button(live ? "当前通话" : "加入语音", systemImage: "headphones", action: call) }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if canCall {
+                Button(live ? "通话" : "加入语音", systemImage: "headphones", action: call).tint(Color.leaf)
+            }
+            if !place.direct { Button("详情", systemImage: "info.circle", action: info).tint(Color.iris) }
         }
     }
 }

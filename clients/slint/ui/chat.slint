@@ -56,121 +56,126 @@ component AttachmentTile inherits Rectangle {
 
 component Message inherits Rectangle {
     in property <Post> item;
-    private property <length> inset: item.grouped ? 5px : 10px;
-    height:max(item.grouped ? (item.read!="" || item.edited ? 46px : 36px) : 62px,
-               rowBody.preferred-height + 2 * inset);
-    background: !State.pins-visible && !root.item.removed && root.item.key==State.find-key ? #fff3cb :
-        !State.pins-visible && root.item.key==State.highlight-key ? #e5e9ff :
-        root.item.floor>0?white:hover.has-hover ? #f9faff : transparent;
-    border-radius:root.item.floor>0?13px:0px;
+    private property <bool> topic:item.floor>0;
+    private property <bool> outgoing:item.mine && !topic;
+    private property <bool> identity:!topic && !item.mine && !State.direct;
+    private property <bool> header:topic || (identity && !item.grouped && !item.removed);
+    private property <bool> decorated:item.labels.title!="" || item.labels.badges.length>0;
+    private property <length> inset:topic?0px:item.grouped?2px:5px;
+    private property <length> limit:min(620px,max(160px,root.width * 0.74 - (identity?40px:0px)));
+    private property <length> gap:identity?60px:18px;
+    private property <length> pad-left:skin.ready?max(10px,skin.skin.left*1px):topic?16px:12px;
+    private property <length> pad-right:skin.ready?max(10px,skin.skin.right*1px):topic?16px:12px;
+    private property <length> stamp-space:topic?0px:time.preferred-width + (root.item.pinned?17px:0px) + 12px;
+    private property <bool> wrap-stamp:!topic && (item.files.length>0 || item.card-title!="" ||
+        measure.preferred-width + pad-left + pad-right + stamp-space > limit || item.removed);
+    private property <length> natural:max(item.files.length>0 || item.card-title!="" ? 330px:0px,
+        root.header ? min(180px,byline.preferred-width + 4px) + (root.decorated?107px:0px) : 0px,
+        root.item.quote!="" ? min(330px,quote-size.preferred-width + 27px) : 0px,
+        root.item.removed ? 116px:0px,measure.preferred-width * 1.04 + 4px + stamp-space);
+    height:surface.height + inset * 2;
+    background:!State.pins-visible && !root.item.removed && root.item.key==State.find-key ? #ffefb5 :
+        !State.pins-visible && root.item.key==State.highlight-key ? #badbef : transparent;
+    measure:=Text {visible:false;text:root.item.plain;font-size:15px;}
+    byline:=Text {visible:false;text:root.item.author;font-size:14px;font-weight:650;}
+    quote-size:=Text {visible:false;text:root.item.quote;font-size:13px;}
+    if root.identity && !root.item.grouped: Avatar {
+        x:14px;y:root.inset + 2px;picture:root.item.picture;worn:root.item.labels;side:36px;letter:root.item.initial;
+        Tooltip {text:@markdown("\{root.item.author}");}
+    }
     hover:=TouchArea {
-        HorizontalLayout {
-            padding-left:20px; padding-right:18px; padding-top:root.inset; padding-bottom:root.inset;spacing:12px;
-            Rectangle {width:38px;
-                if !root.item.grouped: Avatar {picture:root.item.picture;worn:root.item.labels;y:3px;side:37px;letter:root.item.initial;mine:root.item.mine;}
-                if root.item.grouped: VerticalLayout {
-                    alignment:start;
-                    Caption {text:root.item.at;height:20px;font-size:11px;horizontal-alignment:center;}
-                    if root.item.read!="" || root.item.edited: Caption {
-                        text:root.item.edited ? "已编辑" : root.item.read;
-                        height:15px;font-size:11px;horizontal-alignment:center;
-                    }
-                }
-                Tooltip {text:@markdown("\{root.item.author}  \{root.item.at}  \{root.item.read}");}
+        surface:=Rectangle {
+            width:root.topic?root.width:min(root.limit,max(80px,root.natural + root.pad-left + root.pad-right));
+            x:root.topic?0px:root.outgoing?root.width - self.width - 20px:root.gap;
+            y:root.inset;height:stack.preferred-height;
+            background:root.topic || skin.ready?white:root.outgoing?Colors.outgoing:white;
+            border-top-left-radius:root.topic?12px:root.identity && root.item.grouped?6px:15px;
+            border-top-right-radius:root.topic?12px:root.outgoing && root.item.grouped?6px:15px;
+            border-bottom-left-radius:root.topic?12px:root.outgoing?15px:5px;
+            border-bottom-right-radius:root.topic?12px:root.outgoing?5px:15px;
+            skin:=Ornament {key:root.topic?"":root.item.labels.bubble;opacity:0.19;}
+            if skin.skin.corner.still.width>0: ArtLayer {
+                x:parent.width - self.width;y:0px;width:18px;height:18px;art:skin.skin.corner;
             }
-            rowBody:=VerticalLayout {
-                horizontal-stretch:1;spacing:4px;
-                if !root.item.grouped: HorizontalLayout {
-                    height:24px;spacing:8px;
-                    Rich {
-                        value:root.item.author;size:14px;weight:670;ink:root.item.mine?Colors.iris:Colors.ink;
-                        width:min(self.content-width, max(78px,min(root.width * 0.27,180px)));
-                        Tooltip {text:@markdown("\{root.item.author}");}
-                    }
-                    if root.item.labels.title!="" || root.item.labels.badges.length>0: Nameplate {
-                        labels:root.item.labels;horizontal-stretch:1;compact:root.width<505px;
-                    }
-                    if root.item.labels.title=="" && root.item.labels.badges.length==0: Rectangle {horizontal-stretch:1;}
-                    if root.item.pinned: Image {width:14px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.iris;}
-                    if root.item.owner: Caption {text:"楼主";font-size:12px;color:Colors.iris;}
-                    if root.item.floor>0: Caption {text:root.item.floor+" 楼";font-weight:660;color:Colors.ink;}
-                    if root.item.read!="": Caption {text:root.item.read;font-size:12px;}
-                    Caption {text:root.item.at+(root.item.edited?"  ·  已编辑":"");font-size:12px;color:#77819b;}
+            ContextMenuArea {
+                Menu {
+                    MenuItem {title:"回复";enabled:State.can-send && !root.item.removed;activated=>{State.post("reply",root.item.key);}}
+                    MenuItem {title:"复制消息";enabled:root.item.plain!="";activated=>{State.post("copy",root.item.key);}}
+                    MenuItem {title:"子话题";enabled:State.can-start && !root.item.removed && State.topic.key=="";activated=>{State.post("thread",root.item.key);}}
+                    MenuItem {title:root.item.pinned?"取消置顶":"频道置顶";enabled:State.can-pin && !root.item.removed && State.topic.key=="";activated=>{State.post("pin",root.item.key);}}
+                    MenuItem {title:"编辑";enabled:root.item.mine && State.can-send && !root.item.removed && root.item.card-title=="";activated=>{State.post("edit",root.item.key);}}
+                    MenuItem {title:"撤回";enabled:!root.item.removed && (root.item.mine || State.can-moderate);activated=>{State.discard=root.item.key;}}
                 }
-                if root.item.quote!="": Rectangle {
-                    height:30px;background:quote.has-hover?Colors.lilac:#f1f3fa;border-radius:6px;clip:true;
-                    accessible-role:button;accessible-label:"定位原消息 · "+root.item.quote;
-                    accessible-action-default=>{State.post("locate",root.item.key);}
-                    Rectangle {x:0px;width:3px;background:#a4a7f1;}
-                    Caption {x:10px;width:parent.width - 20px;text:root.item.quote; }
-                    quote:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("locate",root.item.key);}}
-                }
-                if root.item.removed: Caption {text:"消息已撤回";font-italic:true;height:22px;}
-                if root.item.plain!="": Rectangle {
-                    height:surface.height;
-                    surface:=Rectangle {
-                        x:0px; height:content.preferred-height;
-                        width:bubble.ready?min(parent.width,max(54px,measure.preferred-width*1.08
-                            + (bubble.skin.left+bubble.skin.right)*1px + 3px)):parent.width;
-                        measure:=Text {visible:false;text:bubble.ready?root.item.plain:"";font-size:15px;}
-                        background:bubble.ready?white:transparent;
-                        bubble:=Ornament {key:root.item.floor==0?root.item.labels.bubble:""; opacity:0.19;}
-                        if bubble.skin.corner.still.width>0: ArtLayer {
-                            x:parent.width - self.width;y:0px;width:18px;height:18px;art:bubble.skin.corner;
+                stack:=VerticalLayout {
+                    padding-left:root.pad-left;padding-right:root.pad-right;spacing:root.topic?9px:4px;
+                    padding-top:skin.ready?max(8px,skin.skin.top*1px):root.topic?15px:8px;
+                    padding-bottom:(skin.ready?max(8px,skin.skin.bottom*1px):root.topic?14px:9px) + (root.wrap-stamp?16px:0px);
+                    if root.header: HorizontalLayout {
+                        height:root.topic?32px:21px;spacing:7px;
+                        if root.topic: Avatar {picture:root.item.picture;worn:root.item.labels;letter:root.item.initial;mine:root.item.mine;side:31px;}
+                        Rich {
+                            value:root.item.author;size:14px;weight:650;ink:Colors.iris;
+                            width:min(self.content-width, 180px,max(75px,surface.width * (root.decorated?0.50:0.86)));
+                            Tooltip {text:@markdown("\{root.item.author}");}
                         }
-                        content:=VerticalLayout {
-                            padding-top:bubble.skin.top*1px; padding-bottom:bubble.skin.bottom*1px;
-                            padding-left:bubble.skin.left*1px; padding-right:bubble.skin.right*1px;
-                            if root.item.emoji-line!="": Rich {value:root.item.emoji-line;size:15px;height:24px;}
-                            if root.item.emoji-line=="": StyledText {
-                                text:root.item.body;default-color:bubble.ready?bubble.skin.ink:#2a324a;default-font-size:15px;
-                                link-color:bubble.ready?bubble.skin.link:Colors.iris;min-width:0px;
-                                link-clicked(target)=>{State.pending-link=target;}
-                            }
+                        if root.decorated: Nameplate {labels:root.item.labels;horizontal-stretch:1;compact:!root.topic;inline:!root.topic;}
+                        if !root.decorated: Rectangle {horizontal-stretch:1;}
+                        if root.item.owner: Caption {text:"楼主";font-size:12px;color:Colors.iris;}
+                        if root.topic: Caption {text:root.item.at+(root.item.edited?"  ·  已编辑":"");font-size:12px;}
+                        if root.topic: Caption {text:root.item.floor+" 楼";font-weight:650;color:Colors.ink;}
+                    }
+                    if root.item.quote!="": Rectangle {
+                        height:29px;background:quote.has-hover?#c1defa:root.outgoing?#bce9cd:#eaf3fb;
+                        border-radius:7px;clip:true;
+                        accessible-role:button;accessible-label:"定位原消息 · "+root.item.quote;
+                        accessible-action-default=>{State.post("locate",root.item.key);}
+                        Caption {x:9px;width:parent.width - 18px;text:root.item.quote;color:root.outgoing?#215f49:#2b5a86;}
+                        quote:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("locate",root.item.key);}}
+                    }
+                    if root.item.removed: Caption {text:"消息已撤回";font-italic:true;height:22px;}
+                    if root.item.plain!="": HorizontalLayout {
+                        if root.item.emoji-line!="": Rich {value:root.item.emoji-line;size:15px;height:23px;horizontal-stretch:1;}
+                        if root.item.simple && root.item.emoji-line=="": Text {
+                            text:root.item.plain;wrap:word-wrap;min-width:0px;horizontal-stretch:1;
+                            line-height-factor:1.28;color:skin.ready?skin.skin.ink:Colors.ink;font-size:15px;
                         }
+                        if !root.item.simple: StyledText {
+                            text:root.item.body;default-color:skin.ready?skin.skin.ink:Colors.ink;default-font-size:15px;
+                            link-color:skin.ready?skin.skin.link:Colors.iris;min-width:0px;horizontal-stretch:1;
+                            link-clicked(target)=>{State.pending-link=target;}
+                        }
+                        if !root.wrap-stamp && !root.topic: Rectangle {width:root.stamp-space;}
+                    }
+                    if root.item.card-title!="": Card {item:root.item;}
+                    for part in root.item.files: AttachmentTile {part:part;}
+                    if State.pins-visible: HorizontalLayout {
+                        alignment:start;height:30px;
+                        Action {label:"查看原消息";light:true;size:13px;height:30px;clicked=>{State.post("original",root.item.key);}}
+                    }
+                    if root.topic && !root.item.removed && State.can-send: HorizontalLayout {
+                        height:30px;alignment:end;
+                        Action {label:"回复";light:true;size:13px;height:30px;clicked=>{State.post("reply",root.item.key);}}
                     }
                 }
-                if root.item.card-title!="": Card { item:root.item; }
-                for part in root.item.files: AttachmentTile { part:part; }
-                if State.pins-visible: HorizontalLayout {
-                    alignment:start;height:30px;
-                    Action {label:"查看原消息";light:true;size:13px;height:30px;clicked=>{State.post("original",root.item.key);}}
-                }
-                if root.item.floor>0 && !root.item.removed && State.can-send: HorizontalLayout {
-                    height:30px;alignment:end;
-                    Action {label:"回复";light:true;size:13px;height:30px;clicked=>{State.post("reply",root.item.key);}}
-                }
+            }
+            time:=Caption {
+                visible:!root.topic;x:parent.width - self.width - root.pad-right;y:parent.height - 23px;
+                width:self.preferred-width;height:18px;font-size:11px;
+                text:(root.item.edited?"已编辑  ":"")+root.item.at+(root.item.read!=""?"  "+root.item.read:"");
+                color:root.outgoing?#356b53:Colors.subtle;
+            }
+            if !root.topic && root.item.pinned: Image {
+                x:time.x - 16px;y:time.y + 3px;width:12px;height:12px;image-fit:contain;
+                source:@image-url("../../assets/lucide/pin.svg");colorize:time.color;
             }
         }
-    if !root.item.removed && hover.has-hover: Rectangle {
-        x: parent.width - self.width - 15px;y:3px;height:34px;
-        width:actions.preferred-width; background:white; border-radius:9px; border-width:1px;border-color:#dfe3f3;
-        actions:=HorizontalLayout {
-            padding-left:3px;padding-right:3px;
-            if State.can-send: Tool {
-                label:"引用回复";icon:@image-url("../../assets/lucide/reply.svg");size:16px;
-                clicked=>{State.post("reply",root.item.key);}
-            }
-            if State.can-start && State.topic.key=="": Tool {
-                label:"开启或查看子话题";icon:@image-url("../../assets/lucide/messages-square.svg");size:16px;
-                clicked=>{State.post("thread",root.item.key);}
-            }
-            if State.can-pin && State.topic.key=="": Tool {
-                label:root.item.pinned?"取消频道置顶":"频道置顶";size:16px;
-                icon:root.item.pinned?@image-url("../../assets/lucide/pin-off.svg"):@image-url("../../assets/lucide/pin.svg");
-                clicked=>{State.post("pin",root.item.key);}
-            }
-            if root.item.mine && State.can-send && root.item.card-title=="": Tool {
-                label:"编辑";icon:@image-url("../../assets/lucide/square-pen.svg");size:16px;
-                clicked=>{State.post("edit",root.item.key);}
-            }
-            if root.item.mine || State.can-moderate: Tool {
-                label:"撤回";icon:@image-url("../../assets/lucide/trash-2.svg");size:16px;danger:true;
-                clicked=>{State.discard=root.item.key;}
-            }
+        if !root.item.removed && hover.has-hover && State.can-send && !root.topic: Tool {
+            x:root.outgoing?surface.x - 38px:surface.x + surface.width + 6px;
+            y:(parent.height - 30px)/2;width:30px;height:30px;border-radius:15px;
+            background:#ffffffce;label:"引用回复";icon:@image-url("../../assets/lucide/reply.svg");size:16px;
+            clicked=>{State.post("reply",root.item.key);}
         }
     }
-}
 }
 
 component EmojiPicker inherits Rectangle {
@@ -210,37 +215,41 @@ component PendingFiles inherits HorizontalLayout {
     Rectangle {horizontal-stretch:1;}
 }
 component Composer inherits Rectangle {
-    private property <bool> formatting: false;
-    height: 124px + (State.files.length>0 || State.uploading?38px:0px) + (formatting?35px:0px) + (State.suggesting?126px:0px) + (State.reply!="" || State.editing!=""?36px:0px);
+    private property <bool> formatting:false;
+    private property <bool> reference:State.reply!="" || State.editing!="";
+    height:input.editor-height + 16px + (State.files.length>0 || State.uploading?36px:0px) + (reference?36px:0px);
+    background:white;
+    Rectangle {y:0px;height:1px;background:Colors.rule;}
     VerticalLayout {
-        padding-left:18px;padding-right:18px;padding-bottom:16px;
-        Rectangle {
-            background:#f7f8fc; border-radius:14px;
-            border-width:1px;border-color:input.focused?#919ceb:#e0e4f0;
-            VerticalLayout {
-                padding:9px;spacing:5px;
-                if State.reply!="" || State.editing!="": HorizontalLayout {
-                    spacing:8px;height:31px;
-                    Image {width:16px; image-fit:contain;source:@image-url("../../assets/lucide/reply.svg");colorize:Colors.iris;}
-                    Caption {horizontal-stretch:1;text:State.editing!=""?"编辑消息":State.reply;}
-                    Tool {enabled:!State.pending;label:"取消";icon:@image-url("../../assets/lucide/x.svg");width:26px;height:26px;clicked=>{State.action(State.editing!=""?"cancel-draft":"cancel-quote");}}
-                }
-                if State.files.length>0 || State.uploading: PendingFiles {}
-                input:=Editor {formatting:root.formatting;}
-                HorizontalLayout {
-                    height:34px;spacing:3px;
-                    Tool {enabled:!State.pending;label:"表情";icon:@image-url("../../assets/lucide/smile.svg");selected:State.picker;clicked=>{State.picker=!State.picker;}}
-                    if State.can-upload && State.media-ready: Tool {label:"发送图片";icon:@image-url("../../assets/lucide/image.svg");enabled:State.allow-file;clicked=>{State.choose("image");}}
-                    if State.can-upload && State.media-ready: Tool {label:"发送视频";icon:@image-url("../../assets/lucide/film.svg");enabled:State.allow-file;clicked=>{State.choose("video");}}
-                    if !State.direct: Tool {label:"提及";icon:@image-url("../../assets/lucide/at-sign.svg");enabled:!State.pending;clicked=>{input.mark("at","");}}
-                    Action {label:"Aa";size:15px;height:34px;light:!root.formatting;enabled:!State.pending;clicked=>{root.formatting=!root.formatting;}}
-                    Hint {height:34px;help:"Aa 设置文字格式。可粘贴截图，Shift + Enter 换行。";}
-                    Rectangle {horizontal-stretch:1;}
-                    Tool {label:State.editing==""?"发送":"保存";solid:true;width:44px;enabled:!State.pending && !State.uploading && (State.draft!="" || State.files.length>0);
-                        icon:State.editing==""?@image-url("../../assets/lucide/send-horizontal.svg"):@image-url("../../assets/lucide/check.svg");
-                        clicked=>{State.submit();}
-                    }
-                }
+        padding-left:12px;padding-right:14px;padding-top:8px;padding-bottom:8px;
+        if root.reference: HorizontalLayout {
+            spacing:10px;height:36px;padding-left:12px;padding-top:3px;padding-bottom:3px;
+            Image {width:17px;image-fit:contain;source:@image-url("../../assets/lucide/reply.svg");colorize:Colors.iris;}
+            Caption {horizontal-stretch:1;text:State.editing!=""?"编辑消息":State.reply;}
+            Tool {enabled:!State.pending;label:"取消";icon:@image-url("../../assets/lucide/x.svg");width:30px;height:30px;
+                clicked=>{State.action(State.editing!=""?"cancel-draft":"cancel-quote");}}
+        }
+        if State.files.length>0 || State.uploading: PendingFiles {height:36px;}
+        HorizontalLayout {
+            height:input.editor-height;spacing:3px;
+            if State.can-upload && State.media-ready: Rectangle {
+                width:36px;
+                Tool {y:parent.height - 38px;label:"发送图片";size:21px;icon:@image-url("../../assets/lucide/image.svg");enabled:State.allow-file;clicked=>{State.choose("image");}}
+            }
+            input:=Editor {horizontal-stretch:1;formatting:root.formatting;}
+            Rectangle {width:35px;
+                Tool {y:parent.height - 38px;label:"文字格式与提及";size:20px;icon:@image-url("../../assets/lucide/plus.svg");
+                    selected:root.formatting;enabled:!State.pending;clicked=>{root.formatting=!root.formatting;State.picker=false;}}
+            }
+            Rectangle {width:37px;
+                Tool {y:parent.height - 38px;enabled:!State.pending;label:"表情";size:22px;icon:@image-url("../../assets/lucide/smile.svg");
+                    selected:State.picker;clicked=>{State.picker=!State.picker;}}
+            }
+            Rectangle {width:42px;
+                Tool {y:parent.height - 40px;label:State.editing==""?"发送":"保存";solid:true;width:38px;height:38px;border-radius:19px;
+                    enabled:!State.pending && !State.uploading && (State.draft!="" || State.files.length>0);
+                    icon:State.editing==""?@image-url("../../assets/lucide/send.svg"):@image-url("../../assets/lucide/check.svg");
+                    clicked=>{State.submit();}}
             }
         }
     }
@@ -451,13 +460,13 @@ component FindBar inherits HorizontalLayout {
 }
 
 component PinnedPreview inherits Rectangle {
-    height:44px;
+    height:40px;
     private property <int> index:0;
     private property <int> current:min(index,max(0,State.pins.length - 1));
     private property <Post> pin:State.pins[current];
     private property <string> newest:State.pins[0].key;
     changed newest=>{self.index=0;}
-    background:click.has-hover || focus.has-focus ? #eef0ff : #f8f9ff;
+    background:click.has-hover || focus.has-focus ? Colors.base : white;
     HorizontalLayout {
         padding-left:18px;padding-right:12px;spacing:9px;
         Rectangle {
@@ -467,7 +476,7 @@ component PinnedPreview inherits Rectangle {
             accessible-action-default=>{State.post("original",root.pin.key);}
             HorizontalLayout {
                 spacing:9px;padding-top:9px;padding-bottom:9px;
-                Rectangle {width:3px;background:Colors.iris;border-radius:2px;}
+                Image {width:16px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.iris;}
                 Caption {text:"置顶";font-weight:650;color:Colors.iris;}
                 Rich {
                     value:root.pin.author;size:13px;weight:620;
@@ -483,8 +492,11 @@ component PinnedPreview inherits Rectangle {
             }
             click:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("original",root.pin.key);}}
         }
+        if State.announcement!="": Tool {
+            label:"查看公告";height:40px;size:16px;icon:@image-url("../../assets/lucide/megaphone.svg");clicked=>{State.details=true;}
+        }
         if State.pins.length>1: HorizontalLayout {
-            padding-top:5px;padding-bottom:5px;
+            padding-top:3px;padding-bottom:3px;
             Caption {text:(root.current + 1)+" / "+State.pins.length;font-size:12px;}
             Tool {
                 icon:@image-url("../../assets/lucide/arrow-down.svg");size:15px;label:"下一条置顶";
@@ -496,6 +508,7 @@ component PinnedPreview inherits Rectangle {
 }
 
 component Messages inherits Rectangle {
+    background:State.topic.key!=""?Colors.base:Colors.chat;
     VerticalLayout {
         if State.finding: FindBar {}
         if !State.finding && !State.pins-visible && State.topic.key=="" && State.pins.length>0: PinnedPreview {}
@@ -515,7 +528,7 @@ component Messages inherits Rectangle {
         if !State.can-send && State.loaded: Caption {text:"只读频道";height:46px;horizontal-alignment:center;}
     }
     if State.picker: TouchArea {clicked=>{State.picker=false;}}
-    if State.picker: EmojiPicker {x:19px; y:parent.height - self.height - 64px;}
+    if State.picker: EmojiPicker {x:parent.width - self.width - 16px;y:max(0px,parent.height - self.height - 64px);}
 }
 
 component DiscussionTools inherits HorizontalLayout {

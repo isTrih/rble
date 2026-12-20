@@ -54,15 +54,19 @@ fn in_game() -> bool {
             QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
         )
 }
+fn launch_link(link: slint::SharedString) {
+    if !platform::open_link(&link) {
+        with_app(|app| app.update_error("无法打开链接，请检查是否已安装对应的应用。"));
+    }
+}
+
 fn bind_login(app: &LoginWindow) {
     let state = app.global::<State>();
     state.on_pieces(view::pieces);
     app.global::<Tester>()
         .on_action(|action| with_app(|app| app.check(&action)));
     state.on_update_app(|| with_app(Controller::delivery));
-    state.on_launch(|link| {
-        platform::open_browser(&link);
-    });
+    state.on_launch(launch_link);
     let weak = app.as_weak();
     state.on_login(move |username, password, code, mode, remember| {
         let Some(app) = weak.upgrade() else { return };
@@ -151,9 +155,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
         }
     });
     ui.on_update_app(|| with_app(Controller::delivery));
-    ui.on_launch(|link| {
-        platform::open_browser(&link);
-    });
+    ui.on_launch(launch_link);
     ui.on_emoji(|s| with_app(|c| c.emoji(&s)));
     overlay.global::<State>().on_pieces(view::pieces);
     overlay.on_action(|name| {

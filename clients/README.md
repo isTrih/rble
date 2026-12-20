@@ -6,6 +6,10 @@
 
 The Slint, SwiftUI and Compose front ends consume state changes from one Rust session. They do not link the upstream desktop SDK. A local installation ID is scoped by server. The OS vault holds a rotating login grant. The local SQLite cache holds preferences, including per-member playback levels. Enter a hostname or IP with a valid certificate for that name. Native clients use 64739 HTTPS/WSS and 64738 TLS/UDP.
 
+## Message links
+
+Desktop, iOS, Android and watchOS recognize literal HTTP, HTTPS and app links such as `tg://resolve?domain=rble` on the receiving device. The shared parser skips inline code and mentions, keeps the original text and sends no preview requests. Confirm the actual destination before handing it to the operating system. Some handlers are unavailable on watchOS.
+
 ## Before sign-in
 
 桌面、iOS 和 Android 可选择登录窗的耳机图标打开“连接与声音”。“检测连接”只检查 HTTPS 就绪、语音 TLS 协议握手和一次公开 UDP 状态回显，不登录账号或占用语音连接。前两项是包含建立连接的用时。UDP 结果只说明本次探测是否有响应及其往返时间。
@@ -42,7 +46,9 @@ Packaging rejects unexpected files and links. On Windows compare `Get-FileHash -
 
 On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/macos-arm64/Rble.app build/slint` for a disposable test. For distribution supply the notarized app and a new output folder without `--check`. The tool requires a matching Developer ID Installer identity and validates the expanded payload. Notarize and staple the PKG, verify it with `spctl --assess --type install`, then calculate the final SHA-256. The built-in updater checks an Ed25519-signed, expiring manifest and verifies the downloaded installer again before opening it. Downloads continue during calls. The installer cannot close a call or discard pending drafts or transfers, even if work starts during verification.
 
-登录后单击频道浏览文字和成员，双击进入语音。语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
+登录后，左栏是最近会话，点搜索框展开筛选。单击频道浏览文字，点标题查看公告、文件、置顶和语音成员。双击频道进入语音。切到其他会话时，左下角仍显示正在说话的成员。个人、管理和更新入口在左上角菜单。
+
+语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
 
 ## Chat and management
 
