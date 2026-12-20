@@ -5,16 +5,18 @@ struct Conversation: View {
     let page: Timeline
     @State private var following = true
     @State private var navigating = false
-    @State private var unread = false
+    @State private var newCount = 0
+    @State private var returnTo: Int64?
+    @State private var highlighted: Int64?
     @State private var bottomVisible = false
     private var topic: Bool { page.topic != nil }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: topic ? 12 : 20) {
+                LazyVStack(alignment: .leading, spacing: topic ? 12 : 6) {
                     if let first = page.messages.first, topic && first.floor == 1 {
-                        MessageRow(post: first, access: page.access).id(first.id)
+                        row(first, previous: nil)
                         HStack {
                             Text("全部回复").font(.headline)
                             Text("\(page.topic?.replies ?? 0)").font(.subheadline).foregroundStyle(.secondary)
@@ -31,11 +33,11 @@ struct Conversation: View {
                         ContentUnavailableView("还没有消息", systemImage: "bubble.left.and.bubble.right")
                             .padding(.vertical, 45)
                     }
-                    ForEach(page.messages.dropFirst(topic && page.messages.first?.floor == 1 ? 1 : 0)) { post in
-                        MessageRow(post: post, access: page.access).id(post.id)
+                    ForEach(page.messages.enumerated().dropFirst(topic && page.messages.first?.floor == 1 ? 1 : 0),
+                            id: \.element.id) { index, post in
+                        row(post, previous: index > 0 ? page.messages[index - 1] : nil)
                     }
                     Color.clear.frame(height: 1).id("end")
-                        .onScrollVisibilityChange { bottomVisible = $0 }
                 }
                 .padding(.horizontal).padding(.top)
             }
@@ -54,46 +56,159 @@ struct Conversation: View {
             .onScrollGeometryChange(for: Bool.self) { geo in
                 Self.nearEnd(geo)
             } action: { _, atBottom in
-                if navigating {
-                    following = atBottom
-                    if atBottom { unread = false }
+                bottomVisible = atBottom
+                if navigating || atBottom { following = atBottom }
+                if atBottom {
+                    newCount = 0
                 }
             }
             .task(id: bottomVisible && !model.protected ? page.messages.last?.id : nil) {
                 guard bottomVisible, !model.protected, let id = page.messages.last?.id else { return }
                 try? await Task.sleep(for: .milliseconds(350))
-                if !Task.isCancelled { _ = model.messageAction(["kind": "seen", "id": id]) }
+                if !Task.isCancelled {
+                    #if DEBUG && targetEnvironment(simulator)
+                    DebugChecks.latestVisible = id
+                    #endif
+                    _ = model.messageAction(["kind": "seen", "id": id])
+                }
             }
-            .onChange(of: page.messages.last?.id) { previous, _ in
-                if !topic && following || page.messages.last?.author == model.account?.id {
+            .onChange(of: page.messages.last?.id) { previous, latest in
+                guard let latest, let previous, latest > previous else { return }
+                if following && (!topic || bottomVisible) {
                     jumpToEnd(proxy)
-                } else if previous != nil { unread = true }
+                } else if !bottomVisible || !following {
+                    newCount += page.messages.reversed().prefix(while: { $0.id > previous }).count
+                }
             }
-            if topic ? unread : !following {
-                Button(unread ? (topic ? "新回复" : "新消息") : "回到底部", systemImage: "arrow.down") {
+            .onChange(of: model.messagePosition, initial: true) { _, position in
+                guard let position else { return }
+                model.messagePosition = nil
+                if let target = position.target {
+                    returnTo = position.origin
+                    locate(target, proxy)
+                } else {
                     jumpToEnd(proxy)
                 }
-                .buttonStyle(.glass).font(.subheadline)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                .padding(.horizontal)
+            }
+            .task(id: highlighted) {
+                guard highlighted != nil else { return }
+                try? await Task.sleep(for: .milliseconds(1_400))
+                if !Task.isCancelled { highlighted = nil }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                VStack(spacing: 10) {
+                    if let origin = returnTo, page.messages.contains(where: { $0.id == origin }) {
+                        Button {
+                            returnTo = nil
+                            locate(origin, proxy)
+                        } label: {
+                            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+                        }.accessibilityLabel("返回引用处")
+                    }
+                    if !bottomVisible && !page.messages.isEmpty {
+                        Button { jumpToEnd(proxy) } label: {
+                            Image(systemName: "chevron.down").fontWeight(.semibold).frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(topic ? "跳到最新回复" : "跳到最新消息")
+                        .accessibilityValue(newCount > 0 ? "\(newCount) 条新消息" : "")
+                        .accessibilityIdentifier("latest-message")
+                        .overlay(alignment: .top) {
+                            if newCount > 0 {
+                                Text(newCount > 99 ? "99+" : "\(newCount)").font(.caption.bold()).monospacedDigit()
+                                    .foregroundStyle(.white).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
+                                    .background(Color.iris, in: .capsule).offset(y: -9).allowsHitTesting(false)
+                            }
+                        }
+                    }
+                }
+                .buttonStyle(.glass).buttonBorderShape(.circle).tint(Color.iris)
+                .padding(.trailing, 14).padding(.bottom, 10)
             }
         }
         if page.access.send { Composer() }
     }
 
     private static func nearEnd(_ geo: ScrollGeometry) -> Bool {
-        geo.visibleRect.maxY >= geo.contentSize.height - 65
+        // A 1-point sentinel may be rounded out of the viewport by safe-area
+        // insets. Compare the actual bounds with a small rounding allowance.
+        geo.containerSize.height > 0 && geo.contentSize.height > 0 &&
+            geo.visibleRect.maxY >= geo.contentSize.height - 3
     }
 
     private func track(_ geo: ScrollGeometry) {
         following = Self.nearEnd(geo)
-        if following { unread = false }
+        if following { newCount = 0; returnTo = nil }
+    }
+
+    private func row(_ post: Post, previous: Post?) -> some View {
+        let date = Date(timeIntervalSince1970: Double(post.createdAt))
+        let calendar = Calendar.current
+        let sameDay = previous.map {
+            calendar.isDate(Date(timeIntervalSince1970: Double($0.createdAt)), inSameDayAs: date)
+        } ?? false
+        let grouped = !topic && sameDay && previous.map { post.groups(after: $0) } == true
+        return VStack(spacing: 12) {
+            if !topic && !sameDay {
+                Text(calendar.isDateInToday(date) ? "今天" : calendar.isDateInYesterday(date) ? "昨天" :
+                     date.formatted(.dateTime.year().month().day()))
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 4).background(.thinMaterial, in: .capsule)
+            }
+            MessageRow(post: post, access: page.access, grouped: grouped)
+                .background(highlighted == post.id ? Color.iris.opacity(0.12) : .clear, in: .rect(cornerRadius: 14))
+                #if DEBUG && targetEnvironment(simulator)
+                .onScrollVisibilityChange(threshold: 0.2) { visible in
+                    if visible && highlighted == post.id { DebugChecks.located = post.id }
+                }
+                #endif
+        }
+        .padding(.top, topic || grouped ? 0 : 9)
+        .id(post.id)
+    }
+
+    private func locate(_ id: Int64, _ proxy: ScrollViewProxy) {
+        guard page.messages.contains(where: { $0.id == id }) else { return }
+        following = id == page.messages.last?.id
+        highlighted = id
+        proxy.scrollTo(id, anchor: .center)
     }
 
     private func jumpToEnd(_ proxy: ScrollViewProxy) {
         following = true
-        unread = false
+        newCount = 0
+        returnTo = nil
+        highlighted = nil
         proxy.scrollTo("end", anchor: .bottom)
+    }
+}
+
+private struct SwipeReply: ViewModifier {
+    let enabled: Bool
+    let reply: () -> Void
+    @GestureState private var amount: CGFloat = 0
+    private let threshold: CGFloat = 56
+
+    private func distance(_ translation: CGSize) -> CGFloat {
+        guard -translation.width > abs(translation.height) * 1.5 else { return 0 }
+        return min(threshold * 1.3, -translation.width)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: -amount)
+            .background(alignment: .trailing) {
+                Image(systemName: "arrowshape.turn.up.left.fill").foregroundStyle(Color.iris)
+                    .frame(width: 44, height: 44).background(Color.softIris, in: .circle)
+                    .opacity(min(1, amount / threshold)).accessibilityHidden(true).allowsHitTesting(false)
+            }
+            .sensoryFeedback(.impact(weight: .medium), trigger: amount >= threshold) { _, ready in ready }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16, coordinateSpace: .global)
+                    .updating($amount) { value, amount, _ in amount = distance(value.translation) }
+                    .onEnded { value in
+                        if distance(value.translation) >= threshold { reply() }
+                    }, isEnabled: enabled
+            )
     }
 }
 
@@ -102,6 +217,7 @@ struct MessageRow: View {
     @Environment(\.openURL) private var openURL
     let post: Post
     let access: Timeline.Access
+    var grouped = false
     var dismiss: (() -> Void)?
     @State private var withdrawing = false
     @State private var newThread = false
@@ -132,7 +248,10 @@ struct MessageRow: View {
         let own = post.author == model.account?.id
         let thread = post.floor != nil
         HStack(alignment: .top, spacing: 10) {
-            if !own && !thread { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId, equipment: post.equipment) }
+            if !own && !thread {
+                if grouped { Color.clear.frame(width: 36, height: 1) }
+                else { Avatar(name: post.nickname, size: 36, asset: post.avatarAssetId, equipment: post.equipment) }
+            }
             VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 5) {
                 HStack(spacing: 5) {
                     if let floor = post.floor {
@@ -145,21 +264,28 @@ struct MessageRow: View {
                         Text("\(floor) 楼").monospacedDigit().fontWeight(.medium)
                     }
                     if post.pinned && !thread { Image(systemName: "pin.fill").foregroundStyle(Color.iris) }
-                    if !own && !thread { Glyphs.label(post.nickname).fontWeight(.medium).lineLimit(1) }
+                    if !own && !thread && !grouped { Glyphs.label(post.nickname).fontWeight(.medium).lineLimit(1) }
                     if !thread { Text(Date(timeIntervalSince1970: Double(post.createdAt)), style: .time) }
                     if own && model.selected?.direct == true {
                         Text((model.timeline?.peerRead ?? 0) >= post.id ? "已读" : "未读")
                     }
                     if post.editedAt != nil { Text("已编辑") }
                 }.font(.caption).foregroundStyle(.secondary)
-                Nameplate(equipment: post.equipment)
+                if !grouped { Nameplate(equipment: post.equipment) }
                 if let content = post.content {
                     VStack(alignment: .leading, spacing: 9) {
                         if let quote = post.quote {
-                            Text("\(quote.nickname)  \(quote.summary ?? "消息已撤回")")
-                                .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                                .padding(.leading, 8)
+                            Button {
+                                if model.messageAction(["kind": "locate", "id": quote.id, "origin": post.id]) { dismiss?() }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(quote.nickname).fontWeight(.semibold).foregroundStyle(Color.iris).lineLimit(1)
+                                    Text(quote.summary ?? "消息已撤回").foregroundStyle(.secondary).lineLimit(2)
+                                }
+                                .font(.footnote).padding(.horizontal, 9).padding(.vertical, 6)
+                                .background(Color.iris.opacity(0.08), in: .rect(cornerRadius: 7))
                                 .overlay(alignment: .leading) { Capsule().fill(Color.iris).frame(width: 3) }
+                            }.buttonStyle(.plain).accessibilityHint("跳转到原消息")
                         }
                         if !content.runs.isEmpty {
                             rich(content.runs)
@@ -200,6 +326,8 @@ struct MessageRow: View {
             .padding(thread ? 15 : 0)
             .background(thread ? Color(uiColor: .systemBackground) : .clear, in: .rect(cornerRadius: 15))
         }
+        .modifier(SwipeReply(enabled: access.send && post.content != nil && model.draft.pending == nil &&
+                             model.draft.editing == nil && dismiss == nil, reply: reply))
         .alert("开启子话题", isPresented: $newThread) {
             TextField("话题标题", text: $threadTitle)
             Button("取消", role: .cancel) {}

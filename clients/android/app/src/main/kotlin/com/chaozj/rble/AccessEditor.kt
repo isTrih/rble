@@ -23,13 +23,29 @@ private val scoped = listOf(0, 8, 9, 10, 11, 12, 13, 20, 23)
 
 internal fun Account.canManageRole(id: Long, priority: Long, mask: Long, highest: Long): Boolean = when (id) {
     1L -> false
-    2L -> 2L in roles
+    2L -> has(4) && 2L in roles
     else -> has(4) && priority < highest && mask and permissions.inv() == 0L
 }
+
+// Editing an implicit default is separate from assigning roles to a person.
+internal fun Account.canEditRolePermissions(id: Long, serverAllows: Boolean, protected: Boolean): Boolean =
+    has(4) && serverAllows && when (id) {
+        1L -> 2L in roles
+        2L -> false
+        else -> !protected
+    }
+
+internal fun Account.canOverride(subject: String, id: Long): Boolean =
+    has(4) && id > 0 && (subject == "user" || subject == "role" && id != 2L && (id != 1L || 2L in roles))
 
 private fun AdminHub.allows(role: JSONObject, roles: List<JSONObject>): Boolean {
     val highest = roles.filter { it.rowId in actor.roles }.maxOfOrNull { it.optLong("priority") } ?: 0
     return actor.canManageRole(role.rowId, role.optLong("priority"), role.optLong("permissions"), highest)
+}
+
+internal fun AdminHub.editableRole(role: JSONObject, list: List<JSONObject>): Boolean {
+    val allowed = if (role.has("can_edit_permissions")) role.optBoolean("can_edit_permissions") else allows(role, list)
+    return actor.canEditRolePermissions(role.rowId, allowed, role.optBoolean("protected"))
 }
 
 @Composable
@@ -38,7 +54,7 @@ internal fun AssignRole(hub: AdminHub, role: JSONObject) {
     val id = role.rowId
     val canEdit = hub.allows(role, hub.page.rows) && !hub.busy
     var assigned by remember(member.rowId, id) { mutableStateOf(id in member.ids("roles") || id == 1L) }
-    val name = role.text("name")
+    val name = if (id == 1L) "默认成员" else role.text("name")
     fun assign(add: Boolean) {
         hub.ask((if (add) "授予" else "移除") + " $name 并使成员重新登录？") {
             hub.submit(obj("kind" to "assign", "user" to member.rowId, "role" to id, "grant" to add), false) { assigned = add }
@@ -58,15 +74,26 @@ internal fun AssignRole(hub: AdminHub, role: JSONObject) {
 @Composable
 internal fun EditRole(hub: AdminHub) {
     val original = hub.row
-    val readonly = original.has("id") && (original.optBoolean("protected") ||
-        !hub.allows(original, hub.parent?.page?.rows.orEmpty()))
+    val member = original.rowId == 1L
+    val readonly = !hub.actor.has(4) || original.has("id") && !hub.editableRole(original, hub.parent?.page?.rows.orEmpty())
     var name by remember { mutableStateOf(original.text("name")) }
     var priority by remember { mutableStateOf(original.optInt("priority", 10).toString()) }
     var mask by remember { mutableLongStateOf(original.optLong("permissions")) }
     var metadata by remember { mutableStateOf(original.formatted("metadata")) }
+    fun save() {
+        if (readonly || hub.busy) return
+        val meta = metadata.asObject() ?: return Calls.notice("请检查 JSON 格式。")
+        val level = priority.toIntOrNull() ?: return
+        hub.submit(obj("kind" to "role", "id" to original.number("id"),
+            "body" to obj("name" to name, "priority" to level, "permissions" to mask.toString(), "metadata" to meta)))
+    }
     AdminForm {
-        AdminField("角色名称", name, enabled = !readonly) { name = it }
-        AdminField("优先级", priority, enabled = !readonly) { priority = it }
+        if (member) {
+            AdminLine("默认成员", if (readonly) "仅 Owner 可修改默认权限。" else "适用于所有现有成员和新成员。频道和个人的权限覆写仍会生效。")
+        } else {
+            AdminField("角色名称", name, enabled = !readonly) { name = it }
+            AdminField("优先级", priority, enabled = !readonly) { priority = it }
+        }
         Pane {
             bits.forEachIndexed { index, label ->
                 val bit = 1L shl index
@@ -78,13 +105,12 @@ internal fun EditRole(hub: AdminHub) {
                 }
             }
         }
-        AdminField("扩展资料 · JSON", metadata, 8, !readonly) { metadata = it }
+        if (!member) AdminField("扩展资料 · JSON", metadata, 8, !readonly) { metadata = it }
         if (!readonly) Button(onClick = {
-            val meta = metadata.asObject()
-            if (meta == null) Calls.notice("请检查 JSON 格式。")
-            else hub.submit(obj("kind" to "role", "id" to original.number("id"),
-                "body" to obj("name" to name, "priority" to priority.toInt(), "permissions" to mask.toString(), "metadata" to meta)))
-        }, enabled = !hub.busy && name.isNotBlank() && (priority.toIntOrNull() ?: 0) in 1..999999) { Text("保存角色") }
+            if (member) hub.ask("将默认权限应用到所有现有成员和新成员？") { save() } else save()
+        }, enabled = !hub.busy && name.isNotBlank() && if (member) {
+            priority == "0" && mask != original.optLong("permissions")
+        } else (priority.toIntOrNull() ?: 0) in 1..999999) { Text(if (member) "保存默认权限" else "保存角色") }
     }
 }
 
@@ -98,8 +124,11 @@ internal fun EditRule(hub: AdminHub, places: List<Place>) {
     var target by remember { mutableStateOf(rule.optLong("subject_id", 1).toString()) }
     var allow by remember { mutableLongStateOf(rule.optLong("allow")) }
     var deny by remember { mutableLongStateOf(rule.optLong("deny")) }
-    val editable = (allow or deny) and hub.actor.permissions.inv() == 0L
+    val subjectId = target.toLongOrNull() ?: 0L
+    val editable = hub.actor.canOverride(subject, subjectId) &&
+        (rule.optLong("allow") or rule.optLong("deny")) and hub.actor.permissions.inv() == 0L
     fun save(remove: Boolean) {
+        if (!editable || hub.busy) return
         val body = obj("scope" to scope, "resource" to resource.toLong(), "subject" to subject, "subject_id" to target.toLong(),
             "allow" to if (remove) "0" else allow.toString(), "deny" to if (remove) "0" else deny.toString())
         hub.submit(obj("kind" to "override", "body" to body))
@@ -114,6 +143,9 @@ internal fun EditRule(hub: AdminHub, places: List<Place>) {
         }
         if (scope != "server") AdminField("资源 ID", resource, enabled = creating) { resource = it }
         AdminField("对象 ID", target, enabled = creating) { target = it }
+        if (!editable && subject == "role" && subjectId in 1L..2L) {
+            Text(if (subjectId == 2L) "Owner 权限不可覆写。" else "仅 Owner 可覆写默认成员权限。")
+        }
         Pane {
             for (index in scoped) {
                 val bit = 1L shl index

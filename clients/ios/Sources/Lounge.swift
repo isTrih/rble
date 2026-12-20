@@ -37,6 +37,7 @@ struct Lounge: View {
                     ChannelScreen(destination: destination)
                 }
         }
+        .padding(.top, model.inCall && !model.path.isEmpty ? CallOverlay.dockHeight : 0)
         .overlay { CallOverlay() }
         .sheet(isPresented: $direct) { NewConversation().withNotices() }
         .sheet(isPresented: $library.presented) { FileBrowser() }
@@ -141,6 +142,9 @@ private struct ChannelScreen: View {
                         if let page = model.timeline {
                             ForEach(page.pins) { post in
                                 MessageRow(post: post, access: page.access, dismiss: { pins = false })
+                                Button("查看原消息", systemImage: "arrow.turn.down.right") {
+                                    if model.messageAction(["kind": "locate", "id": post.id]) { pins = false }
+                                }.buttonStyle(.borderless)
                             }
                         }
                     }.padding()

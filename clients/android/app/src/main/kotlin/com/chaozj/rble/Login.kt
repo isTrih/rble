@@ -40,6 +40,17 @@ internal fun Login(state: CallState) {
     var rememberLogin by rememberSaveable { mutableStateOf(true) }
     var register by rememberSaveable { mutableStateOf(false) }
     var reset by rememberSaveable { mutableStateOf(false) }
+    var lastReset by rememberSaveable { mutableIntStateOf(state.resetRevision) }
+    LaunchedEffect(state.resetRevision) {
+        if (state.resetRevision != lastReset) {
+            lastReset = state.resetRevision
+            if (reset) {
+                password.clearText()
+                invite.clearText()
+                reset = false
+            }
+        }
+    }
     var checks by remember(state.ready, state.busy, state.inCall) { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
@@ -63,7 +74,7 @@ internal fun Login(state: CallState) {
             "password" to password.text.toString(), "invite" to invite.text.toString().trim().takeIf { register }, "remember" to rememberLogin)
         if (accepted) {
             password.clearText()
-            if (reset) { reset = false; invite.clearText() }
+            if (reset) invite.clearText()
         }
     }
     Column(
@@ -124,7 +135,9 @@ internal fun Login(state: CallState) {
             textObfuscationMode = TextObfuscationMode.Hidden,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             onKeyboardAction = { login() })
-        if (!reset) {
+        if (reset) {
+            Small("请私下向服务器管理员领取重置码，15 分钟内有效。", maxLines = 3)
+        } else {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(rememberLogin, { rememberLogin = it }, enabled = enabled)
                 Text("保持登录", fontSize = 14.sp)

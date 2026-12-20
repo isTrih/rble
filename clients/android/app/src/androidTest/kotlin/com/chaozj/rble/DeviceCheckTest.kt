@@ -113,15 +113,18 @@ class DeviceCheckTest {
         if (requestAgain) microphonePrompt(allow = true)
         compose.waitUntil(5000) { checkup.sample?.phase == "recording" }
         check(Calls.hasMic())
-        compose.onNodeWithContentDescription("试音降噪").assertIsNotEnabled()
-        compose.onNodeWithText("重新检测").assertIsNotEnabled()
         val recording = checkup.request
         check(!Calls.current.inCall && Calls.service == null)
-        compose.runOnIdle {
+        // The recorder uses a real clock. Waiting for Compose and the GPU to
+        // settle first can let a short capture finish on a busy simulator.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            check(checkup.mode == DeviceCheck.Mode.Audio)
             checkup.report(old, result.copy(udp = null))
             checkup.sample(old, CheckSample("complete", 100, 0))
             check(checkup.report == result && checkup.mode == DeviceCheck.Mode.Audio)
         }
+        compose.onNodeWithContentDescription("试音降噪").assertIsNotEnabled()
+        compose.onNodeWithText("重新检测").assertIsNotEnabled()
         compose.waitUntil(4000) { checkup.sample?.phase == "playing" }
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT >= 31) check(manager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)

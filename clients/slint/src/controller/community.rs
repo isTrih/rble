@@ -282,6 +282,7 @@ impl Controller {
         let ui = self.window.global::<State>();
         let Some(page) = snapshot else {
             if self.snapshot.take().is_some() {
+                messages::clear_position(&ui);
                 ui.set_loaded(false);
                 ui.set_can_send(false);
                 ui.set_can_upload(false);
@@ -306,6 +307,21 @@ impl Controller {
         self.seen();
     }
 
+    pub(super) fn message_position(
+        &self,
+        destination: chat::Destination,
+        target: Option<i64>,
+        origin: Option<i64>,
+    ) {
+        // messages() already validates the channel instance and topic before caching.
+        if self.visible
+            && self.inbox.current.as_ref() == Some(&destination)
+            && let Some(view) = &self.snapshot
+        {
+            messages::position(&self.window.global::<State>(), view, target, origin);
+        }
+    }
+
     pub(super) fn seen(&mut self) {
         let Some(page) = self.snapshot.as_ref() else {
             return;
@@ -314,6 +330,7 @@ impl Controller {
         if !self.visible
             || ui.get_panel() != 0
             || ui.get_pins_visible()
+            || ui.get_show_topics()
             || ui.get_viewer()
             || ui.get_new_chat()
             || (!ui.get_at_bottom()

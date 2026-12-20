@@ -5,7 +5,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 #[derive(Default)]
 pub(super) struct Editor {
-    pending: Option<u32>,
+    pub(super) pending: Option<u32>,
 }
 fn omit_nulls(value: &mut Value) {
     if let Value::Object(map) = value {
@@ -198,7 +198,8 @@ impl Editor {
 }
 impl Controller {
     pub fn config_action(&mut self, action: &str) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         if !ui.get_can_configure() || ui.get_panel() != 8 || ui.get_config_busy() {
             return;
         }

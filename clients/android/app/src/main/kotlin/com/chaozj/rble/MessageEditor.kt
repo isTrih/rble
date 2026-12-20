@@ -64,8 +64,7 @@ private fun Candidates(select: (Recipient) -> Unit) {
  * Android's composing range intact during IME edits (including Pinyin). */
 @Composable
 internal fun MessageEditor(page: Chat, editor: ChatEditor, post: Boolean = false,
-    media: Boolean = false, send: @Composable () -> Unit = {}) {
-    val focus = remember { FocusRequester() }
+    media: Boolean = false, focus: FocusRequester = remember { FocusRequester() }, send: @Composable () -> Unit = {}) {
     val enabled = editor.pending.value == null
     var formats by remember { mutableStateOf(false) }
     var field by remember(editor, editor.edit.value) {

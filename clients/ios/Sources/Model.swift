@@ -13,6 +13,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     static let shared = Model()
     var host = "chat.trih.top"
     var busy = false
+    private(set) var resetRevision = 0
     var resumable = false
     var account: Account?
     var theme = ServerTheme()
@@ -70,6 +71,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         didSet { if oldValue.last != path.last { selectPage(from: oldValue.last) } }
     }
     var timeline: Timeline?
+    var messagePosition: MessagePosition?
     @ObservationIgnored private var drafts: [Destination: Draft] = [:]
     var selected: Place? { places?.first { $0.instance == path.last?.instance } }
     var callSheet = false
@@ -619,6 +621,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             drafts[old] = draft
         }
         timeline = nil
+        messagePosition = nil
         recipients.clear()
         files.discardPreviews(includeArtwork: false)
         draft = path.last.flatMap { drafts.removeValue(forKey: $0) } ?? Draft()
@@ -673,6 +676,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .busy(let value):
             busy = value
             if value { checks.stop(); checks.presented = false }
+        case .passwordReset(let text):
+            failed = false
+            message = text
+            resetRevision &+= 1
         case .connectionCheck(let report): checks.receive(report)
         case .soundCheck(let id, let state): checks.receive(id, state)
         case .appearance(let value):
@@ -790,7 +797,9 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
                 guard view.channel.instance == path.last?.instance, view.topic?.id == path.last?.topic else { return }
                 timeline = view
                 if view.channel.profile.voiceOnly { draft = Draft() }
-            } else { timeline = nil }
+            } else { timeline = nil; messagePosition = nil }
+        case .messagePosition(let destination, let position):
+            if path.last == destination, timeline != nil { messagePosition = position }
         case .topicGone(let destination):
             guard destination.topic != nil else { return }
             drafts[destination] = nil

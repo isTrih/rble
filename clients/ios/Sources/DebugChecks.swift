@@ -10,6 +10,8 @@ import UIKit
 enum DebugChecks {
     private static var started = false
     static var adminVisible = false
+    static var latestVisible: Int64?
+    static var located: Int64?
     private struct Failure: Error { let step: String }
     private static func wait(_ step: String, until condition: () -> Bool) async throws {
         for _ in 0..<150 {
@@ -47,6 +49,8 @@ enum DebugChecks {
 
     private static func presentation() throws {
         try routes()
+        let reset = try JSONDecoder().decode(NativeEvent.self, from: Data(#"{"type":"password_reset","message":"ok"}"#.utf8))
+        guard case .passwordReset("ok") = reset else { throw Failure(step: "reset event") }
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
               window.traitCollection.userInterfaceStyle == .light else { throw Failure(step: "light interface") }
         let preview = SwitcherPreview()
@@ -407,6 +411,28 @@ enum DebugChecks {
         let state = try await request(["kind": "status"])
         guard state.flag("voice_online"), state.number("voice_members") > 0,
               state.flag("media_configured"), state.number("schema") >= 10 else { throw Failure(step: "server status") }
+        if state.number("schema") >= 18 {
+            let session = model.room?.session
+            let action: Fields = ["kind": "list", "resource": "roles"]
+            let roles = try await request(action).items("roles")
+            guard let actor = model.account, let member = roles.first(where: { $0.id == 1 }),
+                  let owner = roles.first(where: { $0.id == 2 }),
+                  member.number("permissions") == 3841, actor.canEditPermissions(member, roles: roles),
+                  !actor.canEditPermissions(owner, roles: roles), !actor.canOverride("role", id: 2)
+            else { throw Failure(step: "owner role boundaries") }
+            let delegate = Account(id: 9, avatarAssetId: nil, equipment: nil, username: "tester", nickname: "管理",
+                                   bio: "", permissions: actor.permissions, level: 0, xp: 0, roles: [1, 3])
+            guard !delegate.canEditPermissions(member, roles: roles), !delegate.canOverride("role", id: 1),
+                  !delegate.canEditPermissions(owner, roles: roles) else { throw Failure(step: "delegated role boundaries") }
+            for mask in ["1793", "3841"] {
+                let body: Fields = ["name": member.text("name"), "priority": 0, "metadata": member.object("metadata"),
+                                    "permissions": mask]
+                _ = try await request(["kind": "role", "id": member.id, "body": body])
+                let updated = try await request(action).items("roles").first { $0.id == 1 }
+                guard updated?.number("permissions") == Int64(mask), model.room?.session == session,
+                      model.room?.udp == true else { throw Failure(step: "default member permissions and voice") }
+            }
+        }
         if state.number("schema") >= 16 {
             let releases = try await request(["kind": "releases"])
             guard releases.raw["history"] is [Fields], releases.items("items").isEmpty else { throw Failure(step: "release catalog") }
@@ -480,7 +506,8 @@ enum DebugChecks {
         for operation in ["disable", "enable", "signout", "reset"] {
             let result = try await request(["kind": "account", "action": operation, "id": target.id])
             if operation == "reset" {
-                guard !result.text("resetCode").isEmpty, model.admin.secret != nil else { throw Failure(step: "reset") }
+                guard result.raw["resetCode"] == nil, model.admin.secret?.title == "密码重置码",
+                      model.admin.secret?.value.isEmpty == false else { throw Failure(step: "reset") }
                 model.admin.hideSecrets()
             }
             let page = try await request(["kind": "list", "resource": "users", "q": String(target.id)])
@@ -695,10 +722,34 @@ enum DebugChecks {
                     model.timeline?.messages.last?.content?.runs.first?.bold == true
                 }
                 guard let first = model.timeline?.messages.last else { throw Failure(step: "first") }
+                let navigation = env["RBLE_NAVIGATION"] == "1"
+                if navigation {
+                    model.draft = Draft(text: (1...26).map { "翻阅历史 · 第 \($0) 行" }.joined(separator: "\n"))
+                    model.submit()
+                    try await wait("scrollback") {
+                        model.draft.pending == nil && model.timeline?.messages.last?.id != first.id
+                    }
+                }
                 model.draft = Draft(text: "收到！", replyingTo: first.id)
                 model.submit()
                 try await wait("quote") { model.draft.pending == nil && model.timeline?.messages.last?.quote?.id == first.id }
                 guard let reply = model.timeline?.messages.last else { throw Failure(step: "reply") }
+                if navigation {
+                    try await wait("sent visible") { latestVisible == reply.id }
+                    guard model.messageAction(["kind": "locate", "id": first.id, "origin": reply.id]) else {
+                        throw Failure(step: "locate request")
+                    }
+                    try await wait("source visible") { located == first.id }
+                    if env["RBLE_SCREENSHOT"] == "1" {
+                        try "ready".write(to: base.appending(path: "located"), atomically: true, encoding: .utf8)
+                        try await wait("navigation screenshot") {
+                            FileManager.default.fileExists(atPath: base.appending(path: "located-captured").path)
+                        }
+                    }
+                    _ = model.messageAction(["kind": "locate", "id": reply.id])
+                    try await wait("return visible") { located == reply.id }
+                    guard model.visit?.entered == visit.entered else { throw Failure(step: "navigation changed call") }
+                }
                 model.draft = Draft(text: "我来了！ 👋", editing: reply.id)
                 model.submit()
                 try await wait("edit") { model.draft.pending == nil && model.timeline?.messages.last?.content?.text == "我来了！ 👋" }

@@ -155,11 +155,6 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
             with_app(|c| c.post(&op, &id));
         }
     });
-    ui.on_extension(|op, id| with_app(|c| c.extension_action(&op, &id)));
-    ui.on_catalog_action(|op, value| with_app(|c| c.catalog_action(&op, &value)));
-    ui.on_release_action(|action| with_app(|c| c.release_action(&action)));
-    ui.on_config_action(|action| with_app(|c| c.config_action(&action)));
-    ui.on_manage(|op, id| with_app(|c| c.manage(&op, &id)));
     ui.on_update_app(|| with_app(Controller::delivery));
     ui.on_launch(|link| {
         platform::open_browser(&link);

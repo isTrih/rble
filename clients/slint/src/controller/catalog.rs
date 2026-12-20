@@ -223,7 +223,8 @@ impl Catalog {
 
 impl Controller {
     fn dispatch_catalog(&mut self, op: Operation) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         self.admin_serial = self.admin_serial.wrapping_add(1);
         let request = self.admin_serial;
         if self.desktop.dispatch(Command::Manage {
@@ -233,11 +234,12 @@ impl Controller {
             self.catalog.pending = Some(request);
             ui.set_catalog_busy(true);
         } else {
-            self.update_error("操作未送出，请稍后重试。");
+            self.admin_error("操作未送出，请稍后重试。");
         }
     }
     fn list_catalog(&mut self, member: Option<u64>, next: bool) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         let resource = if member.is_some() {
             AdminList::Grants
         } else if ui.get_can_catalog() {
@@ -261,7 +263,8 @@ impl Controller {
         });
     }
     pub(super) fn catalog_reply(&mut self, data: Option<Value>) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         self.catalog.pending = None;
         ui.set_catalog_busy(false);
         let target = self.catalog.after_write.take();
@@ -289,7 +292,8 @@ impl Controller {
         self.catalog.render(&ui);
     }
     pub(super) fn upload_art(&mut self, path: PathBuf) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         self.admin_serial = self.admin_serial.wrapping_add(1);
         let request = format!("catalog-{}", self.admin_serial);
         let action = MediaAction::Cosmetic {
@@ -302,7 +306,7 @@ impl Controller {
             self.catalog.upload = Some(request);
             ui.set_catalog_uploading(true);
         } else {
-            self.update_error("请稍后重试。");
+            self.admin_error("请稍后重试。");
         }
     }
     pub(super) fn clear_catalog(&mut self) {
@@ -311,10 +315,13 @@ impl Controller {
                 action: Box::new(MediaAction::Cancel { request }),
             });
         }
-        self.catalog.clear(&self.window.global::<State>());
+        if let Some(window) = &self.admin {
+            self.catalog.clear(&window.global::<State>());
+        }
     }
     pub fn catalog_action(&mut self, action: &str, value: &str) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         if ui.get_panel() != 11
             || !(ui.get_can_catalog() || ui.get_can_grant())
             || ui.get_catalog_busy()
@@ -368,7 +375,7 @@ impl Controller {
             "more" if self.catalog.more => return self.list_catalog(self.catalog.member, true),
             "holdings" if ui.get_can_grant() => {
                 let Some(member) = number(&ui.get_catalog_target()) else {
-                    return self.update_error("请填写成员 ID。");
+                    return self.admin_error("请填写成员 ID。");
                 };
                 return self.list_catalog(Some(member), false);
             }
@@ -392,7 +399,7 @@ impl Controller {
             "back" => return self.catalog.close_editor(&ui),
             "save" if ui.get_can_catalog() && ui.get_catalog_edit() => {
                 let Some(operation) = self.catalog.operation(&ui) else {
-                    return self.update_error("请检查素材、排序和样式参数。");
+                    return self.admin_error("请检查素材、排序和样式参数。");
                 };
                 if !ui.get_catalog_active() && self.catalog.editing.is_some() {
                     (
@@ -407,7 +414,7 @@ impl Controller {
             }
             "grant" if ui.get_can_grant() && self.catalog.member.is_none() => {
                 let Some(member) = number(&ui.get_catalog_target()) else {
-                    return self.update_error("请填写成员 ID。");
+                    return self.admin_error("请填写成员 ID。");
                 };
                 let Some(item) = item.filter(|it| it["active"] == true) else {
                     return;
@@ -417,10 +424,10 @@ impl Controller {
                     (None, "长期".into())
                 } else {
                     let Some(n) = number(&days).filter(|n| *n <= 36500) else {
-                        return self.update_error("请填写 1 至 36500 天，或留空。");
+                        return self.admin_error("请填写 1 至 36500 天，或留空。");
                     };
                     let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-                        return self.update_error("请检查系统时间。");
+                        return self.admin_error("请检查系统时间。");
                     };
                     (Some((now.as_secs() + n * 86400) as i64), format!("{n} 天"))
                 };

@@ -21,6 +21,11 @@ pub struct ChatRequest {
     pub topic: Option<i64>,
     pub action: ChatAction,
 }
+impl ChatRequest {
+    fn belongs_to(&self, dest: &Destination) -> bool {
+        self.channel == dest.channel && self.instance == dest.instance && self.topic == dest.topic
+    }
+}
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChatAction {
@@ -40,6 +45,10 @@ pub enum ChatAction {
         pinned: bool,
     },
     Older,
+    Locate {
+        id: i64,
+        origin: Option<i64>,
+    },
     MoreTopics,
     Seen {
         id: i64,
@@ -175,8 +184,73 @@ struct Visit<'a> {
     session: &'a Session,
     emit: &'a Emit,
     snapshot: Option<Snapshot>,
+    sent: Option<i64>,
 }
+
+fn contains(page: &Snapshot, id: i64) -> bool {
+    page.messages.binary_search_by_key(&id, |m| m.id).is_ok()
+}
+
+fn sent_visible(sent: &mut Option<i64>, page: &Snapshot) -> bool {
+    sent.take_if(|id| contains(page, *id)).is_some()
+}
+
 impl Visit<'_> {
+    fn position(&self, target: Option<i64>, origin: Option<i64>) {
+        (self.emit)(Update::MessagePosition {
+            destination: self.dest.clone(),
+            target,
+            origin,
+        });
+    }
+
+    // The receipt may arrive before the timeline. Wait for the actual
+    // server id, even when another member has already appended a reply.
+    fn follow_sent(&mut self) {
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| sent_visible(&mut self.sent, s))
+        {
+            self.position(None, None);
+        }
+    }
+
+    // Only page backward for a quote or pin already visible to this member.
+    // Never cross the selected topic or exceed the regular history window.
+    async fn locate(
+        &mut self,
+        id: i64,
+        origin: Option<i64>,
+        cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>,
+    ) -> Result<()> {
+        while let Some(page) = self.snapshot.as_ref() {
+            if contains(page, id) {
+                self.position(Some(id), origin.filter(|&source| contains(page, source)));
+                return Ok(());
+            }
+            let Some(before) = page.before.filter(|&cursor| id > 0 && cursor > id) else {
+                break;
+            };
+            if page.messages.len() >= WINDOW {
+                break;
+            }
+            self.fetch(&Fetch::Older(before), cards).await?;
+            if self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.before)
+                .is_some_and(|v| v >= before)
+            {
+                break;
+            }
+        }
+        (self.emit)(Update::Failure {
+            message: "原消息已移除或超出当前可加载的记录。",
+        });
+        Ok(())
+    }
+
     fn publish(&mut self, cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>, force: bool) {
         let changed = {
             let data = cards.borrow_and_update();
@@ -224,22 +298,30 @@ impl Visit<'_> {
                     && s.channel.instance == page.channel.instance
             })
         {
+            self.follow_sent();
             return Ok(());
         }
         merge(&mut self.snapshot, page, before.is_some())?;
         // A card update may already have been consumed before this older
         // history page arrived. Reapply the newest known revision on merge.
         self.publish(cards, true);
+        self.follow_sent();
         Ok(())
     }
-    async fn command(&self, request: &ChatRequest) -> Result<Fetch> {
+    async fn command(
+        &mut self,
+        request: &ChatRequest,
+        cards: &mut watch::Receiver<BTreeMap<i64, MemberCard>>,
+    ) -> Result<Fetch> {
         let Some(view) = self.snapshot.as_ref() else {
             return Err(Error::Api(409, "channel_changed".into()));
         };
-        if request.channel != self.dest.channel
-            || view.channel.instance != request.instance
-            || request.topic != self.dest.topic
-        {
+        if !request.belongs_to(&self.dest) || view.channel.instance != request.instance {
+            // An automatic read receipt can be waiting in the queue when
+            // the user opens another conversation. Never send it there.
+            if matches!(request.action, ChatAction::Seen { .. }) {
+                return Ok(Fetch::None);
+            }
             return Err(Error::Api(409, "channel_changed".into()));
         }
         match &request.action {
@@ -262,6 +344,17 @@ impl Visit<'_> {
                 return Ok(Fetch::Full);
             }
             ChatAction::Older => return Ok(view.before.map_or(Fetch::Newer, Fetch::Older)),
+            ChatAction::Locate { id, origin } => {
+                let referenced = view.messages.iter().chain(&view.pins).any(|row| {
+                    Some(row.id) == *origin && row.quote.as_ref().is_some_and(|q| q.id == *id)
+                });
+                if !contains(view, *id) && !referenced && !view.pins.iter().any(|row| row.id == *id)
+                {
+                    return Err(Error::Api(409, "channel_changed".into()));
+                }
+                self.locate(*id, *origin, cards).await?;
+                return Ok(Fetch::None);
+            }
             ChatAction::Pin { id, pinned } => {
                 self.session.pin_message(&self.dest, *id, *pinned).await?
             }
@@ -272,11 +365,12 @@ impl Visit<'_> {
             ChatAction::Send { message } => {
                 let result = self.session.send_message(&self.dest, message).await;
                 // The same nonce is safe after an ambiguous network outcome.
-                if matches!(result, Err(Error::Transport | Error::Timeout)) {
-                    self.session.send_message(&self.dest, message).await?;
+                let id = if matches!(result, Err(Error::Transport | Error::Timeout)) {
+                    self.session.send_message(&self.dest, message).await?
                 } else {
-                    result?;
-                }
+                    result?
+                };
+                self.sent = Some(id);
             }
         }
         Ok(Fetch::Newer)
@@ -338,7 +432,7 @@ impl Visit<'_> {
                 },
                 command=commands.recv()=>{
                     let Some(command)=command else{return Ok(())};
-                    let result=self.command(&command).await;
+                    let result=self.command(&command,cards).await;
                     command.action.acknowledge(result.is_ok(),self.emit);
                     match result {
                         Ok(request)=>next=Some(request),
@@ -369,6 +463,7 @@ pub(super) async fn run(
                     dest,
                     session,
                     snapshot: None,
+                    sent: None,
                     emit,
                 }
                 .run(&mut commands, &mut changes, &mut cards)
@@ -391,6 +486,30 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_receipts_never_target_another_instance_or_topic() {
+        let read = ChatRequest {
+            channel: 4,
+            instance: "before".into(),
+            topic: Some(10),
+            action: ChatAction::Seen { id: 13 },
+        };
+        let mut dest = Destination {
+            channel: 4,
+            instance: "before".into(),
+            topic: Some(10),
+        };
+        assert!(read.belongs_to(&dest));
+        dest.topic = None;
+        assert!(!read.belongs_to(&dest));
+        dest.topic = Some(10);
+        dest.instance = "after".into();
+        assert!(!read.belongs_to(&dest));
+        dest.instance = "before".into();
+        dest.channel = 5;
+        assert!(!read.belongs_to(&dest));
+    }
+
     fn message(id: i64) -> chat::Message {
         chat::Message {
             floor: None,
@@ -426,6 +545,16 @@ mod tests {
             peer_read: None,
             opener: None,
         }
+    }
+    #[test]
+    fn follow_only_the_confirmed_send_once_after_it_enters_the_timeline() {
+        let mut sent = Some(102);
+        assert!(!sent_visible(&mut sent, &page(11, &[99, 101])));
+        assert!(!sent_visible(&mut sent, &page(12, &[99, 101, 103])));
+        let merged = page(13, &[99, 101, 102, 103]);
+        assert!(sent_visible(&mut sent, &merged));
+        assert!(!sent_visible(&mut sent, &merged));
+        assert!(!sent_visible(&mut None, &merged));
     }
     #[test]
     fn a_card_updates_matching_authors_and_pins_without_rolling_back_newer_messages() {

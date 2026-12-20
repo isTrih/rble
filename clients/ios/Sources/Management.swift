@@ -60,11 +60,12 @@ struct Entry: Identifiable {
     func received(_ key: UInt32, data: Fields?) {
         guard let callback = pending.removeValue(forKey: key) else { return }
         var reply = data
-        let issued = reply?.removeValue(forKey: "token") as? String
-        if let data, let value = issued ?? ((data["code"] ?? data["resetCode"]) as? String),
-           !model.protected, model.account?.manages == true {
-            let title = issued != nil ? "机器人令牌" : (data["code"] != nil ? "邀请码" : "密码重置码")
-            secret = (title, value, Entry(raw: data).date(issued != nil ? "expires_at" : "expiresAt"))
+        // Keep issued credentials out of list models and mutation callbacks.
+        for (field, title) in [("token", "机器人令牌"), ("code", "邀请码"), ("resetCode", "密码重置码")] {
+            if let value = reply?.removeValue(forKey: field) as? String, let data,
+               !model.protected, model.account?.manages == true {
+                secret = (title, value, Entry(raw: data).date(field == "token" ? "expires_at" : "expiresAt"))
+            }
         }
         callback(reply)
     }
@@ -78,12 +79,10 @@ struct OneTimeValue: View {
         NavigationStack {
             if let item = model.admin.secret {
                 VStack(spacing: 18) {
-                    if item.title != "机器人令牌" || revealed {
+                    if revealed {
                         Text(verbatim: item.value).font(.body.monospaced()).privacySensitive()
                     }
-                    if item.title == "机器人令牌" {
-                        Button(revealed ? "隐藏" : "显示", systemImage: revealed ? "eye.slash" : "eye") { revealed.toggle() }
-                    }
+                    Button(revealed ? "隐藏" : "显示", systemImage: revealed ? "eye.slash" : "eye") { revealed.toggle() }
                     Text("\(item.expiry) 失效 · 关闭后不再显示").font(.footnote).foregroundStyle(.secondary)
                     Button(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc") {
                         UIPasteboard.general.setItems([["public.utf8-plain-text": item.value]],
@@ -319,6 +318,10 @@ private struct MemberControl: View {
     @State private var edit = false
     private let titles = ["reset": "重置密码", "signout": "强制下线", "disable": "禁用账号", "enable": "启用账号"]
     private var member: Entry { page.rows.first { $0.id == original.id } ?? original }
+    private var target: String {
+        let name = member.text("username")
+        return name.isEmpty ? "成员 #\(member.id)" : "@\(name) · #\(member.id)"
+    }
     private func ask(_ op: String) { action = op; confirm = true }
 
     var body: some View {
@@ -370,12 +373,12 @@ private struct MemberControl: View {
         }
         .navigationTitle(member.text("nickname"))
         .navigationDestination(isPresented: $edit) { LevelEditor(member: member, page: page) }
-        .confirmationDialog("\(titles[action] ?? "") · \(member.text("nickname"))？",
+        .confirmationDialog("\(titles[action] ?? "") · \(target)？",
                             isPresented: $confirm, titleVisibility: .visible) {
             Button(titles[action] ?? "确认", role: .destructive) {
                 page.mutate(model, ["kind": "account", "action": action, "id": member.id])
             }
-        } message: { Text(action == "reset" ? "旧密码会立即失效，并生成限时重置码。" : "该成员的现有会话会失效。") }
+        } message: { Text(action == "reset" ? "旧密码和所有登录会话将立即失效。请先核实身份，再将 15 分钟内有效的一次性重置码私下交给本人。" : "该成员的现有会话会失效。") }
     }
 }
 

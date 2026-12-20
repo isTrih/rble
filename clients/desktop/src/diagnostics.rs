@@ -294,7 +294,7 @@ impl Trace {
                 accounts, voice, ..
             } if accounts.ok && voice.ok => "check_ok",
             Update::ConnectionCheck { .. } => "check_failed",
-            Update::Failure { .. } => "error",
+            Update::Failure { .. } | Update::AdminFeedback { success: false, .. } => "error",
             _ => return,
         });
     }

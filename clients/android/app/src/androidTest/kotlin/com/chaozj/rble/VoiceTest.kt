@@ -332,6 +332,34 @@ class VoiceTest {
         compose.waitUntilExactlyOneExists(hasText("通话成员"), 5000)
         icon("返回")
         val schema = manage(obj("kind" to "status")).optInt("schema")
+        if (schema >= 18) {
+            val actor = checkNotNull(Calls.current.account)
+            fun defaults() = manage(obj("kind" to "list", "resource" to "roles"))
+                .entries("roles").first { it.rowId == 1L }
+            val member = defaults()
+            check(member.optLong("permissions") == 3841L && member.optBoolean("can_edit_permissions"))
+            check(actor.canEditRolePermissions(1, true, true) && !actor.canEditRolePermissions(2, true, true))
+            val delegate = actor.copy(roles = listOf(1, 3))
+            check(!delegate.canEditRolePermissions(1, true, true) && !delegate.canOverride("role", 1))
+            compose.onNodeWithText("角色与权限").performScrollTo().performClick()
+            compose.waitUntilExactlyOneExists(hasText("默认成员"), 8_000)
+            compose.onNodeWithText("Owner").performScrollTo().performClick()
+            compose.onNodeWithText("保存角色").assertDoesNotExist()
+            icon("返回")
+            for (mask in listOf(1793L, 3841L)) {
+                compose.waitUntilExactlyOneExists(hasText("默认成员"), 8_000)
+                compose.onNodeWithText("默认成员").performScrollTo().performClick()
+                compose.onNodeWithText("保存默认权限").assertIsNotEnabled()
+                compose.onNodeWithText("上传媒体").performScrollTo().performClick()
+                compose.onNodeWithText("保存默认权限").assertIsEnabled().performScrollTo().performClick()
+                click("取消")
+                click("保存默认权限")
+                click("确认")
+                compose.waitUntilExactlyOneExists(hasText("创建角色"), 8_000)
+                check(defaults().optLong("permissions") == mask)
+            }
+            icon("返回")
+        }
         if (schema >= 14) configureClients()
         if (schema >= 15) {
             for ((tab, action) in listOf("插件" to "安装插件", "机器人" to "新建机器人")) {
@@ -348,6 +376,12 @@ class VoiceTest {
         click("新建邀请")
         click("生成邀请码")
         compose.waitUntil(10_000) { compose.onAllNodesWithText("复制").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("显示").assertExists()
+        val probe = CallState()
+        val invalid = decodeUpdate(obj("type" to "failure", "message" to "bad_reset"))!!(probe)
+        check(invalid.resetRevision == probe.resetRevision)
+        val recovered = decodeUpdate(obj("type" to "password_reset", "message" to "ok"))!!(invalid)
+        check(recovered.resetRevision == probe.resetRevision + 1 && recovered.noticeOnPage)
         click("完成")
         icon("返回")
         icon("返回")
@@ -452,10 +486,54 @@ class VoiceTest {
         compose.waitUntilExactlyOneExists(hasText(person.caption), 5000)
         click(person.caption)
         waitFor("private chat") { it.selected?.direct == true && it.chat?.send == true }
+        val previousReceipt = Calls.current.receipt
         compose.onNodeWithTag("composer").performTextInput("你好")
+        settleKeyboard()
+        compose.onNodeWithTag("composer").assertTextContains("你好")
         icon("发送")
+        waitFor("private receipt") { it.receipt != previousReceipt }
+        check(Calls.current.receipt?.second == true)
         waitFor("private message") { it.chat?.messages?.lastOrNull()?.text == "你好" }
         check(!Calls.current.inCall)
+    }
+
+    private fun messageNavigation() {
+        val page = checkNotNull(Calls.current.chat)
+        val reply = page.messages.last { it.author == Calls.current.account?.id && it.text == "收到" }
+        val source = checkNotNull(reply.quoteId)
+        val composer = compose.onNodeWithTag("composer")
+        val history = compose.onNodeWithTag("history")
+        val latest = hasContentDescription("跳到最新消息")
+        fun send(text: String) {
+            composer.performTextInput(text)
+            icon("发送")
+            compose.waitUntil(8000) {
+                Calls.current.chat?.messages?.lastOrNull()?.text == text && Calls.current.messagePosition == null
+            }
+            compose.waitUntilDoesNotExist(latest, 4000)
+        }
+        fun scrollTo(id: Long) {
+            history.performScrollToIndex(checkNotNull(Calls.current.chat?.displayIndex(id)))
+            compose.waitUntilExactlyOneExists(latest, 4000)
+        }
+        send((1..26).joinToString("\n") { "翻阅历史 · 第 $it 行" })
+        scrollTo(reply.id)
+        compose.onNodeWithText("┃ " + reply.quote).performClick()
+        compose.waitUntilExactlyOneExists(hasContentDescription("返回引用处"), 4000)
+        compose.onNodeWithTag("post-$source").assertIsDisplayed()
+        screenshot("located")
+        icon("返回引用处")
+        compose.waitUntilDoesNotExist(hasContentDescription("返回引用处"), 4000)
+        compose.onNodeWithTag("post-${reply.id}").assertIsDisplayed()
+        icon("跳到最新消息")
+        compose.waitUntilDoesNotExist(latest, 4000)
+        scrollTo(source)
+        compose.onNodeWithTag("post-$source").performTouchInput { swipeLeft() }
+        compose.waitUntil(4000) { MediaFiles.editor.reply.value?.id == source }
+        composer.assertIsFocused()
+        send("从历史回到最新")
+        check(Calls.current.chat?.messages?.lastOrNull()?.quoteId == source)
+        compose.onNodeWithText("从历史回到最新").assertIsDisplayed()
     }
 
     @Test fun voiceMessagingAndBackground() {
@@ -595,6 +673,8 @@ class VoiceTest {
         check(Calls.current.receipt?.second == true) { "Reply was rejected" }
         waitFor("quote") { it.chat?.messages?.any { message -> message.text == "收到" && message.author == it.account?.id && message.quote != null } == true }
         screenshot("chat")
+        messageNavigation()
+        check(Calls.current.room?.channel == other.id && Calls.current.room?.session == session)
         if (InstrumentationRegistry.getArguments().getString("media") == "true") {
             icon("提及")
             compose.waitForIdle()

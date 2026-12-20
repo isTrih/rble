@@ -55,19 +55,19 @@ export component ExtensionsAdmin inherits VerticalLayout {
         if State.ext-editing && !State.ext-ticket: VerticalLayout {
             spacing:10px;horizontal-stretch:1;
             HorizontalLayout {height:34px;spacing:8px;
-                LineEdit {text<=>State.ext-name;enabled:root.editing && State.ext-id=="";horizontal-stretch:1;placeholder-text:"名称";}
+                LineEdit {text<=>State.ext-name;edited=>{State.ext-dirty=true;}enabled:root.editing && State.ext-id=="";horizontal-stretch:1;placeholder-text:"名称";}
                 if !State.ext-plugins: Caption {text:"有效天数";}
-                if !State.ext-plugins: LineEdit {text<=>State.ext-days;enabled:root.enabled;width:65px;}
-                if State.ext-plugins: LineEdit {text<=>State.ext-version;enabled:root.editing;placeholder-text:"版本号";width:95px;}
+                if !State.ext-plugins: LineEdit {text<=>State.ext-days;edited=>{State.ext-dirty=true;}enabled:root.enabled;width:65px;}
+                if State.ext-plugins: LineEdit {text<=>State.ext-version;edited=>{State.ext-dirty=true;}enabled:root.editing;placeholder-text:"版本号";width:95px;}
                 if State.ext-plugins && State.ext-editable: Action {label:State.ext-hash==""?"选择 WASM":"替换模块";enabled:root.editing;clicked=>{State.extension("choose","");}}
             }
             if State.ext-status!="": TextEdit {min-height:48px;max-height:64px;preferred-height:60px;text:State.ext-status;read-only:true;wrap:word-wrap;}
             if State.ext-hash!="": Text {text:"SHA-256  "+State.ext-hash;wrap:char-wrap;font-size:11px;color:Colors.subtle;}
             if State.ext-plugins: HorizontalLayout {height:32px;spacing:6px;
-                LineEdit {text<=>State.ext-roles;enabled:root.editing;placeholder-text:"角色 ID，逗号分隔";horizontal-stretch:1;}
-                LineEdit {text<=>State.ext-cosmetics;enabled:root.editing;placeholder-text:"装扮 ID，逗号分隔";horizontal-stretch:1;}
+                LineEdit {text<=>State.ext-roles;edited=>{State.ext-dirty=true;}enabled:root.editing;placeholder-text:"角色 ID，逗号分隔";horizontal-stretch:1;}
+                LineEdit {text<=>State.ext-cosmetics;edited=>{State.ext-dirty=true;}enabled:root.editing;placeholder-text:"装扮 ID，逗号分隔";horizontal-stretch:1;}
             }
-            if State.ext-plugins: TextEdit {min-height:56px;max-height:80px;preferred-height:68px;text<=>State.ext-settings;read-only:!root.editing;wrap:word-wrap;placeholder-text:"配置 JSON · 勿填密钥";}
+            if State.ext-plugins: TextEdit {min-height:56px;max-height:80px;preferred-height:68px;text<=>State.ext-settings;edited=>{State.ext-dirty=true;}read-only:!root.editing;wrap:word-wrap;placeholder-text:"配置 JSON · 勿填密钥";}
             ListView {for r in State.ext-choices: HorizontalLayout {
                 height:34px;
                 if r.badge: Caption {text:r.title;color:Colors.iris;font-weight:600;}

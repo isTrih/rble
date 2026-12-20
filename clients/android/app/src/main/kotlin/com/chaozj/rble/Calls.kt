@@ -151,6 +151,10 @@ internal object Calls {
         return true
     }
 
+    fun consumePosition(position: MessagePosition) {
+        if (current.messagePosition === position) state.value = current.copy(messagePosition = null)
+    }
+
     fun chat(page: Chat, action: JSONObject): Boolean {
         if (current.chat?.destination != page.destination || current.selection != page.destination) return false
         return Native.command("chat", "request" to page.destination.json().put("action", action))

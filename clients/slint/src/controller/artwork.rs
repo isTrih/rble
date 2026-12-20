@@ -159,5 +159,6 @@ impl Controller {
             }
         }
         super::apply_appearance(&ui, next.clone());
+        self.sync_admin_media();
     }
 }

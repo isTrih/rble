@@ -44,6 +44,7 @@ try {
     SIMCTL_CHILD_RBLE_SWITCH_APPS: switchApps ? "1" : "0",
     SIMCTL_CHILD_RBLE_EXPIRE: expire ? "1" : "0",
     SIMCTL_CHILD_RBLE_LIVE_ACTIVITY: activity ? "1" : "0",
+    SIMCTL_CHILD_RBLE_NAVIGATION: flags.includes("--navigation") ? "1" : "0",
     SIMCTL_CHILD_RBLE_SCREENSHOT: screenshots ? "1" : "0"
   });
   const result = join(dir, "result");
@@ -51,11 +52,12 @@ try {
   const saved = new Set<string>();
   const started = Date.now();
   while (!existsSync(result) && Date.now() - started < (switchApps ? 110000 : 60000)) {
-    if (screenshots) for(const stage of ["home","forum","manager","thread"]){
+    if (screenshots) for(const stage of ["home","forum","manager","thread","located"]){
       if(!saved.has(stage)&&existsSync(join(dir,stage))){
         await Bun.sleep(600);
         simulator(["io",device,"screenshot",join(sandbox,"ios-"+stage+".png")]);
         if(stage==="manager") writeFileSync(join(dir,"manager-captured"),"done",{mode:0o600});
+        if(stage==="located") writeFileSync(join(dir,"located-captured"),"done",{mode:0o600});
         saved.add(stage);
       }
     }
@@ -110,6 +112,7 @@ try {
     console.log("PASS iOS local compression, audio track and dimensions, input/output bytes", sizes);
   }
   if (activity) console.log("PASS Live Activity creation, channel switch, privacy toggle and immediate dismissal");
+  if (flags.includes("--navigation")) console.log("PASS iOS visible sent message, off-screen quote and return, same voice visit");
   if (expire) console.log("PASS 42s suspended, real server expiry, recovered room and visit, live playback, no mic");
   else if (switched) console.log("PASS 35s app switch" + (suspend ? " (21s suspended)" : "") + ", same process / session / visit, no reconnect, live playback, no mic");
   console.log("PASS iOS light appearance, switcher privacy, actual output mapping, " + (admin ? "admin and pin" : "member") + ", anonymous checks, cancellation, interruption during reconnect, headset privacy, TLS, UDP, diagnostics, tunnel recovery, profile, IP privacy, devices, pre-voice chat, quote, edit, withdraw, move, logout");

@@ -11,7 +11,7 @@ export function vectors(destination: string) {
     "send-horizontal","chevron-right","headphones","plus","pin","user-round","smartphone",
     "shield-check","check","ellipsis","square-pen","info","globe","headset","x","palette",
     "hash","arrow-left","arrow-up","arrow-down","message-square-text","settings-2",
-    "trash-2","audio-lines","lock-keyhole","image","film","play","link-2",
+    "trash-2","audio-lines","lock-keyhole","image","film","play","link-2","badge-check",
   ];
   for(const name of icons) {
     const raw=readFileSync(join(import.meta.dir,"../assets/lucide",name+".svg"),"utf8");

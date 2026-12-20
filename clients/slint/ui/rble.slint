@@ -7,6 +7,8 @@ import { State } from "state.slint";
 export { Reading, Tester } from "check.slint";
 export { LoginWindow } from "signin.slint";
 export { VoiceWindow } from "overlays.slint";
+export { AdminWindow } from "management.slint";
+export { Console, PermissionRow, AdminSection } from "access.slint";
 export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, Post, Attachment, ArtworkLayer, Skin, State } from "state.slint";
 
 export component MainWindow inherits Window {
@@ -21,5 +23,5 @@ export component MainWindow inherits Window {
     if State.new-chat: NewChat {}
     if State.viewer: MediaViewer {}
     if State.about: About {}
-    if State.confirm-logout || State.removing!="" || State.discard!="" || State.archive!="" || State.pending-link!="": Confirm {}
+    if State.confirm-logout || State.removing!="" || State.discard!="" || State.pending-link!="": Confirm {}
 }

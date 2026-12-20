@@ -69,6 +69,7 @@ impl Manager {
         ui.set_ext_choices(ModelRc::default());
         ui.set_ext_busy(false);
         ui.set_ext_editing(false);
+        ui.set_ext_dirty(false);
         ui.set_ext_ticket(false);
         ui.set_ext_name("".into());
         ui.set_ext_id("".into());
@@ -119,6 +120,7 @@ impl Manager {
         let plugin = ui.get_ext_plugins();
         let m = &item["manifest"];
         ui.set_ext_editing(true);
+        ui.set_ext_dirty(false);
         ui.set_ext_id(id.into());
         ui.set_ext_confirm("".into());
         ui.set_ext_enabled(item["enabled"] == true);
@@ -300,7 +302,7 @@ impl Manager {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn copy_private(value: &str) -> bool {
+pub(super) fn copy_private(value: &str) -> bool {
     #[cfg(target_os = "macos")]
     use arboard::SetExtApple;
     #[cfg(windows)]
@@ -314,13 +316,15 @@ fn copy_private(value: &str) -> bool {
     paste.text(value).is_ok()
 }
 #[cfg(not(any(target_os = "macos", windows)))]
-fn copy_private(_: &str) -> bool {
+pub(super) fn copy_private(_: &str) -> bool {
     false
 }
 
 impl Controller {
     fn accept_module(&mut self, (hash, bytes): (String, String)) {
-        self.window.global::<State>().set_ext_hash(hash.into());
+        let Some(window) = &self.admin else { return };
+        window.global::<State>().set_ext_hash(hash.into());
+        window.global::<State>().set_ext_dirty(true);
         self.extensions.module = Some(bytes);
     }
 
@@ -330,7 +334,8 @@ impl Controller {
     }
 
     pub(super) fn extension_reply(&mut self, request: u32, data: Option<Value>) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         let panel = &mut self.extensions;
         if !panel.accepts(request) {
             return;
@@ -360,7 +365,9 @@ impl Controller {
     }
 
     pub(crate) fn extension_action(&mut self, op: &str, key: &str) {
-        let window = self.window.clone_strong();
+        let Some(window) = self.admin.as_ref().map(ComponentHandle::clone_strong) else {
+            return;
+        };
         let ui = window.global::<State>();
         if ui.get_panel() != 9 || ui.get_ext_busy() {
             return;
@@ -414,6 +421,7 @@ impl Controller {
                     .find(|(_, r)| !r.badge && r.key == key)
                 {
                     row.active = !row.active;
+                    ui.set_ext_dirty(true);
                     list.set_row_data(i, row);
                 }
                 return;
@@ -456,7 +464,12 @@ impl Controller {
                                     if c.extensions.generation != generation {
                                         return;
                                     }
-                                    let state = c.window.global::<State>();
+                                    let Some(window) =
+                                        c.admin.as_ref().map(ComponentHandle::clone_strong)
+                                    else {
+                                        return;
+                                    };
+                                    let state = window.global::<State>();
                                     state.set_ext_busy(false);
                                     match selection {
                                         Some(Some(module)) => c.accept_module(module),

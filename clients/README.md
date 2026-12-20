@@ -8,7 +8,9 @@ The Slint, SwiftUI and Compose front ends consume state changes from one Rust se
 
 ## Before sign-in
 
-桌面和 iOS 可选择登录窗的耳机图标打开“连接与声音”。“检测连接”只检查 HTTPS 就绪、语音 TLS 协议握手和一次公开 UDP 状态回显，不登录账号或占用语音连接。前两项是包含建立连接的用时。UDP 结果只说明本次探测是否有响应及其往返时间。
+桌面、iOS 和 Android 可选择登录窗的耳机图标打开“连接与声音”。“检测连接”只检查 HTTPS 就绪、语音 TLS 协议握手和一次公开 UDP 状态回显，不登录账号或占用语音连接。前两项是包含建立连接的用时。UDP 结果只说明本次探测是否有响应及其往返时间。
+
+忘记密码时，请私下向服务器管理员领取一次性重置码。管理中心的「成员管理 → 重置密码」会立即撤销该成员旧密码及会话。重置码有效 15 分钟，重发后仅最新的码有效。登录页选择「忘记密码」（Android 为「重置密码」），核对服务器，填写重置码与 8 至 128 字符的新密码。所有客户端收到 `password_reset` 事件后回到登录页。失败时保留重置页，重新填写敏感字段。切勿在故障报告或截图中提供凭据。
 
 “录 3 秒并回放”需要主动点击和系统麦克风授权。试音使用系统默认设备和独立的降噪开关，在内存中保留 300 个 10 ms Opus 包，关掉采集后才开始播放。停止或关闭页面立即切断采集和播放。声音不会写入文件、发往服务器或作为事件传给界面。试音不修改通话设置。
 
@@ -41,6 +43,14 @@ Packaging rejects unexpected files and links. On Windows compare `Get-FileHash -
 On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/macos-arm64/Rble.app build/slint` for a disposable test. For distribution supply the notarized app and a new output folder without `--check`. The tool requires a matching Developer ID Installer identity and validates the expanded payload. Notarize and staple the PKG, verify it with `spctl --assess --type install`, then calculate the final SHA-256. The built-in updater checks an Ed25519-signed, expiring manifest and verifies the downloaded installer again before opening it. Downloads continue during calls. The installer cannot close a call or discard pending drafts or transfers, even if work starts during verification.
 
 登录后单击频道浏览文字和成员，双击进入语音。语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
+
+## Chat and management
+
+The Rust session waits for a sent message to appear in its destination before emitting `message_position`. A local edit or a new message from another author leaves a reader in place. Select a quote to highlight the source, then use the return button. The client only fetches previous pages for a visible reference in the selected conversation, within a 256-message working set. A topic keeps its first post. In the desktop composer, Ctrl+End jumps to the latest message. Mobile users can swipe left to reply.
+
+Windows and Mac open Management in its own native window. The server checks each operation. Only an account with the built-in Owner role may change the default Member permissions, and the Owner mask stays locked. Desktop and mobile check `can_edit_permissions` before offering the editor. Permission changes never grant file upload implicitly through the media upload setting.
+
+Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height message navigation. Keep the loopback test account and its storage separate from these screenshots.
 
 ## Installer updates
 

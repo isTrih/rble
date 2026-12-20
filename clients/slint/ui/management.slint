@@ -1,0 +1,112 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { State } from "state.slint";
+import { Action, Caption, Tool, Colors, Banner, Rich } from "controls.slint";
+import { CatalogAdmin } from "catalog.slint";
+import { ReleaseAdmin } from "releases.slint";
+import { ExtensionsAdmin } from "extensions.slint";
+import { ConfigAdmin } from "config.slint";
+import { ChannelAdmin } from "admin.slint";
+import { Confirm } from "overlays.slint";
+import { Console, AccessPage, AdminSection } from "access.slint";
+
+component SectionButton inherits Rectangle {
+    in property <AdminSection> entry;
+    private property <bool> current: State.panel == entry.id;
+    height:39px;
+    accessible-label:entry.name;
+    accessible-role:button;
+    accessible-action-default=>{State.open(root.entry.id);}
+    Rectangle {
+        height:parent.height - 3px;border-radius:10px;
+        background:root.current ? Colors.lilac : hover.has-hover || focus.has-focus ? #eaeef7 : transparent;
+        HorizontalLayout {
+            alignment:start;padding-left:13px;spacing:12px;
+            Image {width:18px;image-fit:contain;colorize:root.current?Colors.iris:Colors.subtle;
+                source:root.entry.id==12 ? @image-url("../../assets/lucide/users.svg") :
+                       root.entry.id==13 ? @image-url("../../assets/lucide/shield-check.svg") :
+                       root.entry.id==14 ? @image-url("../../assets/lucide/lock-keyhole.svg") :
+                       root.entry.id==15 ? @image-url("../../assets/lucide/link-2.svg") :
+                       root.entry.id==6  ? @image-url("../../assets/lucide/messages-square.svg") :
+                       root.entry.id==11 ? @image-url("../../assets/lucide/palette.svg") :
+                       root.entry.id==16 ? @image-url("../../assets/lucide/folder.svg") :
+                       root.entry.id==8  ? @image-url("../../assets/lucide/settings-2.svg") :
+                       root.entry.id==10 ? @image-url("../../assets/lucide/megaphone.svg") :
+                       root.entry.id==9  ? @image-url("../../assets/lucide/panels-top-left.svg") :
+                       root.entry.id==18 ? @image-url("../../assets/lucide/audio-waveform.svg") :
+                                          @image-url("../../assets/lucide/scroll-text.svg");}
+            Caption {text:root.entry.name;font-size:14px;font-weight:root.current?660:500;color:root.current?Colors.iris:Colors.ink;}
+        }
+        focus:=FocusScope {key-pressed(e)=>{if e.text==Key.Return || e.text==" " {State.open(root.entry.id);return accept;}return reject;}}
+        hover:=TouchArea {mouse-cursor:pointer;clicked=>{State.open(root.entry.id);}}
+    }
+}
+
+// A second OS window. State belongs to this window, never the chat composer.
+export component AdminWindow inherits Window {
+    title:"Rble · 管理中心";
+    icon:State.brand;
+    background:white;
+    min-width:1000px;min-height:650px;preferred-width:1160px;preferred-height:760px;
+    default-font-size:14px;
+    default-font-family:State.theme-font;
+    init=>{Palette.color-scheme=ColorScheme.light;}
+    HorizontalLayout {
+        Rectangle {
+            width:192px;background:#f5f7fc;
+            VerticalLayout {
+                padding-left:13px;padding-right:13px;padding-top:16px;padding-bottom:16px;spacing:11px;
+                HorizontalLayout {height:46px;spacing:9px;padding-left:8px;
+                    Image {width:32px;image-fit:contain;source:State.brand;}
+                    Caption {text:"管理中心";font-size:18px;font-weight:720;color:Colors.ink;horizontal-stretch:1;}
+                }
+                Rectangle {height:1px;background:#e4e8f3;}
+                ListView {for item in Console.sections: SectionButton {entry:item;height:clamp((root.height - 172px) / 12,39px,44px);}}
+                Rectangle {height:1px;background:#e4e8f3;}
+                VerticalLayout {height:46px;padding-left:10px;spacing:3px;
+                    Rich {value:State.nickname;weight:620;height:22px;}
+                    Caption {text:State.host;font-size:12px;height:19px;}
+                }
+            }
+        }
+        Rectangle {width:1px;background:#e5e9f2;}
+        VerticalLayout {
+            padding-left:24px;padding-right:24px;padding-top:18px;padding-bottom:22px;spacing:15px;
+            HorizontalLayout {height:42px;spacing:13px;
+                Caption {text:Console.heading;color:Colors.ink;font-weight:710;font-size:22px;horizontal-stretch:1;}
+                if Console.busy: Caption {text:"处理中…";}
+                Rectangle {width:34px;Tool {
+                    label:"刷新";icon:@image-url("../../assets/lucide/refresh-cw.svg");
+                    enabled:!Console.busy && !State.release-busy && !State.config-busy && !State.ext-busy &&
+                        !State.catalog-busy && !State.catalog-uploading && !State.ext-ticket && Console.secret=="";
+                    clicked=>{Console.act("refresh","");}
+                }}
+            }
+            Rectangle {height:1px;background:#eaedf6;}
+            if State.message!="": Banner {}
+            if State.panel==6 && State.can-manage: ChannelAdmin {}
+            if State.panel==11 && (State.can-catalog || State.can-grant): CatalogAdmin {}
+            if State.panel==10 && State.can-release: ReleaseAdmin {}
+            if State.panel==9 && (State.can-plugins || State.can-bots): ExtensionsAdmin {}
+            if State.panel==8 && State.can-configure: ConfigAdmin {}
+            if State.panel>=12: AccessPage {}
+        }
+    }
+    if State.archive!="": Confirm {}
+    if Console.prompt!="" || Console.secret!="": Rectangle {
+        background:#15193860;
+        TouchArea {}
+        Rectangle {
+            width:450px;height:max(204px,confirmation.preferred-height);border-radius:18px;background:white;
+            confirmation:=VerticalLayout {
+                padding:24px;spacing:10px;
+                Caption {text:Console.secret!=""?Console.secret:Console.prompt;color:Colors.ink;font-size:17px;font-weight:660;wrap:char-wrap;max-lines:3;}
+                Caption {text:Console.note;wrap:word-wrap;max-lines:4;font-size:14px;line-height-factor:1.4;}
+                HorizontalLayout {height:36px;alignment:end;spacing:10px;
+                    Action {label:Console.secret!=""?"关闭":"取消";clicked=>{Console.act("cancel","");}}
+                    Action {label:Console.secret!=""?"安全复制":"确认";primary:true;danger:Console.danger;
+                        clicked=>{Console.act(Console.secret!=""?"copy":"confirm","");}}
+                }
+            }
+        }
+    }
+}

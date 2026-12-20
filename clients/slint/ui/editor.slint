@@ -118,6 +118,7 @@ export component Editor inherits VerticalLayout {
                         }
                         if e.text==Key.Escape && State.suggesting {State.contact("close");return accept;}
                         if e.modifiers.control && !e.modifiers.alt {
+                            if e.text==Key.End {State.post("latest","");return accept;}
                             if e.text=="v" && State.paste-image() {return accept;}
                             if e.text=="b" {root.mark("bold","");return accept;}
                             if e.text=="i" {root.mark("italic","");return accept;}

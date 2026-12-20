@@ -23,7 +23,6 @@ component LoginForm inherits Rectangle {
             State.login(root.username,password.value,root.invite,mode,remember.checked);
             password.value = "";
             root.invite = "";
-            if root.mode == 2 { root.mode = 0; }
         }
     }
     private property <length> mast: root.mode == 1 || State.message != "" ? 110px : 174px;
@@ -54,7 +53,7 @@ component LoginForm inherits Rectangle {
             H1 {font-size:23px;text:root.mode==1?"加入社区":root.mode==2?"重置密码":"欢迎回来";}
             Rectangle {horizontal-stretch:1;}
             Action {
-                label:root.mode==0?"注册账号":"返回登录"; light:true;
+                label:root.mode==0?"注册账号":"返回登录"; light:true;enabled:!State.busy;
                 clicked=>{root.choose(root.mode==0?1:0);}
             }
         }
@@ -74,9 +73,14 @@ component LoginForm inherits Rectangle {
         }
         HorizontalLayout {
             height:34px;
-            remember:=CheckBox { text:"保持登录"; checked:true; visible: root.mode!=2; }
+            remember:=CheckBox { text:"保持登录"; checked:true; visible: root.mode!=2; width:root.mode==2?0px:self.preferred-width; }
+            if root.mode==2: Text {
+                text:"请私下向管理员领取，重置码 15 分钟内有效。";
+                font-size:12px;color:Colors.subtle;vertical-alignment:center;wrap:word-wrap;
+                horizontal-stretch:1;
+            }
             Rectangle {horizontal-stretch:1;}
-            if root.mode==0: Action { label:"忘记密码"; light:true; clicked=>{root.choose(2);} }
+            if root.mode==0: Action { label:"忘记密码"; light:true; enabled:!State.busy; clicked=>{root.choose(2);} }
         }
         Rectangle { vertical-stretch:1; }
         Action {

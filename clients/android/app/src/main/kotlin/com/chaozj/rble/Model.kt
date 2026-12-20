@@ -77,7 +77,15 @@ internal data class Message(
     val id: Long, val author: Long, val nickname: String, val at: Long, val edited: Boolean,
     val pinned: Boolean, val text: String?, val runs: List<Run>, val quote: String?, val card: Card?,
     val avatar: Long? = null, val files: List<Attachment> = emptyList(), val floor: Int? = null, val worn: Worn = Worn(),
-)
+    val quoteId: Long? = null,
+) {
+    fun groupsAfter(previous: Message): Boolean = author == previous.author && nickname == previous.nickname &&
+        at >= previous.at && at - previous.at in 0L until 300L && !pinned && !previous.pinned &&
+        quoteId == null && previous.quoteId == null && text != null && previous.text != null &&
+        card == null && previous.card == null && floor == null && previous.floor == null
+}
+// Distinct requests can navigate to the same row twice.
+internal class MessagePosition(val target: Long?, val origin: Long?)
 internal data class Chat(
     val channel: Long, val instance: String, val announcement: String, val description: String,
     val send: Boolean, val pin: Boolean, val moderate: Boolean, val older: Boolean,
@@ -87,6 +95,15 @@ internal data class Chat(
 ) {
     val destination get() = Destination(channel, instance, topic?.id)
     val forum get() = mode == "forum" && topic == null
+
+    fun displayIndex(id: Long): Int? {
+        val index = messages.binarySearchBy(id) { it.id }
+        if (index < 0) return null
+        if (topic == null) return messages.lastIndex - index
+        if (index == 0 && messages.first().floor == 1) return 0
+        // Threads have a replies heading and sometimes an older-page button.
+        return index + 1 + if (older) 1 else 0
+    }
 }
 internal data class Device(val id: String, val name: String, val current: Boolean, val expires: Long)
 internal data class Grant(val id: Long, val kind: String, val name: String, val art: DecorationKey? = null)
@@ -102,6 +119,7 @@ internal data class ServerTheme(
 internal data class CallState(
     val theme: ServerTheme = ServerTheme(),
     val host: String = "chat.trih.top", val ready: Boolean = false, val busy: Boolean = false,
+    val resetRevision: Int = 0,
     val resume: Boolean = false, val account: Account? = null,
     val phase: String = "offline", val room: Room? = null, val joinedAt: Long = 0,
     val speaking: Set<Long> = emptySet(), val audio: AudioOptions = AudioOptions(),
@@ -110,6 +128,7 @@ internal data class CallState(
     val places: List<Place>? = null, val selection: Destination? = null,
     val historyTarget: Long? = null, val moreHistory: Boolean = false, val directory: JSONObject? = null, val profile: JSONObject? = null,
     val chat: Chat? = null, val receipt: Pair<String, Boolean>? = null,
+    val messagePosition: MessagePosition? = null,
     val devices: List<Device> = emptyList(), val history: List<Connection> = emptyList(),
     val grants: List<Grant> = emptyList(), val worn: List<Long> = emptyList(),
     val debugEnabled: Boolean = true, val debugPath: String = "", val debugExport: Int = 0,
@@ -117,7 +136,7 @@ internal data class CallState(
     val inputCallbacks: Long = 0, val outputCallbacks: Long = 0,
     val media: Boolean = false,
 ) {
-    fun selecting(destination: Destination?) = copy(selection = destination, chat = null,
+    fun selecting(destination: Destination?) = copy(selection = destination, chat = null, messagePosition = null,
         notice = if (noticeOnPage) "" else notice, noticeOnPage = false)
     val canAvatar get() = media && account?.has(11) == true
     val selected get() = places?.firstOrNull { it.instance == selection?.instance }
@@ -177,7 +196,8 @@ private fun message(item: JSONObject): Message {
         }) }.orEmpty()
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
         !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
-        item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt(), item.equipment())
+        item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt(), item.equipment(),
+        item.optJSONObject("quote")?.number("id"))
 }
 
 private fun chat(s: JSONObject): Chat {
@@ -212,6 +232,9 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     }
     "ready" -> change { it.copy(host = event.getString("host"), ready = true, resume = event.getBoolean("resumable")) }
     "busy" -> change { it.copy(busy = event.getBoolean("active")) }
+    "password_reset" -> change {
+        it.copy(notice = event.text("message"), noticeOnPage = true, resetRevision = it.resetRevision + 1)
+    }
     "appearance" -> {
         val p = event.getJSONObject("theme")
         val theme = ServerTheme(
@@ -254,7 +277,8 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
             p.text("latest"), p.optInt("unread"), p.optInt("mentions"), p.number("mention_topic")) }
         change { state ->
             val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
-            state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid })
+            state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid },
+                messagePosition = state.messagePosition.takeIf { valid })
         }
     }
     "targets" -> {
@@ -288,13 +312,27 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
             if (state.selection == gone) {
                 val next = gone.copy(topic = null)
                 val opened = Native.command("browse", "destination" to next.json())
-                state.copy(selection = next.takeIf { opened }, chat = null, notice = "讨论已移除。", noticeOnPage = true)
+                state.selecting(next.takeIf { opened }).copy(notice = "讨论已移除。", noticeOnPage = true)
             } else state
         }
     }
     "messages" -> {
         val page = event.optJSONObject("snapshot")?.let(::chat)
-        change { state -> if (page == null || page.destination == state.selection) state.copy(chat = page) else state }
+        change { state ->
+            if (page == null || page.destination == state.selection)
+                state.copy(chat = page, messagePosition = state.messagePosition.takeIf { page != null })
+            else state
+        }
+    }
+    "message_position" -> {
+        val d = event.getJSONObject("destination")
+        val destination = Destination(d.getLong("channel"), d.text("instance"), d.number("topic"))
+        val position = MessagePosition(event.number("target"), event.number("origin"))
+        change { state ->
+            if (state.selection == destination && state.chat?.destination == destination)
+                state.copy(messagePosition = position)
+            else state
+        }
     }
     "files" -> {
         val response = event.getJSONObject("event")
@@ -361,6 +399,8 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         val output = playback.getLong("output_callbacks")
         change { it.copy(diagnostics = text, inputCallbacks = input, outputCallbacks = output) }
     }
-    "failure", "notice" -> change { it.copy(notice = event.text("message"), noticeOnPage = event.text("type") == "notice") }
+    "failure", "notice", "admin_feedback" -> change {
+        it.copy(notice = event.text("message"), noticeOnPage = event.text("type") == "notice" || event.optBoolean("success"))
+    }
     else -> null
 }

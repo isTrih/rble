@@ -16,7 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.toAndroidRect
+import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.*
@@ -157,8 +157,11 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Monogram(member.display, speaking, asset = member.avatar, worn = member.worn)
                                 Column(Modifier.weight(1f)) {
-                                    Text(member.display + if (myself) "（我）" else "", fontWeight = FontWeight.Medium,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text(member.display, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (myself) Small("我", maxLines = 1)
+                                    }
                                     Nameplate(member.worn)
                                     if (member.location.isNotBlank()) Small(member.location)
                                 }
@@ -296,7 +299,11 @@ internal fun VoiceBar(state: CallState, picture: CallPicture, toggleMic: () -> U
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable(onClick = channels).padding(start = 6.dp)
-                    .onGloballyPositioned { picture.sourceChanged(it.boundsInWindow().toAndroidRect().takeUnless { r -> r.isEmpty }) }) {
+                    .onGloballyPositioned {
+                        val bounds = android.graphics.Rect()
+                        it.boundsInWindow().toAndroidRectF().roundOut(bounds)
+                        picture.sourceChanged(bounds.takeUnless { r -> r.isEmpty })
+                    }) {
                     Text(room?.title ?: state.phaseText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     if (room != null) Small("${room.people.size} 人 · ${clock(state.joinedAt)} 加入 · ${state.phaseText}")
                 }

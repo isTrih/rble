@@ -82,8 +82,9 @@ internal fun AdminRows(hub: AdminHub) {
                         AdminLine(item.text("nickname"), "@" + item.text("username") + " · Lv." +
                             item.optLong("level") + " · " + status) { hub.open(Tool.Member, item) }
                     }
-                    Tool.Roles -> AdminLine(item.text("name"), "#$id · 优先级 " + item.optLong("priority") +
-                        if (item.optBoolean("protected")) " · 内置" else "") { hub.open(Tool.Role, item) }
+                    Tool.Roles -> AdminLine(if (id == 1L) "默认成员" else item.text("name"),
+                        "#$id · 优先级 " + item.optLong("priority") +
+                        if (hub.editableRole(item, hub.page.rows)) "" else " · 只读") { hub.open(Tool.Role, item) }
                     Tool.Assign -> AssignRole(hub, item)
                     Tool.Rules -> AdminLine((scopes[item.text("scope")] ?: "") + " #" + item.optLong("resource"),
                         (if (item.text("subject") == "role") "角色" else "成员") + " #" + item.optLong("subject_id")) {
@@ -161,7 +162,8 @@ internal fun MemberTools(hub: AdminHub) {
     val name = item.text("nickname")
     val mine = user.id == id
     fun account(action: String, description: String) {
-        hub.ask("$description · $name？") {
+        val account = item.text("username").let { if (it.isBlank()) "成员 #$id" else "@$it · #$id" }
+        hub.ask("$description · $account？") {
             hub.submit(obj("kind" to "account", "action" to action, "id" to id), pop = !user.has(1))
         }
     }
@@ -187,7 +189,7 @@ internal fun MemberTools(hub: AdminHub) {
                 AdminLine("等级、经验与扩展资料") { hub.open(Tool.Level, item) }
                 if (!item.optBoolean("disabled")) {
                     AdminLine("强制下线") { account("signout", "让所有设备下线") }
-                    AdminLine("重置密码") { account("reset", "使原密码失效并生成重置码") }
+                    AdminLine("重置密码") { account("reset", "使原密码和所有会话立即失效并生成 15 分钟内有效的一次性重置码") }
                     AdminLine("禁用账号") { account("disable", "禁用并断开所有会话") }
                 }
                 if (!item.has("disabled") || item.optBoolean("disabled")) {

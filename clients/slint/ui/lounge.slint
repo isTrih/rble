@@ -22,7 +22,7 @@ component LaneItem inherits Rectangle {
         accessible-action-default=>{State.browse(root.lane.id,root.lane.mention-topic);}
         HorizontalLayout {
             padding-left:10px;padding-right:10px;spacing:9px;
-            if root.lane.avatar!="": Rich {value:root.lane.avatar;size:17px;width:21px;}
+            if root.lane.avatar!="": Rich {value:root.lane.avatar;size:17px;width:24px;centered:true;}
             if root.lane.avatar=="": Image {
                 width:18px;image-fit:contain;colorize:root.active?Colors.leaf:root.selected?Colors.iris:Colors.subtle;
                 source:!root.lane.browse?@image-url("../../assets/lucide/lock-keyhole.svg"):
@@ -105,7 +105,7 @@ component Rail inherits Rectangle {
             height:50px; spacing:7px;padding-top:3px;padding-bottom:2px;
             Image {source:State.brand;width:45px;height:45px;}
             Text {text:"Rble";font-size:25px;font-weight:800;color:Colors.ink;vertical-alignment:center;horizontal-stretch:1;}
-            Tool {label:"发起私聊";icon:@image-url("../../assets/lucide/message-circle-plus.svg");size:18px;clicked=>{State.contact("new");}}
+            Rectangle {width:34px;Tool {label:"发起私聊";icon:@image-url("../../assets/lucide/message-circle-plus.svg");size:18px;clicked=>{State.contact("new");}}}
             Rectangle {width:34px;Tool {label:"关于 Rble";icon:@image-url("../../assets/lucide/info.svg");size:17px;clicked=>{State.about=true;}}}
         }
         HorizontalLayout {
@@ -114,13 +114,17 @@ component Rail inherits Rectangle {
             Caption {text:State.host;horizontal-stretch:1;Tooltip {text:@markdown("\{State.host}");}}
             if State.media-ready: Tool {label:"服务器文件";icon:@image-url("../../assets/lucide/folder.svg");size:17px;selected:State.panel==7;clicked=>{State.library("root","");}}
         }
-        if State.can-release || State.can-plugins || State.can-bots || State.can-configure || State.can-manage: HorizontalLayout {
-            height:34px;spacing:7px;padding-left:10px;
-            Caption {text:"管理";horizontal-stretch:1;font-weight:600;font-size:12px;}
-            if State.can-plugins || State.can-bots: Tool {label:"插件与机器人";icon:@image-url("../../assets/lucide/shield-check.svg");size:17px;selected:State.panel==9;clicked=>{State.open(9);}}
-            if State.can-release: Tool {label:"版本分发";icon:@image-url("../../assets/lucide/megaphone.svg");size:16px;selected:State.panel==10;clicked=>{State.open(10);}}
-            if State.can-configure: Tool {label:"客户端云控";icon:@image-url("../../assets/lucide/settings-2.svg");size:16px;selected:State.panel==8;clicked=>{State.open(8);}}
-            if State.can-manage: Tool {label:"管理频道";icon:@image-url("../../assets/lucide/layout-list.svg");size:16px;selected:State.panel==6;clicked=>{State.open(6);}}
+        if State.can-admin: Rectangle {
+            height:38px;border-radius:9px;
+            background:State.admin-open || admin-touch.has-hover ? Colors.lilac : transparent;
+            accessible-role:button;accessible-label:"管理中心";accessible-action-default=>{State.open(20);}
+            HorizontalLayout {
+                padding-left:9px;padding-right:9px;spacing:10px;
+                Image {source:@image-url("../../assets/lucide/shield-check.svg");width:18px;image-fit:contain;colorize:Colors.iris;}
+                Caption {text:"管理中心";font-size:14px;font-weight:610;color:Colors.ink;horizontal-stretch:1;}
+                Image {source:@image-url("../../assets/lucide/panels-top-left.svg");width:15px;image-fit:contain;colorize:Colors.subtle;}
+            }
+            admin-touch:=TouchArea {mouse-cursor:pointer;clicked=>{State.open(20);}}
         }
         Rectangle {height:1px;background:#e5e8f3;}
         if State.theme-banner.width>0 && root.height>660px: Rectangle {
@@ -135,12 +139,12 @@ component Rail inherits Rectangle {
         if State.shortcuts.length>0: HorizontalLayout {
             alignment:start;spacing:9px;
             for target in State.shortcuts: Rectangle {
-                visible:(target!=6 || State.can-manage || State.can-configure || State.can-release || State.can-plugins || State.can-bots) && (target!=7 || State.media-ready);
+                visible:target!=7 || State.media-ready;
                 height:self.visible?34px:0px; width:self.visible?34px:0px;
                 Tool {
-                    label:target==7?"服务器文件":target==6?(State.can-manage?"管理频道":State.can-configure?"客户端云控":State.can-release?"版本分发":"插件与机器人"):target==1?"个人资料":"音频与显示";
-                    icon:target==7?@image-url("../../assets/lucide/folder.svg"):target==6?@image-url("../../assets/lucide/layout-list.svg"):target==1?@image-url("../../assets/lucide/user-round.svg"):@image-url("../../assets/lucide/settings-2.svg");
-                    size:16px;clicked=>{if target==7 {State.library("root","");}else{State.open(target==6 && !State.can-manage?(State.can-configure?8:State.can-release?10:9):target);}}
+                    label:target==7?"服务器文件":target==1?"个人资料":"音频与显示";
+                    icon:target==7?@image-url("../../assets/lucide/folder.svg"):target==1?@image-url("../../assets/lucide/user-round.svg"):@image-url("../../assets/lucide/settings-2.svg");
+                    size:16px;clicked=>{if target==7 {State.library("root","");}else{State.open(target);}}
                 }
             }
         }
@@ -192,7 +196,10 @@ component Person inherits Rectangle {
         Rectangle {width:35px;Avatar {picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
         VerticalLayout {
             horizontal-stretch:1;alignment:center;spacing:3px;
-            Rich {value:root.member.name+(root.member.mine?"  · 我":"");size:14px;weight:610;height:21px;}
+            HorizontalLayout {height:22px;spacing:5px;
+                Rich {value:root.member.name;size:14px;weight:610;horizontal-stretch:1;}
+                if root.member.mine: Caption {text:"我";font-size:11px;color:Colors.iris;}
+            }
             if root.decorated: Nameplate {labels:root.member.labels;compact:true;}
             HorizontalLayout {height:18px;spacing:4px;
                 Rich {horizontal-stretch:1;value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;}
@@ -217,7 +224,7 @@ component Person inherits Rectangle {
         y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;
         for name[index] in root.member.labels.badges: HorizontalLayout {
             height:22px;spacing:6px;
-            BadgeIcon {key:root.member.labels.badge-art[index];}
+            Rectangle {width:16px;BadgeIcon {key:root.member.labels.badge-art[index];}}
             Rich {
                 value:name;size:12px;ink:#176c59;horizontal-stretch:1;
                 Tooltip {text:@markdown("\{name}");}

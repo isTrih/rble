@@ -285,6 +285,41 @@ async fn password_boundaries_preserve_invitations_and_reset_codes() {
 }
 
 #[tokio::test]
+async fn reissued_reset_replaces_previous_code_and_expires_after_fifteen_minutes() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let member = f.register("recover", SEED, 201).await;
+    let path = format!("admin/users/{}/reset", id(&member));
+    let first = f.post(&path, token(&admin), json!({}), 200).await;
+    let now: i64 = f
+        .db()
+        .query_row("SELECT unixepoch()", [], |r| r.get(0))
+        .unwrap();
+    let second = f.post(&path, token(&admin), json!({}), 200).await;
+    let until = second["expiresAt"].as_i64().unwrap();
+    let after: i64 = f
+        .db()
+        .query_row("SELECT unixepoch()", [], |r| r.get(0))
+        .unwrap();
+    assert!((now + 900..=after + 900).contains(&until));
+    assert!(first["resetCode"].is_string() && first["resetCode"] != second["resetCode"]);
+    let input = |reset: &Value| json!({"resetCode":reset["resetCode"],"newPassword":PW});
+    f.post("reset", "", input(&first), 400).await;
+    assert_eq!(
+        f.db()
+            .execute("UPDATE password_resets SET expires_at=unixepoch()", [])
+            .unwrap(),
+        1
+    );
+    f.post("reset", "", input(&second), 400).await;
+    f.login("recover", PW, 401).await;
+    let replacement = f.post(&path, token(&admin), json!({}), 200).await;
+    f.post("reset", "", input(&replacement), 200).await;
+    f.post("reset", "", input(&replacement), 400).await;
+    f.login("recover", PW, 200).await;
+}
+
+#[tokio::test]
 async fn devices_password_resets_and_disable_are_transactional() {
     let f = Fixture::new();
     let admin = f.admin().await;

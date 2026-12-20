@@ -83,6 +83,9 @@ export struct WardrobeRow {
     art: string,
 }
 export struct Post {
+    day: string,
+    grouped: bool,
+    edited: bool,
     picture: string,
     files: [Attachment],
     labels: Labels,
@@ -100,6 +103,7 @@ export struct Post {
     card-fields: [ListRow],
     card-url: string,
     quote: string,
+    quote-key: string,
     mine: bool,
     removed: bool,
     pinned: bool,
@@ -286,6 +290,7 @@ export global State {
     in-out property <bool> ext-busy;
     in-out property <bool> ext-ticket;
     in-out property <bool> ext-editing;
+    in-out property <bool> ext-dirty;
     in-out property <bool> ext-editable;
     in-out property <bool> ext-enabled;
     in-out property <string> ext-id;
@@ -334,6 +339,8 @@ export global State {
     out property <bool> config-dirty: config-text!=config-saved || config-id!="" || config-welcome!="" || config-color!="" || config-preset!=0;
     callback config-action(string);
     in-out property <bool> can-manage;
+    in-out property <bool> can-admin;
+    in-out property <bool> admin-open;
     in-out property <bool> older;
     in-out property <bool> pins-visible;
     in-out property <[Post]> posts;
@@ -360,7 +367,12 @@ export global State {
     in-out property <string> new-channel;
     in-out property <string> new-section;
     in-out property <string> archive;
-    in-out property <int> scroll-end;
+    in-out property <int> scroll-request;
+    in-out property <int> new-count;
+    in-out property <string> target-key;
+    in-out property <int> target-index: -1;
+    in-out property <string> return-key;
+    in-out property <string> highlight-key;
     in-out property <int> login-mode;
     pure callback pieces(string) -> [Piece];
     pure callback picture(string,int) -> image;

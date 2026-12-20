@@ -44,7 +44,10 @@ export component Ornament inherits Rectangle {
 }
 export component BadgeIcon inherits Rectangle {
     in property <string> key;
-    width:15px; height:15px;
-    badge:=Ornament {key:root.key;}
-    if !badge.ready: Image {image-fit:contain;source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;}
+    width:16px; height:16px;
+    badge:=Ornament {key:root.key;width:100%;height:100%;}
+    if !badge.ready: Image {
+        width:100%;height:100%;image-fit:contain;
+        source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;
+    }
 }

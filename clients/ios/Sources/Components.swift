@@ -98,7 +98,9 @@ enum Glyphs {
         for ch in value {
             if ch.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }),
                let image = image(String(ch)) {
-                let glyph = Image(uiImage: image)
+                // Inline image attachments sit on the baseline by default.
+                // Centre the visible artwork with the adjacent letterforms.
+                let glyph = Text(Image(uiImage: image)).baselineOffset(-image.size.height * 0.20)
                 result = Text("\(result)\(pending)\(glyph)")
                 pending = ""
             } else { pending.append(ch) }
@@ -113,8 +115,10 @@ struct Nameplate: View {
         if let equipment {
             let badges = equipment.badges
             if equipment.nameplate != nil || !badges.isEmpty {
-                HStack(spacing: 6) {
-                    if let title = equipment.title?.first, title.text != nil { TitlePlate(item: title) }
+                HStack(alignment: .center, spacing: 6) {
+                    if let title = equipment.title?.first, title.text != nil {
+                        TitlePlate(item: title).lineLimit(1)
+                    }
                     if let first = badges.first?.text {
                         HStack(spacing: 3) {
                             Emblem(key: badges.first?.art)

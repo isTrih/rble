@@ -321,6 +321,12 @@ struct Post: Decodable, Identifiable {
     let content: Content?
     let quote: Quote?
     let pinned: Bool
+    func groups(after previous: Self) -> Bool {
+        author == previous.author && nickname == previous.nickname && previous.createdAt >= 0 &&
+        createdAt >= previous.createdAt && createdAt - previous.createdAt < 300 && !pinned && !previous.pinned &&
+        quote == nil && previous.quote == nil && content != nil && previous.content != nil &&
+        content?.card == nil && previous.content?.card == nil
+    }
     var summary: String {
         let brief = content?.card?.title ?? content?.runs.map(\.text).joined() ?? "消息已撤回"
         let fallback = content?.attachments?.first?.video == true ? "[视频]" : "[图片]"
@@ -359,6 +365,11 @@ struct Draft {
     }
 }
 
+struct MessagePosition: Equatable {
+    let id = UUID()
+    let target, origin: Int64?
+}
+
 // Discriminate the tagged Rust enum before decoding its payload. Unknown event
 // kinds are forward-compatible. Any malformed known event fails the entire read.
 enum NativeEvent: Decodable {
@@ -372,13 +383,14 @@ enum NativeEvent: Decodable {
     case files(FileUpdate)
     case media(MediaUpdate)
     case messages(Timeline?), submission(String, Bool), topicGone(Destination)
+    case messagePosition(Destination, MessagePosition)
     case management(UInt32)
     case community([Place]), directory(Directory), channel(Channel)
     case targets(UInt32, [MemberChoice]), direct(UInt32, Destination?), forward(UInt32, Bool)
-    case connectivity(Bool), notice(String, Bool), unknown
+    case connectivity(Bool), notice(String, Bool), passwordReset(String), unknown
 
     enum Key: String, CodingKey {
-        case path, enabled, action, theme
+        case path, enabled, action, theme, target, origin
         case type, active, host, resumable, user, items, userId, cursor, more, equipped, phase, room, state, options
         case directory, channel, destination, snapshot, sessions, success, nonce, online, message, request, event
     }
@@ -390,6 +402,7 @@ enum NativeEvent: Decodable {
         self = switch type {
         case "ready": try .ready(value(.host), value(.resumable))
         case "busy": try .busy(value(.active))
+        case "password_reset": try .passwordReset(value(.message))
         case "account": try .account(value(.user))
         case "appearance": try .appearance(value(.theme))
         case "signed_out": .signedOut
@@ -407,6 +420,8 @@ enum NativeEvent: Decodable {
         case "files": try .files(value(.event))
         case "media": try .media(value(.event))
         case "messages": try .messages(value(.snapshot))
+        case "message_position": try .messagePosition(value(.destination), MessagePosition(
+            target: c.decodeIfPresent(Int64.self, forKey: .target), origin: c.decodeIfPresent(Int64.self, forKey: .origin)))
         case "topic_gone": try .topicGone(value(.destination))
         case "submission": try .submission(value(.nonce), value(.success))
         case "management": try .management(value(.request))
@@ -417,6 +432,7 @@ enum NativeEvent: Decodable {
         case "admin_directory": try .directory(value(.directory))
         case "channel_profile": try .channel(value(.channel))
         case "events": try .connectivity(value(.online))
+        case "admin_feedback": try .notice(value(.message), !value(.success))
         case "notice", "failure": try .notice(value(.message), type == "failure")
         default: .unknown
         }

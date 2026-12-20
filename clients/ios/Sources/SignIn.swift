@@ -83,6 +83,10 @@ struct SignInView: View {
                             Spacer()
                             if mode == .login { Button("忘记密码") { choose(.reset) } }
                         }.font(.subheadline).padding(.horizontal, 4)
+                    } else {
+                        Text("请私下向服务器管理员领取重置码，15 分钟内有效。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
                     }
                     Button(action: submit) {
                         Group {
@@ -106,6 +110,14 @@ struct SignInView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: model.resetRevision) {
+                if mode == .reset {
+                    password = ""
+                    code = ""
+                    mode = .login
+                    focus = .username
+                }
+            }
             .background {
                 LinearGradient(colors: [.iris.opacity(0.16), Color(uiColor: .systemGroupedBackground)],
                                startPoint: .top, endPoint: .center).ignoresSafeArea()
@@ -147,7 +159,6 @@ struct SignInView: View {
         model.clearMessage()
         if mode == .reset {
             model.send("reset", ["host": model.host, "code": code, "password": password])
-            mode = .login
         } else {
             var body: [String: Any] = ["host": model.host, "username": username, "password": password,
                                        "remember": remember]

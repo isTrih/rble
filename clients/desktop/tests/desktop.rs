@@ -17,7 +17,12 @@ fn next(rx: &mpsc::Receiver<Update>, mut until: impl FnMut(&Update) -> bool) -> 
         if let Update::Voice { phase, room } = &event {
             voice = (*phase, room.as_ref().is_some_and(|r| r.udp));
         }
-        if let Update::Failure { message } = event {
+        if let Update::Failure { message }
+        | Update::AdminFeedback {
+            success: false,
+            message,
+        } = event
+        {
             let cause = match message {
                 "操作太频繁，请稍后再试。" => "rate",
                 "请先进入对应语音频道。" => "stale-channel",
@@ -1179,7 +1184,7 @@ async fn delegated_admin_refreshes_without_reopening_the_app() {
     // The server must reject the action even if a stale UI sent it.
     assert!(matches!(
         rx.recv_timeout(Duration::from_secs(3)),
-        Ok(Update::Failure { .. })
+        Ok(Update::AdminFeedback { success: false, .. })
     ));
     assert!(app.dispatch(Command::Logout));
     owner.logout().await.unwrap();

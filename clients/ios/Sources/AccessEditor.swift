@@ -6,10 +6,25 @@ private let labels = ["连接语音", "查看成员", "管理账号", "管理邀
 private let scoped = [0, 8, 9, 10, 11, 12, 13, 20, 23]
 
 private func manageable(_ role: Entry, by user: Account?, roles: [Entry]) -> Bool {
-    guard let user, role.id != 1 else { return false }
+    guard let user, user.has(4), role.id != 1 else { return false }
     if role.id == 2 { return user.roles.contains(2) }
     let highest = roles.filter { user.roles.contains($0.id) }.map { $0.number("priority") }.max() ?? 0
     return role.number("priority") < highest && role.number("permissions") & ~(Int64(user.permissions) ?? 0) == 0
+}
+
+extension Account {
+    func canEditPermissions(_ role: Entry, roles list: [Entry]) -> Bool {
+        guard has(4), role.id != 2 else { return false }
+        if role.id == 1 { return roles.contains(2) && role.flag("can_edit_permissions") }
+        guard !role.flag("protected") else { return false }
+        if role.raw["can_edit_permissions"] != nil { return role.flag("can_edit_permissions") }
+        return manageable(role, by: self, roles: list)
+    }
+
+    func canOverride(_ subject: String, id: Int64) -> Bool {
+        has(4) && id > 0 && (subject == "user" ||
+            (subject == "role" && id != 2 && (id != 1 || roles.contains(2))))
+    }
 }
 
 struct RoleList: View {
@@ -24,11 +39,13 @@ struct RoleList: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading) {
-                            Text(row.text("name")).font(.headline)
+                            Text(row.id == 1 ? "默认成员" : row.text("name")).font(.headline)
                             Text("#\(row.id) · 优先级 \(row.number("priority"))").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if row.flag("protected") { Image(systemName: "lock.fill").foregroundStyle(.secondary) }
+                        if model.account?.canEditPermissions(row, roles: page.rows) != true {
+                            Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("只读")
+                        }
                     }
                 }
             }
@@ -50,18 +67,39 @@ private struct RoleEditor: View {
     @State private var priority = "10"
     @State private var mask: Int64 = 0
     @State private var metadata = "{}"
+    @State private var confirmDefault = false
+    private var member: Bool { original?.id == 1 }
 
     private var readOnly: Bool {
-        guard let role = original else { return false }
-        return role.flag("protected") || !manageable(role, by: model.account, roles: page.rows)
+        guard let role = original else { return model.account?.has(4) != true }
+        return model.account?.canEditPermissions(role, roles: page.rows) != true
+    }
+
+    private func save() {
+        guard !readOnly, !page.busy else { return }
+        guard let level = Int(priority), member ? level == 0 : (1...999999).contains(level),
+              let data = Entry.parse(metadata) else {
+            model.error("请检查优先级和扩展资料。"); return
+        }
+        let body: Fields = ["name": name, "priority": level, "permissions": String(mask), "metadata": data]
+        var action: Fields = ["kind": "role", "body": body]
+        if let original { action["id"] = original.id }
+        page.mutate(model, action) { dismiss() }
     }
 
     var body: some View {
         Form {
-            Section {
-                TextField("角色名称", text: $name)
-                LabeledContent("优先级") {
-                    TextField("1–999999", text: $priority).multilineTextAlignment(.trailing).keyboardType(.numberPad)
+            if member {
+                Section {
+                    Text(readOnly ? "仅 Owner 可修改默认成员权限。" : "适用于所有现有成员和新成员。频道和个人的权限覆写仍会生效。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    TextField("角色名称", text: $name)
+                    LabeledContent("优先级") {
+                        TextField("1–999999", text: $priority).multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                    }
                 }
             }
             Section("权限") {
@@ -73,12 +111,14 @@ private struct RoleEditor: View {
                     )).disabled(index == 18 || model.account?.has(index) != true)
                 }
             }
-            Section("扩展资料 · JSON") {
-                TextEditor(text: $metadata).font(.body.monospaced()).frame(minHeight: 100)
+            if !member {
+                Section("扩展资料 · JSON") {
+                    TextEditor(text: $metadata).font(.body.monospaced()).frame(minHeight: 100)
+                }
             }
         }
         .disabled(readOnly || page.busy)
-        .navigationTitle(original == nil ? "创建角色" : name)
+        .navigationTitle(member ? "默认成员" : original == nil ? "创建角色" : name)
         .onAppear {
             if let original {
                 name = original.text("name")
@@ -90,15 +130,13 @@ private struct RoleEditor: View {
         .toolbar {
             if !readOnly {
                 Button("保存") {
-                    guard let level = Int(priority), let data = Entry.parse(metadata) else {
-                        model.error("请检查优先级和扩展资料。"); return
-                    }
-                    let body: Fields = ["name": name, "priority": level, "permissions": String(mask), "metadata": data]
-                    var action: Fields = ["kind": "role", "body": body]
-                    if let original { action["id"] = original.id }
-                    page.mutate(model, action) { dismiss() }
-                }.disabled(name.isEmpty || page.busy)
+                    if member { confirmDefault = true } else { save() }
+                }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || page.busy ||
+                    (member && mask == original?.number("permissions")))
             }
+        }
+        .confirmationDialog("将默认权限应用到所有现有成员和新成员？", isPresented: $confirmDefault, titleVisibility: .visible) {
+            Button("应用默认权限", role: .destructive) { save() }
         }
     }
 }
@@ -183,7 +221,14 @@ private struct OverrideEditor: View {
     @State private var deny: Int64 = 0
     @State private var removing = false
 
+    private var editable: Bool {
+        guard let actor = model.account, let bits = Int64(actor.permissions),
+              actor.canOverride(subject, id: Int64(target) ?? 0) else { return false }
+        return ((rule?.number("allow") ?? 0) | (rule?.number("deny") ?? 0)) & ~bits == 0
+    }
+
     private func save(clear: Bool) {
+        guard editable, !page.busy else { return }
         guard let number = Int64(resource), let id = Int64(target), id > 0 else { model.error("请填写有效 ID。"); return }
         let body: Fields = ["scope": scope, "resource": number, "subject": subject, "subject_id": id,
                             "allow": clear ? "0" : String(allow), "deny": clear ? "0" : String(deny)]
@@ -208,6 +253,9 @@ private struct OverrideEditor: View {
                     TextField("ID", text: $target).keyboardType(.numberPad).multilineTextAlignment(.trailing)
                 }
             }.disabled(rule != nil)
+            if subject == "role", !editable, let id = Int64(target), id == 1 || id == 2 {
+                Text(id == 2 ? "Owner 权限不可覆写。" : "仅 Owner 可覆写默认成员权限。").foregroundStyle(.secondary)
+            }
             ForEach(scoped, id: \.self) { index in
                 let bit = Int64(1) << index
                 Picker(labels[index], selection: Binding(
@@ -216,9 +264,9 @@ private struct OverrideEditor: View {
                         allow = next == 1 ? allow | bit : allow & ~bit
                         deny = next == -1 ? deny | bit : deny & ~bit
                     }
-                )) { Text("继承").tag(0); Text("允许").tag(1); Text("拒绝").tag(-1) }.disabled(model.account?.has(index) != true)
+                )) { Text("继承").tag(0); Text("允许").tag(1); Text("拒绝").tag(-1) }.disabled(!editable || model.account?.has(index) != true)
             }
-            if rule != nil { Button("移除规则", role: .destructive) { removing = true } }
+            if rule != nil && editable { Button("移除规则", role: .destructive) { removing = true } }
         }
         .navigationTitle("访问规则")
         .onAppear {
@@ -231,7 +279,7 @@ private struct OverrideEditor: View {
                 deny = rule.number("deny")
             }
         }
-        .toolbar { Button("保存") { save(clear: false) }.disabled(page.busy || (allow | deny) == 0) }
+        .toolbar { Button("保存") { save(clear: false) }.disabled(!editable || page.busy || (allow | deny) == 0) }
         .confirmationDialog("移除访问规则？", isPresented: $removing, titleVisibility: .visible) {
             Button("恢复继承", role: .destructive) { save(clear: true) }
         }

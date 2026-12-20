@@ -16,26 +16,35 @@ export component Rich inherits Rectangle {
     in property <length> size: 14px;
     in property <int> weight: 400;
     in property <color> ink: Colors.ink;
-    clip: true;
+    in property <bool> centered;
+    min-width: 0px;
     min-height: root.size + 6px;
     accessible-role: text;
     accessible-label: value;
-    out property <length> content-width: segments.preferred-width;
+    // Reserve the fractional overhang of the last glyph. At narrower
+    // widths let the native shaper elide at a grapheme boundary.
+    out property <length> content-width: value == "" ? 0px : ceil(segments.preferred-width / 1px) * 1px + 3px;
+    private property <bool> shortened: content-width > self.width + 0.25px;
     segments := HorizontalLayout {
-        x: 0;
+        visible: !root.shortened;
+        x: root.centered ? (root.width - self.width) / 2 : 0px;
+        y: 0px;
+        height: root.height;
         width: self.preferred-width;
         alignment: start;
         for run in State.pieces(root.value) : Rectangle {
-            width: run.emoji ? root.size * 1.18 : words.preferred-width;
+            width: run.emoji ? root.size * 1.18 : ceil(words.preferred-width / 1px) * 1px;
+            height: root.height;
             Image {
                 visible: run.emoji;
                 source: run.picture;
                 width: parent.width;
-                height: root.size * 1.18;
+                height: min(root.height,root.size * 1.18);
                 image-fit: contain;
             }
             words := Text {
                 visible: !run.emoji;
+                x:0px; y:0px; width:parent.width + 2px; height:root.height;
                 text: run.text;
                 font-size: root.size;
                 font-weight: root.weight;
@@ -43,6 +52,13 @@ export component Rich inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+    }
+    if root.shortened: Text {
+        text: root.value; font-size: root.size; font-weight: root.weight;
+        width: parent.width; height: parent.height; color: root.ink;
+        vertical-alignment: center;
+        horizontal-alignment: root.centered ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+        overflow: elide;
     }
 }
 export component Caption inherits Text {
@@ -105,6 +121,7 @@ export component Field inherits VerticalLayout {
     in property <bool> secret;
     in-out property <string> value <=> edit.text;
     callback submit;
+    callback modified;
     spacing: 7px;
     vertical-stretch: 0;
     Text { text: root.caption; font-size: 14px; font-weight: 600; color: Colors.ink; }
@@ -117,6 +134,7 @@ export component Field inherits VerticalLayout {
         accessible-label: root.caption;
         input-type: root.secret ? InputType.password : InputType.text;
         accepted(text) => { root.submit(); }
+        edited(text) => { root.modified(); }
     }
 }
 export component Brand inherits HorizontalLayout {
@@ -168,7 +186,7 @@ export component Tool inherits Rectangle {
     border-color: focus.has-focus ? Colors.iris : transparent;
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled {root.clicked();} }
-    Image { source: root.icon; width: root.size; height: root.size; colorize: root.solid ? white : root.ink; }
+    Image { source: root.icon; width: root.size; height: root.size; image-fit: contain; colorize: root.solid ? white : root.ink; }
     Tooltip { text: @markdown("\{root.label}"); }
     focus := FocusScope {
         enabled: root.enabled;
@@ -202,38 +220,42 @@ export component Term inherits Text {
 export component Nameplate inherits Rectangle {
     in property <Labels> labels;
     in property <bool> compact;
-    height:20px;
-    clip:true;
-    HorizontalLayout {
-        alignment:start;spacing:6px;
-        if root.labels.title!="": Rectangle {
-            height:20px;
-            width:min(title-label.content-width + 12px,root.compact?77px:110px);
-            background:#edeefe;border-radius:5px;clip:true;
-            if plaque.ready: Rectangle {background:@linear-gradient(110deg,plaque.skin.fade-from,plaque.skin.fade-to);opacity:0.11;}
-            plaque:=Ornament {key:root.labels.title-art;opacity:0.12;}
-            title-label:=Rich {
-                x:6px;width:parent.width - 12px;value:root.labels.title;
-                size:12px;weight:620;ink:plaque.ready?plaque.skin.ink:#383b8c;
-            }
-            Tooltip {text:@markdown("\{root.labels.title}");}
+    height:22px;
+    min-width:0px;
+    private property <bool> titled: labels.title!="" && self.width>=46px;
+    private property <bool> awarded: labels.badges.length>0 && self.width>=(titled?82px:18px);
+    private property <bool> narrow: compact || self.width<160px;
+    private property <length> title-width: titled ? min(title-label.content-width + 12px,
+        narrow ? 76px : 110px, root.width - (awarded?42px:0px)) : 0px;
+    Rectangle {
+        x:0px;
+        visible:root.titled; height:root.height;
+        width:root.title-width;
+        background:#edeefe;border-radius:5px;clip:true;
+        if plaque.ready: Rectangle {background:@linear-gradient(110deg,plaque.skin.fade-from,plaque.skin.fade-to);opacity:0.11;}
+        plaque:=Ornament {key:root.labels.title-art;opacity:0.12;}
+        title-label:=Rich {
+            x:6px;width:max(0px,parent.width - 12px);height:parent.height;value:root.labels.title;
+            size:12px;weight:620;ink:plaque.ready?plaque.skin.ink:#383b8c;
         }
-        if root.labels.badges.length>0: Rectangle {
-            height:20px;
-            width:root.compact&&root.labels.title!=""?38px:min(118px,badges.content-width+20px);
-            HorizontalLayout {
-                spacing:4px;
-                BadgeIcon {key:root.labels.badge-art[0];}
-                badges:=Rich {
-                    horizontal-stretch:1;
-                    value:root.compact&&root.labels.title!=""?""+root.labels.badges.length:
-                        root.labels.badges[0]+(root.labels.badges.length>1?"  +"+(root.labels.badges.length - 1):"");
-                    size:12px;ink:#176c59;weight:560;
-                }
+        Tooltip {text:@markdown("\{root.labels.title}");}
+    }
+    if root.awarded: Rectangle {
+        x:root.title-width + (root.titled?6px:0px);
+        height:root.height;
+        width:min(root.width - self.x,126px,badges.content-width+20px);
+        HorizontalLayout {
+            spacing:4px;
+            Rectangle {width:16px;BadgeIcon {key:root.labels.badge-art[0];}}
+            badges:=Rich {
+                horizontal-stretch:1;height:root.height;
+                value:root.narrow&&root.titled?""+root.labels.badges.length:
+                    root.labels.badges[0]+(root.labels.badges.length>1?"  +"+(root.labels.badges.length - 1):"");
+                size:12px;ink:#176c59;weight:560;
             }
-            Tooltip {text:@markdown("\{root.labels.all-badges}");}
-            accessible-role:text;accessible-label:"徽章 "+root.labels.all-badges;
         }
+        Tooltip {text:@markdown("\{root.labels.all-badges}");}
+        accessible-role:text;accessible-label:"徽章 "+root.labels.all-badges;
     }
 }
 
@@ -262,7 +284,7 @@ export component Avatar inherits Rectangle {
         width:root.width - 4px;height:self.width;border-radius:self.width/2;clip:true;
         preview:=Ornament {key:root.worn.avatar!=""?root.worn.avatar:root.picture;cover:true;}
     }
-    if !preview.ready: Rich {value:root.letter; size:root.side*0.44; width: root.side*0.5; weight:650; ink:root.mine?Colors.iris:#177761;}
+    if !preview.ready: Rich {value:root.letter;size:root.side*0.44;width:root.side - 4px;centered:true;weight:650;ink:root.mine?Colors.iris:#177761;}
     if root.worn.frame!="": Ornament {
         key:root.worn.frame; x:-3px;y:-3px;width:root.width + 6px;height:root.height + 6px;
     }

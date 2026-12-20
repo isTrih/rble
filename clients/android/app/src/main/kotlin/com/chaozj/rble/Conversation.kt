@@ -4,6 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.graphics.asImageBitmap
@@ -14,7 +20,7 @@ import android.icu.text.BreakIterator
 import androidx.core.net.toUri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -24,7 +30,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
@@ -32,6 +45,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.UUID
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal fun safeLink(value: String) = value.length <= 2048 && value.none { it.isISOControl() || it == '\\' } && runCatching {
@@ -125,17 +143,20 @@ private fun RichText(message: Message, skin: Decoration?) {
 }
 
 @Composable
-private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit, edit: (Message) -> Unit) {
+private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit, edit: (Message) -> Unit,
+    pinnedView: Boolean, grouped: Boolean) {
     var menu by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
     var thread by remember { mutableStateOf(false) }
     val mine = item.author == user
     val active = item.text != null
-    Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 9.dp),
+    Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = if (grouped) 3.dp else 9.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Monogram(item.nickname, size = 36, asset = item.avatar, worn = item.worn)
+        if (grouped) Text(clock(item.at * 1000), modifier = Modifier.width(36.dp).padding(top = 6.dp),
+            color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        else Monogram(item.nickname, size = 36, asset = item.avatar, worn = item.worn)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!grouped) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
                     overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                 if (item.floor != null) {
@@ -147,14 +168,22 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                 if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 15, colors.primary)
                 if (item.floor == null) Small(clock(item.at * 1000) + if (item.edited) " · 已编辑" else "", maxLines = 1)
             }
-            Nameplate(item.worn)
+            if (!grouped) Nameplate(item.worn) else if (item.edited) Small("已编辑", maxLines = 1)
             if (active) {
                 Bubble(item.worn.bubble.takeIf { item.floor == null }) { style ->
-                    item.quote?.let { Small("┃ " + it) }
+                    item.quote?.let { quote ->
+                        val id = item.quoteId
+                        Small("┃ " + quote, Modifier.clickable(enabled = id != null, onClickLabel = "定位原消息") {
+                            Calls.chat(page, obj("kind" to "locate", "id" to id, "origin" to item.id))
+                        }.padding(vertical = 5.dp))
+                    }
                     RichText(item, style)
                     item.files.forEach { AttachmentTile(it) }
                 }
             } else Small(if (item.floor != null) "本楼内容已撤回" else "消息已撤回")
+            if (pinnedView) TextButton(onClick = {
+                Calls.chat(page, obj("kind" to "locate", "id" to item.id))
+            }) { Text("查看原消息") }
             if (item.floor != null) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Small(android.text.format.DateFormat.format("MM月dd日 HH:mm", item.at * 1000).toString() +
@@ -197,6 +226,57 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
         }) { Text("撤回") } }, dismissButton = { TextButton(onClick = { remove = false }) { Text("取消") } })
 }
 
+private val dateFormat = DateTimeFormatter.ofPattern("yyyy年M月d日")
+
+@Composable
+private fun MessageDay(date: LocalDate) {
+    val today = LocalDate.now()
+    val label = when (date) {
+        today -> "今天"
+        today.minusDays(1) -> "昨天"
+        else -> date.format(dateFormat)
+    }
+    Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
+        Small(label, Modifier.background(colors.surfaceContainer, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 4.dp))
+    }
+}
+
+@Composable
+private fun SwipeReply(enabled: Boolean, onReply: () -> Unit, content: @Composable () -> Unit) {
+    val threshold = with(LocalDensity.current) { 56.dp.toPx() }
+    val feedback = LocalHapticFeedback.current
+    var distance by remember { mutableFloatStateOf(0f) }
+    val drag = rememberDraggableState { delta ->
+        val before = distance
+        distance = (distance - delta).coerceIn(0f, threshold * 1.3f)
+        if (before < threshold && distance >= threshold) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    Box(Modifier.fillMaxWidth().draggable(drag, Orientation.Horizontal, enabled = enabled,
+        onDragStopped = {
+            val trigger = distance >= threshold
+            distance = 0f
+            if (trigger) onReply()
+        })) {
+        Box(Modifier.align(Alignment.CenterEnd).graphicsLayer { alpha = (distance / threshold).coerceIn(0f, 1f) }
+            .padding(end = 16.dp)) {
+            Glyph(R.drawable.ic_quote, size = 20, color = colors.primary)
+        }
+        Box(Modifier.graphicsLayer { translationX = -distance }) { content() }
+    }
+}
+
+private suspend fun LazyListState.latest(page: Chat) {
+    if (page.topic == null) scrollToItem(0) else {
+        val id = page.messages.lastOrNull()?.id ?: return
+        scrollToItem(page.displayIndex(id) ?: return)
+        // Also reach the bottom of a reply taller than the viewport.
+        layoutInfo.visibleItemsInfo.lastOrNull()?.let { row ->
+            scrollBy((row.offset + row.size - layoutInfo.viewportEndOffset + layoutInfo.afterContentPadding)
+                .coerceAtLeast(0).toFloat())
+        }
+    }
+}
+
 @Composable
 internal fun Conversation(state: CallState, channels: () -> Unit) {
     val page = state.chat
@@ -227,32 +307,69 @@ internal fun Conversation(state: CallState, channels: () -> Unit) {
 @Composable
 private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads: () -> Unit) {
     val scroll = rememberLazyListState()
+    val pinScroll = rememberLazyListState()
     var pins by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val focus = remember { FocusRequester() }
     val editor = MediaFiles.editor
     var reply by editor.reply
     var edit by editor.edit
     var input by editor.text
     var pending by editor.pending
-    var submitted by remember { mutableStateOf<String?>(null) }
     val topic = page.topic != null
     val last = page.messages.lastOrNull()?.id
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val atEnd by remember(last, pins) {
-        derivedStateOf { !pins && last != null && scroll.layoutInfo.visibleItemsInfo.any { it.key == last } }
+    var previous by remember { mutableStateOf(last) }
+    var following by remember { mutableStateOf(!topic) }
+    var unread by remember { mutableIntStateOf(0) }
+    var highlight by remember { mutableStateOf<MessagePosition?>(null) }
+    var returnTo by remember { mutableStateOf<Long?>(null) }
+    val atEnd by remember(last, pins, topic) {
+        derivedStateOf {
+            !pins && last != null && scroll.layoutInfo.visibleItemsInfo.any { it.key == last } &&
+                (if (topic) !scroll.canScrollForward else !scroll.canScrollBackward)
+        }
     }
-    LaunchedEffect(atEnd, last, lifecycle) {
+    LaunchedEffect(last, atEnd, pins) {
+        val old = previous
+        previous = last
+        if (last != null && old != null && last > old) {
+            if (following && !pins) {
+                scroll.latest(page)
+                return@LaunchedEffect
+            }
+            unread += page.messages.count { it.id > old }
+        }
+        if (!pins) following = atEnd
+        if (atEnd) unread = 0
+    }
+    LaunchedEffect(atEnd, last, lifecycle, pins) {
         if (last != null && atEnd && lifecycle == Lifecycle.State.RESUMED) {
             kotlinx.coroutines.delay(250)
             Calls.chat(page, obj("kind" to "seen", "id" to last))
         }
     }
-    LaunchedEffect(state.receipt) {
-        val receipt = state.receipt
-        if (receipt != null && receipt.first == submitted && receipt.second) {
-            pins = false
-            if (topic) scroll.scrollToItem((scroll.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
-            else scroll.scrollToItem(0)
+    val position = state.messagePosition
+    LaunchedEffect(position, pins) {
+        if (position == null) return@LaunchedEffect
+        if (pins) { pins = false; return@LaunchedEffect }
+        val id = position.target
+        if (id == null) {
+            returnTo = null
+            highlight = null
+            scroll.latest(page)
+        } else {
+            val index = page.displayIndex(id)
+            if (index != null) {
+                returnTo = position.origin
+                scroll.scrollToItem(index, -(scroll.layoutInfo.viewportSize.height / 5))
+                highlight = position
+            }
         }
+        Calls.consumePosition(position)
+    }
+    LaunchedEffect(highlight) {
+        if (highlight != null) { kotlinx.coroutines.delay(1400); highlight = null }
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp),
@@ -279,7 +396,9 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
         Surface(Modifier.fillMaxWidth().weight(1f), color = if (topic) colors.background else colors.surface) {
             if (rows.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Small(if (pins) "暂无置顶消息" else "还没有消息")
-            } else LazyColumn(state = scroll, reverseLayout = !topic, contentPadding = PaddingValues(vertical = 8.dp)) {
+            } else Box(Modifier.fillMaxSize()) {
+              LazyColumn(state = if (pins) pinScroll else scroll, reverseLayout = !topic,
+                  modifier = Modifier.fillMaxSize().testTag("history"), contentPadding = PaddingValues(vertical = 8.dp)) {
                 fun androidx.compose.foundation.lazy.LazyListScope.older() {
                     if (page.older && !pins) item("older") {
                         TextButton(onClick = { Calls.chat(page, obj("kind" to "older")) }, modifier = Modifier.fillMaxWidth()) {
@@ -287,23 +406,35 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                         }
                     }
                 }
-                fun androidx.compose.foundation.lazy.LazyListScope.row(post: Message) {
+                fun androidx.compose.foundation.lazy.LazyListScope.row(post: Message, previous: Message? = null) {
                     item(post.id) {
+                        val day = remember(post.at) { Instant.ofEpochSecond(post.at).atZone(ZoneId.systemDefault()).toLocalDate() }
+                        val sameDay = remember(day, previous?.at) {
+                            previous?.let { Instant.ofEpochSecond(it.at).atZone(ZoneId.systemDefault()).toLocalDate() == day } == true
+                        }
+                        val grouped = !pins && !topic && sameDay && previous != null && post.groupsAfter(previous)
                         val replyTo: (Message) -> Unit = {
                             if (pending == null) {
                                 if (edit != null) { editor.reset(); input = "" }
                                 reply = it; edit = null; pins = false
+                                focus.requestFocus()
                             }
                         }
                         val editPost: (Message) -> Unit = {
-                            if (pending == null) { editor.beginEdit(it); pins = false }
+                            if (pending == null) { editor.beginEdit(it); pins = false; focus.requestFocus() }
                         }
-                        if (topic) {
-                            Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
-                                shape = RoundedCornerShape(16.dp), color = colors.surface) {
-                                Post(post, state.account?.id ?: -1, page, replyTo, editPost)
+                        val highlighted = highlight?.target == post.id && !pins
+                        val background = if (highlighted) colors.primaryContainer else if (topic) colors.surface else Color.Transparent
+                        val frame = if (topic) Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                            .background(background, RoundedCornerShape(16.dp)) else Modifier.background(background)
+                        Column {
+                            if (!pins && !topic && !sameDay) MessageDay(day)
+                            Box(frame.testTag("post-${post.id}")) {
+                                SwipeReply(page.send && pending == null && edit == null && post.text != null, { replyTo(post) }) {
+                                    Post(post, state.account?.id ?: -1, page, replyTo, editPost, pins, grouped)
+                                }
                             }
-                        } else Post(post, state.account?.id ?: -1, page, replyTo, editPost)
+                        }
                     }
                 }
                 if (topic) {
@@ -316,9 +447,31 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                     older()
                     rows.drop(if (first == null) 0 else 1).forEach { row(it) }
                 } else {
-                    rows.asReversed().forEach { row(it) }
+                    for (index in rows.indices.reversed()) row(rows[index], rows.getOrNull(index - 1))
                     older()
                 }
+              }
+              if (!pins) Column(Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally) {
+                  returnTo?.let { id ->
+                      SmallFloatingActionButton(onClick = {
+                          if (page.displayIndex(id) != null) Calls.chat(page, obj("kind" to "locate", "id" to id))
+                          else Calls.notice("原位置已超出可加载的记录。")
+                          returnTo = null
+                      }, containerColor = colors.surfaceContainerHigh) { Glyph(R.drawable.ic_forward, "返回引用处") }
+                  }
+                  if (!atEnd && last != null) BadgedBox(badge = {
+                      if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) }
+                  }) {
+                      SmallFloatingActionButton(onClick = {
+                          returnTo = null
+                          highlight = null
+                          scope.launch { scroll.latest(page) }
+                      }, containerColor = colors.surfaceContainerHigh) {
+                          Glyph(R.drawable.ic_arrow_down, if (topic) "跳到最新回复" else "跳到最新消息")
+                      }
+                  }
+              }
             }
         }
         if (!page.send) Small("当前频道不可发言", Modifier.padding(14.dp))
@@ -336,14 +489,14 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                 }, enabled = pending == null) { Glyph(R.drawable.ic_x, "取消") }
             }
             PendingFiles(editor, enabled = pending == null)
-            MessageEditor(page, editor, media = state.media) {
+            MessageEditor(page, editor, media = state.media, focus = focus) {
                 FilledIconButton(onClick = {
                     val nonce = UUID.randomUUID().toString()
                     val body = obj("text" to editor.wire())
                     editor.attach(body)
                     val action: JSONObject = edit?.let { obj("kind" to "edit", "nonce" to nonce, "id" to it.id, "body" to body) }
                         ?: obj("kind" to "send", "message" to obj("nonce" to nonce, "reply_to" to reply?.id, "body" to body))
-                    if (Calls.chat(page, action)) { pending = nonce; submitted = nonce }
+                    if (Calls.chat(page, action)) pending = nonce
                 }, enabled = (input.isNotBlank() || editor.parts.isNotEmpty()) && pending == null && (!MediaFiles.busy || MediaFiles.avatar)) {
                     Glyph(R.drawable.ic_send_horizontal, "发送")
                 }

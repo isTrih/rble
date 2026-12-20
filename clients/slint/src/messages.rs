@@ -67,24 +67,31 @@ fn styled(runs: &[Run], plain: &str) -> StyledText {
     }
     StyledText::from_markdown(&out).unwrap_or_else(|_| StyledText::from_plain_text(plain))
 }
-fn project(item: &Message, me: i64) -> Post {
-    let at = view::stamp(item.created_at);
+// Compare adjacent records in the current snapshot, including the record
+// after an edit or withdrawal. Topic floors and pins always keep their author.
+fn groups(previous: &Message, item: &Message) -> bool {
+    previous.author == item.author
+        && previous.nickname == item.nickname
+        && previous.created_at >= 0
+        && item.created_at >= previous.created_at
+        && item.created_at - previous.created_at < 300
+        && [previous, item].into_iter().all(|m| {
+            !m.pinned
+                && m.floor.is_none()
+                && m.quote.is_none()
+                && m.content.as_ref().is_some_and(|c| c.card.is_none())
+        })
+}
+
+fn project(item: &Message, me: i64, at: &str) -> Post {
     let mut post = Post {
         picture: crate::media::avatar(item.avatar_asset_id),
         labels: view::labels(&item.equipment),
         key: item.id.to_string().into(),
         author: item.nickname.as_str().into(),
         initial: emoji::initial(&item.nickname).into(),
-        at: format!(
-            "{}{}",
-            at.get(5..).unwrap_or(&at),
-            if item.edited_at.is_some() {
-                "  ·  已编辑"
-            } else {
-                ""
-            }
-        )
-        .into(),
+        at: at.into(),
+        edited: item.edited_at.is_some(),
         mine: item.author == me,
         removed: item.content.is_none(),
         pinned: item.pinned,
@@ -99,6 +106,7 @@ fn project(item: &Message, me: i64) -> Post {
     };
     post.files = crate::media::tiles(&content.attachments);
     if let Some(q) = &item.quote {
+        post.quote_key = q.id.to_string().into();
         post.quote = format!(
             "{}  ·  {}",
             q.nickname,
@@ -175,12 +183,13 @@ pub fn display(ui: &State, view: &Snapshot, me: i64) {
     ui.set_more_topics(view.more_topics.is_some());
     ui.set_can_start(view.access.create_topic);
     ui.set_forum(view.channel.profile.mode == Mode::Forum);
+    let following = ui.get_at_bottom() && !ui.get_pins_visible();
     let old = ui.get_posts();
     let last = old
         .row_count()
         .checked_sub(1)
         .and_then(|i| old.row_data(i))
-        .map(|p| p.key);
+        .and_then(|p| p.key.parse::<i64>().ok());
     let profile = &view.channel.profile;
     ui.set_loaded(true);
     ui.set_voice_only(profile.mode == Mode::VoiceOnly);
@@ -191,11 +200,33 @@ pub fn display(ui: &State, view: &Snapshot, me: i64) {
     ui.set_can_pin(view.access.pin);
     ui.set_can_moderate(view.access.moderate);
     ui.set_older(view.before.is_some());
+    let mut previous_day = String::new();
     let posts = view
         .messages
         .iter()
-        .map(|v| {
-            let mut post = project(v, me);
+        .enumerate()
+        .map(|(i, v)| {
+            let stamp = view::stamp(v.created_at);
+            let (day, time) = stamp.split_once(' ').unwrap_or_default();
+            let threaded = view.topic.is_some() || v.floor.is_some();
+            let mut post = project(
+                v,
+                me,
+                if threaded {
+                    stamp.get(5..).unwrap_or(&stamp)
+                } else {
+                    time
+                },
+            );
+            if !threaded && !day.is_empty() {
+                if previous_day != day {
+                    post.day = day.into();
+                    previous_day.clear();
+                    previous_day.push_str(day);
+                } else if i > 0 {
+                    post.grouped = groups(&view.messages[i - 1], v);
+                }
+            }
             post.owner = view.topic.as_ref().is_some_and(|t| t.author == v.author);
             if profile.mode == Mode::Direct && post.mine && !post.removed {
                 post.read = if view.peer_read.is_some_and(|id| id >= v.id) {
@@ -208,20 +239,83 @@ pub fn display(ui: &State, view: &Snapshot, me: i64) {
             post
         })
         .collect::<Vec<_>>();
-    let newer = last != posts.last().map(|v| v.key.clone());
-    ui.set_posts(ModelRc::new(VecModel::from(posts)));
+    let appended = view
+        .messages
+        .iter()
+        .rev()
+        .take_while(|m| last.is_none_or(|id| m.id > id))
+        .count();
+    // Replacing the model resets Slint's variable-height viewport to an
+    // estimated index. Reconcile sorted message IDs so an append, edit, or
+    // older page preserves the exact row and offset being read.
+    if let Some(rows) = old.as_any().downcast_ref::<VecModel<Post>>() {
+        for (i, post) in posts.into_iter().enumerate() {
+            let id = view.messages[i].id;
+            while rows
+                .row_data(i)
+                .is_some_and(|v| v.key.parse::<i64>().is_ok_and(|k| k < id))
+            {
+                rows.remove(i);
+            }
+            if let Some(existing) = rows.row_data(i) {
+                if existing.key != post.key {
+                    rows.insert(i, post);
+                } else if existing != post {
+                    rows.set_row_data(i, post);
+                }
+            } else {
+                rows.push(post);
+            }
+        }
+        while rows.row_count() > view.messages.len() {
+            rows.remove(rows.row_count() - 1);
+        }
+    } else {
+        ui.set_posts(ModelRc::new(VecModel::from(posts)));
+    }
     ui.set_pins(ModelRc::new(VecModel::from(
-        view.pins.iter().map(|v| project(v, me)).collect::<Vec<_>>(),
+        view.pins
+            .iter()
+            .map(|v| project(v, me, &view::stamp(v.created_at)))
+            .collect::<Vec<_>>(),
     )));
     if view.pins.is_empty() {
         ui.set_pins_visible(false)
     }
-    if newer
-        && (view.topic.is_none() && (last.is_none() || ui.get_at_bottom())
-            || last.is_some() && view.messages.last().is_some_and(|m| m.author == me))
-    {
-        ui.set_scroll_end(ui.get_scroll_end().wrapping_add(1));
+    if appended > 0 {
+        ui.set_at_bottom(false);
+        if last.is_none() && view.topic.is_none() || last.is_some() && following {
+            position(ui, view, None, None);
+        } else if last.is_some() {
+            ui.set_new_count((ui.get_new_count() + appended as i32).min(100));
+        }
     }
+}
+
+pub fn position(ui: &State, view: &Snapshot, target: Option<i64>, origin: Option<i64>) {
+    let index = if let Some(id) = target {
+        let Ok(index) = view.messages.binary_search_by_key(&id, |m| m.id) else {
+            return;
+        };
+        index as i32
+    } else {
+        -1
+    };
+    ui.set_pins_visible(false);
+    ui.set_show_topics(false);
+    ui.set_target_index(index);
+    ui.set_target_key(target.map(|id| id.to_string()).unwrap_or_default().into());
+    ui.set_return_key(origin.map(|id| id.to_string()).unwrap_or_default().into());
+    ui.set_scroll_request(ui.get_scroll_request().wrapping_add(1));
+}
+
+pub fn clear_position(ui: &State) {
+    ui.set_new_count(0);
+    ui.set_at_bottom(false);
+    ui.set_target_index(-1);
+    ui.set_target_key("".into());
+    ui.set_return_key("".into());
+    ui.set_highlight_key("".into());
 }
 pub fn clear(ui: &State) {
     ui.set_posts(ModelRc::default());
@@ -244,7 +338,7 @@ pub fn clear(ui: &State) {
     ui.set_discard("".into());
     ui.set_pending_link("".into());
     ui.set_older(false);
-    ui.set_at_bottom(false);
+    clear_position(ui);
     ui.set_voice_only(false);
     reset(ui);
 }
@@ -275,4 +369,78 @@ pub fn edit(ui: &State, item: &Message) {
 }
 pub fn emoji_list() -> ModelRc<SharedString> {
     "😀 😃 😄 😆 😂 🥹 🥰 😍 🤩 😎 🥳 😜 😋 🤭 🫠 🫶 🤔 🫡 🥺 😭 🥱 😴 😇 😵‍💫 😸 🐣 🐥 🐶 🦊 🐼 🐧 🦆 👋 👍 👌 ✌️ 👏 💪 🙌 🤝 ✨ 🎉 ❤️ 🩷 🔥 🏆 🎮 🎧 🎤 🎵 🎶 🚀 🍕 🍔 🍿 ☕ 🍵 🌙 🌟 ✅".split_whitespace().map(Into::into).collect::<Vec<_>>().as_slice().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rble_desktop::chat::{Content, Quote};
+
+    fn plain() -> Message {
+        Message {
+            id: 1,
+            author: 1,
+            nickname: "Trih".into(),
+            profile_revision: 1,
+            equipment: Default::default(),
+            avatar_asset_id: None,
+            created_at: 100,
+            edited_at: None,
+            floor: None,
+            pinned: false,
+            quote: None,
+            content: Some(Content {
+                text: "ok".into(),
+                runs: vec![],
+                card: None,
+                attachments: vec![],
+            }),
+        }
+    }
+
+    #[test]
+    fn adjacent_messages_keep_context_on_both_sides_of_a_group() {
+        let first = plain();
+        let mut next = Message {
+            id: 2,
+            created_at: 399,
+            ..plain()
+        };
+        assert!(groups(&first, &next));
+        assert!(!groups(&next, &first));
+        next.created_at = 400;
+        assert!(!groups(&first, &next));
+        for separate in [
+            Message {
+                author: 2,
+                ..plain()
+            },
+            Message {
+                nickname: "新昵称".into(),
+                ..plain()
+            },
+            Message {
+                pinned: true,
+                ..plain()
+            },
+            Message {
+                floor: Some(2),
+                ..plain()
+            },
+            Message {
+                content: None,
+                ..plain()
+            },
+            Message {
+                quote: Some(Quote {
+                    id: 1,
+                    nickname: "Trih".into(),
+                    summary: None,
+                }),
+                ..plain()
+            },
+        ] {
+            assert!(!groups(&first, &separate) && !groups(&separate, &first));
+        }
+    }
 }

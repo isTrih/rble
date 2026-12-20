@@ -213,7 +213,7 @@ async fn authenticate(
             let code = Zeroizing::new(code);
             let password = Zeroizing::new(password);
             config.client(&host)?.reset(code.trim(), &password).await?;
-            emit(Update::Notice {
+            emit(Update::PasswordReset {
                 message: "已重置密码，请使用新密码登录。",
             });
             return Ok(None);
@@ -494,13 +494,15 @@ async fn channel_job(session: &Session, mut job: ChannelJob, emit: &Emit) -> Res
         match job.state {
             JobState::Applied => {
                 admin_directory(session, emit).await?;
-                emit(Update::Notice {
+                emit(Update::AdminFeedback {
+                    success: true,
                     message: "频道变更已生效。",
                 });
                 return Ok(());
             }
             JobState::Expired | JobState::Rejected => {
-                emit(Update::Failure {
+                emit(Update::AdminFeedback {
+                    success: false,
                     message: "语音服务器未应用变更，请检查是否有人在线、受 ACL 保护或已设为默认。",
                 });
                 return Ok(());
@@ -653,6 +655,17 @@ async fn requests_loop(
     voice: &watch::Sender<Intent>,
 ) -> Result<()> {
     while let Some(command) = rx.recv().await {
+        let management = matches!(
+            &command,
+            Command::Manage { .. }
+                | Command::AdminDirectory
+                | Command::ChannelProfile { .. }
+                | Command::ConfigureChannel { .. }
+                | Command::Layout { .. }
+                | Command::CreateForum { .. }
+                | Command::CreateChannel { .. }
+                | Command::ArchiveChannel { .. }
+        );
         let result = async {
             match command {
                 Command::Forward {
@@ -716,14 +729,16 @@ async fn requests_loop(
                         channel: Box::new(channel),
                     });
                     admin_directory(session, emit).await?;
-                    emit(Update::Notice {
+                    emit(Update::AdminFeedback {
+                        success: true,
                         message: "频道设置已保存。",
                     });
                 }
                 Command::Layout { layout } => {
                     session.layout(&layout).await?;
                     admin_directory(session, emit).await?;
-                    emit(Update::Notice {
+                    emit(Update::AdminFeedback {
+                        success: true,
                         message: "频道排序和默认频道已保存。",
                     });
                 }
@@ -785,6 +800,10 @@ async fn requests_loop(
         .await;
         match result {
             Err(Error::Revoked) => return Err(Error::Revoked),
+            Err(e) if management => emit(Update::AdminFeedback {
+                success: false,
+                message: Update::error_message(&e),
+            }),
             Err(e) => emit(Update::failure(&e)),
             Ok(()) => {}
         }

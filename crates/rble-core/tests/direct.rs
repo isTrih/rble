@@ -939,6 +939,48 @@ async fn voice_attachments() {
             .is_err()
     );
     assert!(!root.join("removed").exists());
+    // Exercise the default Member end-to-end, without granting a custom
+    // role. A channel upload and a general-purpose file are separate rights.
+    assert_eq!(reader.user.roles, vec![1]);
+    assert_eq!(reader.user.permissions, "3841");
+    let channel = reader.channel(0, None, None).await.unwrap();
+    assert!(channel.access.upload && channel.access.send);
+    let image = reader
+        .upload_picture(root.join("photo.png"), Some(channel.channel.instance))
+        .await
+        .unwrap();
+    let proof = reader
+        .send_message(
+            0,
+            &Send {
+                nonce: chat::nonce(),
+                reply_to: None,
+                body: Draft {
+                    attachments: Some(vec![Attachment::Image {
+                        upload_id: image.id,
+                    }]),
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .channel(0, None, None)
+            .await
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.id == proof && m.author == reader.user.id)
+    );
+    reader.withdraw_message(0, proof).await.unwrap();
+    assert!(matches!(
+        reader
+            .upload_file(key, "read-only.bin", &original, &Transfer::default())
+            .await,
+        Err(Error::Api(403, _))
+    ));
     spectator.logout().await.unwrap();
     owner.logout().await.unwrap();
     reader.logout().await.unwrap();

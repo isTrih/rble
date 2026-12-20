@@ -19,7 +19,7 @@ pub use files::{FileAction, FileEvent};
 mod media;
 pub use media::{MediaAction, MediaEvent};
 pub use rble_core::admin::{
-    List as AdminList, Operation, PluginAction, ReleaseChannel, plugin_file,
+    AccountAction, List as AdminList, Operation, PluginAction, ReleaseChannel, plugin_file,
 };
 pub use rble_core::pictures::{
     Artwork, Decoration, DecorationKey, ImportedCosmetic, Motion, Preview,
@@ -237,6 +237,9 @@ pub enum Update {
     Busy {
         active: bool,
     },
+    PasswordReset {
+        message: &'static str,
+    },
     Account {
         user: Box<Identity>,
     },
@@ -270,6 +273,13 @@ pub enum Update {
     },
     Messages {
         snapshot: Option<Box<chat::Snapshot>>,
+    },
+    /// Sent after the destination snapshot, never on a submission receipt.
+    /// A missing target moves to the newest message.
+    MessagePosition {
+        destination: chat::Destination,
+        target: Option<i64>,
+        origin: Option<i64>,
     },
     TopicGone {
         destination: chat::Destination,
@@ -311,6 +321,10 @@ pub enum Update {
     Events {
         online: bool,
     },
+    AdminFeedback {
+        message: &'static str,
+        success: bool,
+    },
     Notice {
         message: &'static str,
     },
@@ -320,7 +334,13 @@ pub enum Update {
 }
 impl Update {
     fn failure(e: &Error) -> Self {
-        let message = match e {
+        Self::Failure {
+            message: Self::error_message(e),
+        }
+    }
+
+    fn error_message(e: &Error) -> &'static str {
+        match e {
             Error::InvalidHost => "请只填域名或 IP，不需要端口。",
             Error::Certificate => "证书校验失败，请检查服务器地址和证书。",
             Error::Revoked => "会话已失效，请重新登录。",
@@ -343,6 +363,9 @@ impl Update {
                 "账号需 3–32 个字符，支持中文、字母、数字和下划线。"
             }
             Error::Api(_, s) if s == "invalid_password" => "请使用 8–128 个字符的密码。",
+            Error::Api(_, s) if s == "bad_reset" => {
+                "重置码无效、已使用或已过期。请向管理员领取新码。"
+            }
             Error::Api(_, s) if s == "invalid_profile" => "请检查昵称和简介的长度。",
             Error::Api(_, s) if s == "invalid_topic" => "请填写标题并检查标签。",
             Error::Api(_, s) if s == "topic_exists" => "这条消息已有讨论。",
@@ -353,9 +376,8 @@ impl Update {
             Error::Api(_, s) if s == "invalid_link" => "只允许不含登录信息的 HTTP 或 HTTPS 链接。",
             Error::Api(_, s) if s == "pin_limit" => "当前频道最多保留 12 条公共置顶。",
             Error::Api(_, s) if s == "voice_only" => "这是纯语音频道。",
-            Error::Api(_, s) if s == "voice_required" || s == "channel_changed" => {
-                "请先进入对应语音频道。"
-            }
+            Error::Api(_, s) if s == "voice_required" => "请先进入对应语音频道。",
+            Error::Api(_, s) if s == "channel_changed" => "会话已切换，请在原会话中重试。",
             Error::Api(_, s) if s == "invalid_config" => {
                 "请检查生效范围、时间、配色及素材是否可用。"
             }
@@ -389,8 +411,7 @@ impl Update {
             Error::AudioDevice | Error::Codec => "音频设备不可用，请检查权限和设备设置。",
             Error::Cache => "本地设置或系统凭据存储不可用。",
             Error::Transport | Error::Disconnected => "无法建立安全连接，请检查网络、地址和证书。",
-        };
-        Self::Failure { message }
+        }
     }
 }
 

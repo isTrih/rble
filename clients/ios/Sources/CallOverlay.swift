@@ -48,6 +48,7 @@ struct PushToTalk: View {
 /// The tile is independent of the navigation stack. Its handle drags while
 /// the press-to-talk area retains exclusive ownership of touch-down and up.
 struct CallOverlay: View {
+    static let dockHeight: CGFloat = 56
     @Environment(Model.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.layoutDirection) private var direction
@@ -55,17 +56,19 @@ struct CallOverlay: View {
     @State private var offset: CGFloat?
     @State private var compact = false
     @GestureState private var drag: CGSize = .zero
+    private var docked: Bool { !model.path.isEmpty }
+    private var collapsed: Bool { compact && !docked }
 
     var body: some View {
         if model.inCall {
             GeometryReader { geo in
-                let ptt = model.connected && model.audio.pushToTalk && !compact
-                let width = min(geo.size.width - 24, compact ? 58 : ptt ? 284 : 235)
+                let ptt = model.connected && model.audio.pushToTalk && !collapsed
+                let width = min(geo.size.width - 24, docked ? 570 : collapsed ? 58 : ptt ? 284 : 235)
                 let half = width / 2 + 12
                 let right = trailing == (direction == .leftToRight)
                 let x = right ? geo.size.width - half : half
                 let top: CGFloat = 85
-                let bottom = max(top, geo.size.height - (model.path.isEmpty ? 59 : 119))
+                let bottom = max(top, geo.size.height - 59)
                 let y = top + (bottom - top) * (offset ?? 1)
                 HStack(spacing: 5) {
                     handle
@@ -77,36 +80,40 @@ struct CallOverlay: View {
                                     trailing = (x + dx >= geo.size.width / 2) == (direction == .leftToRight)
                                     offset = min(1, max(0, (y + value.translation.height - top) / max(1, bottom - top)))
                                 }
-                            })
+                            }, isEnabled: !docked)
                         .onTapGesture {
-                            if compact { compact = false } else { model.callSheet = true }
+                            if collapsed { compact = false } else { model.callSheet = true }
                         }
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { if compact { compact = false } else { model.callSheet = true } }
-                    if !compact {
+                        .accessibilityAction { if collapsed { compact = false } else { model.callSheet = true } }
+                    if !collapsed {
                         if ptt { PushToTalk(compact: true).frame(width: 86) }
-                        Button("收起", systemImage: "chevron.compact.right") { compact = true }
-                            .frame(width: 35, height: 48).labelStyle(.iconOnly).contentShape(.rect)
+                        if docked {
+                            Button(model.audio.muted ? "打开麦克风" : "关闭麦克风",
+                                   systemImage: model.audio.muted ? "mic.slash.fill" : "mic.fill") {
+                                model.setMuted(!model.audio.muted)
+                            }
+                            .tint(model.audio.muted ? .secondary : Color.leaf)
+                            .frame(width: 44, height: 44).labelStyle(.iconOnly).contentShape(.rect)
+                            .disabled(!model.connected)
+                        } else {
+                            Button("收起", systemImage: "chevron.compact.right") { compact = true }
+                                .frame(width: 35, height: 48).labelStyle(.iconOnly).contentShape(.rect)
+                        }
                     }
                 }
-                .padding(.horizontal, compact ? 0 : 7)
-                .frame(width: width, height: compact ? 58 : 66)
-                .background(.regularMaterial, in: .rect(cornerRadius: compact ? 29 : 24))
-                .shadow(color: .black.opacity(0.15), radius: 13, y: 4)
+                .padding(.horizontal, collapsed ? 0 : 7)
+                .frame(width: width, height: docked ? 52 : collapsed ? 58 : 66)
+                .background(.regularMaterial, in: .rect(cornerRadius: docked ? 18 : collapsed ? 29 : 24))
+                .shadow(color: .black.opacity(docked ? 0.07 : 0.15), radius: docked ? 5 : 13, y: 4)
                 .background {
                     if let visit = model.visit {
                         PictureAnchor(controller: model.picture, content: CallScene(model, visit: visit), automatic: model.pictureEnabled)
                             .allowsHitTesting(false)
                     }
                 }
-                .position(x: min(geo.size.width - half, max(half, x + drag.width)),
-                          y: min(bottom, max(top, y + drag.height)))
-                .onChange(of: model.connected, initial: true) { _, connected in
-                    if connected && !model.path.isEmpty && !model.audio.pushToTalk { compact = true }
-                }
-                .onChange(of: model.path) { _, _ in
-                    if !model.path.isEmpty && !model.audio.pushToTalk { compact = true }
-                }
+                .position(x: docked ? geo.size.width / 2 : min(geo.size.width - half, max(half, x + drag.width)),
+                          y: docked ? Self.dockHeight / 2 : min(bottom, max(top, y + drag.height)))
             }
         }
     }
@@ -118,7 +125,7 @@ struct CallOverlay: View {
                 .foregroundStyle(model.connected ? Color.leaf : .orange)
                 .frame(width: 39, height: 39)
                 .background(Color.leaf.opacity(0.12), in: .circle)
-            if !compact {
+            if !collapsed {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.visit?.name ?? model.status).font(.subheadline.bold()).lineLimit(1)
                     if let visit = model.visit, model.connected {
@@ -129,7 +136,7 @@ struct CallOverlay: View {
             }
         }.frame(minWidth: 44, minHeight: 50).contentShape(.rect)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(compact ? "展开语音小窗" : "通话控制，\(model.visit?.name ?? model.status)")
+            .accessibilityLabel(collapsed ? "展开语音小窗" : "通话控制，\(model.visit?.name ?? model.status)")
     }
 }
 

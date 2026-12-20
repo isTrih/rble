@@ -150,7 +150,8 @@ fn render(ui: &State<'_>, item: Option<&Value>) {
 
 impl Controller {
     pub fn release_action(&mut self, op: &str) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         if !ui.get_can_release() || ui.get_panel() != 10 || ui.get_release_busy() {
             return;
         }

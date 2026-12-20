@@ -5,6 +5,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CallStateTest {
+    @Test fun compactRunsBreakForQuotesPinsWithdrawalAndTimeGaps() {
+        val start = Message(10, 1, "测试", 30, false, false, "消息", emptyList(), null, null)
+        val next = start.copy(id = 11, at = 329)
+        assertTrue(next.groupsAfter(start))
+        assertFalse(next.copy(at = 330).groupsAfter(start))
+        assertFalse(next.copy(author = 2).groupsAfter(start))
+        assertFalse(next.copy(quoteId = 10).groupsAfter(start))
+        assertFalse(next.copy(pinned = true).groupsAfter(start))
+        assertFalse(next.groupsAfter(start.copy(text = null)))
+        assertFalse(next.copy(floor = 2).groupsAfter(start))
+    }
+
+    @Test fun positionsRespectReverseChatOrderAndForumHeaders() {
+        fun row(id: Long, floor: Int?) = Message(id, 1, "测试", 1, false, false, "消息", emptyList(), null, null, floor = floor)
+        val chat = Chat(2, "fixture", "", "", true, false, false, true, emptyList(),
+            listOf(row(1, 1), row(8, 7), row(10, 8)))
+        assertEquals(2, chat.displayIndex(1))
+        assertEquals(0, chat.displayIndex(10))
+        assertNull(chat.displayIndex(9))
+        val thread = chat.copy(topic = Topic(1, "", emptyList(), "", "", 7, 10, false, false, false))
+        assertEquals(0, thread.displayIndex(1))
+        assertEquals(3, thread.displayIndex(8))
+        assertEquals(3, thread.copy(older = false).displayIndex(10))
+        assertEquals(2, thread.copy(messages = thread.messages.drop(1)).displayIndex(8))
+        val pending = CallState(chat = chat, selection = chat.destination, messagePosition = MessagePosition(8, 10))
+        assertNull(pending.selecting(thread.destination).messagePosition)
+    }
+
     @Test fun legacyRouteOnlyOffersSwitchableDevicesAndNeverConfusesA2dpWithSco() {
         val receiver = CallDevice(1, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
         val speaker = CallDevice(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
@@ -69,6 +97,22 @@ class CallStateTest {
         assertFalse(admin.canManageRole(3, 40, 16, 40))
         assertFalse(admin.canManageRole(5, 25, 1L shl 18, 40))
         assertTrue(admin.canManageRole(5, 25, 1024, 40))
+    }
+
+    @Test fun onlyOwnerEditsDefaultPermissionsAndNobodyEditsOwner() {
+        val admin = Account(1, "mobile", "测试", "", 0, permissions = 0xffffffL, roles = listOf(1, 3))
+        val owner = admin.copy(roles = listOf(1, 2))
+        assertFalse(admin.canEditRolePermissions(1, true, true))
+        assertFalse(admin.canOverride("role", 1))
+        assertTrue(admin.canOverride("user", 1))
+        assertFalse(owner.canEditRolePermissions(1, false, true))
+        assertTrue(owner.canEditRolePermissions(1, true, true))
+        assertTrue(owner.canOverride("role", 1))
+        assertFalse(owner.canManageRole(1, 0, 3841, 1000000))
+        assertFalse(owner.canEditRolePermissions(2, true, false))
+        assertFalse(owner.canOverride("role", 2))
+        assertTrue(admin.canEditRolePermissions(4, true, false))
+        assertFalse(admin.canEditRolePermissions(4, false, false))
     }
 
     @Test fun channelLayoutMovesWithoutDuplicatesOrDroppingOtherChannels() {

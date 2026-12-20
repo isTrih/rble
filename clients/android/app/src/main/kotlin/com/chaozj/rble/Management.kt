@@ -135,9 +135,13 @@ internal class AdminHub(val actor: Account, private val scope: CoroutineScope, v
         scope.launch {
             try {
                 val data = AdminRequests.send(action) ?: return@launch
-                if (foreground && (data.has("code") || data.has("resetCode") || data.has("token"))) {
-                    secret = if (data.has("token")) obj("token" to data.remove("token"), "expires_at" to data.optLong("expires_at")) else data
-                } else data.remove("token")
+                // A generic success callback can retain the result as a list row.
+                // Only the foreground secure dialog may keep an issued credential.
+                for (field in listOf("code", "resetCode", "token")) {
+                    val value = data.remove(field) as? String ?: continue
+                    val expiry = if (field == "token") "expires_at" else "expiresAt"
+                    if (foreground) secret = obj(field to value, expiry to data.optLong(expiry))
+                }
                 if (pop && stack.size > 1) stack.removeAt(stack.lastIndex)
                 success(data)
                 page.revision++
@@ -210,14 +214,14 @@ private fun OneTimeCode(data: JSONObject, close: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val bot = data.has("token")
     val code = data.text("code").ifEmpty { data.text("resetCode") }.ifEmpty { data.text("token") }
-    var revealed by remember { mutableStateOf(!bot) }
+    var revealed by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = close, properties = secure,
         title = { Text(if (bot) "机器人令牌" else if (data.has("code")) "邀请码" else "密码重置码") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (revealed) Text(code, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                if (bot) TextButton(onClick = { revealed = !revealed }) { Text(if (revealed) "隐藏" else "显示") }
+                TextButton(onClick = { revealed = !revealed }) { Text(if (revealed) "隐藏" else "显示") }
                 Small(data.dateOf(if (bot) "expires_at" else "expiresAt") + " 失效 · 关闭后不再显示")
             }
         },

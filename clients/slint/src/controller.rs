@@ -29,11 +29,12 @@ fn apply_appearance(ui: &State<'_>, theme: rble_desktop::Appearance) {
         .shortcuts
         .unwrap_or_default()
         .into_iter()
-        .map(|v| match v {
-            Shortcut::Files => 7,
-            Shortcut::Profile => 1,
-            Shortcut::Sound => 5,
-            Shortcut::Administration => 6,
+        .filter_map(|v| match v {
+            Shortcut::Files => Some(7),
+            Shortcut::Profile => Some(1),
+            Shortcut::Sound => Some(5),
+            // The management center already has a permanent entry when authorized.
+            Shortcut::Administration => None,
         })
         .collect::<Vec<i32>>();
     ui.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
@@ -63,10 +64,13 @@ mod delivery;
 mod editor;
 mod extensions;
 pub mod library;
+pub(crate) mod management;
 mod releases;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
 pub struct Controller {
+    pub(crate) admin: Option<crate::AdminWindow>,
+    manager: management::Manager,
     artwork: artwork::Artwork,
     catalog: catalog::Catalog,
     cloud: cloud::Editor,
@@ -115,6 +119,8 @@ impl Controller {
     ) {
         window.global::<State>().set_emojis(messages::emoji_list());
         let app = Self {
+            admin: None,
+            manager: Default::default(),
             desktop,
             checks: Default::default(),
             window: window.clone_strong(),
@@ -183,6 +189,7 @@ impl Controller {
             messages::display(&ui, snapshot, self.account_id);
         }
         if self.main_view.show(self.window.window()).is_ok() {
+            self.resume_admin();
             self.seen();
         } else {
             self.visible = false;
@@ -193,6 +200,7 @@ impl Controller {
         if !self.visible {
             return;
         }
+        self.suspend_admin();
         self.press(false);
         self.desktop.lifecycle(rble_desktop::Lifecycle::Hidden);
         self.visible = false;
@@ -296,6 +304,7 @@ impl Controller {
         let ui = self.window.global::<State>();
         if ui.get_fullscreen() != enabled {
             ui.set_fullscreen(enabled);
+            self.sync_admin_media();
         }
     }
     fn refresh_overlay(&self) {
@@ -382,7 +391,8 @@ impl Controller {
     fn clear_admin(&mut self) {
         self.directory = None;
         self.channel = None;
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         ui.set_admin_rows(ModelRc::default());
         ui.set_managed("".into());
         ui.set_new_channel("".into());
@@ -395,10 +405,11 @@ impl Controller {
         ui.set_channel_voice_only(false);
     }
     pub fn open(&mut self, panel: i32, target: Option<i64>) {
-        self.press(false);
-        if panel != 6 && self.window.global::<State>().get_panel() == 6 {
-            self.clear_admin();
+        if panel == 6 || panel >= 8 {
+            self.open_admin(panel);
+            return;
         }
+        self.press(false);
         let window = self.window.clone_strong();
         let ui = window.global::<State>();
         self.history_target = None;
@@ -407,16 +418,6 @@ impl Controller {
         ui.set_more_history(false);
         ui.set_history_title("".into());
         ui.set_reveal(false);
-        ui.set_config_confirm("".into());
-        if ui.get_panel() == 9 {
-            self.extensions.clear(&ui);
-        }
-        if ui.get_panel() == 10 {
-            self.releases.clear(&ui);
-        }
-        if ui.get_panel() == 11 {
-            self.clear_catalog();
-        }
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
@@ -449,17 +450,6 @@ impl Controller {
                 if ui.get_connected() {
                     self.dispatch(Command::Diagnostics);
                 }
-            }
-            6 => self.dispatch(Command::AdminDirectory),
-            11 if ui.get_can_catalog() || ui.get_can_grant() => self.catalog_action("load", ""),
-            11 => ui.set_panel(2),
-            10 if ui.get_can_release() => self.release_action("load"),
-            9 if ui.get_can_plugins() || ui.get_can_bots() => {
-                ui.set_ext_plugins(ui.get_can_plugins());
-                self.extension_action("load", "");
-            }
-            8 if ui.get_can_configure() && ui.get_config_revision().is_empty() => {
-                self.config_action("load")
             }
             _ => {}
         }
@@ -582,11 +572,14 @@ impl Controller {
                         request, cosmetic, ..
                     },
             } if self.catalog.upload.as_deref() == Some(request.as_str()) => {
-                self.catalog.uploaded(&ui, cosmetic);
+                if let Some(window) = &self.admin {
+                    self.catalog.uploaded(&window.global::<State>(), cosmetic);
+                }
             }
             Update::Media { event } => {
                 self.files
-                    .update(&self.desktop, self.window.window(), &ui, event)
+                    .update(&self.desktop, self.window.window(), &ui, event);
+                self.sync_admin_media();
             }
             Update::Ready { host, resumable } => {
                 let login = self.login.global::<State>();
@@ -598,6 +591,12 @@ impl Controller {
                     self.check("close");
                 }
                 self.login.global::<State>().set_busy(active);
+            }
+            Update::PasswordReset { message } => {
+                let login = self.login.global::<State>();
+                login.set_login_mode(0);
+                login.set_error(false);
+                login.set_message(message.into());
             }
             Update::Account { user } => {
                 let opening = self.account_id == 0;
@@ -626,43 +625,19 @@ impl Controller {
                 ui.set_can_manage(mask & (1 << 19) != 0);
                 let catalog = mask & (1 << 5) != 0;
                 let grant = mask & (1 << 6) != 0;
-                let changed = catalog != ui.get_can_catalog() || grant != ui.get_can_grant();
                 ui.set_can_catalog(catalog);
                 ui.set_can_grant(grant);
-                if changed && ui.get_panel() == 11 {
-                    self.open(if catalog || grant { 11 } else { 2 }, None);
-                }
                 ui.set_can_plugins(mask & (1 << 16) != 0);
                 ui.set_can_bots(mask & (1 << 17) != 0);
-                if ui.get_panel() == 9
-                    && !(if ui.get_ext_plugins() {
-                        ui.get_can_plugins()
-                    } else {
-                        ui.get_can_bots()
-                    })
-                {
-                    self.open(0, None)
-                }
                 ui.set_can_release(mask & (1 << 15) != 0);
-                if !ui.get_can_release() && ui.get_panel() == 10 {
-                    self.open(0, None);
-                }
                 ui.set_can_configure(mask & (1 << 14) != 0);
                 ui.set_can_preview_others(mask & 6 == 6);
-                if !ui.get_can_configure() {
-                    self.cloud.clear(&ui);
-                    if ui.get_panel() == 8 {
-                        self.open(0, None);
-                    }
-                }
+                self.admin_access(user.id, mask, user.roles);
                 ui.set_signed_in(true);
                 if opening {
                     ui.set_overlay(true);
                     self.show();
                     let _ = self.login.hide();
-                }
-                if !ui.get_can_manage() && ui.get_panel() == 6 {
-                    self.open(0, None);
                 }
                 if !ui.get_can_view_ip()
                     && self.history_target.is_some_and(|id| id != self.account_id)
@@ -672,15 +647,14 @@ impl Controller {
             }
             Update::SignedOut => {
                 self.appearance(Default::default());
-                self.cloud.clear(&ui);
-                self.extensions.clear(&ui);
-                self.clear_catalog();
+                self.close_admin();
+                self.manager = Default::default();
+                ui.set_can_admin(false);
                 ui.set_can_catalog(false);
                 ui.set_can_grant(false);
                 ui.set_can_plugins(false);
                 ui.set_can_bots(false);
                 ui.set_can_configure(false);
-                self.releases.clear(&ui);
                 ui.set_can_release(false);
                 ui.set_can_preview_others(false);
                 self.global_down = false;
@@ -857,6 +831,7 @@ impl Controller {
                 more,
                 items,
             } => {
+                self.admin_history(user_id, cursor, more, &items);
                 if self.visible
                     && self.history_target == Some(user_id)
                     && ui.get_panel() == 4
@@ -968,17 +943,14 @@ impl Controller {
             }
             Update::TopicGone { destination } => self.topic_gone(destination),
             Update::Management { request, data } => {
-                if self.catalog.pending == Some(request) {
-                    self.catalog_reply(data);
-                } else if self.releases.pending == Some(request) {
-                    self.releases.reply(&ui, data);
-                } else if self.extensions.accepts(request) {
-                    self.extension_reply(request, data);
-                } else {
-                    self.cloud.reply(&ui, request, data);
-                }
+                self.admin_reply(request, data);
             }
             Update::Messages { snapshot } => self.messages(snapshot),
+            Update::MessagePosition {
+                destination,
+                target,
+                origin,
+            } => self.message_position(destination, target, origin),
             Update::Submission { nonce, success } => {
                 if self.pending.as_deref() == Some(nonce.as_str()) {
                     self.pending = None;
@@ -999,6 +971,8 @@ impl Controller {
                 }
             }
             Update::AdminDirectory { directory } => {
+                let Some(window) = &self.admin else { return };
+                let ui = window.global::<State>();
                 if ui.get_can_manage() && ui.get_panel() == 6 {
                     if !directory
                         .channels
@@ -1014,6 +988,8 @@ impl Controller {
                 }
             }
             Update::ChannelProfile { channel } => {
+                let Some(window) = &self.admin else { return };
+                let ui = window.global::<State>();
                 if ui.get_can_manage()
                     && ui.get_panel() == 6
                     && ui.get_managed() == channel.instance.as_str()
@@ -1029,6 +1005,13 @@ impl Controller {
             }
             Update::ReleaseChanged => self.release_changed(),
             Update::Events { online } => ui.set_online(online),
+            Update::AdminFeedback { success, message } => {
+                if let Some(window) = &self.admin {
+                    let ui = window.global::<State>();
+                    ui.set_error(!success);
+                    ui.set_message(message.into());
+                }
+            }
             Update::Notice { message } => {
                 let ui = self.active_ui();
                 ui.set_error(false);
@@ -1050,6 +1033,10 @@ impl Controller {
     }
 
     pub fn skin_ready(&self) {
+        if let Some(window) = &self.admin {
+            let ui = window.global::<State>();
+            ui.set_skin_revision(ui.get_skin_revision().wrapping_add(1));
+        }
         let ui = self.window.global::<State>();
         ui.set_skin_revision(ui.get_skin_revision().wrapping_add(1));
     }
@@ -1130,6 +1117,7 @@ impl Controller {
             && self.account_id > 0
             && ui.get_media_ready()
             && (if kind == "cosmetic" {
+                let ui = self.admin.as_ref()?.global::<State>();
                 ui.get_panel() == 11
                     && ui.get_catalog_edit()
                     && ui.get_can_catalog()
@@ -1272,6 +1260,12 @@ impl Controller {
                 self.seen();
                 return;
             }
+            "latest" => {
+                if let Some(view) = &self.snapshot {
+                    messages::position(&ui, view, None, None);
+                }
+                return;
+            }
             "older" => {
                 self.chat(ChatAction::Older);
                 return;
@@ -1284,11 +1278,32 @@ impl Controller {
         }
         let Ok(id) = key.parse::<i64>() else { return };
         let Some(view) = &self.snapshot else { return };
+        if op == "return" {
+            if view.messages.iter().any(|m| m.id == id) {
+                messages::position(&ui, view, Some(id), None);
+            } else {
+                ui.set_return_key("".into());
+                self.update_error("原位置已超出可加载的记录。");
+            }
+            return;
+        }
         let Some(item) = view.messages.iter().chain(&view.pins).find(|m| m.id == id) else {
             return;
         };
+        if op == "original" {
+            self.chat(ChatAction::Locate { id, origin: None });
+            return;
+        }
         let Some(content) = &item.content else { return };
         match op {
+            "locate" => {
+                if let Some(quote) = &item.quote {
+                    self.chat(ChatAction::Locate {
+                        id: quote.id,
+                        origin: Some(id),
+                    });
+                }
+            }
             "edit"
                 if self.account_id == item.author
                     && view.access.send
@@ -1392,12 +1407,14 @@ impl Controller {
                 }
             }
         }
-        self.window
+        let Some(window) = &self.admin else { return };
+        window
             .global::<State>()
             .set_admin_rows(ModelRc::new(VecModel::from(rows)));
     }
     pub fn manage(&mut self, op: &str, key: &str) {
-        let ui = self.window.global::<State>();
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
         if !ui.get_can_manage() || ui.get_panel() != 6 {
             return;
         }

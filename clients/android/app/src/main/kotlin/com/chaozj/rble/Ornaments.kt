@@ -97,7 +97,8 @@ internal fun Art(art: Artwork, modifier: Modifier, alpha: Float = 1f, cover: Boo
 internal fun Nameplate(worn: Worn, all: Boolean = false) {
     if (worn.title == null && worn.badges.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
+            itemVerticalAlignment = Alignment.CenterVertically) {
             worn.title?.let { title ->
                 val plate = decoration(title.key)
                 val gradient = plate?.gradient.orEmpty().map { it.copy(alpha = 0.11f) }
@@ -122,6 +123,7 @@ private fun BadgeLabel(badge: Emblem, more: Int) {
     val image = decoration(badge.key)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (image != null) Art(image.base, Modifier.size(16.dp))
+        else Glyph(R.drawable.ic_badge_check, size = 16, color = colors.tertiary)
         Text(badge.label, Modifier.weight(1f, fill = false), color = colors.tertiary, maxLines = 1,
             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
         if (more > 0) Small("+$more", maxLines = 1)

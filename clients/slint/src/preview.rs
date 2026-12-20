@@ -25,7 +25,16 @@ pub fn render(
     directory: PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&directory)?;
+    if std::env::var_os("RBLE_PREVIEW_COMPACT").is_some() {
+        app.window().set_size(slint::LogicalSize::new(964., 626.));
+    }
     app.show()?;
+    if std::env::var_os("RBLE_PREVIEW_NAVIGATION").is_some() {
+        let check = navigation(&app, directory);
+        slint::run_event_loop()?;
+        drop(check);
+        return Ok(());
+    }
     login.show()?;
     overlay.set_channel("一起打游戏 🎮".into());
     overlay.set_detail("2 人 · 21:03 加入".into());
@@ -33,7 +42,14 @@ pub fn render(
     overlay.set_active(true);
     overlay.set_muted(true);
     overlay.show()?;
-    capture_when_ready(login, app, overlay, directory, 24);
+    let admin = crate::AdminWindow::new()?;
+    if std::env::var_os("RBLE_PREVIEW_COMPACT").is_some() {
+        admin
+            .window()
+            .set_size(slint::LogicalSize::new(1000., 650.));
+    }
+    admin.show()?;
+    capture_when_ready(login, app, overlay, admin, directory, 24);
     slint::run_event_loop()?;
     Ok(())
 }
@@ -44,16 +60,22 @@ fn capture_when_ready(
     login: LoginWindow,
     app: MainWindow,
     overlay: VoiceWindow,
+    admin: crate::AdminWindow,
     directory: PathBuf,
     retries: u8,
 ) {
     Timer::single_shot(Duration::from_millis(250), move || {
         if retries > 0
-            && [app.window(), login.window(), overlay.window()]
-                .iter()
-                .any(|window| window.take_snapshot().is_err())
+            && [
+                app.window(),
+                login.window(),
+                overlay.window(),
+                admin.window(),
+            ]
+            .iter()
+            .any(|window| window.take_snapshot().is_err())
         {
-            capture_when_ready(login, app, overlay, directory, retries - 1);
+            capture_when_ready(login, app, overlay, admin, directory, retries - 1);
             return;
         }
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
@@ -83,6 +105,8 @@ fn capture_when_ready(
             form.set_message("邀请码无效、已过期或已用完。".into());
             snapshot(&login, &directory.join("windows-register-error.png"))?;
             form.set_login_mode(2);
+            form.set_message("".into());
+            form.set_error(false);
             snapshot(&login, &directory.join("windows-reset.png"))?;
             ui.set_signed_in(true);
             ui.set_connected(true);
@@ -103,6 +127,7 @@ fn capture_when_ready(
             ui.set_quality("UDP 往返 21 ms     上行丢包 0.0%     自动回退 0 次".into());
             ui.set_channel_name("一起打游戏 🎮".into());
             ui.set_can_manage(true);
+            ui.set_can_admin(true);
             ui.set_emojis(crate::messages::emoji_list());
             ui.set_lanes(ModelRc::new(VecModel::from(vec![
                 Lane {
@@ -196,6 +221,44 @@ fn capture_when_ready(
             ui.set_initial("云".into());
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
+            // Include short wide Latin names, a descender, small emoji,
+            // a long CJK name and the fallback artwork in every GPU run.
+            let saved_members = ui.get_members();
+            let mut names = sample_chat(&ui);
+            let mut people = Vec::new();
+            for (index, (message, name)) in names
+                .messages
+                .iter_mut()
+                .zip([
+                    "Trih",
+                    "WWWW",
+                    "jQgy",
+                    "星野的昵称很长很长但应该优雅省略",
+                    "A🌙B",
+                ])
+                .enumerate()
+            {
+                message.nickname = name.into();
+                message.profile_revision += 1;
+                message.equipment = sample_equipment(1);
+                people.push(Member {
+                    id: index as i32 + 1,
+                    user_id: index as i32 + 1,
+                    name: name.into(),
+                    letter: rble_desktop::emoji::initial(name).into(),
+                    labels: crate::view::labels(&message.equipment),
+                    location: "🇨🇳 上海市".into(),
+                    mine: index == 0,
+                    ..Default::default()
+                });
+            }
+            ui.set_members(ModelRc::new(VecModel::from(people)));
+            ui.set_nickname("Trih".into());
+            crate::messages::display(&ui, &names, 1);
+            snapshot(&app, &directory.join("windows-labels.png"))?;
+            ui.set_members(saved_members);
+            ui.set_nickname("云雀 🐣".into());
+            sample_chat(&ui);
             ui.set_picker(true);
             snapshot(&app, &directory.join("windows-picker.png"))?;
             ui.set_picker(false);
@@ -238,46 +301,63 @@ fn capture_when_ready(
             ui.set_may_join(true);
             ui.set_destination("一起打游戏 🎮".into());
             sample_chat(&ui);
-            ui.set_panel(6);
-            ui.set_admin_rows(ModelRc::new(VecModel::from(vec![
-                crate::ListRow {
-                    badge: true,
-                    key: "section-0".into(),
-                    title: "常用频道".into(),
-                    ..Default::default()
-                },
-                crate::ListRow {
-                    key: "root".into(),
-                    title: "主频道".into(),
-                    subtitle: "语音与文字".into(),
-                    active: true,
-                    ..Default::default()
-                },
-                crate::ListRow {
-                    key: "sample".into(),
-                    title: "一起打游戏".into(),
-                    subtitle: "语音与文字".into(),
-                    ..Default::default()
-                },
-                crate::ListRow {
-                    badge: true,
-                    key: "section-1".into(),
-                    title: "休闲时光".into(),
-                    ..Default::default()
-                },
-                crate::ListRow {
-                    key: "quiet".into(),
-                    title: "自习室".into(),
-                    subtitle: "纯语音".into(),
-                    ..Default::default()
-                },
-            ])));
-            ui.set_managed("sample".into());
-            ui.set_channel_avatar("🎮".into());
-            ui.set_channel_nick("一起打游戏".into());
-            ui.set_channel_notice(ui.get_announcement());
-            ui.set_channel_description(ui.get_description());
-            snapshot(&app, &directory.join("windows-admin.png"))?;
+            for (page, name) in [
+                (12, "members"),
+                (12, "reset-confirm"),
+                (13, "roles"),
+                (14, "rules"),
+                (15, "invitations"),
+                (16, "storage"),
+                (18, "status"),
+                (13, "delegate"),
+            ] {
+                crate::controller::management::preview(&admin, page, name);
+                snapshot(&admin, &directory.join(format!("windows-{name}.png")))?;
+            }
+            {
+                let ui = admin.global::<State>();
+                crate::controller::management::preview(&admin, 6, "channels");
+                ui.set_admin_rows(ModelRc::new(VecModel::from(vec![
+                    crate::ListRow {
+                        badge: true,
+                        key: "section-0".into(),
+                        title: "常用频道".into(),
+                        ..Default::default()
+                    },
+                    crate::ListRow {
+                        key: "root".into(),
+                        title: "主频道".into(),
+                        subtitle: "语音与文字".into(),
+                        active: true,
+                        ..Default::default()
+                    },
+                    crate::ListRow {
+                        key: "sample".into(),
+                        title: "一起打游戏".into(),
+                        subtitle: "语音与文字".into(),
+                        ..Default::default()
+                    },
+                    crate::ListRow {
+                        badge: true,
+                        key: "section-1".into(),
+                        title: "休闲时光".into(),
+                        ..Default::default()
+                    },
+                    crate::ListRow {
+                        key: "quiet".into(),
+                        title: "自习室".into(),
+                        subtitle: "纯语音".into(),
+                        ..Default::default()
+                    },
+                ])));
+                ui.set_managed("sample".into());
+                ui.set_channel_avatar("🎮".into());
+                ui.set_channel_nick("一起打游戏".into());
+                ui.set_channel_notice(app.global::<State>().get_announcement());
+                ui.set_channel_description(app.global::<State>().get_description());
+                snapshot(&admin, &directory.join("windows-admin.png"))?;
+            }
+            assert_eq!(ui.get_panel(), 0);
             ui.set_ptt(true);
             ui.set_hotkey_ready(true);
             ui.set_audio_devices_loaded(true);
@@ -312,6 +392,8 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let check_extensions =
         check_config && std::env::var("RBLE_SMOKE_EXTENSIONS").as_deref() == Ok("1");
     let mut voice_session = None;
+    let mut recovery = zeroize::Zeroizing::new(String::new());
+    let replacement = zeroize::Zeroizing::new(rble_desktop::chat::nonce());
     let mut revision = 0_u64;
     let mut tested_files = false;
     let mut folder = slint::SharedString::new();
@@ -329,11 +411,18 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
         let Some(app) = weak.upgrade() else { return };
         let ui = app.global::<State>();
+        let mut admin_window = None;
+        with_app(|c| admin_window = c.admin.as_ref().map(ComponentHandle::clone_strong));
+        let admin = admin_window.as_ref().map(|w| w.global::<State>()).unwrap_or_else(|| app.global::<State>());
+        let console = admin_window.as_ref().map(|w| w.global::<crate::Console>()).unwrap_or_else(|| app.global::<crate::Console>());
+        let act=|op:&str,key:&str|console.invoke_act(op.into(),key.into());
+        let can_upload=||console.get_permissions().iter().find(|r|r.bit=="11").unwrap().mode==1;
         let Some(login)=form.upgrade() else{return};
         let auth=login.global::<State>();
         let last=|| ui.get_posts().row_count().checked_sub(1).and_then(|i|ui.get_posts().row_data(i));
-        if start.elapsed() > Duration::from_secs(75) || ui.get_error() || auth.get_error(){
-            let cause=match ui.get_message().as_str() {
+        if start.elapsed() > Duration::from_secs(130) || ui.get_error() ||
+            (auth.get_error() && !matches!(step, 171 | 173)) || admin.get_error(){
+            let cause=match (if admin.get_error(){admin.get_message()}else{ui.get_message()}).as_str() {
                 "操作太频繁，请稍后再试。" => "rate",
                 "请先进入对应语音频道。" => "stale-channel",
                 "没有执行这项操作的权限。" => "denied",
@@ -341,6 +430,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 "服务器返回的数据不符合 Rble 协议。" => "protocol",
                 "当前内容有冲突，请刷新后重试。" => "conflict",
                 "频道名称已存在。" => "channel-exists",
+                _ if admin.get_error() && admin_window.is_some() => "admin",
                 _ if ui.get_error() => "client",
                 _ => "timeout",
             };
@@ -350,20 +440,26 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
         }
         let capture=|name:&str|{
             if owner && media {
-                snapshot(&app,&dir.join(format!("windows-{name}.png"))).expect("capture");
+                let path=dir.join(format!("windows-{name}.png"));
+                if name.starts_with("catalog") || name.starts_with("extensions") || matches!(name,"config"|"releases") {
+                    assert!(console.get_secret().is_empty() && !admin.get_ext_ticket());
+                    snapshot(admin_window.as_ref().unwrap(),&path).expect("admin capture");
+                }else{
+                    snapshot(&app,&path).expect("capture");
+                }
             }
         };
         let tester=login.global::<crate::Tester>();
-        let extension=|op:&str, key:&str| ui.invoke_extension(op.into(), key.into());
+        let extension=|op:&str, key:&str| admin.invoke_extension(op.into(), key.into());
         let confirm=|op:&str|{
             extension(op, "");
-            assert!(!ui.get_ext_confirm().is_empty());
+            assert!(!admin.get_ext_confirm().is_empty());
             extension("confirm", "");
         };
-        let entry=|name:&str|ui.get_ext_items().iter().find(|v|v.title==name);
-        let catalog=|op:&str, id:&str| ui.invoke_catalog_action(op.into(),id.into());
-        let cosmetic=|name:&str| ui.get_catalog_rows().iter().find(|r|r.item.title==name);
-        if (90..=104).contains(&step) || (120..=128).contains(&step) {
+        let entry=|name:&str|admin.get_ext_items().iter().find(|v|v.title==name);
+        let catalog=|op:&str, id:&str| admin.invoke_catalog_action(op.into(),id.into());
+        let cosmetic=|name:&str| admin.get_catalog_rows().iter().find(|r|r.item.title==name);
+        if matches!(step,90..=104 | 120..=130 | 150..=165) {
             assert!(ui.get_connected() && ui.get_udp() && ui.get_muted() && ui.get_deaf());
             with_app(|c| assert_eq!(c.test_session(), voice_session));
         }
@@ -403,8 +499,8 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                     assert!(!ui.get_can_catalog() && !ui.get_can_grant());
                     ui.invoke_open(11);
                     assert_ne!(ui.get_panel(),11);
-                    catalog("new","");
-                    assert!(!ui.get_catalog_edit());
+                    with_app(|c| assert!(c.admin.is_none()));
+                    assert!(!ui.get_can_admin());
                     ui.invoke_open(0);
                     ui.invoke_edit("云雀 👩‍💻".into(), "私有联调".into());
                 }
@@ -647,31 +743,146 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 ui.set_ptt(false);ui.invoke_audio();assert!(!ui.get_hotkey_ready());
                 if check_config {
                     assert!(ui.get_can_configure());
-                    ui.invoke_open(11);
-                    step = 119;
+                    with_app(|c| voice_session = c.test_session());
+                    ui.invoke_open(20);
+                    step = 149;
                 } else if owner {ui.invoke_open(6);}
             }
-            120 if !ui.get_catalog_busy() && ui.get_catalog_rows().row_count()>=7 => {
+            150 if admin.get_panel()==12 && !console.get_busy() => {
+                assert!(ui.get_admin_open() && ui.get_panel()==0 && app.window().is_visible());
+                assert!(admin_window.as_ref().unwrap().window().is_visible());
+                assert_eq!(console.get_sections().row_count(),12);
+                assert!(console.get_rows().row_count()>0 && console.get_owner());
+                // A sacrificial account created only in the disposable loopback lab.
+                assert_eq!(ui.get_host(),"127.0.0.1");
+                console.set_query("file_reader".into());
+                act("search","");
+                step=161;
+            }
+            162 if !console.get_busy() => {
+                let target=console.get_rows().iter().find(|r|r.subtitle.starts_with("@file_reader ")).unwrap();
+                act("select", &target.key);
+                assert!(console.get_editable() && !console.get_is_me());
+                act("reset","");
+                assert!(console.get_prompt().contains(&format!("@file_reader · #{}",target.key)));
+                assert!(console.get_note().contains("15 分钟") && console.get_danger());
+                act("cancel","");
+                assert!(console.get_prompt().is_empty() && !console.get_busy() && console.get_secret().is_empty());
+                act("reset","");act("confirm","");
+            }
+            163 if !console.get_secret().is_empty() => {
+                assert_eq!(console.get_secret(),"密码重置码已生成");
+                assert!(console.get_prompt().is_empty() && console.get_note().contains("60 秒"));
+                with_app(|c| recovery = c.take_fixture_code());
+                assert!(!recovery.is_empty() && console.get_secret().is_empty());
+            }
+            164 if !console.get_busy() => {
+                admin.invoke_open(13);
+                step=150;
+            }
+            151 if !console.get_busy() => {
+                assert_eq!(console.get_selected(),"1");
+                assert!(console.get_editable() && can_upload());
+                assert_eq!(console.get_permissions().row_count(),24);
+                assert_eq!(console.get_permissions().iter().find(|r|r.bit=="23").unwrap().mode,0);
+                act("toggle","11");
+                assert!(!can_upload() && console.get_dirty());
+                with_app(Controller::hide);
+                assert!(!app.window().is_visible());
+                assert!(!admin_window.as_ref().unwrap().window().is_visible());
+                with_app(Controller::show);
+                assert!(app.window().is_visible());
+                assert!(admin_window.as_ref().unwrap().window().is_visible());
+                assert!(console.get_dirty() && !can_upload() && admin.get_panel()==13);
+                assert_eq!(ui.get_draft(),"临时草稿");
+                admin.invoke_open(15);
+                assert!(!console.get_prompt().is_empty());
+                act("cancel","");
+                assert!(console.get_dirty() && admin.get_panel()==13);
+                act("save","");
+                assert!(console.get_prompt().contains("默认成员"));
+                act("cancel","");
+                assert!(console.get_dirty() && !console.get_busy());
+                act("save","");act("confirm","");
+            }
+            152 if !console.get_busy() => {
+                assert_eq!(console.get_selected(),"1");
+                assert!(!can_upload() && !console.get_dirty());
+                act("toggle","11");act("save","");act("confirm","");
+            }
+            153 if !console.get_busy() => {
+                assert!(can_upload() && !console.get_dirty());
+                act("select","2");
+                assert_eq!(console.get_selected(),"2");
+                assert!(!console.get_editable());
+                act("toggle","11");
+                assert!(!console.get_dirty());
+                admin.invoke_open(14);
+            }
+            154 if !console.get_busy() => {
+                act("new","");
+                assert!(console.get_creating() && console.get_editable());
+                assert_eq!(console.get_permissions().row_count(),9);
+                assert_eq!(console.get_target(),"1");
+                act("deny","11");assert!(!can_upload());
+                act("allow","11");assert!(can_upload());
+                admin.invoke_open(15);
+                act("confirm","");
+            }
+            155 if !console.get_busy() && admin.get_panel()==15 => {
+                act("new","");console.set_label("桌面联调邀请".into());
+                act("save","");act("confirm","");
+            }
+            156 if !console.get_secret().is_empty() => {
+                assert_eq!(console.get_secret(),"邀请码已生成");
+                act("cancel","");
+                assert!(console.get_secret().is_empty());
+            }
+            157 if !console.get_busy() => {
+                let invite=console.get_rows().iter().find(|r|r.title=="桌面联调邀请").unwrap();
+                act("select",&invite.key);
+                assert!(console.get_editable());
+                act("remove","");act("confirm","");
+            }
+            158 if !console.get_busy() => {
+                assert!(!console.get_editable());
+                admin.invoke_open(16);
+            }
+            159 if !console.get_busy() => {
+                assert!(console.get_rows().row_count()>0 && !console.get_summary().is_empty());
+                admin.invoke_open(17);
+            }
+            160 if !console.get_busy() => {
+                assert!(console.get_rows().row_count()>0);
+                admin.invoke_open(18);
+            }
+            161 if !console.get_busy() => {
+                assert!(console.get_details().row_count()>0);
+                assert_eq!(ui.get_draft(),"临时草稿");
+                admin.invoke_open(11);
+                step=119;
+            }
+            120 if !admin.get_catalog_busy() && admin.get_catalog_rows().row_count()>=7 => {
                 assert!(ui.get_can_catalog() && ui.get_can_grant());
                 capture("catalog");
                 catalog("new","");
-                assert!(ui.get_catalog_edit() && !ui.get_catalog_existing());
-                ui.set_catalog_kind(1);
+                assert!(admin.get_catalog_edit() && !admin.get_catalog_existing());
+                admin.set_catalog_kind(1);
                 catalog("kind","");
-                ui.set_catalog_title("领队".into());
-                ui.set_catalog_name("联赛领队".into());
-                ui.set_catalog_detail("本周活动限定".into());
+                admin.set_catalog_title("领队".into());
+                admin.set_catalog_name("联赛领队".into());
+                admin.set_catalog_detail("本周活动限定".into());
                 with_app(|c|{
                     let context=c.selection("cosmetic").unwrap();
                     c.selected("cosmetic",context,dir.parent().unwrap().join("rim-720.webp"));
                     assert!(c.selection("cosmetic").is_none());
                 });
-                assert!(ui.get_catalog_uploading());
+                assert!(admin.get_catalog_uploading());
             }
-            121 if !ui.get_catalog_uploading() => {
-                assert!(ui.get_catalog_preview().size().width>0);
-                assert!(ui.get_catalog_asset().contains("animated_webp"));
-                assert!(ui.get_catalog_summary().contains("含动效"));
+            121 if !admin.get_catalog_uploading() => {
+                assert!(admin.get_catalog_preview().size().width>0);
+                assert!(admin.get_catalog_asset().contains("animated_webp"));
+                assert!(admin.get_catalog_summary().contains("含动效"));
                 step=129;
             }
             130 => {
@@ -679,56 +890,58 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 catalog("save","");
                 step=121;
             }
-            122 if !ui.get_catalog_busy() && !ui.get_catalog_edit() => {
+            122 if !admin.get_catalog_busy() && !admin.get_catalog_edit() => {
                 let title=cosmetic("联赛领队").expect("new title");
                 catalog("edit",&title.item.key);
-                assert!(ui.get_catalog_existing());
-                assert_eq!(ui.get_catalog_title(),"领队");
-                ui.set_catalog_name("联赛队长".into());
-                ui.set_catalog_title("队长".into());
-                ui.set_catalog_advanced(true);
+                assert!(admin.get_catalog_existing());
+                assert_eq!(admin.get_catalog_title(),"领队");
+                admin.set_catalog_name("联赛队长".into());
+                admin.set_catalog_title("队长".into());
+                admin.set_catalog_advanced(true);
                 catalog("save","");
             }
-            123 if !ui.get_catalog_busy() && !ui.get_catalog_edit() => {
-                assert!(!ui.get_catalog_advanced());
+            123 if !admin.get_catalog_busy() && !admin.get_catalog_edit() => {
+                assert!(!admin.get_catalog_advanced());
                 let title=cosmetic("联赛队长").expect("edited title");
                 catalog("self","");
-                ui.set_catalog_days("7".into());
+                admin.set_catalog_days("7".into());
                 catalog("grant",&title.item.key);
-                assert!(ui.get_catalog_confirm().contains("7 天"));
+                assert!(admin.get_catalog_confirm().contains("7 天"));
                 catalog("cancel","");
-                assert!(ui.get_catalog_confirm().is_empty() && !ui.get_catalog_busy());
+                assert!(admin.get_catalog_confirm().is_empty() && !admin.get_catalog_busy());
                 catalog("grant",&title.item.key);
                 capture("catalog-grant");
                 catalog("confirm","");
             }
-            124 if !ui.get_catalog_busy() && !ui.get_catalog_member().is_empty() => {
-                assert_eq!(ui.get_catalog_member(),ui.get_catalog_target());
+            124 if !admin.get_catalog_busy() && !admin.get_catalog_member().is_empty() => {
+                assert_eq!(admin.get_catalog_member(),admin.get_catalog_target());
                 let title=cosmetic("联赛队长").expect("granted title");
                 assert!(title.item.subtitle.contains("到期"));
                 catalog("revoke",&title.item.key);
-                assert!(ui.get_catalog_confirm().contains("回收"));
+                assert!(admin.get_catalog_confirm().contains("回收"));
                 catalog("confirm","");
             }
-            125 if !ui.get_catalog_busy() => {
-                assert!(!ui.get_catalog_member().is_empty());
+            125 if !admin.get_catalog_busy() => {
+                assert!(!admin.get_catalog_member().is_empty());
                 assert!(cosmetic("联赛队长").is_none());
                 catalog("load","");
             }
-            126 if !ui.get_catalog_busy() => {
-                assert!(ui.get_catalog_member().is_empty());
+            126 if !admin.get_catalog_busy() => {
+                assert!(admin.get_catalog_member().is_empty());
                 let title=cosmetic("联赛队长").unwrap();
                 catalog("edit",&title.item.key);
-                ui.set_catalog_active(false);
+                admin.set_catalog_active(false);
                 catalog("save","");
-                assert!(ui.get_catalog_confirm().contains("下架"));
+                assert!(admin.get_catalog_confirm().contains("下架"));
                 catalog("confirm","");
             }
-            127 if !ui.get_catalog_busy() && !ui.get_catalog_edit() => {
+            127 if !admin.get_catalog_busy() && !admin.get_catalog_edit() => {
                 assert!(!cosmetic("联赛队长").unwrap().item.active);
+                with_app(Controller::close_admin);
+                assert!(!ui.get_admin_open() && !admin_window.as_ref().unwrap().window().is_visible());
                 ui.invoke_open(2);
-                assert_eq!(ui.get_catalog_rows().row_count(),0);
-                assert!(ui.get_catalog_target().is_empty() && ui.get_catalog_confirm().is_empty());
+                assert_eq!(admin.get_catalog_rows().row_count(),0);
+                assert!(admin.get_catalog_target().is_empty() && admin.get_catalog_confirm().is_empty());
             }
             128 if ui.get_wardrobe().row_count()>=7 => {
                 capture("wardrobe");
@@ -736,38 +949,38 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 ui.invoke_open(8);
                 step=79;
             }
-            80 if !ui.get_config_busy() && !ui.get_config_revision().is_empty() => {
-                revision = ui.get_config_revision().parse().unwrap();
-                assert_eq!(ui.get_config_text(), "[]");
-                ui.set_config_id("desktop-preview".into());
-                ui.set_config_welcome("联赛集合".into());
-                ui.set_config_color("#03624C".into());
-                ui.set_config_preset(2);
-                ui.invoke_config_action("add".into());
-                assert!(ui.get_config_dirty());
-                ui.invoke_config_action("preview".into());
+            80 if !admin.get_config_busy() && !admin.get_config_revision().is_empty() => {
+                revision = admin.get_config_revision().parse().unwrap();
+                assert_eq!(admin.get_config_text(), "[]");
+                admin.set_config_id("desktop-preview".into());
+                admin.set_config_welcome("联赛集合".into());
+                admin.set_config_color("#03624C".into());
+                admin.set_config_preset(2);
+                admin.invoke_config_action("add".into());
+                assert!(admin.get_config_dirty());
+                admin.invoke_config_action("preview".into());
             }
-            81 if !ui.get_config_busy() && ui.get_config_result().contains("联赛集合") => {
-                assert!(ui.get_config_result().contains("mint") && ui.get_welcome().is_empty());
+            81 if !admin.get_config_busy() && admin.get_config_result().contains("联赛集合") => {
+                assert!(admin.get_config_result().contains("mint") && ui.get_welcome().is_empty());
                 capture("config");
-                ui.invoke_config_action("publish".into());
-                assert_eq!(ui.get_config_confirm(), "publish");
-                ui.invoke_config_action("confirm".into());
+                admin.invoke_config_action("publish".into());
+                assert_eq!(admin.get_config_confirm(), "publish");
+                admin.invoke_config_action("confirm".into());
             }
-            82 if !ui.get_config_busy() && ui.get_welcome() == "联赛集合" => {
-                assert_eq!(ui.get_config_revision().parse::<u64>().unwrap(),revision+1);
-                assert!(!ui.get_config_dirty() && ui.get_connected() && ui.get_udp());
+            82 if !admin.get_config_busy() && ui.get_welcome() == "联赛集合" => {
+                assert_eq!(admin.get_config_revision().parse::<u64>().unwrap(),revision+1);
+                assert!(!admin.get_config_dirty() && ui.get_connected() && ui.get_udp());
                 ui.invoke_open(0);
             }
             83 => {
                 capture("theme");
                 ui.invoke_open(8);
-                ui.invoke_config_action(revision.to_string().into());
-                assert!(!ui.get_config_confirm().is_empty());
-                ui.invoke_config_action("confirm".into());
+                admin.invoke_config_action(revision.to_string().into());
+                assert!(!admin.get_config_confirm().is_empty());
+                admin.invoke_config_action("confirm".into());
             }
-            84 if !ui.get_config_busy() && ui.get_welcome().is_empty() => {
-                assert_eq!(ui.get_config_revision().parse::<u64>().unwrap(),revision+2);
+            84 if !admin.get_config_busy() && ui.get_welcome().is_empty() => {
+                assert_eq!(admin.get_config_revision().parse::<u64>().unwrap(),revision+2);
                 assert!(ui.get_connected() && ui.get_udp() && ui.get_muted() && ui.get_deaf());
                 assert_eq!(ui.get_draft(), "临时草稿");
                 if check_extensions {
@@ -781,27 +994,27 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                     step = 14;
                 }
             }
-            90 if !ui.get_ext_busy() && ui.get_ext_plugins() => extension("bots",""),
-            91 if !ui.get_ext_busy() && !ui.get_ext_plugins() => {
+            90 if !admin.get_ext_busy() && admin.get_ext_plugins() => extension("bots",""),
+            91 if !admin.get_ext_busy() && !admin.get_ext_plugins() => {
                 extension("new","");
-                ui.set_ext_name("桌面通知助手".into());
+                admin.set_ext_name("桌面通知助手".into());
                 extension("toggle","events/account.registered");
                 confirm("save");
             }
-            92 | 94 if ui.get_ext_ticket() => extension("forget",""),
-            93 | 95 if !ui.get_ext_busy() => {
+            92 | 94 if admin.get_ext_ticket() => extension("forget",""),
+            93 | 95 if !admin.get_ext_busy() => {
                 let item=entry("桌面通知助手").unwrap();
                 assert!(item.subtitle.contains(if step==93 {"r1"} else {"r2"}));
                 extension("edit", &item.key);
                 confirm(if step==93 {"save"} else {"remove"});
             }
-            96 if !ui.get_ext_busy() => {
+            96 if !admin.get_ext_busy() => {
                 assert!(entry("桌面通知助手").is_none());
                 extension("plugins","");
             }
-            97 if !ui.get_ext_busy() && ui.get_ext_plugins() => {
+            97 if !admin.get_ext_busy() && admin.get_ext_plugins() => {
                 extension("new","");
-                ui.set_ext_name("欢迎新成员".into());
+                admin.set_ext_name("欢迎新成员".into());
                 let bytes=std::fs::read(dir.parent().unwrap().join("welcome.wasm")).unwrap();
                 with_app(|c|c.test_module(&bytes));
                 for key in ["events/account.registered","capabilities/profile","capabilities/key_value"] {
@@ -809,43 +1022,48 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 }
                 confirm("save");
             }
-            98..=102 if !ui.get_ext_busy() => {
+            98..=102 if !admin.get_ext_busy() => {
                 let item=entry("欢迎新成员").unwrap();
                 assert!(item.subtitle.ends_with(&format!("r{}",step-97)));
                 extension("edit",&item.key);
-                assert_eq!(ui.get_ext_enabled(),step!=101);
+                assert_eq!(admin.get_ext_enabled(),step!=101);
                 if step==98 {
-                    assert_eq!(ui.get_ext_choices().iter().filter(|c| c.active).count(),3);
-                    ui.set_ext_settings(r#"{"xp":20}"#.into());
+                    assert_eq!(admin.get_ext_choices().iter().filter(|c| c.active).count(),3);
+                    admin.set_ext_settings(r#"{"xp":20}"#.into());
+                    admin.set_ext_dirty(true);
+                    extension("bots","");
+                    assert!(console.get_prompt().contains("放弃"));
+                    act("cancel","");
+                    assert!(admin.get_ext_dirty() && admin.get_ext_plugins());
                     capture("extensions");
-                    app.window().set_size(slint::LogicalSize::new(964.,626.));
+                    admin_window.as_ref().unwrap().window().set_size(slint::LogicalSize::new(1000.,650.));
                 } else {
-                    assert!(ui.get_ext_settings().contains("20"));
+                    assert!(admin.get_ext_settings().contains("20"));
                 }
                 if step==99 {capture("extensions-small");}
-                if step==100 {app.window().set_size(slint::LogicalSize::new(1160.,744.));}
+                if step==100 {admin_window.as_ref().unwrap().window().set_size(slint::LogicalSize::new(1160.,760.));}
                 confirm(["save","reload","disable","enable","remove"][(step-98) as usize]);
             }
-            103 if !ui.get_ext_busy() => {
+            103 if !admin.get_ext_busy() => {
                 assert!(entry("欢迎新成员").is_none());
                 assert!(ui.get_can_release());
                 ui.invoke_open(10);
             }
-            104 if !ui.get_release_busy() && !ui.get_release_title().is_empty() => {
+            104 if !admin.get_release_busy() && !admin.get_release_title().is_empty() => {
                 assert_eq!(ui.get_draft(), "临时草稿");
-                assert!(ui.get_release_title().contains("还没有通知"));
-                assert!(!ui.get_release_changed());
-                ui.set_release_channel(2);
-                ui.invoke_release_action("select".into());
+                assert!(admin.get_release_title().contains("还没有通知"));
+                assert!(!admin.get_release_changed());
+                admin.set_release_channel(2);
+                admin.invoke_release_action("select".into());
                 capture("releases");
                 ui.invoke_open(6);
                 step = 14;
             }
-            15 if !owner || ui.get_admin_rows().row_count()>0=>{
+            15 if !owner || admin.get_admin_rows().row_count()>0=>{
                 if owner {
-                    let channel=ui.get_admin_rows().iter().find(|r|!r.badge).unwrap();
-                    ui.invoke_manage("edit".into(),channel.key);
-                    ui.invoke_manage("forum".into(), forum.clone());
+                    let channel=admin.get_admin_rows().iter().find(|r|!r.badge).unwrap();
+                    admin.invoke_manage("edit".into(),channel.key);
+                    admin.invoke_manage("forum".into(), forum.clone());
                     step = 39;
                 } else {
                     ui.invoke_open(5);
@@ -897,14 +1115,15 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 // Steps 50–56 already belong to the asynchronous media preview.
                 step = 139;
             }
-            140 if ui.get_panel()==6 => {
-                let Some(created)=ui.get_admin_rows().iter().find(|r|!r.badge && r.title==forum) else {return};
+            140 if admin.get_panel()==6 => {
+                let Some(created)=admin.get_admin_rows().iter().find(|r|!r.badge && r.title==forum) else {return};
                 assert!(!created.active && created.subtitle=="文字论坛");
-                ui.invoke_manage("archive".into(), created.key);
+                admin.invoke_manage("archive".into(), created.key);
             }
             141 if !ui.get_lanes().iter().any(|p|p.forum && p.label==forum)
-                && !ui.get_admin_rows().iter().any(|r|!r.badge && r.title==forum) => {
+                && !admin.get_admin_rows().iter().any(|r|!r.badge && r.title==forum) => {
                 assert_eq!(ui.get_current(), destination);
+                with_app(Controller::close_admin);
                 ui.invoke_open(5);
                 step = 15;
             }
@@ -958,6 +1177,32 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 step=16;
             }
             17 if ui.get_devices().row_count() > 0 => ui.invoke_action("logout".into()),
+            18 if !ui.get_signed_in() && !ui.get_connected() && !recovery.is_empty() => {
+                assert!(check_config && auth.get_host()=="127.0.0.1");
+                auth.set_login_mode(2);
+                auth.invoke_login("".into(), "x".into(), recovery.as_str().into(), 2, false);
+                step=170;
+            }
+            171 if !auth.get_busy() && auth.get_error() => {
+                assert!(auth.get_login_mode()==2 && auth.get_message().contains("8–128"));
+                auth.invoke_login("".into(), replacement.as_str().into(), recovery.as_str().into(), 2, false);
+            }
+            172 if !auth.get_busy() && auth.get_login_mode()==0 => {
+                assert!(auth.get_message().contains("已重置密码"));
+                auth.set_login_mode(2);
+                auth.invoke_login("".into(), replacement.as_str().into(), recovery.as_str().into(), 2, false);
+                recovery = zeroize::Zeroizing::new(String::new());
+            }
+            173 if !auth.get_busy() && auth.get_error() => {
+                assert!(auth.get_login_mode()==2 && auth.get_message().contains("重置码无效"));
+                auth.set_login_mode(0);
+                auth.invoke_login("file_reader".into(),replacement.as_str().into(),"".into(),0,false);
+            }
+            174 if ui.get_signed_in() && ui.get_online() => {
+                assert!(ui.get_username()=="file_reader" && !ui.get_can_admin());
+                ui.invoke_action("logout".into());
+                step=17;
+            }
             18 if !ui.get_signed_in()
                 && !ui.get_connected()
                 && ui.get_devices().row_count() == 0 =>
@@ -991,7 +1236,7 @@ fn sample_equipment(author: i64) -> rble_desktop::Equipment {
     }
 }
 
-fn sample_chat(ui: &State) {
+fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
     use rble_desktop::chat::*;
     let make = |id: i64, author, text: &str| Message {
         floor: None,
@@ -1089,4 +1334,109 @@ fn sample_chat(ui: &State) {
         opener: None,
     };
     crate::messages::display(ui, &snapshot, 1);
+    snapshot
+}
+
+// Exercise the actual virtualized list. Keep the data local and varied in
+// height, including messages longer than a screen. No client login or microphone.
+fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
+    use crate::messages;
+    let ui = app.global::<State>();
+    ui.set_signed_in(true);
+    ui.set_online(true);
+    ui.set_browsing(1);
+    ui.set_may_browse(true);
+    ui.set_destination("消息定位测试".into());
+    let mut page = sample_chat(&ui);
+    let make = |id: i64| {
+        let mut row = page.messages[1].clone();
+        row.id = id;
+        row.created_at += id * 120;
+        row.quote = None;
+        let text = format!(
+            "第 {id} 条消息{}",
+            "\n检查长短消息的定位。".repeat(if id % 13 == 0 { 28 } else { id as usize % 4 })
+        );
+        let content = row.content.as_mut().unwrap();
+        content.text = text.clone();
+        content.runs[0].text = text;
+        row
+    };
+    let rows = (6..=120).map(make).collect::<Vec<_>>();
+    page.messages.extend(rows);
+    messages::clear_position(&ui);
+    ui.set_posts(ModelRc::default());
+    messages::display(&ui, &page, 1);
+    let weak = app.as_weak();
+    let mut step = -2;
+    let mut waiting = 0;
+    let timer = Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(260),
+        move || {
+            let Some(app) = weak.upgrade() else { return };
+            let ui = app.global::<State>();
+            if step > 5 {
+                return;
+            }
+            if step < 0 {
+                let _ = app.window().take_snapshot();
+                step += 1;
+                return;
+            }
+            if (ui.get_target_index() >= 0 || ((step == 0 || step == 5) && !ui.get_at_bottom()))
+                && waiting < 8
+            {
+                waiting += 1;
+                return;
+            }
+            waiting = 0;
+            snapshot(&app, &directory.join(format!("navigation-{step}.png")))
+                .expect("navigation frame");
+            println!(
+                "navigation {step}, bottom {}, located {}, unread {}",
+                ui.get_at_bottom(),
+                ui.get_highlight_key(),
+                ui.get_new_count()
+            );
+            match step {
+                0 => {
+                    assert!(ui.get_at_bottom());
+                    messages::position(&ui, &page, Some(37), Some(120));
+                }
+                1 => {
+                    assert_eq!(ui.get_highlight_key(), "37");
+                    assert!(!ui.get_at_bottom());
+                    let mut next = page.messages[1].clone();
+                    next.id = 121;
+                    next.created_at = page.messages.last().unwrap().created_at + 30;
+                    page.messages.push(next);
+                    messages::display(&ui, &page, 1);
+                }
+                2 => {
+                    assert_eq!(ui.get_new_count(), 1);
+                    assert!(!ui.get_at_bottom());
+                    messages::position(&ui, &page, Some(120), None);
+                }
+                3 => {
+                    assert_eq!(ui.get_highlight_key(), "120");
+                    messages::position(&ui, &page, Some(13), None);
+                }
+                4 => {
+                    assert_eq!(ui.get_highlight_key(), "13");
+                    messages::position(&ui, &page, None, None);
+                }
+                5 => {
+                    assert!(ui.get_at_bottom());
+                    assert_eq!(ui.get_new_count(), 0);
+                    println!("PASS variable height message navigation");
+                    let _ = slint::quit_event_loop();
+                }
+                _ => unreachable!(),
+            }
+            step += 1;
+        },
+    );
+    timer
 }
