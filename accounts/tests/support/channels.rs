@@ -751,7 +751,9 @@ async fn attachments_require_the_real_publisher_room_and_an_active_post() {
     }
     f.post(path, m, post(1, json!([external, external])), 400)
         .await;
-    let image = super::media::file(b"preview");
+    let mut image = super::media::file(b"preview");
+    image["width"] = json!(1280);
+    image["height"] = json!(720);
     let upload = f
         .post(
             "media/uploads",
@@ -802,6 +804,18 @@ async fn attachments_require_the_real_publisher_room_and_an_active_post() {
         .await;
     let page = f.get("channels/0", b, 200).await;
     assert_eq!(page["messages"][0]["content"]["attachments"], json!([file]));
+    let sizes = json!([{"upload_id":uid,"width":1280,"height":720}]);
+    assert_eq!(page["messages"][0]["content"]["image_sizes"], sizes);
+    f.call("PUT", &format!("{msg}/pin"), a, Value::Null, 200)
+        .await;
+    let fresh = f
+        .get(&format!("channels/0?since={}", page["revision"]), b, 200)
+        .await;
+    assert_eq!(fresh["messages"][0]["content"]["image_sizes"], sizes);
+    assert_eq!(fresh["pins"][0]["content"]["image_sizes"], sizes);
+    let mut forged = post(7, json!([file]));
+    forged["body"]["image_sizes"] = sizes.clone();
+    f.post(path, m, forged, 400).await;
     f.call(
         "PATCH",
         &msg,
@@ -820,6 +834,12 @@ async fn attachments_require_the_real_publisher_room_and_an_active_post() {
     f.post(path, m, post(4, json!([file, external])), 200).await;
     let before = f.get("channels/0", b, 200).await;
     assert_eq!(before["messages"][2]["quote"]["summary"], "[图片]");
+    assert_eq!(before["messages"][3]["content"]["image_sizes"], sizes);
+    assert!(
+        before["messages"][2]["content"]
+            .get("image_sizes")
+            .is_none()
+    );
     f.call("DELETE", &format!("admin/{media}"), a, Value::Null, 200)
         .await;
     f.get(&media, b, 404).await;
@@ -827,6 +847,13 @@ async fn attachments_require_the_real_publisher_room_and_an_active_post() {
         .get(&format!("channels/0?since={}", before["revision"]), b, 200)
         .await;
     assert_eq!(delta["messages"][0]["content"]["attachments"], json!([]));
+    assert!(
+        delta["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["content"].get("image_sizes").is_none())
+    );
     assert_eq!(delta["messages"][1]["quote"]["summary"], "[附件已撤下]");
     assert_eq!(
         delta["messages"][2]["content"]["attachments"],

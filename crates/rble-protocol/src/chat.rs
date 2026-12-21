@@ -161,6 +161,15 @@ pub struct Run {
     pub player: Option<VideoLink>,
 }
 
+/// Pixel dimensions of the confirmed image, after orientation and compression.
+/// The ratio is width / height. This read-only hint is never part of a draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageSize {
+    pub upload_id: i64,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Content {
     /// Original Markdown for editing. Display clients use the typed runs.
@@ -169,6 +178,10 @@ pub struct Content {
     pub card: Option<Card>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    // Older clients reject unknown fields inside Attachment, but can ignore
+    // this optional sibling. Match by upload ID, never by array position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_sizes: Vec<ImageSize>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

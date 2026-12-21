@@ -1663,6 +1663,7 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
         row.quote = None;
         row.pinned = false;
         row.content = Some(Content {
+            image_sizes: vec![],
             text: text.into(),
             runs: if text.is_empty() {
                 vec![]
@@ -1807,6 +1808,7 @@ fn sample_links(ui: &State) {
             });
         }
         message.content = Some(Content {
+            image_sizes: vec![],
             runs,
             text: text.into(),
             card: None,
@@ -1835,6 +1837,7 @@ fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
         edited_at: None,
         pinned: false,
         content: Some(Content {
+            image_sizes: vec![],
             attachments: vec![],
             text: text.into(),
             runs: vec![Run {

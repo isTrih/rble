@@ -8632,6 +8632,32 @@
           "text"
         ]
       },
+      "ImageSize": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "upload_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192
+          }
+        },
+        "required": [
+          "upload_id",
+          "width",
+          "height"
+        ]
+      },
       "Content": {
         "type": "object",
         "additionalProperties": false,
@@ -8664,6 +8690,15 @@
               "$ref": "#/components/schemas/Run"
             },
             "maxItems": 192
+          },
+          "image_sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImageSize"
+            },
+            "maxItems": 4,
+            "readOnly": true,
+            "description": "Confirmed image pixel dimensions keyed by upload_id. Reserve width / height before loading thumbnails. Absent for old servers and non-image attachments."
           }
         },
         "required": [

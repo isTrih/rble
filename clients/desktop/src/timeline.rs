@@ -825,6 +825,7 @@ mod tests {
                 continue;
             }
             message.content = Some(chat::Content {
+                image_sizes: vec![],
                 text: "not the markdown source".into(),
                 runs: vec![chat::Run {
                     text: format!("   消息\n  {}", message.id),
@@ -918,6 +919,7 @@ mod tests {
         let mut view = page(1, &[2, 6, 8]);
         let mut row = message(6);
         row.content = Some(chat::Content {
+            image_sizes: vec![],
             text: "[Voice](https://secret.invalid)@{member:42}".into(),
             runs: vec![
                 chat::Run {
@@ -971,6 +973,7 @@ mod tests {
         let mut view = page(3, &[3, 6, 9]);
         for row in &mut view.messages {
             row.content = Some(chat::Content {
+                image_sizes: vec![],
                 text: String::new(),
                 runs: vec![],
                 attachments: vec![],

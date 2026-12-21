@@ -2,9 +2,66 @@
 //! as the referencing post is readable in the member's current policy.
 use super::{Room, next, subscription};
 use crate::{Error, Result, events, policy::Actor};
-use rble_protocol::chat::{Attachment, Content, Run};
+use rble_protocol::chat::{Attachment, Content, ImageSize, Run, Snapshot};
 use rusqlite::{Connection, params};
 use serde_json::json;
+
+/// Read one bounded batch for the authorized page, pins and opener. The
+/// original messages remain immutable and older uploads work without backfill.
+pub(super) fn image_sizes(db: &Connection, page: &mut Snapshot) -> Result<()> {
+    let mut bodies = Vec::new();
+    let mut uploads = Vec::new();
+    for post in page
+        .messages
+        .iter_mut()
+        .chain(&mut page.pins)
+        .chain(page.opener.as_deref_mut())
+    {
+        let Some(body) = post.content.as_mut() else {
+            continue;
+        };
+        body.image_sizes.clear();
+        for part in &body.attachments {
+            if let Attachment::Image { upload_id } = part {
+                uploads.push(*upload_id);
+            }
+        }
+        if !body.attachments.is_empty() {
+            bodies.push(body);
+        }
+    }
+    if uploads.is_empty() {
+        return Ok(());
+    }
+    let mut statement = db.prepare_cached(
+        "SELECT id, json_extract(request,'$.primary.width'), json_extract(request,'$.primary.height')
+         FROM upload_intents WHERE id IN (SELECT value FROM json_each(?1))
+         AND state='confirmed' AND json_extract(request,'$.purpose')='image'
+         AND json_extract(request,'$.primary.width') BETWEEN 1 AND 8192
+         AND json_extract(request,'$.primary.height') BETWEEN 1 AND 8192"
+    )?;
+    let sizes = statement
+        .query_map([serde_json::to_string(&uploads)?], |row| {
+            let upload_id = row.get(0)?;
+            Ok((
+                upload_id,
+                ImageSize {
+                    upload_id,
+                    width: row.get(1)?,
+                    height: row.get(2)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
+    for body in bodies {
+        body.image_sizes
+            .extend(body.attachments.iter().filter_map(|part| match part {
+                Attachment::Image { upload_id } => sizes.get(upload_id).copied(),
+                _ => None,
+            }));
+    }
+    Ok(())
+}
 
 pub(super) fn link(
     db: &Connection,

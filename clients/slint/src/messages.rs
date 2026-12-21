@@ -502,6 +502,7 @@ mod tests {
             pinned: false,
             quote: None,
             content: Some(Content {
+                image_sizes: vec![],
                 text: "ok".into(),
                 runs: vec![],
                 card: None,

@@ -153,6 +153,7 @@ pub fn normalize_with(
         runs,
         card,
         attachments,
+        image_sizes: Vec::new(),
     })?;
     if content.len() > 24 * 1024 {
         return Err(INVALID);

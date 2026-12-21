@@ -274,6 +274,7 @@ pub fn read(db: &Connection, now: i64, actor: &Actor, id: u32, q: Query) -> Resu
     } else {
         snapshot.access.send = false;
     }
+    attachments::image_sizes(db, &mut snapshot)?;
     Ok(json!(snapshot))
 }
 
