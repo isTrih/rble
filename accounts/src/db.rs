@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/018_member_media.sql"),
     include_str!("../migrations/019_voice_control.sql"),
     include_str!("../migrations/020_client_platform.sql"),
+    include_str!("../migrations/021_role_cosmetics.sql"),
 ];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Startup {
@@ -296,6 +297,7 @@ impl Service {
         if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
             return Err(Error::STORAGE);
         }
+        crate::voice::moves::init(&db)?;
         let (changes, _) = watch::channel(events::latest(&db)?);
         Ok(Self {
             started: std::time::Instant::now(),

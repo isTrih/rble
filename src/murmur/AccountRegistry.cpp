@@ -77,6 +77,31 @@ void catalog(Server *server, QJsonArray channels, bool removed = false) {
                      {QStringLiteral("removed"), removed}}, 1200, [](const QJsonObject &) {});
 }
 
+// On the control loop only. The identity service checked actor, membership
+// and destination. Native admission and the live user's preferences stay here.
+void moveMember(Server *server, ServerUser *user, const QJsonObject &move) {
+    const QString source = move.value(QStringLiteral("source")).toString();
+    const QString target = move.value(QStringLiteral("instance")).toString();
+    if (source.size() != 32 || target.size() != 32 || source == target || !user->cChannel
+        || user->cChannel->property("rbleInstance").toString() != source)
+        return;
+    for (auto *channel : server->qhChannels) {
+        if (channel->property("rbleInstance").toString() != target)
+            continue;
+        if (!server->hasPermission(user, channel, ChanACL::Enter) || server->isChannelFull(channel, user))
+            return;
+        MumbleProto::UserState state;
+        state.set_session(user->uiSession);
+        state.set_channel_id(channel->iId);
+        // userEnterChannel sends a fresh roster immediately. Do not set any
+        // self-mute, self-deafen or microphone fields in this state update.
+        server->userEnterChannel(user, channel, state);
+        server->sendAll(state);
+        emit server->userStateChanged(user);
+        return;
+    }
+}
+
 void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
     QJsonArray keys;
     QHash<QString, quint64> revisions;
@@ -135,6 +160,7 @@ void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
         for (const auto &v : values)
             live.insert(v.toString());
         QSet<QString> muted;
+        const auto moves = reply.value(QStringLiteral("moves")).toObject();
         const auto restrictions = reply.value(QStringLiteral("muted"));
         for (const auto &v : restrictions.toArray())
             muted.insert(v.toString());
@@ -156,6 +182,8 @@ void refresh(Server *server, const QHash<QString, unsigned int> &batch) {
                     }
                     server->sendAll(state);
                 }
+                if (moves.contains(it.key()) && user->accountRosterVersion == revisions.value(it.key()))
+                    moveMember(server, user, moves.value(it.key()).toObject());
                 continue;
             }
             // An explicit revocation applies on the first reply. A transient

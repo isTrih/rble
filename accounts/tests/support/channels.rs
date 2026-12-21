@@ -5,6 +5,9 @@ use tokio::{
     net::UnixStream,
 };
 
+#[path = "group_admin.rs"]
+mod group_admin;
+
 #[path = "files.rs"]
 mod files;
 

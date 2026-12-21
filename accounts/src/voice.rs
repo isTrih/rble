@@ -20,6 +20,8 @@ use tokio::{
     time::timeout,
 };
 
+pub(crate) mod moves;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TicketInput {
@@ -450,8 +452,8 @@ impl Service {
                     let mut live = Vec::with_capacity(connections.len());
                     let mut muted = Vec::new();
                     let mut restriction = db.prepare_cached("SELECT 1 FROM voice_mutes m JOIN voice_sessions v ON m.account=v.account WHERE v.connection=?")?;
-                    for entry in connections {
-                        let (key, presence) = match &entry {
+                    for entry in &connections {
+                        let (key, presence) = match entry {
                             RosterEntry::Current(p) => (&p.connection, Some(p)),
                             RosterEntry::Legacy(s) => (s, None),
                         };
@@ -465,7 +467,8 @@ impl Service {
                             finish(db, now, server, key)?;
                         }
                     }
-                    Ok(json!({"ok":true,"live":live,"muted":muted,"job":crate::channel_jobs::pending(db,now,server)?}))
+                    let moves=moves::dispatch(db,now,server,&connections)?;
+                    Ok(json!({"ok":true,"live":live,"muted":muted,"moves":moves,"job":crate::channel_jobs::pending(db,now,server)?}))
                 })
                 .await
             }

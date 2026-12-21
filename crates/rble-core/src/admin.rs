@@ -29,6 +29,13 @@ pub enum AccountAction {
     Signout,
     Reset,
 }
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Distribution {
+    Bind,
+    Individual,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
@@ -91,6 +98,34 @@ pub enum Operation {
     VoiceMute {
         id: u64,
         muted: bool,
+    },
+    VoiceDestinations {
+        id: u64,
+    },
+    VoiceMove {
+        id: u64,
+        visit: String,
+        instance: String,
+    },
+    DeleteRole {
+        id: u64,
+    },
+    BatchRoles {
+        users: Vec<u64>,
+        #[serde(default)]
+        add: Vec<u64>,
+        #[serde(default)]
+        remove: Vec<u64>,
+    },
+    RoleGrants,
+    Distribute {
+        role_id: u64,
+        cosmetic_id: u64,
+        mode: Distribution,
+        expires_at: Option<i64>,
+    },
+    Unbind {
+        id: u64,
     },
     Level {
         id: u64,
@@ -247,6 +282,36 @@ impl Session {
                 };
                 (Method::POST, format!("admin/users/{id}/{op}"), None)
             }
+            VoiceDestinations { id } => (Method::GET, format!("admin/users/{id}/voice-move"), None),
+            VoiceMove {
+                id,
+                visit,
+                instance,
+            } => (
+                Method::PUT,
+                format!("admin/users/{id}/voice-move"),
+                Some(json!({"visit":visit,"instance":instance})),
+            ),
+            DeleteRole { id } => (Method::DELETE, format!("admin/roles/{id}"), None),
+            BatchRoles { users, add, remove } => (
+                Method::POST,
+                "admin/roles/batch".into(),
+                Some(json!({"users":users,"add":add,"remove":remove})),
+            ),
+            RoleGrants => (Method::GET, "admin/role-grants".into(), None),
+            Distribute {
+                role_id,
+                cosmetic_id,
+                mode,
+                expires_at,
+            } => (
+                Method::POST,
+                "admin/role-grants".into(),
+                Some(
+                    json!({"role_id":role_id,"cosmetic_id":cosmetic_id,"mode":mode,"expires_at":expires_at}),
+                ),
+            ),
+            Unbind { id } => (Method::DELETE, format!("admin/role-grants/{id}"), None),
             Level { id, body } => (Method::PATCH, format!("admin/users/{id}"), Some(body)),
             VoiceMute { id, muted } => (
                 Method::PUT,

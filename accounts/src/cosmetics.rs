@@ -369,10 +369,8 @@ fn update(
     kind: &str,
     payload: Value,
 ) -> Result<()> {
-    db.execute(
-        "UPDATE accounts SET profile_revision=profile_revision+1 WHERE id=?",
-        [user],
-    )?;
+    db.prepare_cached("UPDATE accounts SET profile_revision=profile_revision+1 WHERE id=?")?
+        .execute([user])?;
     events::record(db, now, Some(actor), kind, user, Some(user), payload)
 }
 
@@ -382,6 +380,8 @@ pub struct Grant {
     pub cosmetic_id: i64,
     pub expires_at: Option<i64>,
 }
+pub mod groups;
+
 pub fn grant(db: &Connection, now: i64, actor: &Actor, user: i64, i: Grant) -> Result<Value> {
     actor.require(P::COSMETICS_GRANT)?;
     if i.expires_at.is_some_and(|v| v <= now) {
@@ -389,35 +389,78 @@ pub fn grant(db: &Connection, now: i64, actor: &Actor, user: i64, i: Grant) -> R
     }
     if !db.prepare("SELECT 1 FROM accounts,cosmetics WHERE accounts.id=? AND NOT disabled AND cosmetics.id=? AND active")?
         .exists(params![user,i.cosmetic_id])?{return Err(Error::NOT_FOUND)}
-    db.execute("INSERT INTO cosmetic_grants(account,cosmetic,source,actor,granted_at,expires_at) VALUES(?,?,'admin',?,?,?)",
-        params![user,i.cosmetic_id,actor.id,now,i.expires_at])?;
+    let id = issue(db, now, actor.id, user, &i, None)?;
+    Ok(json!({"id":id}))
+}
+fn issue(
+    db: &Connection,
+    now: i64,
+    actor: i64,
+    user: i64,
+    i: &Grant,
+    reference: Option<&str>,
+) -> Result<i64> {
+    db.prepare_cached("INSERT INTO cosmetic_grants(account,cosmetic,source,actor,granted_at,expires_at,reference) VALUES(?,?,'admin',?,?,?,?)")?
+        .execute(params![user,i.cosmetic_id,actor,now,i.expires_at,reference])?;
     let id = db.last_insert_rowid();
     update(
         db,
         now,
-        actor.id,
+        actor,
         user,
         "cosmetics.granted",
         json!({"grant_id":id,"cosmetic_id":i.cosmetic_id}),
     )?;
-    Ok(json!({"id":id}))
+    Ok(id)
 }
 pub fn revoke(db: &Connection, now: i64, actor: &Actor, id: i64) -> Result<Value> {
     actor.require(P::COSMETICS_GRANT)?;
-    let user=db.query_row("UPDATE cosmetic_grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL RETURNING account",params![now,id],|r|r.get(0))?;
-    let worn = db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [id])?;
+    if db.prepare_cached("SELECT 1 FROM cosmetic_grants WHERE id=? AND source='admin' AND reference GLOB 'role:*' AND revoked_at IS NULL")?.exists([id])? {
+        return Err(Error::conflict("role_bound_grant"));
+    }
+    withdraw(db, now, actor.id, id)?;
+    Ok(json!({"ok":true}))
+}
+
+// Keep the equipped item and position if another independent grant
+// still covers it. Never transfer an entitlement to a different account.
+fn replace_worn(db: &Connection, now: i64, user: i64, id: i64) -> Result<bool> {
+    let Some(item) = db
+        .prepare_cached("SELECT cosmetic FROM equipped_cosmetics WHERE account=? AND grant_id=?")?
+        .query_row(params![user, id], |row| row.get::<_, i64>(0))
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let replacement = db.prepare_cached("SELECT id FROM cosmetic_grants WHERE account=? AND cosmetic=? AND revoked_at IS NULL
+        AND (expires_at IS NULL OR expires_at>?) AND id<>? ORDER BY expires_at IS NULL DESC,expires_at DESC,id LIMIT 1")?
+        .query_row(params![user,item,now,id], |r| r.get::<_,i64>(0)).optional()?;
+    if let Some(other) = replacement {
+        db.prepare_cached(
+            "UPDATE equipped_cosmetics SET grant_id=? WHERE account=? AND grant_id=?",
+        )?
+        .execute(params![other, user, id])?;
+    } else {
+        db.prepare_cached("DELETE FROM equipped_cosmetics WHERE account=? AND grant_id=?")?
+            .execute(params![user, id])?;
+    }
+    Ok(true)
+}
+fn withdraw(db: &Connection, now: i64, actor: i64, id: i64) -> Result<()> {
+    let user=db.prepare_cached("UPDATE cosmetic_grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL RETURNING account")?.query_row(params![now,id],|r|r.get(0))?;
+    let worn = replace_worn(db, now, user, id)?;
     update(
         db,
         now,
-        actor.id,
+        actor,
         user,
         "cosmetics.revoked",
         json!({"grant_id":id}),
     )?;
-    if worn > 0 {
+    if worn {
         events::appearance(db, now, user)?;
     }
-    Ok(json!({"ok":true}))
+    Ok(())
 }
 
 /// Reads enforce expiry immediately. Cleanup removes stale slots and records
@@ -436,7 +479,7 @@ pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
         let grant = row.get::<_, i64>(1)?;
         let user = row.get(0)?;
         affected.entry(user).or_default().push(grant);
-        if db.execute("DELETE FROM equipped_cosmetics WHERE grant_id=?", [grant])? > 0 {
+        if replace_worn(db, now, user, grant)? {
             worn.insert(user);
         }
     }
@@ -461,14 +504,15 @@ pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 pub fn inventory(db: &Connection, now: i64, user: i64, page: &Page) -> Result<Value> {
-    let mut q=db.prepare("SELECT g.id,g.cosmetic,g.source,g.granted_at,g.expires_at,c.kind,c.name,c.asset_id,c.revision,a.descriptor='null'
+    let mut q=db.prepare("SELECT g.id,g.cosmetic,g.source,g.granted_at,g.expires_at,c.kind,c.name,c.asset_id,c.revision,a.descriptor='null',
+        g.source='admin' AND coalesce(g.reference GLOB 'role:*',0)
         FROM cosmetic_grants g JOIN cosmetics c ON g.cosmetic=c.id JOIN assets a ON a.id=c.asset_id
         WHERE g.account=? AND g.revoked_at IS NULL
         AND (g.expires_at IS NULL OR g.expires_at>?) AND c.active AND g.id>? ORDER BY g.id LIMIT ?")?;
     let grants=q.query_map(params![user,now,page.cursor,page.limit()?],|r|Ok(json!({"grant_id":r.get::<_,i64>(0)?,
         "cosmetic_id":r.get::<_,i64>(1)?,"source":r.get::<_,String>(2)?,"granted_at":r.get::<_,i64>(3)?,
         "expires_at":r.get::<_,Option<i64>>(4)?,"kind":r.get::<_,String>(5)?,"name":r.get::<_,String>(6)?,
-        "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?,"text_only":r.get::<_,bool>(9)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?,"text_only":r.get::<_,bool>(9)?,"role_bound":r.get::<_,bool>(10)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"grants":grants,"equipment":equipment(db,user,now)?}))
 }
 pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
@@ -528,7 +572,7 @@ pub struct Loadout {
     pub grant_ids: Vec<i64>,
 }
 pub fn equip(db: &Connection, now: i64, actor: &Actor, i: Loadout) -> Result<Value> {
-    check(i.grant_ids.len() <= 22)?;
+    check(i.grant_ids.len() <= 16 + 16 + 5)?;
     let mut used = BTreeSet::new();
     let mut positions = BTreeMap::<String, i64>::new();
     let previous = public_equipment(db, actor.id, now)?;
@@ -538,7 +582,12 @@ pub fn equip(db: &Connection, now: i64, actor: &Actor, i: Loadout) -> Result<Val
             WHERE g.id=? AND g.account=? AND c.active AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?)",
             params![grant,actor.id,now],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Error::FORBIDDEN)?;
         let position = positions.entry(kind.clone()).or_default();
-        if !used.insert(item) || *position >= if kind == "badge" { 16 } else { 1 } {
+        let limit = if matches!(kind.as_str(), "badge" | "title") {
+            16
+        } else {
+            1
+        };
+        if !used.insert(item) || *position >= limit {
             return Err(Error::conflict("slot_conflict"));
         }
         db.execute(

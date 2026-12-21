@@ -492,6 +492,10 @@ pub fn router_with_admin(
             s.edit(k,move|d,t,a|config::rollback(d,t,a,i)).await}))
         .route("/admin/status",get(status))
         .route("/admin/users",get(list_users))
+        .route("/admin/users/{id}/voice-move",get(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.view(k,move|d,t,a|voice::moves::destinations(d,t,a,id)).await})
+            .put(|State(s):App,Bearer(hash):Bearer,Path(id):Path<i64>,Input(i):Input<voice::moves::Move>|async move{
+            s.move_voice(hash,id,i).await.map(Json)}))
         .route("/admin/users/{id}/voice-mute",put(|State(s):App,k:Bearer,Path(id):Path<i64>,Input(i):Input<users::VoiceMute>|async move{
             s.edit(k,move|d,t,a|users::voice_mute(d,t,a,id,i)).await}))
         .route("/admin/users/{id}",patch(|State(s):App,k:Bearer,Path(id):Path<i64>,Input(i):Input<users::AdminProfile>|async move{
@@ -505,7 +509,17 @@ pub fn router_with_admin(
         .route("/admin/roles",get(|State(s):App,k:Bearer|async move{s.view(k,|d,_,a|policy::roles(d,a)).await})
             .post(|State(s):App,k:Bearer,Input(i):Input<policy::RoleInput>|async move{s.edit(k,move|d,t,a|policy::save_role(d,t,a,None,i)).await}))
         .route("/admin/roles/{id}",put(|State(s):App,k:Bearer,Path(id):Path<i64>,Input(i):Input<policy::RoleInput>|async move{
-            s.edit(k,move|d,t,a|policy::save_role(d,t,a,Some(id),i)).await}))
+            s.edit(k,move|d,t,a|policy::save_role(d,t,a,Some(id),i)).await})
+            .delete(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.edit(k,move|d,t,a|policy::delete_role(d,t,a,id)).await}))
+        .route("/admin/roles/batch",post(|State(s):App,k:Bearer,Input(i):Input<policy::Batch>|async move{
+            s.edit(k,move|d,t,a|policy::batch(d,t,a,i)).await}))
+        .route("/admin/role-grants",get(|State(s):App,k:Bearer|async move{
+            s.view(k,gear::groups::list).await})
+            .post(|State(s):App,k:Bearer,Input(i):Input<gear::groups::Distribution>|async move{
+            s.edit(k,move|d,t,a|gear::groups::distribute(d,t,a,i)).await}))
+        .route("/admin/role-grants/{id}",delete(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
+            s.edit(k,move|d,t,a|gear::groups::revoke(d,t,a,id)).await}))
         .route("/admin/overrides",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{
             s.view(k,move|d,_,a|policy::overrides(d,a,&p)).await})
             .put(|State(s):App,k:Bearer,Input(i):Input<policy::OverrideInput>|async move{

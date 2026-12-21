@@ -28,7 +28,7 @@ button, input, textarea, select {
 }
 input, select, textarea {min-width:0;max-width:100%;width:100%}
 input[type=search] {width:min(365px,100%)}
-input[type=checkbox] {width:17px;height:17px;min-height:0;accent-color:var(--brand);margin:0;flex:none}
+input[type=checkbox] {cursor:pointer;width:17px;height:17px;min-height:0;accent-color:var(--brand);margin:0;flex:none}
 textarea {resize:vertical}
 input::placeholder,textarea::placeholder {color:#68768b}
 input:disabled,select:disabled,button:disabled {color:var(--muted);background:var(--soft);cursor:default}
@@ -125,8 +125,11 @@ dialog [role=alert]:not(:empty) {margin-top:16px}
 .options {gap:3px 14px;max-height:245px;overflow:auto;padding:4px}
 .options .choice {min-width:0;overflow-wrap:anywhere;flex-wrap:nowrap}
 .choice:has(:disabled) {color:var(--muted)}
-.tip {position:relative;display:inline-grid;place-items:center;vertical-align:2px;width:17px;height:17px;margin-left:6px;color:var(--muted);border:1px solid currentColor;border-radius:50%;font-size:12px;cursor:help}
-.tip:is(:hover,:focus)::after {content:attr(data-tip);position:absolute;width:185px;left:-90px;bottom:24px;background:var(--ink);color:white;border-radius:8px;font-size:.86rem;font-weight:400;padding:12px;z-index:1}
+.field > span:has(.tip) {display:inline-flex;align-items:center;gap:6px}
+.tip {position:relative;display:inline-grid;place-items:center;flex:none;line-height:1;width:18px;height:18px;color:var(--muted);border:1px solid currentColor;border-radius:50%;font-size:12px;cursor:help}
+.tip::before {content:"";position:absolute;inset:-5px}
+.tip:is(:hover,:focus) {color:var(--brand);background:var(--tint)}
+.tip:is(:hover,:focus)::after {content:attr(data-tip);line-height:1.45;position:absolute;width:185px;left:-90px;bottom:24px;background:var(--ink);color:white;border-radius:8px;font-size:.86rem;font-weight:400;padding:12px;z-index:1}
 .footer {justify-content:flex-end;padding-top:14px;border-top:1px solid var(--line)}
 fieldset {padding:10px 14px 14px;border:1px solid var(--line);border-radius:10px;min-width:0}
 legend {font-size:.9rem}

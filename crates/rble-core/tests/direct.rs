@@ -800,8 +800,52 @@ async fn voice_attachments() {
     assert_eq!(sending.quality().local_send_drops, 0);
     assert_eq!(sending.quality().udp_fallbacks, 0);
     assert_eq!(listening.quality().local_receive_drops, 0);
-    listening.sender().join(101).await.unwrap();
-    joined(&reader, &mut listening, 101).await;
+    if std::env::var_os("RBLE_VERIFY_GROUP_MOVES").is_some() {
+        use rble_core::admin::Operation;
+        let id = reader.user.id as u64;
+        let original_session = listening.roster().session;
+        listening.sender().mute(true, true).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !listening
+                .roster()
+                .current()
+                .is_some_and(|m| m.self_deafened && m.self_muted)
+            {
+                listening.next().await.unwrap();
+            }
+        })
+        .await
+        .expect("server did not acknowledge self-deafen");
+        let choices = owner
+            .administer(Operation::VoiceDestinations { id })
+            .await
+            .unwrap();
+        let destination = choices["destinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "语音测试")
+            .expect("allowed destination");
+        let move_request = Operation::VoiceMove {
+            id,
+            visit: choices["visit"].as_str().unwrap().to_owned(),
+            instance: destination["instance"].as_str().unwrap().to_owned(),
+        };
+        let (result, _) = tokio::join!(
+            owner.administer(move_request),
+            joined(&reader, &mut listening, 101)
+        );
+        assert_eq!(result.unwrap()["ok"], true);
+        assert_eq!(original_session, listening.roster().session);
+        let roster = listening.roster();
+        let me = roster.current().unwrap();
+        assert!(me.self_muted && me.self_deafened);
+        listening.sender().mute(false, false).await.unwrap();
+        println!("PASS moderator voice move preserves session, self mute and deafen");
+    } else {
+        listening.sender().join(101).await.unwrap();
+        joined(&reader, &mut listening, 101).await;
+    }
     assert!(cache.preview(&reader, Preview::Image(photo)).await.is_ok());
     listening.sender().join(0).await.unwrap();
     joined(&reader, &mut listening, 0).await;

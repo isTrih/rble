@@ -37,7 +37,7 @@ pub(crate) fn asset(db: &Connection, id: i64) -> Result<Value> {
     let (raw, revision, cosmetic): (String, i64, Option<String>) = db
         .prepare_cached(
             "SELECT a.descriptor,a.revision,CASE WHEN c.id IS NOT NULL THEN
-           json_object('id',c.id,'kind',c.kind,'revision',c.revision,'style',json(c.style)) END
+           json_object('id',c.id,'kind',c.kind,'revision',c.revision,'description',c.description,'style',json(c.style)) END
          FROM assets a LEFT JOIN cosmetics c ON c.asset_id=a.id AND c.active
          WHERE a.id=?1 AND (c.id IS NOT NULL OR EXISTS (
              SELECT 1 FROM personal_avatars p JOIN accounts u ON p.account=u.id

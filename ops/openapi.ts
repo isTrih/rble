@@ -34,7 +34,7 @@ const equip = (priv:boolean) => {
     const shown = k==="badge" || k==="title";
     const props = shown ? {...item,label:{...text(64,1),description:priv?"The same plain-text fallback shown on public member cards.":k==="title"?"Title text":"Badge name"}} : item;
     const title = k==="title" ? {color,text_only:{...flag,description:"Render label locally. Do not request art for this asset_id."}} : {};
-    return [k,list(object({...props,...title},Object.keys(priv?item:props)), k==="badge"?16:1)];
+    return [k,list(object({...props,...title},Object.keys(priv?item:props)), shown?16:1)];
   })),[]);
 };
 const account = {id,username,nickname:text(48),level:integer(),xp:integer(),disabled:flag,createdAt:stamp,lastLoginAt:optional(stamp)};
@@ -169,7 +169,7 @@ const schemas:Record<string,Schema>={
   Asset:object({id,revision:id,asset:visual,static_file:optional(ref("FileMeta")),
     resources:{type:"object",additionalProperties:ref("FileMeta"),maxProperties:10,
       description:"Confirmed files bound to this public visual, including its animation, frame layers or bubble corner. The static_file field is retained for older clients. Unmanaged paths have no download metadata."},
-    cosmetic:{...optional(object({id,kind,revision:id,style:ref("Style")})),
+    cosmetic:{...optional(object({id,kind,revision:id,description:text(512),style:ref("Style")})),
       description:"Only active catalog items include a style. No ownership or user information is returned."}}),
   MediaList:object({totals:object({used_bytes:integer(),reserved_bytes:integer(),awaiting_cleanup:integer(),user_quota_bytes:{...optional(integer()),description:"Null when disabled. Zero means no personal quota."},total_quota_bytes:optional(integer())}),
     items:list(object({id,owner:id,state:enumeration("pending","publishing","confirmed","expired","removed"),
@@ -240,7 +240,7 @@ const schemas:Record<string,Schema>={
   Event:object({cursor:id,event_id:token,schema_version:id,type:text(),occurred_at:stamp,aggregate_type:text(),
     aggregate_id:integer(),aggregate_revision:id,payload:{type:"object"}}),
   Equipment:equip(true),
-  Loadout:object({grant_ids:{...list(id,22),uniqueItems:true}}),
+  Loadout:object({grant_ids:{...list(id,37),uniqueItems:true}}),
   Equipped:object({equipment:ref("Equipment")}),
   AssetDescriptor:{
     ...object({static_key:key,static_format:enumeration("webp","avif","png","jpeg"),
@@ -265,16 +265,28 @@ const schemas:Record<string,Schema>={
   Catalog:object({items:list(object({id,...cosmetics,asset_id:id,revision:id}),100)}),
   GrantInput:object({cosmetic_id:id,expires_at:optional(stamp)},["cosmetic_id"]),
   Grant:object({grant_id:id,cosmetic_id:id,source:enumeration("admin","level","plugin"),granted_at:stamp,expires_at:optional(stamp),
-    kind,name:text(64),asset_id:id,revision:id,text_only:flag}),
+    kind,name:text(64),asset_id:id,revision:id,text_only:flag,role_bound:flag}),
+  RoleGrants:object({
+    roles:list(object({id,name:text(48),members:integer()})),
+    grants:list(object({id,role_id:id,cosmetic_id:id,name:text(64),expires_at:optional(stamp)}))
+  }),
+  Distribution:object({role_id:id,cosmetic_id:id,mode:enumeration("bind","individual"),expires_at:optional(stamp)},fields("role_id cosmetic_id mode")),
+  Distributed:object({id:optional(id),affected:integer()}),
+  Affected:object({affected:integer()}),
+  RoleBatch:object({users:{...list(id,100,1),uniqueItems:true},add:{...list(id,16),uniqueItems:true},remove:{...list(id,16),uniqueItems:true}},["users"]),
+  RoleChanges:object({affected:integer(),unchanged:integer()}),
   Inventory:object({grants:list(ref("Grant"),100),equipment:ref("Equipment")}),
-  Account:object({...account,ws_online:flag,voice_online:optional(flag),voice_muted:flag,can_voice_mute:flag,metadata:meta,bio:text(512),roles:list(id),devices:list(object({...savedDevice,last_seen:stamp}),8)},
+  Account:object({...account,ws_online:flag,voice_online:optional(flag),voice_muted:flag,can_voice_mute:flag,can_assign_roles:flag,metadata:meta,bio:text(512),roles:list(id),devices:list(object({...savedDevice,last_seen:stamp}),8)},
     [...Object.keys(account),"ws_online","voice_online"]),
   Users:object(listUsers),Admin:object({...listUsers,...invites,...audit}),
   VoiceMute:object({muted:flag}),
+  VoiceDestinations:object({visit:text(64,64),source:instance,name:text(128),destinations:list(object({instance,name:text(128)}))}),
+  VoiceMove:object({visit:text(64,64),instance}),
   EditAccount:object({level:integer(0,1000000),xp:integer(),metadata:meta},[]),
   Managed:{oneOf:[ref("Ok"),object({resetCode:token,expiresAt:stamp})]},
   RoleInput:object(role,fields("name priority permissions")),
   Roles:object({roles:list(object({...role,id,priority:integer(0,1000000),
+    member_count:integer(),
     protected:{description:"Built-in identity. Assignment, name and priority are protected.",...flag},
     can_edit_permissions:{description:"Whether this actor may edit this role's permission bits. Owner is always false.",...flag}}))}),
   Override:object({scope:enumeration("server","group","channel","resource"),resource:integer(),subject:enumeration("user","role"),
@@ -382,7 +394,7 @@ operation("delete","me/sessions/{id}","Sign out one of your devices","Ok");
 operation("get","me/connections","Read your private connection history","Connections");
 operation("post","members/cards","Member cards with coarse location and public appearance, no raw IPs","MemberCards","Members");
 operation("get","me/cosmetics","List valid cosmetic grants and selected items","Inventory");
-operation("put","me/equipment","Atomically replace the ordered loadout. Up to 16 badges and one item per other slot.","Equipped","Loadout");
+operation("put","me/equipment","Atomically replace the ordered loadout. Up to 16 badges, 16 titles and one item per other slot. Titles and badges keep their respective input order.","Equipped","Loadout");
 operation("get","cosmetics","Read the active appearance catalog","Catalog");
 operation("get","files","List visible channel folders or a page of confirmed files","FilePage",undefined,"CHANNEL_VIEW + channel admission");
 operation("post","files/uploads","Reserve a private binary upload or reuse a verified object","Reservation","FileRequest","FILES_UPLOAD in destination channel");
@@ -423,10 +435,17 @@ operation("post","ws/tickets","Issue one 20-second browser ticket bound to the a
 operation("get","admin","Read the first page of users, invites and audit","Admin",undefined,"MEMBERS_VIEW + INVITES_MANAGE + AUDIT_READ");
 operation("get","admin/users","Search by login, nickname or ID. USERS_MANAGE also reveals metadata and devices.","Users",undefined,"MEMBERS_VIEW");
 operation("patch","admin/users/{id}","Update level, XP or private metadata","Ok","EditAccount","USERS_MANAGE");
+operation("get","admin/users/{id}/voice-move","Get the observed call and permitted voice destinations. The opaque visit becomes invalid if the call changes.","VoiceDestinations",undefined,"USERS_MANAGE");
+operation("put","admin/users/{id}/voice-move","Move a connected subordinate and wait for native confirmation without changing local mute switches.","Ok","VoiceMove","USERS_MANAGE");
 operation("put","admin/users/{id}/voice-mute","Mute a lower-ranked member on every device, or remove only that restriction. Never changes their local microphone.","Ok","VoiceMute","USERS_MANAGE");
 operation("get","admin/users/{id}/connections","Audited access to another account's private IP history","Connections",undefined,"Owner + IP_HISTORY_VIEW");
 operation("post","admin/users/{id}/{action}","Disable, enable, sign out, reset or change administrator status","Managed",undefined,"USERS_MANAGE or Owner for promote/demote");
 operation("get","admin/roles","List roles and decimal permission masks","Roles",undefined,"ROLES_MANAGE");
+operation("post","admin/roles/batch","Atomically add or remove up to 16 distinct custom roles for 1–100 members. Only changed accounts are signed out.","RoleChanges","RoleBatch","ROLES_MANAGE");
+operation("delete","admin/roles/{id}","Delete a subordinate custom role, its memberships, overrides and dependent cosmetic grants. Keep personal grants and accounts.","Affected",undefined,"ROLES_MANAGE");
+operation("get","admin/role-grants","List eligible groups, active member counts and current cosmetic bindings.","RoleGrants",undefined,"COSMETICS_GRANT");
+operation("post","admin/role-grants","Bind to the role, including future entrants, or distribute independent personal grants to current active members.","Distributed","Distribution","COSMETICS_GRANT");
+operation("delete","admin/role-grants/{id}","Remove only the grants issued by a specific binding.","Affected",undefined,"COSMETICS_GRANT");
 operation("post","admin/roles","Create a subordinate role","Id","RoleInput","ROLES_MANAGE");
 operation("put","admin/roles/{id}","Replace a subordinate role or, as Owner, edit default Member permissions","Id","RoleInput","ROLES_MANAGE",
   "Role 2 (Owner) is immutable. For role 1 (Member) only an actual Owner can replace permissions. Send the unchanged name, priority 0 and metadata. MEDIA_UPLOAD (bit 11) is included by default, FILES_UPLOAD (bit 23) is separate. No role can grant IP_HISTORY_VIEW.");
@@ -445,7 +464,7 @@ operation("post","admin/cosmetics","Create a cosmetic using object keys, or a te
 operation("put","admin/cosmetics/{id}","Replace an item of the same kind. Inactive items are unequipped.","Id","Cosmetic","COSMETICS_MANAGE");
 operation("get","admin/users/{id}/grants","Read a member's active inventory","Inventory",undefined,"COSMETICS_GRANT");
 operation("post","admin/users/{id}/grants","Grant a cosmetic, optionally until an expiry time","Id","GrantInput","COSMETICS_GRANT");
-operation("delete","admin/grants/{id}","Revoke the grant and unequip the associated item","Ok",undefined,"COSMETICS_GRANT");
+operation("delete","admin/grants/{id}","Revoke a personal grant. Keep the worn item if another valid grant covers it.","Ok",undefined,"COSMETICS_GRANT");
 
 const doc={
   openapi:"3.1.0",info:{title:"Rble Community API",version:"0.5.0",

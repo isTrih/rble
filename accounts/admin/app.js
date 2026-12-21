@@ -5,7 +5,7 @@ import {
 import { audit, invites, members, sessions } from "./people.js"
 import { roles, overrides } from "./access.js"
 import { rooms } from "./rooms.js"
-import { wardrobe } from "./wardrobe.js"
+import { wardrobe, roleGrants } from "./wardrobe.js"
 import { media } from "./media.js"
 import { releases } from "./releases.js"
 import { config } from "./config.js"
@@ -105,6 +105,7 @@ function dashboard() {
     ["roles",t("角色","Roles"),roles,has(4)],
     ["overrides",t("权限覆写","Overrides"),overrides,has(4)],
     ["cosmetics",t("装扮库","Cosmetics"),wardrobe,has(5)],
+    ["role-grants",t("用户组装扮","Role cosmetics"),roleGrants,has(6)],
     ["media",t("媒体存储","Media storage"),media,has(21)],
     ["config",t("客户端云控","Client configuration"),config,has(14)],
     ["releases",t("版本分发","Releases"),releases,has(15)],

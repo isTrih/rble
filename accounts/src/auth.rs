@@ -344,6 +344,7 @@ impl Service {
                     Some(id),
                     json!({"bootstrap":admin}),
                 )?;
+                crate::cosmetics::groups::sync_member(db, now, id)?;
                 access.record(db, now, id, Some(&device.device_id))?;
                 Ok((issue(db, id, device, now, input.remember)?, admin))
             })

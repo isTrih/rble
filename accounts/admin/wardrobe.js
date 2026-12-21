@@ -1,6 +1,6 @@
 import {
   api, badge, box, button, confirm, date, edit, el, expand, field, group, hint, input,
-  jsonField, list, modal, number, object, run, select, t, table,
+  jsonField, list, modal, number, object, run, select, t, table, toast,
 } from "./ui.js"
 
 const kinds=()=>({
@@ -113,8 +113,8 @@ export async function grants(member) {
   const path="admin/users/"+member.id+"/grants"
   const page=list(path,"grants",(rows,reload)=>table([
     t("名称","Name"),t("来源","Source"),t("到期时间","Expires"),t("操作","Action"),
-  ],rows.map(g=>[g.name,g.source,g.expires_at?date(g.expires_at):t("永久","Permanent"),
-    button(t("回收","Revoke"),()=>confirm(t("回收装扮","Revoke cosmetic"),member.nickname+" · "+g.name,async()=>{
+  ],rows.map(g=>[g.name,g.role_bound?t("用户组","Role"):g.source,g.expires_at?date(g.expires_at):t("永久","Permanent"),
+    g.role_bound?hint(t("由用户组管理","Managed by role")):button(t("回收","Revoke"),()=>confirm(t("回收装扮","Revoke cosmetic"),member.nickname+" · "+g.name,async()=>{
       await api("admin/grants/"+g.grant_id,"DELETE")
       return reload
     }),"danger")])),{cursor:"grant_id"})
@@ -133,4 +133,38 @@ export async function grants(member) {
       return run(picker,options.load)
     },"primary"),page.view),"wide")
   await run(sheet,page.load)
+}
+
+export async function roleGrants(panel,actions,reload) {
+  const path="admin/role-grants"
+  const {roles,grants}=await api(path)
+  const label=r=>(r.id===1?t("默认成员","Member"):r.name)+" · "+r.members
+  const options=roles.map(r=>[r.id,label(r)])
+  const choose=async mode=>{
+    const follow=mode==="bind"
+    const caption=follow?t("绑定用户组","Bind to role"):t("批量发给个人","Grant to current members")
+    const items=list("cosmetics","items",rows=>table([t("名称","Name"),t("类型","Kind"),t("操作","Action")],
+      rows.map(r=>[r.name,kindName(r.kind),button(t("选择","Select"),()=>edit(caption+" · "+r.name,[
+        field(t("用户组及当前人数","Role and active members"),select("role","",
+          [["",t("选择用户组","Select a role")],...options],{required:true})),
+        field(t("到期时间（留空为永久）","Expires (empty for permanent)"),input("until","",{type:"datetime-local"})),
+        hint(follow?t("新成员自动获得，离组后收回组内授权。","New members receive it on joining. The role grant ends on leaving."):
+          t("只发给当前成员。离组后保留，新成员不补发。","Current members keep the grant after leaving. New members are excluded.")),
+      ],async v=>{
+        const expires_at=v.until?Math.floor(Date.parse(v.until)/1000):null
+        if(v.until&&!Number.isFinite(expires_at))throw new Error("invalid_expiry")
+        const result=await api(path,"POST",{role_id:+v.role,cosmetic_id:r.id,mode,expires_at})
+        return ()=>{picker.close();toast(t("已发放人数 · ","Members granted · ")+result.affected);return reload()}
+      },caption))])))
+    const picker=modal(t("选择装扮","Choose cosmetic"),items.view)
+    await run(picker,items.load)
+  }
+  actions.append(button(t("绑定用户组","Bind to role"),()=>choose("bind"),"primary"),
+    button(t("批量发给个人","Grant to current members"),()=>choose("individual")))
+  panel.append(table([t("用户组","Role"),t("装扮","Cosmetic"),t("到期时间","Expires"),t("操作","Action")],
+    grants.map(g=>[label(roles.find(r=>r.id===g.role_id)),g.name,g.expires_at?date(g.expires_at):t("永久","Permanent"),
+      button(t("解除绑定","Unbind"),()=>confirm(t("解除绑定","Unbind")+" · "+g.name,
+        t("只收回此用户组提供的授权。","Only grants from this role will be removed."),
+        async()=>{await api(path+"/"+g.id,"DELETE");return reload}),"danger")]),
+    t("尚未绑定装扮","No role bindings")))
 }

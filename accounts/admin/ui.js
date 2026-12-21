@@ -87,6 +87,14 @@ export async function api(path, method="GET", body) {
 }
 export function errorText(code) {
   const messages = {
+    invalid_role_batch:t("请选择 1 至 16 个自建组及 1 至 100 位不重复的成员。","Choose 1–16 custom roles and 1–100 distinct members."),
+    role_already_bound:t("该组已经绑定这件装扮。","This role is already bound to this cosmetic."),
+    role_bound_grant:t("请在用户组装扮中解除绑定。","Remove the binding under Role cosmetics."),
+    voice_offline:t("该成员当前不在语音中。","This member is not in voice."),
+    voice_changed:t("通话已变化，请重新选择。","The call changed. Choose again."),
+    move_pending:t("正在移动该成员。","A move is in progress."),
+    move_rejected:t("移动未生效，请检查频道权限或人数上限。","Move not confirmed. Check access and capacity."),
+    move_timeout:t("未收到语音服务确认，请刷新成员状态。","Confirmation timed out. Refresh member status."),
     login:t("用户名或密码不正确。","Check your username and password."),
     expired:t("会话已失效，请重新登录。","Session expired. Sign in again."),
     forbidden:t("此账号没有执行该操作的权限。","Your account cannot perform this action."),

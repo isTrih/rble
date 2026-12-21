@@ -35,7 +35,7 @@ bitflags! {
     }
 }
 use Permissions as P;
-const MEMBER: i64 = 1;
+pub const MEMBER: i64 = 1;
 pub const OWNER: i64 = 2;
 const SCOPED: P = P::VOICE_CONNECT
     .union(P::CHANNEL_VIEW)
@@ -277,7 +277,8 @@ pub fn save_role(
         id
     } else {
         db.execute(
-            "INSERT INTO roles(name,priority,permissions,metadata) VALUES(?,?,?,?)",
+            "INSERT INTO roles(id,name,priority,permissions,metadata)
+             SELECT 1+max(coalesce((SELECT max(id) FROM retired_roles),0),max(id)),?,?,?,? FROM roles",
             params![input.name, input.priority, bits.bits(), meta],
         )?;
         db.last_insert_rowid()
@@ -287,6 +288,79 @@ pub fn save_role(
     }
     events::record(db, now, Some(actor.id), "role.saved", role, None, json!({}))?;
     Ok(json!({"id":role}))
+}
+// Role overrides can themselves allow or deny access. Delegates must own all
+// of those bits before they can change who receives them, or delete the role.
+fn manageable_role(db: &Connection, actor: &Actor, role: i64, allow_owner: bool) -> Result<()> {
+    if role == OWNER && allow_owner && actor.owner {
+        return Ok(());
+    }
+    if role <= OWNER {
+        return Err(Error::FORBIDDEN);
+    }
+    let (rank, bits, protected) = db
+        .prepare_cached("SELECT priority,permissions,protected FROM roles WHERE id=?")?
+        .query_row([role], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    if !actor.can_edit_permissions(role,rank,bits,protected) ||
+       db.prepare_cached("SELECT 1 FROM permission_overrides WHERE subject='role' AND subject_id=? AND (allow|deny)&~? != 0")?
+         .exists(params![role,actor.permissions.bits()])? {return Err(Error::FORBIDDEN)}
+    Ok(())
+}
+
+fn change_member(
+    db: &Connection,
+    now: i64,
+    actor: &Actor,
+    user: i64,
+    add: &[i64],
+    remove: &[i64],
+) -> Result<bool> {
+    let mut changed = false;
+    for (&role, grant) in remove
+        .iter()
+        .map(|id| (id, false))
+        .chain(add.iter().map(|id| (id, true)))
+    {
+        let rows = if grant {
+            let inserted = db
+                .prepare_cached("INSERT OR IGNORE INTO user_roles(account,role) VALUES(?,?)")?
+                .execute(params![user, role])?;
+            if role == OWNER {
+                db.execute("DELETE FROM voice_mutes WHERE account=?", [user])?;
+            }
+            // Converting a plugin reward to an explicit grant protects it from
+            // later plugin revocation, even if the membership already existed.
+            inserted
+                + db.prepare_cached("DELETE FROM plugin_roles WHERE account=? AND role=?")?
+                    .execute(params![user, role])?
+        } else {
+            db.prepare_cached("DELETE FROM user_roles WHERE account=? AND role=?")?
+                .execute(params![user, role])?
+        };
+        if rows == 0 {
+            continue;
+        }
+        changed = true;
+        events::record(
+            db,
+            now,
+            Some(actor.id),
+            "role.changed",
+            user,
+            Some(user),
+            json!({"role_id":role,"granted":grant}),
+        )?;
+    }
+    if changed {
+        // Materialize new bindings before detaching the old ones so a single
+        // transfer can keep the same worn cosmetic and its badge position.
+        crate::cosmetics::groups::sync_member(db, now, user)?;
+        for &role in remove {
+            crate::cosmetics::groups::detach_member(db, now, actor.id, user, role)?;
+        }
+        crate::auth::invalidate(db, user, now)?;
+    }
+    Ok(changed)
 }
 pub fn set_role(
     db: &Connection,
@@ -298,52 +372,109 @@ pub fn set_role(
 ) -> Result<Value> {
     actor.require(P::ROLES_MANAGE)?;
     actor.manage(db, user)?;
-    if role == MEMBER || (role == OWNER && !actor.owner) {
-        return Err(Error::FORBIDDEN);
-    }
-    let (rank, mask): (i64, i64) = db.query_row(
-        "SELECT priority,permissions FROM roles WHERE id=?",
-        [role],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if (rank >= actor.priority && role != OWNER) || mask & !actor.permissions.bits() != 0 {
-        return Err(Error::FORBIDDEN);
-    }
+    manageable_role(db, actor, role, true)?;
     if grant {
-        db.execute(
-            "INSERT OR IGNORE INTO user_roles(account,role) VALUES(?,?)",
-            params![user, role],
-        )?;
-        if role == OWNER {
-            db.execute("DELETE FROM voice_mutes WHERE account=?", [user])?;
-        }
-        // An explicit administrative grant takes precedence over an earlier
-        // automatic reward. A later plugin command cannot revoke this grant.
-        db.execute(
-            "DELETE FROM plugin_roles WHERE account=? AND role=?",
-            params![user, role],
-        )?;
+        change_member(db, now, actor, user, &[role], &[])?;
     } else {
-        db.execute(
-            "DELETE FROM user_roles WHERE account=? AND role=?",
-            params![user, role],
-        )?;
+        change_member(db, now, actor, user, &[], &[role])?;
     }
-    crate::auth::invalidate(db, user, now)?;
+    Ok(json!({"ok":true}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    users: Vec<i64>,
+    #[serde(default)]
+    add: Vec<i64>,
+    #[serde(default)]
+    remove: Vec<i64>,
+}
+pub fn batch(db: &Connection, now: i64, actor: &Actor, input: Batch) -> Result<Value> {
+    use std::collections::BTreeSet;
+    actor.require(P::ROLES_MANAGE)?;
+    let Batch { users, add, remove } = input;
+    let n = add.len() + remove.len();
+    if !(1..=100).contains(&users.len())
+        || !(1..=16).contains(&n)
+        || users.iter().any(|&x| x <= 0)
+        || users.iter().collect::<BTreeSet<_>>().len() != users.len()
+        || add.iter().chain(&remove).collect::<BTreeSet<_>>().len() != n
+    {
+        return Err(Error::bad("invalid_role_batch"));
+    }
+    for &role in add.iter().chain(&remove) {
+        manageable_role(db, actor, role, false)?;
+    }
+    for &user in &users {
+        actor.manage(db, user)?;
+    }
+    let mut affected = 0;
+    for &user in &users {
+        if change_member(db, now, actor, user, &add, &remove)? {
+            affected += 1
+        }
+    }
     events::record(
         db,
         now,
         Some(actor.id),
-        "role.changed",
-        user,
-        Some(user),
-        json!({"role_id":role,"granted":grant}),
+        "role.batch",
+        actor.id,
+        None,
+        json!({"affected":affected,"add":add,"remove":remove}),
     )?;
-    Ok(json!({"ok":true}))
+    Ok(json!({"affected":affected,"unchanged":users.len()-affected}))
+}
+
+pub fn delete_role(db: &Connection, now: i64, actor: &Actor, role: i64) -> Result<Value> {
+    actor.require(P::ROLES_MANAGE)?;
+    manageable_role(db, actor, role, false)?;
+    let users = db
+        .prepare("SELECT account FROM user_roles WHERE role=?")?
+        .query_map([role], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for &user in &users {
+        if user != actor.id || !actor.owner {
+            actor.manage(db, user)?;
+        }
+    }
+    crate::cosmetics::groups::detach_role(db, now, actor.id, role)?;
+    db.execute(
+        "DELETE FROM permission_overrides WHERE subject='role' AND subject_id=?",
+        [role],
+    )?;
+    db.execute("INSERT INTO retired_roles(id) VALUES(?)", [role])?;
+    db.execute("DELETE FROM roles WHERE id=?", [role])?;
+    for &user in &users {
+        if user != actor.id {
+            crate::auth::invalidate(db, user, now)?;
+        }
+        events::record(
+            db,
+            now,
+            Some(actor.id),
+            "role.changed",
+            user,
+            Some(user),
+            json!({"role_id":role,"granted":false}),
+        )?;
+    }
+    access_changed(db, now, actor)?;
+    events::record(
+        db,
+        now,
+        Some(actor.id),
+        "role.deleted",
+        role,
+        None,
+        json!({"affected":users.len()}),
+    )?;
+    Ok(json!({"affected":users.len()}))
 }
 pub fn roles(db: &Connection, actor: &Actor) -> Result<Value> {
     actor.require(P::ROLES_MANAGE)?;
-    let mut q=db.prepare("SELECT id,name,priority,permissions,metadata,protected FROM roles ORDER BY priority DESC,id")?;
+    let mut q=db.prepare("SELECT id,name,priority,permissions,metadata,protected,(SELECT count(*) FROM user_roles u WHERE u.role=roles.id) FROM roles ORDER BY priority DESC,id")?;
     let values = q
         .query_map([], |r| {
             let (id, priority, bits, protected) = (r.get(0)?, r.get(2)?, r.get(3)?, r.get(5)?);
@@ -351,7 +482,7 @@ pub fn roles(db: &Connection, actor: &Actor) -> Result<Value> {
             Ok(json!({"id":id,"name":r.get::<_,String>(1)?,
                 "priority":priority,"permissions":bits.to_string(),
                 "metadata":serde_json::from_str::<Value>(&r.get::<_,String>(4)?).unwrap_or_default(),
-                "protected":protected, "can_edit_permissions":editable}))
+                "protected":protected, "can_edit_permissions":editable,"member_count":r.get::<_,i64>(6)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"roles":values}))

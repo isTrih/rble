@@ -1564,7 +1564,7 @@
     "/api/v1/me/equipment": {
       "put": {
         "operationId": "putMeEquipment",
-        "summary": "Atomically replace the ordered loadout. Up to 16 badges and one item per other slot.",
+        "summary": "Atomically replace the ordered loadout. Up to 16 badges, 16 titles and one item per other slot. Titles and badges keep their respective input order.",
         "tags": [
           "Identity"
         ],
@@ -3631,6 +3631,98 @@
         }
       }
     },
+    "/api/v1/admin/users/{id}/voice-move": {
+      "get": {
+        "operationId": "getAdminUsersIdVoiceMove",
+        "summary": "Get the observed call and permitted voice destinations. The opaque visit becomes invalid if the call changes.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "USERS_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceDestinations"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putAdminUsersIdVoiceMove",
+        "summary": "Move a connected subordinate and wait for native confirmation without changing local mute switches.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceMove"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "USERS_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/admin/users/{id}/voice-mute": {
       "put": {
         "operationId": "putAdminUsersIdVoiceMute",
@@ -3873,7 +3965,88 @@
         }
       }
     },
+    "/api/v1/admin/roles/batch": {
+      "post": {
+        "operationId": "postAdminRolesBatch",
+        "summary": "Atomically add or remove up to 16 distinct custom roles for 1–100 members. Only changed accounts are signed out.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleBatch"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "ROLES_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleChanges"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/admin/roles/{id}": {
+      "delete": {
+        "operationId": "deleteAdminRolesId",
+        "summary": "Delete a subordinate custom role, its memberships, overrides and dependent cosmetic grants. Keep personal grants and accounts.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "ROLES_MANAGE",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Affected"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
       "put": {
         "operationId": "putAdminRolesId",
         "summary": "Replace a subordinate role or, as Owner, edit default Member permissions",
@@ -3916,6 +4089,118 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Id"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/role-grants": {
+      "get": {
+        "operationId": "getAdminRoleGrants",
+        "summary": "List eligible groups, active member counts and current cosmetic bindings.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "COSMETICS_GRANT",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleGrants"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postAdminRoleGrants",
+        "summary": "Bind to the role, including future entrants, or distribute independent personal grants to current active members.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Distribution"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "COSMETICS_GRANT",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Distributed"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/role-grants/{id}": {
+      "delete": {
+        "operationId": "deleteAdminRoleGrantsId",
+        "summary": "Remove only the grants issued by a specific binding.",
+        "tags": [
+          "Administration"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-rble-permission": "COSMETICS_GRANT",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Affected"
                 }
               }
             }
@@ -4594,7 +4879,7 @@
     "/api/v1/admin/grants/{id}": {
       "delete": {
         "operationId": "deleteAdminGrantsId",
-        "summary": "Revoke the grant and unequip the associated item",
+        "summary": "Revoke a personal grant. Keep the worn item if another valid grant covers it.",
         "tags": [
           "Administration"
         ],
@@ -7365,6 +7650,10 @@
                     "minimum": 1,
                     "maximum": 9007199254740991
                   },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
                   "style": {
                     "$ref": "#/components/schemas/Style"
                   }
@@ -7373,6 +7662,7 @@
                   "id",
                   "kind",
                   "revision",
+                  "description",
                   "style"
                 ]
               },
@@ -8885,7 +9175,7 @@
                     "label"
                   ]
                 },
-                "maxItems": 1
+                "maxItems": 16
               },
               "chat_bubble": {
                 "type": "array",
@@ -10046,7 +10336,7 @@
                           "label"
                         ]
                       },
-                      "maxItems": 1
+                      "maxItems": 16
                     },
                     "chat_bubble": {
                       "type": "array",
@@ -10529,7 +10819,7 @@
                 "expires_at"
               ]
             },
-            "maxItems": 1
+            "maxItems": 16
           },
           "chat_bubble": {
             "type": "array",
@@ -10695,7 +10985,7 @@
               "minimum": 1,
               "maximum": 9007199254740991
             },
-            "maxItems": 22,
+            "maxItems": 37,
             "uniqueItems": true
           }
         },
@@ -11359,6 +11649,9 @@
           },
           "text_only": {
             "type": "boolean"
+          },
+          "role_bound": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -11371,7 +11664,236 @@
           "name",
           "asset_id",
           "revision",
-          "text_only"
+          "text_only",
+          "role_bound"
+        ]
+      },
+      "RoleGrants": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 48
+                },
+                "members": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "members"
+              ]
+            }
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "role_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "cosmetic_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "expires_at": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "Unix time in seconds (UTC)"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "role_id",
+                "cosmetic_id",
+                "name",
+                "expires_at"
+              ]
+            }
+          }
+        },
+        "required": [
+          "roles",
+          "grants"
+        ]
+      },
+      "Distribution": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "role_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "cosmetic_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "bind",
+              "individual"
+            ]
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Unix time in seconds (UTC)"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "role_id",
+          "cosmetic_id",
+          "mode"
+        ]
+      },
+      "Distributed": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "affected": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "affected"
+        ]
+      },
+      "Affected": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "affected"
+        ]
+      },
+      "RoleBatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "add": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "maxItems": 16,
+            "uniqueItems": true
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "maxItems": 16,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "users"
+        ]
+      },
+      "RoleChanges": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unchanged": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "affected",
+          "unchanged"
         ]
       },
       "Inventory": {
@@ -11462,6 +11984,9 @@
             "type": "boolean"
           },
           "can_voice_mute": {
+            "type": "boolean"
+          },
+          "can_assign_roles": {
             "type": "boolean"
           },
           "metadata": {
@@ -11625,6 +12150,77 @@
           "muted"
         ]
       },
+      "VoiceDestinations": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "visit": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          },
+          "source": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32,
+            "pattern": "^[a-fA-F0-9]{32}$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "instance": {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 32,
+                  "pattern": "^[a-fA-F0-9]{32}$"
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "instance",
+                "name"
+              ]
+            }
+          }
+        },
+        "required": [
+          "visit",
+          "source",
+          "name",
+          "destinations"
+        ]
+      },
+      "VoiceMove": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "visit": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32,
+            "pattern": "^[a-fA-F0-9]{32}$"
+          }
+        },
+        "required": [
+          "visit",
+          "instance"
+        ]
+      },
       "EditAccount": {
         "type": "object",
         "additionalProperties": false,
@@ -11744,6 +12340,11 @@
                   "minimum": 1,
                   "maximum": 9007199254740991
                 },
+                "member_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "protected": {
                   "description": "Built-in identity. Assignment, name and priority are protected.",
                   "type": "boolean"
@@ -11759,6 +12360,7 @@
                 "permissions",
                 "metadata",
                 "id",
+                "member_count",
                 "protected",
                 "can_edit_permissions"
               ]

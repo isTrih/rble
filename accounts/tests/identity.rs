@@ -687,6 +687,66 @@ async fn text_titles_need_no_image_and_preserve_grants_when_restyled() {
 }
 
 #[tokio::test]
+async fn ordered_titles_survive_slot_conflicts_and_partial_revocation() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let member = f.register("titles_member", SEED, 201).await;
+    let (a, m) = (token(&admin), token(&member));
+    let mut grants = Vec::new();
+    let mut items = Vec::new();
+    for n in 0..17 {
+        let title = json!({"name":format!("奖项{n}"),"kind":"title","style":{"text":format!("🌟 {n}"),"color":"#234567"}});
+        let item = f.post("admin/cosmetics", a, title, 200).await;
+        let grant = f
+            .post(
+                &format!("admin/users/{}/grants", id(&member)),
+                a,
+                json!({"cosmetic_id":item["id"]}),
+                200,
+            )
+            .await;
+        grants.push(grant["id"].as_i64().unwrap());
+        items.push(item["id"].as_i64().unwrap());
+    }
+    grants.swap(0, 15);
+    let equip = f
+        .call(
+            "PUT",
+            "me/equipment",
+            m,
+            json!({"grant_ids":&grants[..16]}),
+            200,
+        )
+        .await;
+    for (i, grant) in grants.iter().take(16).enumerate() {
+        assert_eq!(equip["equipment"]["title"][i]["grant_id"], *grant);
+    }
+    f.call("PUT", "me/equipment", m, json!({"grant_ids":grants}), 409)
+        .await;
+    let members = f
+        .post("members/cards", a, json!({"ids":[id(&member)]}), 200)
+        .await;
+    let worn = members["members"][0]["equipment"]["title"]
+        .as_array()
+        .unwrap();
+    assert_eq!(worn.len(), 16);
+    assert_eq!(worn[0]["id"], items[15]);
+    assert_eq!(worn[15]["label"], "🌟 0");
+    f.call(
+        "DELETE",
+        &format!("admin/grants/{}", grants[1]),
+        a,
+        json!({}),
+        200,
+    )
+    .await;
+    let inventory = f.get("me/cosmetics", m, 200).await;
+    let remaining = inventory["equipment"]["title"].as_array().unwrap();
+    assert_eq!(remaining.len(), 15);
+    assert_eq!(remaining[1]["grant_id"], grants[2]);
+}
+
+#[tokio::test]
 async fn all_cosmetics_validate_ownership_order_and_expiry() {
     let f = Fixture::new();
     let admin = f.admin().await;

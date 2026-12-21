@@ -61,7 +61,10 @@ export async function roles(panel,actions,reload) {
   actions.append(button(t("新建角色","New role"),()=>roleForm(roles,reload),"primary",{disabled:priority<=1}))
   panel.append(table([t("角色名","Role name"),"ID",t("优先级","Priority"),t("权限","Permissions"),t("操作","Action")],
     roles.map(r=>[r.id===1?t("默认成员","Member"):r.name,r.id,r.priority,bits(r.permissions),
-      r.can_edit_permissions?button(t("编辑","Edit"),()=>roleForm(roles,reload,r)):
+      r.can_edit_permissions?group(button(t("编辑","Edit"),()=>roleForm(roles,reload,r)),
+        !r.protected&&button(t("删除","Delete"),()=>confirm(t("删除用户组","Delete role")+" · "+r.name,
+          r.member_count+t(" 位成员会退出此组并重新登录。组内权限覆写和绑定装扮将移除，个人发放的装扮保留。"," memberships will be removed. These members must sign in again. Overrides and bound cosmetics will be removed. Personal grants stay."),
+          async()=>{await api("admin/roles/"+r.id,"DELETE");return reload}),"danger")):
       r.protected?badge(t("内置 · 只读","Built-in · Read only")):"—"])))
 }
 const scopes=()=>[

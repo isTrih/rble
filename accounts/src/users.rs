@@ -191,6 +191,7 @@ pub fn manage(db: &Connection, now: i64, actor: &Actor, id: i64, action: &str) -
             if action == "disable" {
                 "account.disabled"
             } else {
+                crate::cosmetics::groups::sync_member(db, now, id)?;
                 "account.enabled"
             }
         }
@@ -338,10 +339,20 @@ pub fn list_users(
             "disabled":r.get::<_,bool>(3)?,"level":r.get::<_,i64>(4)?,"xp":r.get::<_,i64>(5)?,
             "createdAt":r.get::<_,i64>(6)?,"lastLoginAt":r.get::<_,Option<i64>>(7)?,
             "voice_online":presence.then_some(r.get::<_,bool>(9)?),"ws_online":online.contains_key(&id)});
-        if actor.permissions.contains(P::USERS_MANAGE) {
+        if actor
+            .permissions
+            .intersects(P::USERS_MANAGE | P::ROLES_MANAGE)
+        {
             let target = policy::resolve(db, id, String::new(), &[])?;
+            if actor.permissions.contains(P::ROLES_MANAGE) {
+                u["can_assign_roles"] = json!(actor.can_manage(&target));
+            }
+            if actor.permissions.contains(P::USERS_MANAGE) {
+                u["can_voice_mute"] = json!(!target.owner && actor.can_manage(&target));
+            }
+        }
+        if actor.permissions.contains(P::USERS_MANAGE) {
             u["voice_muted"] = json!(r.get::<_, bool>(11)?);
-            u["can_voice_mute"] = json!(!target.owner && actor.can_manage(&target));
             u["bio"] = json!(r.get::<_, String>(10)?);
             u["metadata"] = serde_json::from_str(&r.get::<_, String>(8)?)?;
             u["devices"]=Value::Array(devices.query_map(params![id,now],|d|Ok(json!({"device_id":d.get::<_,String>(0)?,

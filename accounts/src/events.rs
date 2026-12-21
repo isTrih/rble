@@ -13,14 +13,14 @@ pub fn record(
     payload: Value,
 ) -> Result<()> {
     let request_id = random_key();
-    db.execute(
+    db.prepare_cached(
         "INSERT INTO audit_log(at,actor,action,target,request_id) VALUES(?,?,?,?,?)",
-        params![now, actor, action, target, request_id],
-    )?;
+    )?
+    .execute(params![now, actor, action, target, request_id])?;
     let category = action.split('.').next().unwrap_or("unknown");
     let revision = db.last_insert_rowid();
-    db.execute("INSERT INTO outbox(event_id,type,occurred_at,actor,aggregate_type,aggregate_id,aggregate_revision,request_id,payload,recipient)
-        VALUES(?,?,?,?,?,?,?,?,?,?)",params![random_key(),action,now,actor,category,target,revision,request_id,payload.to_string(),recipient])?;
+    db.prepare_cached("INSERT INTO outbox(event_id,type,occurred_at,actor,aggregate_type,aggregate_id,aggregate_revision,request_id,payload,recipient)
+        VALUES(?,?,?,?,?,?,?,?,?,?)")?.execute(params![random_key(),action,now,actor,category,target,revision,request_id,payload.to_string(),recipient])?;
     Ok(())
 }
 
