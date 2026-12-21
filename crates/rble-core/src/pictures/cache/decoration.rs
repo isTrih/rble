@@ -134,11 +134,6 @@ fn color(raw: &str) -> Option<u32> {
     u32::from_str_radix(&value[..6], 16).ok()
 }
 
-fn ink(raw: &str) -> Option<u32> {
-    use crate::render::{Tone, readable_rgb};
-    color(raw).map(|n| readable_rgb(n, Tone::Ink))
-}
-
 impl Artwork {
     /// Editor and displayed artwork use identical scale, anchor and offset rules.
     pub fn preview_placement(
@@ -305,8 +300,8 @@ impl PreviewStore {
             can_animate,
             insets: style.insets,
             padding: style.padding,
-            text_color: style.text_color.or(style.color).as_deref().and_then(ink),
-            link_color: style.link_color.as_deref().and_then(ink),
+            text_color: style.text_color.or(style.color).as_deref().and_then(color),
+            link_color: style.link_color.as_deref().and_then(color),
             gradient: style.gradient.iter().filter_map(|c| color(c)).collect(),
         })
     }

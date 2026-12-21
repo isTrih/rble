@@ -128,7 +128,10 @@ fn prepare(path: &Path, avatar: bool) -> Result<Picture> {
         return Err(invalid());
     }
     let picture = decode(BufReader::new(file), None)?;
-    let dir = workspace(path)?;
+    prepare_image(picture, workspace(path)?, avatar)
+}
+
+fn prepare_image(picture: DynamicImage, dir: TempDir, avatar: bool) -> Result<Picture> {
     let (main, preview) = if avatar {
         let (w, h) = picture.dimensions();
         let side = w.min(h);
@@ -165,6 +168,21 @@ fn prepare(path: &Path, avatar: bool) -> Result<Picture> {
     })
 }
 
+/// Desktop clipboard pixels are already decoded. Produce the same two WebPs
+/// as file selection, without an intermediate lossless file or a second decode.
+/// Only the small, owned transfer handles cross the UI thread.
+pub struct PastedPhoto(Picture);
+
+impl PastedPhoto {
+    pub fn prepare(image: DynamicImage) -> Result<Self> {
+        let (w, h) = image.dimensions();
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 24_000_000 {
+            return Err(invalid());
+        }
+        Ok(Self(prepare_image(image, tempfile::tempdir()?, false)?))
+    }
+}
+
 impl Session {
     /// Picked paths come only from the local file chooser. A fetched message
     /// cannot trigger a read of a device path.
@@ -173,8 +191,16 @@ impl Session {
         let picture = tokio::task::spawn_blocking(move || prepare(&path, avatar))
             .await
             .map_err(|_| invalid())??;
+        self.upload_still(picture, channel).await
+    }
+
+    pub async fn upload_paste(&self, photo: PastedPhoto, channel: String) -> Result<Media> {
+        self.upload_still(photo.0, Some(channel)).await
+    }
+
+    async fn upload_still(&self, picture: Picture, channel: Option<String>) -> Result<Media> {
         self.upload_prepared(
-            if avatar {
+            if channel.is_none() {
                 Purpose::Avatar
             } else {
                 Purpose::Image
@@ -242,6 +268,22 @@ mod tests {
         let original = std::fs::read(&source).unwrap();
         let first = prepare(&source, false).unwrap();
         let repeated = prepare(&source, false).unwrap();
+        let pasted = PastedPhoto::prepare(DynamicImage::ImageRgba8(raw)).unwrap();
+        for (picked, copied) in [
+            (&first.main, &pasted.0.main),
+            (
+                first.preview.as_ref().unwrap(),
+                pasted.0.preview.as_ref().unwrap(),
+            ),
+        ] {
+            assert_eq!(
+                std::fs::read(&picked.path).unwrap(),
+                std::fs::read(&copied.path).unwrap()
+            );
+        }
+        let temp = pasted.0.main.path.clone();
+        drop(pasted);
+        assert!(!temp.exists());
         assert_eq!(std::fs::read(&source).unwrap(), original);
         assert_eq!((first.main.width, first.main.height), (2560, 320));
         let bytes = std::fs::read(first.main.path).unwrap();

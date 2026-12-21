@@ -91,7 +91,7 @@ enum Proposal {
 }
 
 fn bind(window: &AdminWindow) {
-    crate::presentation::admin_surface(window.window());
+    crate::presentation::secondary_surface(window.window());
     let ui = window.global::<State>();
     ui.set_apple(cfg!(target_os = "macos"));
     ui.on_pieces(view::pieces);

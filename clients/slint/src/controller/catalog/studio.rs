@@ -2,11 +2,11 @@
 //! rules. A changed key cannot display an unrelated cached or local layer.
 use super::{json_object, text};
 use crate::{
-    ArtworkLayer, Skin, State, StudioArt, StudioDesign, StudioInput, media::ornaments::slices, view,
+    ArtworkLayer, Skin, State, StudioArt, StudioDesign, StudioInput, media::ornaments::cuts, view,
 };
 use rble_desktop::Artwork;
 use serde_json::Value;
-use slint::{Image, Model, ModelRc, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 
 fn list<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(values))
@@ -165,25 +165,22 @@ fn preview_layer(
     style: Option<&Value>,
     guides: [u16; 4],
 ) -> ArtworkLayer {
-    let mut layer = raw(input, asset);
+    let layer = raw(input, asset);
     if layer.still.size().width == 0 {
         return layer;
     }
     let Ok((zoom, dx, dy, alpha)) = Artwork::preview_placement(asset, style) else {
         return ArtworkLayer::default();
     };
-    if input.kind == 4 && style.is_some() {
-        let source = [dimension(asset, "width"), dimension(asset, "height")];
-        let apply = |mut image: Image| {
-            let target = image.size();
-            let [t, r, b, l] = slices(guides, source, [target.width, target.height]);
-            image.set_nine_slice_edges(t, r, b, l);
-            image
-        };
-        layer.frames = list(layer.frames.iter().map(apply).collect());
-        layer.still = apply(layer.still);
-    }
     ArtworkLayer {
+        cuts: if input.kind == 4 && style.is_some() {
+            cuts(
+                guides,
+                [dimension(asset, "width"), dimension(asset, "height")],
+            )
+        } else {
+            Default::default()
+        },
         zoom,
         dx,
         dy,
@@ -257,7 +254,7 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
     };
     let render = &focus["render"];
     let mut raw = raw(&input, focus);
-    raw.still.set_nine_slice_edges(0, 0, 0, 0);
+    raw.cuts = Default::default();
     raw.zoom = 1.;
     raw.dx = 0.;
     raw.dy = 0.;

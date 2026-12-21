@@ -1,4 +1,5 @@
 //! Development-only snapshots using the actual Slint application and GPU renderer.
+mod photos;
 use crate::{Lane, LoginWindow, MainWindow, Member, State, VoiceWindow};
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 use std::{
@@ -72,6 +73,9 @@ pub fn render(
     overlay.set_speaker("摩卡 👩‍💻".into());
     overlay.set_active(true);
     overlay.set_muted(true);
+    overlay
+        .global::<State>()
+        .set_apple(cfg!(target_os = "macos") && std::env::var_os("RBLE_PREVIEW_WINDOWS").is_none());
     crate::presentation::show_overlay(&overlay)?;
     let admin = crate::AdminWindow::new()?;
     if std::env::var_os("RBLE_PREVIEW_COMPACT").is_some() {
@@ -571,7 +575,7 @@ fn capture_when_ready(
             overlay.set_chat_available(false);
             assert_eq!(overlay.get_content_height(), 366.);
             assert_eq!(window.size(), size);
-            let _ = slint::quit_event_loop();
+            photos::verify(app, directory);
         });
     });
 }
@@ -677,13 +681,14 @@ fn studio_examples(
     ui.set_catalog_order("10".into());
     ui.set_catalog_name("联赛领队".into());
     ui.set_catalog_title("🏆 周末队长".into());
-    ui.set_catalog_color("#7546B3".into());
+    ui.set_catalog_color("#633394".into());
+    ui.set_catalog_background("#F5DFFF".into());
     ui.set_catalog_style("{}".into());
     ui.set_catalog_detail("本周联赛冠军".into());
     snapshot(admin, &directory.join("windows-studio-title.png"))?;
     ui.set_catalog_kind(4);
     ui.set_catalog_name("薄荷晴空".into());
-    ui.set_catalog_illustrated(true);
+    ui.set_catalog_title_mode(1);
     ui.set_catalog_detail("聊天气泡".into());
     ui.set_catalog_asset(
         json!({"static_key":"preview","width":128,"height":96,"render":{"opacity":0.85}})
@@ -718,6 +723,11 @@ fn studio_examples(
         },
     }])));
     snapshot(admin, &directory.join("windows-studio-bubble.png"))?;
+    ui.set_catalog_kind(1);
+    ui.set_catalog_style("{}".into());
+    snapshot(admin, &directory.join("windows-studio-image-title.png"))?;
+    ui.set_catalog_kind(6);
+    snapshot(admin, &directory.join("windows-studio-placement.png"))?;
     if std::env::var_os("RBLE_PREVIEW_STUDIO").is_some() {
         use slint::platform::{PointerEventButton, WindowEvent};
         let weak = admin.as_weak();
@@ -738,19 +748,22 @@ fn studio_examples(
             let _ = window.take_snapshot();
         };
         let asset = || serde_json::from_str::<serde_json::Value>(&ui.get_catalog_asset()).unwrap();
-        drag(1109., 662., 1074., 651.);
+        drag(1109., 622., 1074., 611.);
         assert!(
             asset()["render"]["scale"]
                 .as_f64()
                 .is_some_and(|s| s < 0.99),
             "corner handle must shrink the layer"
         );
-        drag(862., 610., 887., 624.);
+        drag(862., 569., 887., 583.);
         let changed = asset();
         assert!(changed["render"]["offset_x"].as_i64().unwrap_or(0) > 0);
         assert!(changed["render"]["offset_y"].as_i64().unwrap_or(0) > 0);
         assert_eq!(changed["render"]["opacity"], 0.85);
         snapshot(admin, &directory.join("windows-studio-dragged.png"))?;
+        ui.set_catalog_kind(4);
+        ui.set_catalog_style(json!({"insets":[16,16,16,16],"padding":[14,16,14,16],"text_color":"#283453","link_color":"#455AC3"}).to_string().into());
+        let _ = admin.window().take_snapshot();
         drag(1064., 205., 1064., 205.);
         snapshot(admin, &directory.join("windows-studio-guides.png"))?;
         let style = || serde_json::from_str::<serde_json::Value>(&ui.get_catalog_style()).unwrap();
@@ -1833,6 +1846,7 @@ fn sample_badges(ui: &State) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap()
             .picture
     });
+    ui.on_patches(crate::media::ornaments::patches);
     ui.on_skin(move |key, _| {
         let still = match key.as_str() {
             "1/1" => wide.clone(),
@@ -1970,7 +1984,6 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
     let sunset = convert(&sunset);
     let logo = slint::Image::load_from_svg_data(include_bytes!("../../assets/rble.svg"))?;
     let pair = convert(&pair);
-    let full = square.clone();
     let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let observed = reads.clone();
     ui.on_picture(move |key| {
@@ -2023,10 +2036,6 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
     page.messages.remove(0);
     crate::messages::display(&ui, &page, 1, &[]);
     capture("stack")?;
-    ui.set_viewing(true);
-    ui.set_full_image(full);
-    ui.set_viewer(true);
-    snapshot(app, &directory.join("windows-viewer.png"))?;
     let window = app.window();
     let weak = app.as_weak();
     let opened = std::rc::Rc::new(std::cell::RefCell::new(slint::SharedString::new()));
@@ -2042,12 +2051,11 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
         }
         if action == "open" {
             selected.replace(value);
+            ui.set_viewer_request(ui.get_viewer_request().wrapping_add(1));
             ui.set_viewer(true);
         }
     });
     let size = window.size().to_logical(window.scale_factor());
-    let center = slint::LogicalPosition::new(size.width / 2., size.height / 2.);
-    let edge = slint::LogicalPosition::new(24., center.y);
     let press = |position, end| {
         let button = PointerEventButton::Left;
         window.dispatch_event(WindowEvent::PointerMoved { position });
@@ -2058,20 +2066,6 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
             button,
         });
     };
-    press(center, center);
-    assert!(ui.get_viewer(), "a tap on the picture must not dismiss it");
-    window.dispatch_event(WindowEvent::PointerScrolled {
-        position: center,
-        delta_x: 0.,
-        delta_y: 90.,
-    });
-    press(center, edge);
-    assert!(ui.get_viewer(), "panning across the edge must not dismiss");
-    press(edge, edge);
-    assert!(
-        !ui.get_viewer(),
-        "a tap beyond the scaled picture dismisses it"
-    );
     if std::env::var_os("RBLE_PREVIEW_POINTER").is_some() && size.width >= 1100. {
         use slint::Model;
         window.take_snapshot()?;
@@ -2090,15 +2084,8 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
         assert_eq!(opened.borrow().as_str(), "image/5");
         assert_eq!(ui.get_photo_index(), 1);
         assert_eq!(ui.get_album().row_count(), 4);
-        window.take_snapshot()?;
-        window.dispatch_event(WindowEvent::KeyPressed {
-            text: slint::platform::Key::LeftArrow.into(),
-        });
-        assert_eq!(opened.borrow().as_str(), "image/4");
-        assert_eq!(ui.get_photo_index(), 0);
-        assert_eq!(ui.get_album().row_count(), 4);
         ui.invoke_file("close".into(), "".into());
-        println!("PASS photo pair, swipe, tap and viewer keyboard navigation");
+        println!("PASS photo pair, swipe and tap");
     }
     ui.set_viewing(false);
     ui.set_full_image(slint::Image::default());
@@ -2106,7 +2093,7 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
     crate::media::clear_previews();
     println!("PASS per-image refresh and stable reply during incremental loads");
     window.dispatch_event(WindowEvent::PointerExited);
-    println!("PASS square and wide thumbnails, picture hit testing, zoom, pan and outside click");
+    println!("PASS square and wide thumbnails");
     Ok(())
 }
 

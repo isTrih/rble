@@ -10,7 +10,7 @@ use slint::{Image, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 #[cfg(any(windows, target_os = "macos"))]
 mod clipboard;
 #[cfg(any(windows, target_os = "macos"))]
-pub use clipboard::paste_image;
+pub use clipboard::{Paste, paste_image};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn paste_image() -> bool {
     false
@@ -18,6 +18,7 @@ pub fn paste_image() -> bool {
 use std::{cell::RefCell, collections::HashSet, path::PathBuf};
 
 pub mod ornaments;
+pub mod photos;
 
 // A binding observes only its own cache entry. Replacement and LRU eviction
 // invalidate just the tiles sharing that key, even across several windows.
@@ -224,8 +225,7 @@ pub struct Files {
     movie: Option<crate::movie::Movie>,
     ticket: u32,
     forward: Option<u32>,
-    #[cfg(any(windows, target_os = "macos"))]
-    pub pasted: Option<tempfile::NamedTempFile>,
+    pub pasting: bool,
     draft: Vec<Attachment>,
     changed: bool,
 }
@@ -243,6 +243,9 @@ impl Files {
     }
     pub fn suspend(&mut self, desktop: &Desktop, ui: &State) {
         self.close(desktop, ui);
+        if self.pasting {
+            self.cancel(desktop, ui);
+        }
         self.generation = self.generation.wrapping_add(1);
         self.waiting.clear();
         clear_previews();
@@ -385,10 +388,6 @@ impl Files {
                     return;
                 }
                 self.pending = None;
-                #[cfg(any(windows, target_os = "macos"))]
-                {
-                    self.pasted = None;
-                }
                 ui.set_uploading(false);
                 ui.set_avatar_busy(false);
                 if success && let Some(file) = attachment {
@@ -464,9 +463,8 @@ impl Files {
         if let Some(request) = self.pending.take() {
             send(desktop, MediaAction::Cancel { request });
         }
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.pasted = None;
+        if std::mem::take(&mut self.pasting) {
+            self.generation = self.generation.wrapping_add(1);
         }
         ui.set_uploading(false);
         ui.set_avatar_busy(false);
@@ -479,7 +477,7 @@ impl Files {
         path: Option<PathBuf>,
         channel: Option<&chat::Channel>,
     ) {
-        if self.pending.is_some() || !ui.get_media_ready() {
+        if self.pasting || self.pending.is_some() || !ui.get_media_ready() {
             return;
         }
         let request = chat::nonce();
@@ -508,6 +506,36 @@ impl Files {
                 info: None,
             }
         };
+        self.enqueue(desktop, ui, action, request, avatar);
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn start_paste(
+        &mut self,
+        desktop: &Desktop,
+        ui: &State,
+        channel: &chat::Channel,
+        photo: Box<rble_desktop::PastedPhoto>,
+    ) {
+        if self.pending.is_some() || !ui.get_media_ready() || !ui.get_allow_file() {
+            return;
+        }
+        let request = chat::nonce();
+        let action = MediaAction::Paste {
+            request: request.clone(),
+            channel: channel.id,
+            instance: channel.instance.clone(),
+            photo,
+        };
+        self.enqueue(desktop, ui, action, request, false);
+    }
+    fn enqueue(
+        &mut self,
+        desktop: &Desktop,
+        ui: &State,
+        action: MediaAction,
+        request: String,
+        avatar: bool,
+    ) {
         if send(desktop, action) {
             self.pending = Some(request);
             ui.set_uploading(!avatar);
@@ -542,10 +570,13 @@ impl Files {
             }
             "open" => {
                 self.close(desktop, ui);
-                if let Some(Preview::Image(upload_id) | Preview::Video(upload_id)) = parse(value)
+                let target = parse(value);
+                if let Some(Preview::Image(upload_id) | Preview::Video(upload_id)) = target
                     && send(desktop, MediaAction::Open { upload_id })
                 {
                     self.opening = Some(upload_id);
+                    ui.set_viewer_request(ui.get_viewer_request().wrapping_add(1));
+                    ui.set_video(matches!(target, Some(Preview::Video(_))));
                     ui.set_error(false);
                     ui.set_message("".into());
                     ui.set_viewer(true);

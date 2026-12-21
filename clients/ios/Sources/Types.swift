@@ -161,7 +161,8 @@ struct Equipment: Decodable, Equatable {
         let id: Int64
         let label: String?
         let color: String?
-        let textOnly: Bool?
+        let textOnly, imageOnly: Bool?
+        let backgroundColor: String?
         let assetId, revision: Int64?
 
         var art: DecorationKey? {
@@ -245,8 +246,13 @@ struct ConnectionRecord: Decodable, Identifiable {
 
 struct Grant: Decodable, Identifiable {
     let grantId, cosmeticId: Int64
-    let textOnly: Bool?
+    let textOnly, imageOnly: Bool?
+    let label, color, backgroundColor: String?
     let assetId, revision: Int64?
+    var title: Equipment.Item {
+        Equipment.Item(id: cosmeticId, label: label ?? name, color: color, textOnly: textOnly,
+                       imageOnly: imageOnly, backgroundColor: backgroundColor, assetId: assetId, revision: revision)
+    }
     var art: DecorationKey? {
         guard textOnly != true, let assetId, let revision, assetId > 0, revision > 0 else { return nil }
         return DecorationKey(assetId: assetId, revision: revision)

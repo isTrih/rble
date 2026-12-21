@@ -23,7 +23,7 @@ pub use rble_core::admin::{
     plugin_file,
 };
 pub use rble_core::pictures::{
-    Artwork, Decoration, DecorationKey, ImportedCosmetic, Motion, Preview,
+    Artwork, Decoration, DecorationKey, ImportedCosmetic, Motion, PastedPhoto, Preview,
 };
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
@@ -413,9 +413,16 @@ impl Update {
             Error::Api(_, s) if s == "invalid_topic" => "请填写标题并检查标签。",
             Error::Api(_, s) if s == "topic_exists" => "这条消息已有讨论。",
             Error::Api(_, s) if s == "topic_locked" => "讨论已锁定或归档。",
-            Error::Api(_, s) if s == "invalid_message" || s == "unsupported_format" => {
-                "消息格式不支持，或内容过长。"
+            Error::Api(_, s) if s == "message_too_long" => {
+                "消息最多 4000 个字符、8 KiB 或 100 行，请分开发送。"
             }
+            Error::Api(_, s) if s == "message_too_complex" => {
+                "消息格式过多或嵌套过深，请简化排版。"
+            }
+            Error::Api(_, s) if s == "unsupported_format" => {
+                "不支持此格式。请移除 HTML，图片可直接粘贴。"
+            }
+            Error::Api(_, s) if s == "invalid_message" => "消息无效，请检查正文、特殊字符或附件。",
             Error::Api(_, s) if s == "invalid_link" => "只允许不含登录信息的 HTTP 或 HTTPS 链接。",
             Error::Api(_, s) if s == "pin_limit" => "当前频道最多保留 12 条公共置顶。",
             Error::Api(_, s) if s == "voice_only" => "这是纯语音频道。",

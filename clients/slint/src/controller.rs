@@ -1265,17 +1265,33 @@ impl Controller {
         }
     }
     #[cfg(any(target_os = "macos", windows))]
-    pub fn pasted(&mut self, stamp: (i64, u64), image: Option<tempfile::NamedTempFile>) {
+    pub fn begin_paste(&mut self) -> Option<(i64, u64)> {
+        let stamp = self.selection("image")?;
+        self.files.pasting = true;
+        self.window.global::<State>().set_uploading(true);
+        Some(stamp)
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn pasted(&mut self, stamp: (i64, u64), result: Result<crate::media::Paste, &'static str>) {
+        use crate::media::Paste;
+        if (self.account_id, self.files.generation) != stamp || !self.files.pasting {
+            return;
+        }
+        self.files.pasting = false;
+        let ui = self.window.global::<State>();
+        ui.set_uploading(false);
         if self.selection("image") != Some(stamp) {
             return;
         }
-        if let Some(file) = image {
-            self.selected("image", stamp, file.path().to_owned());
-            if self.window.global::<State>().get_uploading() {
-                self.files.pasted = Some(file);
+        match result {
+            Ok(Paste::Files(files)) => self.selected_images(stamp, files),
+            Ok(Paste::Photo(photo)) => {
+                if let Some(view) = &self.snapshot {
+                    self.files
+                        .start_paste(&self.desktop, &ui, &view.channel, photo);
+                }
             }
-        } else {
-            self.update_error("无法粘贴图片，请选择尺寸更小的图片。");
+            Err(reason) => self.update_error(reason),
         }
     }
     fn clear_chat(&mut self) {

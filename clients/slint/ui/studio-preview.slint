@@ -1,3 +1,4 @@
+import { TitlePlate } from "identity.slint";
 import { ScrollView } from "std-widgets.slint";
 import { State, StudioDesign, Skin } from "state.slint";
 import { Colors, Caption, Rich, Tool } from "controls.slint";
@@ -12,25 +13,23 @@ component SampleMessage inherits Rectangle {
     in property <bool> decorated;
     in property <bool> frozen;
     in property <bool> long;
-    private property <length> inset-left:decorated?max(10px,skin.left*1px):13px;
-    private property <length> inset-right:decorated?max(10px,skin.right*1px):13px;
+    private property <length> inset-left:decorated?skin.left*1px:13px;
+    private property <length> inset-right:decorated?skin.right*1px:13px;
     in property <length> available;
     width:root.long?available:min(available,110px + inset-left + inset-right);
     height:stack.preferred-height;
-    background:white;border-radius:15px;border-bottom-left-radius:5px;
-    if root.decorated: ArtLayer {art:root.skin.base;opacity:0.19;frozen:root.frozen;}
+    background:root.decorated?transparent:white;border-radius:15px;border-bottom-left-radius:5px;
+    if root.decorated: ArtLayer {art:root.skin.base;frozen:root.frozen;}
     stack:=VerticalLayout {
         padding-left:root.inset-left;padding-right:root.inset-right;
-        padding-top:root.decorated?max(8px,root.skin.top*1px):10px;
-        padding-bottom:root.decorated?max(8px,root.skin.bottom*1px):10px;
+        padding-top:root.decorated?root.skin.top*1px:10px;
+        padding-bottom:root.decorated?root.skin.bottom*1px:10px;
         spacing:4px;
-        if root.long: Rich {height:21px;value:State.nickname==""?"小羽":State.nickname;size:14px;weight:640;ink:Colors.iris;}
         Text {text:root.long?"周末联赛开始报名啦，今晚八点在主频道集合！":"一起出发吧！";
             wrap:word-wrap;font-size:15px;line-height-factor:1.28;
             color:root.decorated?root.skin.ink:Colors.ink;}
         if root.long: Caption {text:"查看活动详情";font-size:14px;color:root.decorated?root.skin.link:Colors.iris;}
     }
-    if root.decorated && State.catalog-slot==0: LayerHandles {design:root.design;}
     if root.decorated && root.skin.corner.still.width>0: BubbleCorner {
         art:root.skin.corner;x:parent.width - self.width + 7px;y:-7px;frozen:root.frozen;
         if State.catalog-slot==5: LayerHandles {design:root.design;}
@@ -64,22 +63,21 @@ component SampleCard inherits Rectangle {
     }
     VerticalLayout {
         x:121px;width:parent.width - 136px;alignment:center;spacing:8px;
-        if root.kind==1: Rectangle {
-            height:25px;
-            Rectangle {
-                x:0px;width:min(parent.width,title.content-width + 18px);border-radius:7px;clip:true;
-                background:State.title-paint(State.catalog-color).surface;
-                if root.skin.base.still.width>0: Rectangle {
-                    background:@linear-gradient(110deg,root.skin.fade-from,root.skin.fade-to);opacity:0.11;
-                }
-                ArtLayer {art:root.skin.base;opacity:0.12;frozen:root.frozen;}
-                title:=Rich {x:9px;width:max(0px,parent.width - 18px);height:parent.height;
-                    value:State.catalog-title==""?"你的头衔":State.catalog-title;
-                    size:13px;weight:620;ink:State.title-paint(State.catalog-color).ink;}
-                if State.catalog-illustrated: LayerHandles {design:root.design;}
+        HorizontalLayout {
+            height:24px;spacing:2px;alignment:start;
+            if root.kind==1: TitlePlate {
+                limit:min(132px,max(0px,parent.width - 70px));skin:root.skin;frozen:root.frozen;
+                image-only:State.catalog-title-mode==1;
+                caption:State.catalog-title==""?"你的头衔":State.catalog-title;
+                ink:State.title-paint(State.catalog-color).ink;
+                surface:State.catalog-background==""?State.title-paint(State.catalog-color).surface:State.title-paint(State.catalog-background).ink;
+                if State.catalog-title-mode==2: LayerHandles {design:root.design;}
+            }
+            Rich {
+                width:min(self.content-width,max(0px,parent.width - (root.kind==1?134px:0px)));
+                height:24px;value:State.nickname==""?"小羽":State.nickname;size:15px;weight:700;
             }
         }
-        Rich {height:24px;value:State.nickname==""?"小羽":State.nickname;size:17px;weight:700;}
         if root.kind==0: Rectangle {
             height:27px;
             if root.skin.base.still.width>0: Rectangle {

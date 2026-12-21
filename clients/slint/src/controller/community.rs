@@ -726,7 +726,7 @@ impl Controller {
             || ui.get_panel() != 0
             || ui.get_pins_visible()
             || ui.get_show_topics()
-            || ui.get_viewer()
+            || ui.get_inline_viewer()
             || ui.get_new_chat()
             || (!ui.get_at_bottom()
                 && !(page.channel.profile.mode == chat::Mode::Forum && page.topic.is_none()))

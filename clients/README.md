@@ -48,6 +48,8 @@ On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/
 
 登录后，左栏按社区分组列出频道。左侧图标切换私聊和提及，点搜索框展开筛选。左右两边的成员名单都能记住开合状态。单击频道浏览文字，点标题查看公告、文件、置顶和语音成员。双击频道进入语音。切到其他会话时，左下角仍显示正在说话的成员。左下角齿轮和头像菜单里的「设置」打开同一个设置栏。Windows 按 `Ctrl+,`，Mac 按 `⌘,`，按 Esc 返回聊天。管理中心仍从盾牌独立打开，调色板直达「我的装扮」。展开语音悬浮窗可以滚动名单、查看最近的频道消息。
 
+Windows 和 Mac 的登录、聊天、管理和照片窗口使用左上角红黄绿按钮。照片周围留出 7 个逻辑像素的白边。关闭、Esc 或单击图外只关闭照片。转发时先用 Esc 退回照片。预览窗口只接收附件状态和操作，主会话保留权限校验、缓存和下载。关闭时释放附加窗口，视频保留原生播放器。Windows 11 优先使用 DWM 圆角，Windows 10 随显示比例裁剪。
+
 语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
 
 ## Chat and management
@@ -64,7 +66,7 @@ Each sign-in retains up to 32 reading positions keyed by channel, instance and t
 
 Windows and Mac open Management in its own native window. The server checks each operation. Only an account with the built-in Owner role may change the default Member permissions, and the Owner mask stays locked. Desktop and mobile check `can_edit_permissions` before offering the editor. Permission changes never grant file upload implicitly through the media upload setting.
 
-Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. Add `RBLE_PREVIEW_SETTINGS=1` to exercise the gear, avatar menu, shortcuts, navigation and draft retention in both call states. At the default window size, `RBLE_PREVIEW_STUDIO=1` drags all four guides, checks the one-pixel limit and separates overlapping handles. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height navigation and measure the restored offset. In the isolated voice sandbox, run the desktop preview smoke test, the iOS simulator with `--navigation` and Android's VoiceTest to exercise nested replies, message search, draft isolation and reading restoration while connected over UDP. Keep the loopback test account and its storage separate from public screenshots.
+Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. The gallery fixture exercises a separate native window and verifies the white border, navigation, forwarding chooser and close paths without a user session. Add `RBLE_PREVIEW_SETTINGS=1` to exercise the gear, avatar menu, shortcuts, navigation and draft retention in both call states. At the default window size, `RBLE_PREVIEW_STUDIO=1` drags all four guides, checks the one-pixel limit and separates overlapping handles. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height navigation and measure the restored offset. In the isolated voice sandbox, run the desktop preview smoke test, the iOS simulator with `--navigation` and Android's VoiceTest to exercise nested replies, message search, draft isolation and reading restoration while connected over UDP. Keep the loopback test account and its storage separate from public screenshots.
 
 ## Installer updates
 
@@ -118,7 +120,7 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 
 ## 聊天附件和头像
 
-在开启直传的服务上，拥有上传权限的成员可在个人资料中更换或恢复默认头像。混合频道中可以选择图片或视频，上传完成后点发送，单条消息最多 4 个附件。点草稿附件旁的叉号移除。文字和引用可以与附件组合。普通成员没有卡片发送入口。当前账号再次发送有权复用的相同素材时，服务器核对所有变体、摘要与元数据后引用原对象。已确认的对象占用配额。应用内全屏预览支持图片缩放、视频播放和转发，通话中视频静音。旧消息里的外链需要单独确认。桌面支持粘贴图片和选择文件。
+在开启直传的服务上，拥有上传权限的成员可在个人资料中更换或恢复默认头像。混合频道中可以选择图片或视频，上传完成后点发送，单条消息最多 4 个附件。点草稿附件旁的叉号移除。文字和引用可以与附件组合。普通成员没有卡片发送入口。当前账号再次发送有权复用的相同素材时，服务器核对所有变体、摘要与元数据后引用原对象。已确认的对象占用配额。手机全屏预览，桌面图片在独立窗口内缩放、翻页和转发。通话中预览视频时静音。旧消息里的外链需要单独确认。桌面可粘贴浏览器复制的图片、系统截图和本地图片文件。图片进入与文件选择相同的本地压缩和直传流程。取消、切换账号或离开原会话会废弃过期的粘贴结果。
 
 编辑器提供加粗、斜体、删除线、引用和代码等控件。输入 @ 后从有权提及的候选中选择，成员编号可区分同名用户。私聊只对所在服务器的两个有效成员开放。读到末尾才发送已读。论坛中楼主和每条回帖使用独立楼层，撤回不重排其他楼层。
 
@@ -133,6 +135,8 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 ## 装扮与资源更新
 
 多头衔与徽章分别记忆顺序，各最多 16 件。头像、头像框、气泡框、资料卡背景和界面背景每类一件。发放给用户组时，绑定会随成员进出而生效或收回，批量授予个人则按当时的有效成员发放。同一件装扮可有多条授权，只能佩戴一次。
+
+头衔支持纯图片、彩色文字和图文叠加。图片保持比例，最多 19 个逻辑像素高。相邻头衔留出 2 个逻辑像素。文字的前景色和背景色可分别配置。聊天气泡直接使用带透明度的原图，窄于两侧固定区域之和时按比例缩小四角。
 
 编辑聊天气泡时，拖动原图上的两横两竖来标记拉伸区。分割线和白色手柄都可拖动。四角固定，中心至少保留一个原图像素，调整时不修改文字内边距。桌面预览还能拖动图层、等比缩放和双击重置。
 

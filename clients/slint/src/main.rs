@@ -103,6 +103,7 @@ fn bind_login(app: &LoginWindow) {
 }
 fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     players::install(app);
+    media::photos::install(app);
     let ui = app.global::<State>();
     ui.set_apple(cfg!(target_os = "macos"));
     ui.on_pieces(view::pieces);
@@ -138,6 +139,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_float_window(|visible| with_app(|c| c.float(visible)));
     ui.on_picture(media::picture);
     ui.on_fetch(media::fetch);
+    ui.on_patches(crate::media::ornaments::patches);
     ui.on_skin(media::ornaments::get);
     ui.on_load_skin(media::ornaments::request);
     ui.on_choose(media::choose);
@@ -166,6 +168,9 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_defer_update(|| with_app(Controller::defer_update));
     ui.on_launch(launch_link);
     ui.on_emoji(|s| with_app(|c| c.emoji(&s)));
+    overlay
+        .global::<State>()
+        .set_apple(cfg!(target_os = "macos"));
     overlay.global::<State>().on_pieces(view::pieces);
     overlay.on_action(|name| {
         with_app(|c| match name.as_str() {

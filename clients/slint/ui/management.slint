@@ -46,7 +46,7 @@ component SectionButton inherits Rectangle {
 export component AdminWindow inherits Window {
     title:"Rble · 管理中心";
     icon:State.brand;
-    background:transparent;no-frame:true;resize-border-width:6px;
+    background:State.apple?transparent:white;no-frame:true;resize-border-width:6px;
     min-width:1000px;min-height:650px;preferred-width:1160px;preferred-height:760px;
     default-font-size:14px;
     default-font-family:State.theme-font;

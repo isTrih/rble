@@ -115,9 +115,9 @@ struct Nameplate: View {
         if let equipment {
             let badges = equipment.badges
             if equipment.nameplate != nil || !badges.isEmpty {
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .center, spacing: 2) {
                     ForEach(equipment.titles.prefix(2)) { title in
-                        TitlePlate(item: title).lineLimit(1)
+                        TitlePlate(item: title, limit: 88)
                     }
                     if equipment.titles.count > 2 { Text("+\(equipment.titles.count - 2)").fixedSize() }
                     if let first = badges.first?.text {

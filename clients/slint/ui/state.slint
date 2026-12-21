@@ -8,7 +8,14 @@ export struct Discussion {
     key: string, title: string, tags: string, summary: string, detail: string,
     pinned: bool, locked: bool, archived: bool, draft: bool,
 }
+// The same original-pixel cuts drive the editor, stills and animation frames.
+export struct CutLines { width: int, height: int, top: int, right: int, bottom: int, left: int }
+export struct Patch {
+    sx: int, sy: int, sw: int, sh: int,
+    x: float, y: float, w: float, h: float,
+}
 export struct ArtworkLayer {
+    cuts: CutLines,
     still: image, frames: [image], delays: [int], looping: bool,
     zoom: float, dx: float, dy: float, alpha: float,
 }
@@ -32,7 +39,7 @@ export struct StudioDesign {
     ink: string, link: string, issue: string,
 }
 export struct TitlePaint { ink: color, surface: color }
-export struct WornTitle { caption: string, art: string, paint: TitlePaint }
+export struct WornTitle { caption: string, art: string, image-only: bool, paint: TitlePaint }
 export struct Labels {
     titles: [WornTitle], all-titles: string,
     badge-art: [string], frame: string, bubble: string,
@@ -135,6 +142,12 @@ export struct Post {
     removed: bool,
     pinned: bool,
     pin-summary: string,
+}
+// This is a projection of the open attachment, never a second chat session.
+export struct ViewerData {
+    active: bool, video: bool, viewing: bool, picture: image, progress: int, request: int,
+    index: int, count: int, choosing: bool, forwarding: bool, destinations: [ListRow],
+    error: string
 }
 export global State {
     in-out property <bool> apple;
@@ -289,6 +302,14 @@ export global State {
     pure callback skin(string, int) -> Skin;
     callback load-skin(string, bool);
     in-out property <bool> viewer;
+    out property <bool> inline-viewer: viewer && video;
+    in-out property <int> viewer-request;
+    private property <ViewerData> empty-viewer;
+    out property <ViewerData> viewer-data: viewer ? {
+        active: true, video: video, viewing: viewing, picture: full-image, progress: progress, request: viewer-request,
+        index: photo-index, count: album.length, choosing: choosing, forwarding: forwarding,
+        destinations: destinations, error: error ? message : ""
+    } : empty-viewer;
     in-out property <bool> video;
     in-out property <bool> viewing;
     in-out property <image> full-image;
@@ -344,8 +365,11 @@ export global State {
     in-out property <string> catalog-order;
     in-out property <string> catalog-title;
     in-out property <string> catalog-color;
-    in-out property <bool> catalog-illustrated;
+    in-out property <string> catalog-background;
+    in-out property <int> catalog-title-mode;
+    out property <bool> catalog-illustrated:catalog-title-mode!=0;
     pure callback title-paint(string) -> TitlePaint;
+    pure callback patches(CutLines,int,int,float,float) -> [Patch];
     in-out property <string> catalog-detail;
     in-out property <string> catalog-style;
     in-out property <string> catalog-asset;
@@ -450,7 +474,7 @@ export global State {
     in-out property <string> return-key;
     in-out property <string> highlight-key;
     out property <bool> can-find: signed-in && panel==0 && loaded && may-browse && !voice-only &&
-        !show-topics && (!forum || topic.key!="") && !viewer && !new-chat && !about && !confirm-logout &&
+        !show-topics && (!forum || topic.key!="") && !inline-viewer && !new-chat && !about && !confirm-logout &&
         discard=="" && pending-link=="" && removing=="";
     in-out property <bool> finding;
     in-out property <string> find-text;
@@ -472,7 +496,7 @@ export global State {
     in-out property <bool> has-players;
     in-out property <bool> player-unavailable;
     in-out property <int> player-sample;
-    out property <bool> players-enabled:has-players && painting && !playing && can-find &&
+    out property <bool> players-enabled:has-players && painting && !playing && !viewer && can-find &&
         !picker && !account-menu && !update-open;
     callback arrange-players();
     callback clear-players();

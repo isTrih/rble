@@ -19,6 +19,7 @@ pub(crate) fn tune_preview(ui: &State, op: &str, value: &str) {
 }
 
 pub(super) fn bind_editor(ui: &State) {
+    ui.on_patches(crate::media::ornaments::patches);
     ui.on_catalog_design(studio::design);
 }
 
@@ -116,7 +117,8 @@ impl Catalog {
         ui.set_catalog_style("".into());
         ui.set_catalog_title("".into());
         ui.set_catalog_color("".into());
-        ui.set_catalog_illustrated(false);
+        ui.set_catalog_background("".into());
+        ui.set_catalog_title_mode(0);
         ui.set_catalog_summary("".into());
         ui.set_catalog_originals(ModelRc::default());
         ui.set_catalog_local(ModelRc::default());
@@ -176,6 +178,7 @@ impl Catalog {
         ui.set_catalog_style(pretty(&item["style"]));
         ui.set_catalog_title(text(&item["style"], "text").into());
         let style = &item["style"];
+        ui.set_catalog_background(text(style, "background_color").into());
         ui.set_catalog_color(
             style["text_color"]
                 .as_str()
@@ -184,7 +187,7 @@ impl Catalog {
                 .into(),
         );
         if item["asset"].is_object() {
-            ui.set_catalog_illustrated(true);
+            ui.set_catalog_title_mode(if style["text"].is_string() { 2 } else { 1 });
             Self::picture(ui, &item["asset"]);
         }
         ui.set_catalog_edit(true);
@@ -200,16 +203,22 @@ impl Catalog {
             json_object(&ui.get_catalog_asset()).ok_or("请先选择图片或修正素材 JSON")?
         };
         let mut style = json_object(&ui.get_catalog_style()).ok_or("请先修正样式 JSON")?;
-        if kind == "title" {
+        if kind == "title" && ui.get_catalog_title_mode() == 1 {
+            edit::image_only(&mut style);
+        } else if kind == "title" {
             let label = ui.get_catalog_title();
             if label.trim().is_empty() || label.trim().chars().count() > 64 {
                 return Err("头衔文字需要 1 至 64 个字符");
             }
             let color = ui.get_catalog_color();
-            if !color.trim().is_empty() && !studio::hex(color.trim()) {
-                return Err("主题色请使用 #RRGGBB 或 #RRGGBBAA");
+            let bg = ui.get_catalog_background();
+            if [color.trim(), bg.trim()]
+                .iter()
+                .any(|v| !v.is_empty() && !studio::hex(v))
+            {
+                return Err("文字和背景颜色请使用 #RRGGBB 或 #RRGGBBAA");
             }
-            edit::title(&mut style, &label, &color);
+            edit::title(&mut style, &label, &color, &bg);
         }
         studio::validate(&asset, &style, ui.get_catalog_kind())?;
         let name = ui.get_catalog_name();
@@ -389,7 +398,6 @@ impl Controller {
                 ui.set_catalog_style(pretty(&style));
             }
             Catalog::picture(&ui, &asset);
-            ui.set_catalog_illustrated(true);
             studio::remember(&ui, &asset, &style, &asset, layer);
         } else {
             if let Err(reason) = edit::insert(&mut style, index, asset.clone()) {
@@ -548,7 +556,8 @@ impl Controller {
                     ui.set_catalog_style(pretty(&options));
                     ui.set_catalog_title("".into());
                     ui.set_catalog_color("#394CC2".into());
-                    ui.set_catalog_illustrated(!ui.get_catalog_asset().is_empty());
+                    ui.set_catalog_background("".into());
+                    ui.set_catalog_title_mode(i32::from(!ui.get_catalog_asset().is_empty()));
                 }
                 return;
             }

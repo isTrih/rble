@@ -87,14 +87,14 @@ component FittingRoom inherits Rectangle {
         Rectangle {
             horizontal-stretch:1;
             Rectangle {
-                height:min(parent.height,body.preferred-height);border-radius:15px;border-bottom-left-radius:5px;background:white;
-                bubble:=Ornament {key:State.outfit.bubble;opacity:0.19;}
+                height:min(parent.height,body.preferred-height);border-radius:15px;border-bottom-left-radius:5px;background:bubble.ready?transparent:white;
+                bubble:=Ornament {key:State.outfit.bubble;}
                 if bubble.skin.corner.still.width>0: BubbleCorner {
                     x:parent.width - self.width + 7px;y:-7px;art:bubble.skin.corner;
                 }
                 body:=VerticalLayout {
-                    padding-top:max(8px,bubble.skin.top*1px);padding-bottom:max(8px,bubble.skin.bottom*1px);
-                    padding-left:max(10px,bubble.skin.left*1px);padding-right:max(10px,bubble.skin.right*1px);
+                    padding-top:bubble.ready?bubble.skin.top*1px:8px;padding-bottom:bubble.ready?bubble.skin.bottom*1px:8px;
+                    padding-left:bubble.ready?bubble.skin.left*1px:10px;padding-right:bubble.ready?bubble.skin.right*1px:10px;
                     Caption {text:"今晚八点，主频道见！";font-size:15px;color:bubble.ready?bubble.skin.ink:Colors.ink;height:24px;}
                     Caption {text:"查看活动详情";font-size:13px;color:bubble.ready?bubble.skin.link:Colors.iris;height:20px;}
                 }

@@ -7,6 +7,7 @@ struct SliceEditor: View {
     let width: Int
     let height: Int
     @Binding var style: String
+    var opacity = 1.0
     @State private var dragging: Int?
     @State private var initial = 0
     @State private var long = true
@@ -106,10 +107,13 @@ struct SliceEditor: View {
                 Spacer()
                 Button(long ? "短消息" : "长消息") { long.toggle() }.buttonStyle(.borderless)
             }
+            let options = Entry.parse(style)
+            let padding = options?["padding"] as? [Int] ?? []
             Text(long ? "周末联赛开始报名啦，今晚八点在主频道集合！" : "一起出发吧！")
-                .padding(.horizontal, 14).padding(.vertical, 12)
+                .foregroundStyle(Color.titleInk(options?["text_color"] as? String) ?? .primary)
+                .padding(Decoration.margins(padding))
                 .background {
-                    ThemeArtwork(path: path, cover: false, insets: edges, sourceWidth: width, sourceHeight: height).opacity(0.19)
+                    ThemeArtwork(path: path, cover: false, insets: edges, sourceWidth: width, sourceHeight: height).opacity(opacity)
                 }
         }
     }

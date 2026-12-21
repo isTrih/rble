@@ -95,7 +95,7 @@ component LoginForm inherits Rectangle {
 
 export component LoginWindow inherits Window {
     title:"Rble · 登录"; icon:@image-url("../../assets/rble.svg");
-    width:384px; height:640px; background:transparent;no-frame:true;
+    width:384px; height:640px; background:State.apple?transparent:white;no-frame:true;
     default-font-size:14px;
     init=>{Palette.color-scheme=ColorScheme.light;}
     WindowFrame {

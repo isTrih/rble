@@ -315,7 +315,8 @@ private struct Wardrobe: View {
     }
 
     @ViewBuilder private func summary(_ item: Grant) -> some View {
-        Emblem(key: item.art, size: 36)
+        if item.kind == "title" { TitlePlate(item: item.title, limit: 88) }
+        else { Emblem(key: item.art, size: 36) }
         VStack(alignment: .leading, spacing: 4) {
             Glyphs.label(item.name)
             Text(item.category).font(.caption).foregroundStyle(.secondary)

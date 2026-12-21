@@ -10,7 +10,25 @@ fn object(ui: &State) -> Checked<Value> {
     json_object(&ui.get_catalog_style()).ok_or("请先修正高级设置中的样式 JSON")
 }
 
-pub(super) fn title(style: &mut Value, label: &str, color: &str) {
+pub(super) fn image_only(style: &mut Value) {
+    if let Some(map) = style.as_object_mut() {
+        for key in [
+            "text",
+            "color",
+            "text_color",
+            "background_color",
+            "gradient",
+        ] {
+            map.remove(key);
+        }
+    }
+}
+pub(super) fn title(style: &mut Value, label: &str, color: &str, background: &str) {
+    style["background_color"] = if background.trim().is_empty() {
+        Value::Null
+    } else {
+        json!(background.trim())
+    };
     style["text"] = json!(label.trim());
     let hex = color.trim();
     if hex.is_empty() {
@@ -101,6 +119,7 @@ pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
     if field == "read-title" {
         if kind == 1 {
             ui.set_catalog_title(text(&style, "text").into());
+            ui.set_catalog_background(text(&style, "background_color").into());
             ui.set_catalog_color(
                 style["text_color"]
                     .as_str()
@@ -112,7 +131,12 @@ pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
         return Ok(());
     }
     if field == "title" && kind == 1 {
-        title(&mut style, &ui.get_catalog_title(), &ui.get_catalog_color());
+        title(
+            &mut style,
+            &ui.get_catalog_title(),
+            &ui.get_catalog_color(),
+            &ui.get_catalog_background(),
+        );
     } else if matches!(field, "earlier" | "later" | "delete") {
         if index == 5 && kind == 4 && field == "delete" {
             style["corner"] = Value::Null;
@@ -184,10 +208,13 @@ mod tests {
     fn visual_changes_preserve_advanced_metadata_and_original_layer_order() {
         let mut style =
             json!({"text_color":"#aaaaaa","color":"#000000","gradient":["#000000","#FFFFFF"]});
-        title(&mut style, "⭐ 队长", "#ffffff");
+        title(&mut style, "⭐ 队长", "#ffffff", "#003366");
+        assert_eq!(style["background_color"], "#003366");
         assert_eq!(style["text_color"], "#ffffff");
         assert_eq!(style["color"], "#000000");
         assert_eq!(style["gradient"][1], "#FFFFFF");
+        image_only(&mut style);
+        assert_eq!(style, json!({}));
         let mut art = json!({"static_key":"a","render":{"looping":true,"duration_ms":600,"anchor":[0.3,0.5]}});
         render(&mut art, "opacity", "38").unwrap();
         render(&mut art, "offset_x", "-15").unwrap();

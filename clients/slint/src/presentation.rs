@@ -45,7 +45,7 @@ pub fn show_overlay(panel: &crate::VoiceWindow) -> Result<(), slint::PlatformErr
             )
         {
             #[cfg(windows)]
-            shape.update(window, event, true);
+            shape.update(window, event);
             fit_overlay(window);
         }
         match event {
@@ -125,7 +125,7 @@ struct Shape(Cell<Option<ShapeKey>>);
 
 #[cfg(windows)]
 impl Shape {
-    fn update(&self, window: &Window, event: &WindowEvent, floating: bool) {
+    fn update(&self, window: &Window, event: &WindowEvent) {
         if matches!(
             event,
             WindowEvent::RedrawRequested
@@ -140,19 +140,19 @@ impl Shape {
                     maximized: w.is_maximized(),
                 });
                 if self.0.replace(key) != key {
-                    native::shape(w, floating);
+                    native::shape(w);
                 }
             });
         }
     }
 }
 
-pub fn admin_surface(window: &Window) {
+pub fn secondary_surface(window: &Window) {
     #[cfg(windows)]
     {
         let shape = Shape::default();
         window.on_winit_window_event(move |win, event| {
-            shape.update(win, event, false);
+            shape.update(win, event);
             EventResult::Propagate
         });
     }
@@ -183,7 +183,7 @@ impl Presentation {
         let view = state.clone();
         window.on_winit_window_event(move |window, event| {
             #[cfg(windows)]
-            view.shape.update(window, event, false);
+            view.shape.update(window, event);
             if view.focus_on_create.get() {
                 view.activate(window);
             }

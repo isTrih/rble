@@ -208,6 +208,7 @@ impl Trace {
             Command::Media { action } => match **action {
                 MediaAction::Attach { video: true, .. } => "upload_video",
                 MediaAction::Attach { .. } => "upload_image",
+                MediaAction::Paste { .. } => "paste_image",
                 MediaAction::Avatar { .. } => "avatar",
                 MediaAction::Cosmetic { .. } => "upload_cosmetic",
                 MediaAction::Cancel { .. } => "cancel_upload",

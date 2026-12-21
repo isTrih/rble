@@ -1,17 +1,45 @@
-import { Labels, WornTitle } from "state.slint";
+import { Labels, WornTitle, Skin } from "state.slint";
 import { Avatar, Caption, Colors, DeviceMark, Rich } from "controls.slint";
-import { BadgeIcon, Ornament } from "ornaments.slint";
+import { ArtLayer, BadgeIcon, Ornament, SkinSource } from "ornaments.slint";
+
+// Shared by messages, the member card and the editor. An image title
+// measures only its artwork, including when the accessible name is long.
+export component TitlePlate inherits Rectangle {
+    in property <string> caption;
+    in property <Skin> skin;
+    in property <bool> image-only;
+    in property <bool> frozen;
+    in property <color> surface;
+    in property <color> ink;
+    in property <length> limit;
+    private property <bool> loaded:skin.base.still.width>0;
+    private property <float> ratio:skin.base.still.width/max(1,skin.base.still.height);
+    width:max(0px,min(limit,image-only?(loaded?self.height*ratio:0px):name.content-width + 4px));
+    height:19px;
+    accessible-role:image;accessible-label:caption;
+    background:image-only?transparent:surface;
+    border-radius:image-only?0px:4px;
+    clip:!image-only;
+    if root.loaded && !root.image-only: Rectangle {
+        background:@linear-gradient(110deg,root.skin.fade-from,root.skin.fade-to);
+    }
+    if root.loaded: ArtLayer {art:root.skin.base;frozen:root.frozen;contain:root.image-only;natural:root.image-only;}
+    name:=Rich {
+        visible:!root.image-only;
+        x:3px;width:max(0px,parent.width - 4px);value:root.image-only?"":root.caption;
+        size:12px;weight:620;ink:root.ink;
+    }
+}
 
 component TitleChip inherits Rectangle {
     in property <WornTitle> title;
     in property <length> limit;
-    width:max(0px,min(root.limit,name.content-width + 12px));height:19px;
-    background:root.title.paint.surface;border-radius:5px;clip:true;
-    if art.ready: Rectangle {background:@linear-gradient(110deg,art.skin.fade-from,art.skin.fade-to);opacity:0.11;}
-    art:=Ornament {key:root.title.art;opacity:0.12;}
-    name:=Rich {
-        x:6px;width:max(0px,parent.width - 12px);value:root.title.caption;
-        size:12px;weight:620;ink:art.ready?art.skin.ink:root.title.paint.ink;
+    width:plate.width;height:plate.height;
+    cache:=SkinSource {key:root.title.art;}
+    plate:=TitlePlate {
+        caption:root.title.caption;skin:cache.skin;
+        surface:root.title.paint.surface;ink:root.title.paint.ink;
+        image-only:root.title.image-only;limit:root.limit;
     }
     Tooltip {text:@markdown("\{root.title.caption}");}
 }
@@ -46,10 +74,10 @@ export component Identity inherits Rectangle {
     private property <int> rest:labels.titles.length - shown;
     height:labels.badges.length>0?40px:21px;
     HorizontalLayout {
-        y:0px;height:21px;spacing:5px;alignment:root.outgoing?LayoutAlignment.end:LayoutAlignment.start;
+        y:0px;height:21px;spacing:2px;alignment:root.outgoing?LayoutAlignment.end:LayoutAlignment.start;
         for i in root.shown: TitleChip {
             title:root.labels.titles[i];
-            limit:min(132px,(root.budget - (root.rest>0?28px:0px))/max(1,root.shown) - 6px);
+            limit:min(132px,(root.budget - (root.rest>0?28px:0px))/max(1,root.shown) - 2px);
         }
         if root.rest>0 && root.budget>28px: Caption {
             width:23px;text:"+"+root.rest;font-size:11px;color:Colors.iris;
@@ -91,7 +119,12 @@ export component ProfileTip inherits Rectangle {
                 Caption {text:root.detail;height:18px;}
             }
         }
-        if root.labels.titles.length>0: Text {text:root.labels.all-titles;font-size:13px;color:Colors.iris;wrap:word-wrap;max-lines:3;overflow:elide;}
+        for row in ceil(root.labels.titles.length/3): HorizontalLayout {
+            height:19px;spacing:2px;alignment:start;
+            for col in min(3,root.labels.titles.length - row * 3): TitleChip {
+                title:root.labels.titles[row*3 + col];limit:84px;
+            }
+        }
         if root.labels.badges.length>0: BadgeStrip {labels:root.labels;available:258px;}
     }
 }

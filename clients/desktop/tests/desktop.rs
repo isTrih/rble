@@ -637,7 +637,7 @@ fn live_client_config_follows_ws_and_keeps_udp() {
                 }
                 "title"=>{
                     assert_eq!(animated.gradient,[0x245183,0x9278B2]);
-                    assert!(animated.text_color.unwrap() < 0x555555);
+                    assert_eq!(animated.text_color,Some(0xffffff));
                 }
                 _=>{}
             }

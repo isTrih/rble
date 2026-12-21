@@ -35,7 +35,9 @@ internal fun List<Int>.fitGuides(width: Int, height: Int): List<Int> =
     }
 
 @Composable
-internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>, edit: (List<Int>) -> Unit) {
+internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>,
+    padding: List<Int> = listOf(8, 12, 8, 12), ink: Color? = null, opacity: Float = 1f,
+    edit: (List<Int>) -> Unit) {
     val density = LocalDensity.current
     val latest by rememberUpdatedState(edges)
     val update by rememberUpdatedState(edit)
@@ -104,9 +106,10 @@ internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>
         TextButton(onClick = { long = !long }) { Text(if (long) "短消息" else "长消息") }
     }
     Box {
-        ThemeArtwork(path, Modifier.matchParentSize(), cover = false, alpha = .19f,
+        ThemeArtwork(path, Modifier.matchParentSize(), cover = false, alpha = opacity,
             insets = edges, sourceWidth = width, sourceHeight = height)
         Text(if (long) "周末联赛开始报名啦，今晚八点在主频道集合！" else "一起出发吧！",
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
+            Modifier.padding(start = padding[3].dp, top = padding[0].dp, end = padding[1].dp, bottom = padding[2].dp),
+            color = ink ?: Color.Unspecified)
     }
 }

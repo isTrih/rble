@@ -117,8 +117,9 @@ private struct AssetEditor: View {
     @State private var width = "128"
     @State private var height = "128"
     @State private var style = "{}"
-    @State private var illustrated = false
-    private var needsImage: Bool { kind != "title" || illustrated }
+    private enum TitleMode { case text, image, overlay }
+    @State private var titleMode = TitleMode.text
+    private var needsImage: Bool { kind != "title" || titleMode != .text }
     @State private var render = "{}"
     @State private var confirm = false
     @State private var preview = ""
@@ -165,22 +166,67 @@ private struct AssetEditor: View {
         })
     }
 
-    private var titleColor: Binding<Color> {
-        Binding(get: {
+    private func titleColor(_ background: Bool) -> Binding<Color> {
+        let field = background ? "background_color" : "color"
+        return Binding(get: {
             let options = Entry.parse(style)
-            return Color.titleInk((options?["text_color"] as? String) ?? (options?["color"] as? String)) ?? .iris
+            let ink = Color.titleInk((options?["text_color"] as? String) ?? (options?["color"] as? String)) ?? .iris
+            return background ? (Color.titleInk(options?[field] as? String) ?? ink.titleSurface) : ink
         }, set: { color in
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
-            guard var options = Entry.parse(style), UIColor(color).getRed(&r, green: &g, blue: &b, alpha: nil) else { return }
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+            guard var options = Entry.parse(style), UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
             func byte(_ x: CGFloat) -> Int { min(255, max(0, Int((x * 255).rounded()))) }
-            options.removeValue(forKey: "text_color")
-            options["color"] = String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
+            if !background { options.removeValue(forKey: "text_color") }
+            let rgb = String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
+            options[field] = byte(a) == 255 ? rgb : rgb + String(format: "%02X", byte(a))
             style = Entry(raw: ["style": options]).json("style")
         })
     }
 
+    @ViewBuilder private func titlePreview(_ path: String?) -> some View {
+        let opacity = Entry.parse(render)?["opacity"] as? Double ?? 1
+        if titleMode == .image {
+            if let path, let w = Int(width), let h = Int(height), w > 0, h > 0 {
+                let ratio = CGFloat(w) / CGFloat(h)
+                let displayWidth = min(192, TitlePlate.maxHeight * ratio)
+                ThemeArtwork(path: path, cover: false)
+                    .frame(width: displayWidth, height: displayWidth / ratio).opacity(opacity)
+                    .accessibilityLabel(name)
+            }
+        } else {
+            TitleText(value: titleText.wrappedValue.isEmpty ? "头衔" : titleText.wrappedValue,
+                      ink: titleColor(false).wrappedValue, surface: titleColor(true).wrappedValue,
+                      limit: 192, draftPath: titleMode == .overlay ? path : nil, draftOpacity: opacity)
+        }
+    }
+
+    @ViewBuilder private var titleFields: some View {
+        Picker("头衔类型", selection: $titleMode) {
+            Text("文字").tag(TitleMode.text)
+            Text("纯图片").tag(TitleMode.image)
+            Text("图片加文字").tag(TitleMode.overlay)
+        }.pickerStyle(.segmented).disabled(model.files.importingArt)
+        if titleMode != .image {
+            TextField("头衔文字", text: titleText)
+            ColorPicker("文字颜色", selection: titleColor(false), supportsOpacity: false)
+            ColorPicker("背景颜色", selection: titleColor(true))
+        }
+        if needsImage, let original, !key.isEmpty, key == Entry(raw: original.object("asset")).text("static_key") {
+            DecorationReader(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision"))) { skin in
+                titlePreview(skin?.base.path)
+            }
+        } else {
+            titlePreview(thumbnailKey == key ? thumbnail : nil)
+        }
+    }
+
     private func payload() -> Fields? {
-        guard let sort = Int(order), let style = Entry.parse(style) else { model.error("请检查排序和样式。"); return nil }
+        guard let sort = Int(order), var style = Entry.parse(style) else { model.error("请检查排序和样式。"); return nil }
+        if kind == "title" && titleMode == .image {
+            for key in ["text", "text_color", "color", "background_color", "gradient"] {
+                style.removeValue(forKey: key)
+            }
+        }
         var body: Fields = ["kind": kind, "name": name, "description": details, "active": active,
                             "sort_order": sort, "style": style]
         guard needsImage else { return body }
@@ -215,8 +261,8 @@ private struct AssetEditor: View {
         order = String(original.number("sort_order"))
         style = original.json("style")
         let asset = Entry(raw: original.object("asset"))
-        illustrated = !asset.raw.isEmpty
-        guard illustrated else { return }
+        guard !asset.raw.isEmpty else { return }
+        titleMode = titleText.wrappedValue.isEmpty ? .image : .overlay
         key = asset.text("static_key")
         format = asset.text("static_format")
         animation = asset.text("animated_key")
@@ -238,14 +284,7 @@ private struct AssetEditor: View {
                     ForEach(categories.keys.sorted(), id: \.self) { Text(categories[$0] ?? "").tag($0) }
                 }.disabled(original != nil)
                 TextField("名称", text: $name)
-                if kind == "title" {
-                    TextField("头衔文字", text: titleText)
-                    ColorPicker("主题色", selection: titleColor, supportsOpacity: false)
-                    Glyphs.label(titleText.wrappedValue).fontWeight(.semibold)
-                        .foregroundStyle(titleColor.wrappedValue).padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(titleColor.wrappedValue.titleSurface, in: .rect(cornerRadius: 6))
-                    Toggle("使用图片底板", isOn: $illustrated).disabled(model.files.importingArt)
-                }
+                if kind == "title" { titleFields }
                 TextField("说明", text: $details, axis: .vertical)
                 LabeledContent("排序") { TextField("排序", text: $order).multilineTextAlignment(.trailing) }
                 Toggle("上架", isOn: $active)
@@ -282,12 +321,12 @@ private struct AssetEditor: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if kind == "chat_bubble", !key.isEmpty, let w = Int(width), let h = Int(height),
-                       (1...4096).contains(w), (1...4096).contains(h) {
+                       (1...8192).contains(w), (1...8192).contains(h) {
                         if let thumbnail, thumbnailKey == key {
-                            SliceEditor(path: thumbnail, width: w, height: h, style: $style)
+                            SliceEditor(path: thumbnail, width: w, height: h, style: $style, opacity: Entry.parse(render)?["opacity"] as? Double ?? 1)
                         } else if let original, original.flag("active"), key == Entry(raw: original.object("asset")).text("static_key") {
                             DecorationReader(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision"))) { skin in
-                                if let skin { SliceEditor(path: skin.base.path, width: w, height: h, style: $style) }
+                                if let skin { SliceEditor(path: skin.base.path, width: w, height: h, style: $style, opacity: Entry.parse(render)?["opacity"] as? Double ?? 1) }
                             }
                         }
                     }
@@ -330,10 +369,11 @@ private struct AssetEditor: View {
             model.files.importArt(url, apply: imported)
         }
         .onChange(of: style) { preview = "" }
+        .onChange(of: titleMode) { preview = "" }
         .onChange(of: kind) { _, next in
             guard original == nil else { return }
             if next == "title" {
-                illustrated = !key.isEmpty
+                titleMode = key.isEmpty ? .text : .image
                 style = ##"{"text":"","color":"#394CC2"}"##
             }
             else if next == "chat_bubble" {
@@ -345,7 +385,7 @@ private struct AssetEditor: View {
             Button("保存") {
                 if original?.flag("active") == true && !active { confirm = true } else { save() }
             }.disabled(page.busy || model.files.importingArt || (needsImage && key.isEmpty) || name.isEmpty ||
-                       (kind == "title" && titleText.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                       (kind == "title" && titleMode != .image && titleText.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
         .confirmationDialog("下架会让所有成员立即卸下此装扮。", isPresented: $confirm, titleVisibility: .visible) {
             Button("下架", role: .destructive) { save() }

@@ -13,12 +13,6 @@ void rble_dock_icon(const void *bytes, size_t length) {
     if (icon) NSApp.applicationIconImage = icon;
 }
 
-bool rble_has_image(void) {
-    return [NSPasteboard.generalPasteboard availableTypeFromArray:@[
-        NSPasteboardTypeTIFF, NSPasteboardTypePNG
-    ]] != nil;
-}
-
 void *rble_movie_open(void *parent, const char *file, bool muted) {
     NSView *window = (__bridge NSView *)parent;
     NSString *path = [NSString stringWithUTF8String:file];

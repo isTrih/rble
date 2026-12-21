@@ -84,12 +84,21 @@ pub fn stamp(t: i64) -> String {
         d.minute()
     )
 }
+fn paint_color(hex: &str) -> Option<slint::Color> {
+    let digits = hex.strip_prefix('#')?;
+    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|v| v.is_ascii_hexdigit()) {
+        return None;
+    }
+    let code = u32::from_str_radix(digits, 16).ok()?;
+    Some(slint::Color::from_argb_encoded(if digits.len() == 8 {
+        code.rotate_right(8)
+    } else {
+        0xff000000 | code
+    }))
+}
 pub fn title_paint(hex: &str) -> crate::TitlePaint {
-    let rgb = hex
-        .strip_prefix('#')
-        .filter(|s| matches!(s.len(), 6 | 8) && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .and_then(|s| u32::from_str_radix(&s[..6], 16).ok())
-        .unwrap_or(0x383b8c);
+    let ink = paint_color(hex).unwrap_or_else(|| slint::Color::from_argb_encoded(0xff383b8c));
+    let rgb = ink.as_argb_encoded();
     let [r, g, b] = [16, 8, 0].map(|shift| {
         let x = ((rgb >> shift) & 255) as f32 / 255.;
         if x <= 0.04045 {
@@ -107,7 +116,7 @@ pub fn title_paint(hex: &str) -> crate::TitlePaint {
         0xffffff
     };
     crate::TitlePaint {
-        ink: slint::Color::from_argb_encoded(0xff00_0000 | rgb),
+        ink,
         surface: slint::Color::from_argb_encoded(0xff00_0000 | bg),
     }
 }
@@ -146,7 +155,14 @@ pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
         .map(|(name, item)| crate::WornTitle {
             caption: name.into(),
             art: key(item),
-            paint: title_paint(item.color.as_deref().unwrap_or_default()),
+            image_only: item.image_only,
+            paint: {
+                let mut paint = title_paint(item.color.as_deref().unwrap_or_default());
+                if let Some(bg) = item.background_color.as_deref().and_then(paint_color) {
+                    paint.surface = bg;
+                }
+                paint
+            },
         })
         .collect::<Vec<_>>();
     Labels {

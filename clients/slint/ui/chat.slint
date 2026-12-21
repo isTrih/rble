@@ -142,8 +142,8 @@ component Message inherits Rectangle {
     private property <length> identity-height:identity?(decorated?44px:24px):0px;
     private property <length> limit:min(620px,max(160px,root.width * 0.78 - 40px));
     private property <length> gap:67px;
-    private property <length> pad-left:picture-only?0px:skin.ready?max(10px,skin.skin.left*1px):topic?16px:12px;
-    private property <length> pad-right:picture-only?0px:skin.ready?max(10px,skin.skin.right*1px):topic?16px:12px;
+    private property <length> pad-left:picture-only?0px:skin.ready?skin.skin.left*1px:topic?16px:12px;
+    private property <length> pad-right:picture-only?0px:skin.ready?skin.skin.right*1px:topic?16px:12px;
     private property <length> natural:max(item.players.length>0?438px:0px,item.files.length>0 || item.card-title!="" ? 330px:0px,
         root.item.quote!="" ? min(330px,quote-size.preferred-width + 27px) : 0px,
         root.item.removed ? 96px:0px,measure.preferred-width * 1.04 + 4px);
@@ -173,12 +173,12 @@ component Message inherits Rectangle {
             width:root.topic?root.width:root.picture-only?root.photo-width:min(root.limit,max(40px,root.natural + root.pad-left + root.pad-right));
             x:root.topic?0px:root.outgoing?root.width - self.width - root.gap:root.gap;
             y:root.inset + root.identity-height;height:stack.preferred-height;
-            background:root.picture-only?transparent:white;
+            background:root.picture-only || skin.ready?transparent:white;
             border-top-left-radius:root.topic?12px:!root.outgoing && root.item.grouped?6px:15px;
             border-top-right-radius:root.topic?12px:root.outgoing && root.item.grouped?6px:15px;
             border-bottom-left-radius:root.topic?12px:root.outgoing?15px:5px;
             border-bottom-right-radius:root.topic?12px:root.outgoing?5px:15px;
-            skin:=Ornament {key:root.topic || root.picture-only?"":root.item.labels.bubble;opacity:0.19;}
+            skin:=Ornament {key:root.topic || root.picture-only?"":root.item.labels.bubble;}
             ContextMenuArea {
                 Menu {
                     MenuItem {title:"回复";enabled:State.can-send && !root.item.removed;activated=>{State.post("reply",root.item.key);}}
@@ -192,8 +192,8 @@ component Message inherits Rectangle {
                 }
                 stack:=VerticalLayout {
                     padding-left:root.pad-left;padding-right:root.pad-right;spacing:root.topic?9px:4px;
-                    padding-top:root.picture-only?0px:skin.ready?max(8px,skin.skin.top*1px):root.topic?15px:8px;
-                    padding-bottom:root.picture-only?0px:skin.ready?max(8px,skin.skin.bottom*1px):root.topic?14px:8px;
+                    padding-top:root.picture-only?0px:skin.ready?skin.skin.top*1px:root.topic?15px:8px;
+                    padding-bottom:root.picture-only?0px:skin.ready?skin.skin.bottom*1px:root.topic?14px:8px;
                     if root.topic: HorizontalLayout {
                         height:root.decorated?44px:34px;spacing:11px;
                         Rectangle {
@@ -225,7 +225,7 @@ component Message inherits Rectangle {
                         visible:root.item.plain!="";item:root.item;
                         width:surface.width - root.pad-left - root.pad-right;
                         ink:skin.ready?skin.skin.ink:Colors.ink;
-                        link:skin.ready && skin.skin.link!=skin.skin.ink?skin.skin.link:#0057b8;
+                        link:skin.ready?skin.skin.link:#0057b8;
                     }
                     for player in root.item.players: VideoSlot {
                         source:player;key:root.item.key;span:surface.width - root.pad-left - root.pad-right;

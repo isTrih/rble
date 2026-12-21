@@ -58,7 +58,8 @@ component Swatches inherits VerticalLayout {
     function update(next:string) {
         if !root.enabled { return; }
         if field=="title" {State.catalog-color=next;}
-        State.catalog-action("tune:"+field,next);
+        if field=="background" {State.catalog-background=next;}
+        State.catalog-action("tune:"+(field=="background"?"title":field),next);
     }
     spacing:6px;
     HorizontalLayout {
@@ -71,7 +72,7 @@ component Swatches inherits VerticalLayout {
     changed code=>{if input.text!=root.code {input.text=root.code;}}
     HorizontalLayout {
         alignment:start;spacing:10px;height:29px;
-        for hex in ["#283453","#455AC3","#7546B3","#B33579","#B83D44","#A76006","#00856E","#236998"]: Rectangle {
+        for hex in (root.field=="background"?["#EEF1FF","#D8F5EB","#FFDFEB","#FDECC7","#4C3288","#234267","#233533","#00000000"]:["#283453","#455AC3","#7546B3","#B33579","#B83D44","#A76006","#00856E","#FFFFFF"]): Rectangle {
             width:29px;border-radius:14.5px;
             border-width:1.5px;border-color:root.code==hex?State.title-paint(hex).ink:transparent;
             Rectangle {width:21px;height:21px;border-radius:10.5px;background:State.title-paint(hex).ink;}
@@ -117,6 +118,7 @@ component ArtworkInputs inherits VerticalLayout {
     in property <StudioDesign> design;
     in property <bool> ready;
     private property <int> slot:State.catalog-slot;
+    private property <bool> placed:!(State.catalog-kind==4 && slot==0) && !(State.catalog-kind==1 && State.catalog-title-mode==1);
     spacing:9px;
     if State.catalog-kind==3 || State.catalog-kind==4: HorizontalLayout {
         height:34px;spacing:4px;alignment:start;
@@ -152,14 +154,14 @@ component ArtworkInputs inherits VerticalLayout {
     }
     if root.design.w>0: VerticalLayout {
         spacing:3px;
-        HorizontalLayout {height:26px;spacing:5px;alignment:start;
+        if root.placed: HorizontalLayout {height:26px;spacing:5px;alignment:start;
             Caption {text:"在预览中拖动图层和蓝色圆点";font-size:13px;}
             Hint {help:"拖动图层调整位置，拖动右下角圆点缩放。双击恢复默认变换。下方可微调数值。";}
         }
-        Tuner {label:"缩放";field:"scale";current:root.design.scale;low:5;high:200;enabled:root.ready;}
+        if root.placed: Tuner {label:"缩放";field:"scale";current:root.design.scale;low:5;high:200;enabled:root.ready;}
         Tuner {label:"不透明度";field:"opacity";current:root.design.opacity;enabled:root.ready;}
-        Tuner {label:"水平偏移";field:"offset_x";unit:" px";current:root.design.dx;low:-self.high;high:max(1,floor(root.design.w/2));enabled:root.ready;}
-        Tuner {label:"垂直偏移";field:"offset_y";unit:" px";current:root.design.dy;low:-self.high;high:max(1,floor(root.design.h/2));enabled:root.ready;}
+        if root.placed: Tuner {label:"水平偏移";field:"offset_x";unit:" px";current:root.design.dx;low:-self.high;high:max(1,floor(root.design.w/2));enabled:root.ready;}
+        if root.placed: Tuner {label:"垂直偏移";field:"offset_y";unit:" px";current:root.design.dy;low:-self.high;high:max(1,floor(root.design.h/2));enabled:root.ready;}
         HorizontalLayout {
             height:34px;
             if root.design.animated: CheckBox {
@@ -191,7 +193,7 @@ export component AssetForm inherits VerticalLayout {
         Rectangle {horizontal-stretch:1;}
         CheckBox {text:"上架";checked<=>State.catalog-active;enabled:root.ready;}
         Action {label:"保存装扮";primary:true;
-            enabled:root.ready && root.design.issue=="" && (!root.image-required || State.catalog-asset!="") && State.catalog-name!="" && (State.catalog-kind!=1 || State.catalog-title!="");
+            enabled:root.ready && root.design.issue=="" && (!root.image-required || State.catalog-asset!="") && State.catalog-name!="" && (State.catalog-kind!=1 || State.catalog-title-mode==1 || State.catalog-title!="");
             clicked=>{State.catalog-action("save","");}}
     }
     HorizontalLayout {
@@ -214,16 +216,24 @@ export component AssetForm inherits VerticalLayout {
                 }
                 if State.catalog-kind==1: VerticalLayout {
                     spacing:11px;
-                    Field {enabled:root.ready;caption:"头衔文字";placeholder:"支持 Emoji";value<=>State.catalog-title;
-                        modified=>{State.catalog-action("tune:title","");}}
-                    Swatches {enabled:root.ready;label:"主题色";field:"title";code:State.catalog-color;}
-                    CheckBox {enabled:root.ready;text:"使用图片底板";checked<=>State.catalog-illustrated;}
+                    HorizontalLayout {
+                        height:36px;
+                        Caption {text:"头衔类型";horizontal-stretch:1;}
+                        ComboBox {enabled:root.ready;model:["文字","纯图片","图片加文字"];width:172px;current-index<=>State.catalog-title-mode;}
+                    }
+                    if State.catalog-title-mode!=1: VerticalLayout {
+                        spacing:11px;
+                        Field {enabled:root.ready;caption:"头衔文字";placeholder:"支持 Emoji";value<=>State.catalog-title;
+                            modified=>{State.catalog-action("tune:title","");}}
+                        Swatches {enabled:root.ready;label:"文字颜色";field:"title";code:State.catalog-color;}
+                        Swatches {enabled:root.ready;label:"背景颜色";field:"background";code:State.catalog-background;}
+                    }
                 }
                 if root.image-required: ArtworkInputs {design:root.design;ready:root.ready;}
                 if State.catalog-kind==4: VerticalLayout {
                     spacing:15px;
                     Margins {label:"九宫格边距";field:"insets";values:root.design.insets;enabled:root.ready;help:"拖动原图上的两条横线和两条竖线。四角固定，边缘沿单方向伸缩，中间随消息大小变化。";}
-                    Margins {label:"文字内边距";field:"padding";values:root.design.padding;enabled:root.ready;help:"桌面端按 0 到 32 像素显示。文字四周会保留基本阅读空间。";}
+                    Margins {label:"文字内边距";field:"padding";values:root.design.padding;enabled:root.ready;help:"上、右、下、左分别留白 0 到 32 像素，独立于四条切线。";}
                     Swatches {enabled:root.ready;label:"文字色";field:"text_color";code:root.design.ink;}
                     Swatches {enabled:root.ready;label:"链接色";field:"link_color";code:root.design.link;}
                 }

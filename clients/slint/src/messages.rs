@@ -9,7 +9,21 @@ use slint::{Model, ModelRc, SharedString, StyledText, VecModel};
 
 fn styled(runs: &[Run], plain: &str) -> StyledText {
     let mut out = String::new();
-    for run in runs {
+    // The parser can split one heading into several identical runs (entities,
+    // nested **bold**, mentions). Adjacent Markdown fences would be visible.
+    for group in runs.chunk_by(|a, b| {
+        a.bold == b.bold
+            && a.italic == b.italic
+            && a.strike == b.strike
+            && !a.quote
+            && !b.quote
+            && !a.code
+            && !b.code
+            && a.url == b.url
+            && a.player.is_none()
+            && b.player.is_none()
+    }) {
+        let run = &group[0];
         if run.quote && (out.is_empty() || out.ends_with('\n')) {
             out.push_str("▎ ")
         }
@@ -42,9 +56,14 @@ fn styled(runs: &[Run], plain: &str) -> StyledText {
         } else {
             // Give even a single very long, unbroken URL safe break points.
             // Never alter the link destination, copy text, search text or drafts.
-            let text = run.player.as_ref().map_or(&run.text, |v| &v.label);
+            let text = group.iter().flat_map(|part| {
+                part.player
+                    .as_ref()
+                    .map_or(&part.text, |v| &v.label)
+                    .chars()
+            });
             let mut unbroken = 0;
-            for c in text.chars() {
+            for c in text {
                 if run.url.is_some() && c.is_ascii_alphanumeric() {
                     if unbroken == 10 {
                         out.push('\u{200b}');
@@ -510,6 +529,30 @@ mod tests {
                 attachments: vec![],
             }),
         }
+    }
+
+    #[test]
+    fn headings_keep_adjacent_bold_text_without_literal_fences() {
+        let bold = |text: &str| Run {
+            text: text.to_owned(),
+            bold: true,
+            ..Default::default()
+        };
+        let plain = |text: &str| Run {
+            text: text.to_owned(),
+            ..Default::default()
+        };
+        let runs = [
+            bold("一起 "),
+            bold("出发"),
+            bold("吧"),
+            plain("\n"),
+            plain("正文"),
+        ];
+        assert_eq!(
+            styled(&runs, "一起 出发吧\n正文"),
+            StyledText::from_markdown("**一起 出发吧**  \n正文").unwrap()
+        );
     }
 
     #[test]

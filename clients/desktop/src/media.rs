@@ -54,6 +54,14 @@ pub enum MediaAction {
         video: bool,
         info: Option<VideoInfo>,
     },
+    // A local, already compressed paste cannot be forged through the JSON bridge.
+    #[serde(skip)]
+    Paste {
+        request: String,
+        channel: u32,
+        instance: String,
+        photo: Box<super::PastedPhoto>,
+    },
     Cancel {
         request: String,
     },
@@ -134,6 +142,7 @@ pub(super) fn refused(action: MediaAction, emit: &Emit) {
             },
         ),
         MediaAction::Attach { request, .. }
+        | MediaAction::Paste { request, .. }
         | MediaAction::Avatar { request, .. }
         | MediaAction::Cosmetic { request, .. } => {
             done(emit, request, None);
@@ -188,6 +197,15 @@ async fn transfer(session: &Session, action: MediaAction) -> Result<Output> {
             Ok(Output::Profile(Box::new(
                 session.select_avatar(upload).await?,
             )))
+        }
+        MediaAction::Paste {
+            photo, instance, ..
+        } => {
+            let item = session.upload_paste(*photo, instance).await?;
+            if item.purpose != Purpose::Image {
+                return Err(Error::Protocol);
+            }
+            Ok(Output::Attachment(Attachment::Image { upload_id: item.id }))
         }
         MediaAction::Attach {
             path,
@@ -379,7 +397,8 @@ pub(super) async fn run(
                     }
                     op=>{
                         let (request,room)=match &op {
-                            MediaAction::Attach{request,channel,instance,..}=>{
+                            MediaAction::Attach{request,channel,instance,..} |
+                            MediaAction::Paste{request,channel,instance,..}=>{
                                 let active=selected.borrow().clone();
                                 if !active.as_ref().is_some_and(|d|d.channel==*channel && d.instance==*instance) {
                                     refused(op,emit);continue;

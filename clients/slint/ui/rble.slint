@@ -4,19 +4,20 @@ import { MediaViewer } from "viewer.slint";
 import { Lounge } from "lounge.slint";
 import { Palette } from "std-widgets.slint";
 import { About, Confirm, UpdateDialog } from "overlays.slint";
-import { State } from "state.slint";
+import { State, ViewerData } from "state.slint";
 export { Reading, Tester } from "check.slint";
 export { LoginWindow } from "signin.slint";
+export { PhotoWindow } from "viewer.slint";
 export { VoiceWindow } from "voice.slint";
 export { AdminWindow } from "management.slint";
 export { Console, PermissionRow, AdminSection } from "access.slint";
-export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, WornTitle, Post, Attachment, ArtworkLayer, Skin, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
+export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, WornTitle, Post, Attachment, CutLines, Patch, ArtworkLayer, Skin, ViewerData, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
 
 export component MainWindow inherits Window {
     title:"Rble";
     icon:State.brand;
     min-width:964px; min-height:626px; preferred-width:1160px; preferred-height:744px;
-    background:transparent;no-frame:true;resize-border-width:6px;
+    background:State.apple?transparent:white;no-frame:true;resize-border-width:6px;
     default-font-size:14px;
     default-font-family:State.theme-font;
     init=>{Palette.color-scheme=ColorScheme.light;}
@@ -24,14 +25,19 @@ export component MainWindow inherits Window {
     changed minimized => { if self.minimized {State.action("minimize");} }
     private property <bool> players:State.players-enabled;
     changed players=>{if self.players {State.arrange-players();}else{State.clear-players();}}
+    // One notification per state change, including the final album index.
+    // No timer and no copying of the decoded pixel buffer.
+    out property <ViewerData> current-media:State.viewer-data;
+    callback present-photo();
+    changed current-media=>{root.present-photo();}
     WindowFrame {
-        tray:true;zoomed<=>root.maximized;iconic<=>root.minimized;dismiss=>{root.close();}
+        tray:true;zoomed<=>root.maximized;iconic<=>root.minimized;dismiss=>{if State.viewer {State.file("close","");}else{root.close();}}
         if State.signed-in: FocusScope {
             focus-on-tab-navigation:false;
             init=>{self.focus();}
             // Closing a transient view destroys its focus item, including after
             // restoring the tray window. Keep the global shortcuts reachable.
-            private property <bool> overlay-open:!State.painting || State.viewer || State.new-chat ||
+            private property <bool> overlay-open:!State.painting || State.inline-viewer || State.new-chat ||
                 State.about || State.confirm-logout || State.removing!="" || State.discard!="" ||
                 State.pending-link!="" || State.update-open;
             private property <bool> covered:self.overlay-open || State.panel!=0;
@@ -44,7 +50,7 @@ export component MainWindow inherits Window {
                     State.open(0);return accept;
                 }
                 if e.text==Key.Escape && State.account-menu {State.account-menu=false;return accept;}
-                if e.text==Key.Escape && State.details && !State.finding && State.panel==0 && !State.viewer && !State.new-chat && !State.about && !State.picker && State.pending-link=="" {
+                if e.text==Key.Escape && State.details && !State.finding && State.panel==0 && !State.inline-viewer && !State.new-chat && !State.about && !State.picker && State.pending-link=="" {
                     State.show-details(false);return accept;
                 }
                 if !State.account-menu && State.can-find && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="f" {
@@ -61,7 +67,7 @@ export component MainWindow inherits Window {
             Lounge {}
         }
         if State.new-chat: NewChat {}
-        if State.viewer: MediaViewer {}
+        if State.inline-viewer: MediaViewer {data:State.viewer-data;}
         if State.about: About {}
         if State.confirm-logout || State.removing!="" || State.discard!="" || State.pending-link!="": Confirm {}
         if State.update-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="" && State.pending-link=="": UpdateDialog {}

@@ -64,8 +64,13 @@ pub(super) fn alpha(w: &Window, foreground: bool) {
 }
 
 #[cfg(windows)]
-pub(super) fn shape(w: &Window, floating: bool) {
-    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+pub(super) fn shape(w: &Window) {
+    use windows_sys::Win32::Graphics::{
+        Dwm::{
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+        },
+        Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
+    };
     let Ok(handle) = w.window_handle() else {
         return;
     };
@@ -77,7 +82,29 @@ pub(super) fn shape(w: &Window, floating: bool) {
     if size.width == 0 || size.height == 0 || w.is_minimized() == Some(true) {
         return;
     }
-    let diameter = (w.scale_factor() * if floating { 44. } else { 36. }).round() as i32;
+    // A binary HRGN opts a window out of DWM's antialiased corners.
+    // Try the native mask before assigning any region. The voice tool uses
+    // window-wide opacity, never per-pixel alpha on Windows.
+    let preference = if w.is_maximized() {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    };
+    // SAFETY: the current HWND and enum are live for this synchronous call.
+    let status = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            std::ptr::from_ref(&preference).cast(),
+            std::mem::size_of_val(&preference) as u32,
+        )
+    };
+    if status >= 0 {
+        return;
+    }
+    // Win10 has no corner preference. Match the smaller painted radius at
+    // the actual monitor scale to minimize steps along the fallback cutout.
+    let diameter = (w.scale_factor() * 16.).round() as i32;
     // SAFETY: a successful SetWindowRgn transfers ownership to Windows.
     // No handle survives this call. Maximized windows fill the work area.
     unsafe {

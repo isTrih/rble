@@ -19,15 +19,16 @@ slint = { version = "=1.18.1", default-features = false, features = ["std", "com
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"
+clipboard-win = { version="5.5", features=["std"] }
 windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "UI_Notifications", "Data_Xml_Dom", "Foundation"] }
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_DataExchange", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_DataExchange", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-av-foundation = {version="0.3", default-features=false, features=["std","AVCaptureDevice","AVMediaFormat","block2"]}
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version="0.3", default-features=false, features=["std","NSWorkspace"] }
-objc2-foundation = { version="0.3", default-features=false, features=["std","NSURL","NSString"] }
+objc2-app-kit = { version="0.3", default-features=false, features=["std","NSWorkspace","NSPasteboard","NSPasteboardItem"] }
+objc2-foundation = { version="0.3", default-features=false, features=["std","NSURL","NSString","NSData","NSArray"] }
 
 [profile.release]
 lto = "thin"
@@ -46,7 +47,7 @@ tray-test = ["slint/renderer-software"]
 [dependencies.image]
 version = "0.25.10"
 default-features = false
-features = ["png"]
+features = ["png", "jpeg", "webp", "bmp", "tiff"]
 
 [dependencies.png]
 version="0.18"
@@ -55,6 +56,8 @@ version="0.18"
 # Only the isolated, visible third-party video frame uses system WebKit/WebView2.
 wry = { version = "0.58.2", default-features = false }
 rfd = { version="0.18.0", default-features=false }
-arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+arboard = { version = "3.7", default-features = false }
 raw-window-handle = "0.6"
+
+[dev-dependencies]
 tempfile = "3"

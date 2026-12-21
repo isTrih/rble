@@ -124,7 +124,8 @@ internal data class Chat(
     }
 }
 internal data class Device(val id: String, val name: String, val current: Boolean, val expires: Long)
-internal data class Grant(val id: Long, val cosmetic: Long, val kind: String, val name: String, val art: DecorationKey? = null) {
+internal data class Grant(val id: Long, val cosmetic: Long, val kind: String, val name: String, val art: DecorationKey? = null,
+    val title: Emblem? = null) {
     val ordered get() = kind == "title" || kind == "badge"
 
     fun toggle(grants: List<Grant>, worn: List<Long>): List<Long>? {
@@ -443,7 +444,8 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         change { it.copy(devices = devices) }
     }
     "inventory" -> {
-        val grants = event.rows("items") { Grant(it.getLong("grant_id"), it.getLong("cosmetic_id"), it.text("kind"), it.text("name"), it.decorationKey()?.takeIf { k -> k.revision > 0 }) }
+        val grants = event.rows("items") { Grant(it.getLong("grant_id"), it.getLong("cosmetic_id"), it.text("kind"), it.text("name"), it.decorationKey()?.takeIf { k -> k.revision > 0 },
+            if (it.text("kind") == "title") it.emblem() else null) }
         change { it.copy(grants = grants, worn = event.ids("equipped")) }
     }
     "debug" -> {

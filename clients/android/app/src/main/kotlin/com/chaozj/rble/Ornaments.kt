@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,22 +40,28 @@ internal fun JSONObject.decorationKey(): DecorationKey? {
     return if (asset > 0 && revision >= 0) DecorationKey(asset, revision, optBoolean("motion")) else null
 }
 internal fun String.titleInk(): Color? {
-    if (length !in listOf(7, 9) || !startsWith('#')) return null
-    return substring(1, 7).toIntOrNull(16)?.let { Color(0xFF000000.toInt() or it) }
+    if ((length != 7 && length != 9) || !startsWith('#')) return null
+    if (substring(1).any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+    val rgb = substring(1, 7).toInt(16)
+    val alpha = if (length == 9) substring(7).toIntOrNull(16) ?: return null else 255
+    return Color((alpha shl 24) or rgb)
 }
 
-internal data class Emblem(val key: DecorationKey?, val label: String, val color: Color? = null)
+internal data class Emblem(val key: DecorationKey?, val label: String, val color: Color? = null,
+    val imageOnly: Boolean = false, val background: Color? = null)
 internal data class Worn(
     val avatar: DecorationKey? = null, val frame: DecorationKey? = null,
     val titles: List<Emblem> = emptyList(), val badges: List<Emblem> = emptyList(),
     val bubble: DecorationKey? = null, val profile: DecorationKey? = null, val background: DecorationKey? = null,
 )
+internal fun JSONObject.emblem() = Emblem(decorationKey(), text("label").trim().ifBlank { text("name") },
+    text("color").titleInk(), optBoolean("image_only"), text("background_color").titleInk())
+
 internal fun JSONObject.equipment(): Worn {
     val data = optJSONObject("equipment") ?: return Worn()
     fun one(name: String) = data.optJSONArray(name)?.optJSONObject(0)?.decorationKey()
-    fun named(name: String) = data.rows(name) {
-        Emblem(it.decorationKey(), it.text("label").trim(), it.text("color").titleInk())
-    }.filter { it.label.isNotEmpty() && it.label.length <= 128 && it.label.none(Char::isISOControl) }
+    fun named(name: String) = data.rows(name) { it.emblem() }
+        .filter { it.label.isNotEmpty() && it.label.length <= 128 && it.label.none(Char::isISOControl) }
     return Worn(one("avatar"), one("avatar_frame"), named("title").take(16),
         named("badge").take(16), one("chat_bubble"), one("profile_background"), one("ui_background"))
 }
@@ -97,7 +105,7 @@ internal fun decoration(ref: DecorationKey?): Decoration? {
 @Composable
 internal fun Art(art: Artwork, modifier: Modifier, alpha: Float = 1f, cover: Boolean = false,
     insets: List<Int> = emptyList(), contain: Boolean = false) {
-    ThemeArtwork(art.path, modifier.graphicsLayer {
+    ThemeArtwork(art.path, if (insets.size == 4) modifier else modifier.graphicsLayer {
         scaleX = art.scale
         scaleY = art.scale
         translationX = art.dx * size.width
@@ -107,19 +115,32 @@ internal fun Art(art: Artwork, modifier: Modifier, alpha: Float = 1f, cover: Boo
 }
 
 @Composable
-internal fun TitlePlate(title: Emblem, limit: Dp) {
+internal fun TitlePlate(title: Emblem, limit: Dp, preview: Artwork? = null) {
     val plate = decoration(title.key)
-    val gradient = plate?.gradient.orEmpty().map { it.copy(alpha = 0.11f) }
-    val ink = plate?.ink ?: title.color ?: Color(0xFF383B8C)
-    val surface = when {
-        title.key != null || ink.luminance() <= 0.13f -> Color(0xFFEDEEFE)
+    val artwork = preview ?: plate?.base
+    if (title.imageOnly) {
+        if (artwork != null) {
+            val aspect = artwork.width.toFloat() / artwork.height.coerceAtLeast(1)
+            val width = minOf(limit, 19.dp * aspect)
+            Box(Modifier.size(width, width / aspect).semantics { contentDescription = title.label }) {
+                ThemeArtwork(artwork.path, Modifier.matchParentSize(),
+                    artwork.motion.takeIf { LocalAnimations.current }, artwork.opacity, artwork.looping, contain = true)
+            }
+        }
+        return
+    }
+    val ink = title.color ?: plate?.ink ?: Color(0xFF383B8C)
+    val gradient = plate?.gradient.orEmpty()
+    val surface = title.background ?: when {
+        artwork != null || gradient.size > 1 -> Color.Transparent
+        ink.luminance() <= 0.13f -> Color(0xFFEDEEFE)
         ink.luminance() >= 0.18f -> Color.Black
         else -> Color.White
     }
     Box(Modifier.widthIn(max = limit).clip(RoundedCornerShape(5.dp)).background(surface)) {
         if (gradient.size > 1) Box(Modifier.matchParentSize().background(Brush.horizontalGradient(gradient)))
-        if (plate != null) Art(plate.base, Modifier.matchParentSize(), 0.12f)
-        Text(title.label, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1,
+        if (artwork != null) Art(artwork, Modifier.matchParentSize())
+        Text(title.label, Modifier.padding(horizontal = 3.dp, vertical = 1.dp), maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = ink,
             style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
     }
@@ -170,7 +191,7 @@ internal fun BadgeLine(badges: List<Emblem>, limit: Dp, expand: () -> Unit) {
 internal fun Nameplate(worn: Worn, all: Boolean = false) {
     if (worn.titles.isEmpty() && worn.badges.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (worn.titles.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp),
+        if (worn.titles.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             worn.titles.take(if (all) 16 else 2).forEach { TitlePlate(it, if (all) 240.dp else 92.dp) }
             if (!all && worn.titles.size > 2) Small("+${worn.titles.size - 2}")
@@ -206,7 +227,11 @@ internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean, bare: Bo
     val image = decoration(key)?.takeIf { !forum && it.padding.size == 4 }
     val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
         bottomStart = if (mine) 16.dp else 5.dp, bottomEnd = if (mine) 5.dp else 16.dp)
-    val surface = if (forum || image != null) Modifier else Modifier.clip(shape)
+    val surface = when {
+        image != null -> Modifier
+        forum -> Modifier.background(colors.surface)
+        else -> Modifier.clip(shape).background(colors.surface)
+    }
     val padding = when {
         forum -> PaddingValues(0.dp)
         image != null -> {
@@ -215,8 +240,8 @@ internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean, bare: Bo
         }
         else -> PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     }
-    Box(surface.background(colors.surface)) {
-        if (image != null) Art(image.base, Modifier.matchParentSize(), 0.19f, insets = image.insets)
+    Box(surface) {
+        if (image != null) Art(image.base, Modifier.matchParentSize(), insets = image.insets)
         Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(3.dp)) { content(image) }
         image?.corner?.let { corner ->
             val width = minOf(88.dp, 30.dp * (corner.width.toFloat() / corner.height.coerceAtLeast(1)))

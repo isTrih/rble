@@ -203,7 +203,7 @@ private fun AuthorLines(item: Message, outgoing: Boolean, original: Boolean) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (count > 0) Row(Modifier.clickable { expanded = true }, horizontalArrangement = Arrangement.spacedBy(3.dp),
+                if (count > 0) Row(Modifier.clickable { expanded = true }, horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     titles.take(count).forEach { TitlePlate(it, limit) }
                     if (titles.size > count) Text("+${titles.size - count}", style = MaterialTheme.typography.labelSmall)

@@ -369,9 +369,9 @@ private struct AuthorLine: View {
             HStack(spacing: 4) {
                 if !titles.isEmpty {
                     Button { expanded = true } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 2) {
                             ForEach(titles.prefix(2)) { item in
-                                TitlePlate(item: item).frame(maxWidth: 88).fixedSize(horizontal: false, vertical: true)
+                                TitlePlate(item: item, limit: 88)
                             }
                             if titles.count > 2 { Text("+\(titles.count - 2)").fixedSize() }
                         }

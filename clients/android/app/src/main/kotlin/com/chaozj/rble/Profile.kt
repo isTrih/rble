@@ -255,7 +255,10 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                             items(state.grants, key = { it.id }) { grant ->
                                 val wearing = grant.id in state.worn
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    decoration(grant.art)?.let { skin ->
+                                    if (grant.title != null) {
+                                        TitlePlate(grant.title, 88.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                    } else decoration(grant.art)?.let { skin ->
                                         Box(Modifier.size(if (grant.kind == "badge") 64.dp else 36.dp, 36.dp)) {
                                             Art(skin.base, Modifier.matchParentSize(), contain = true)
                                             skin.layers.forEach { Art(it, Modifier.matchParentSize(), contain = true) }

@@ -71,6 +71,18 @@ private fun template(kind: String) = when (kind) {
 }
 
 @Composable
+private fun TitleColor(label: String, value: String, palette: List<String>, change: (String) -> Unit) {
+    AdminField("$label · #RRGGBB 或 #RRGGBBAA", value) { change(it.trim()) }
+    FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (hex in palette) {
+            Box(Modifier.size(44.dp).semantics { contentDescription = "$label $hex" }
+                .clickable { change(hex) }.padding(9.dp).background(checkNotNull(hex.titleInk()), CircleShape))
+        }
+        TextButton(onClick = { change("") }) { Text("默认") }
+    }
+}
+
+@Composable
 internal fun EditAsset(hub: AdminHub) {
     val original = hub.row
     val asset = remember { original.optJSONObject("asset") ?: JSONObject() }
@@ -86,9 +98,22 @@ internal fun EditAsset(hub: AdminHub) {
     var width by remember { mutableStateOf(asset.optInt("width", 128).toString()) }
     var height by remember { mutableStateOf(asset.optInt("height", 128).toString()) }
     var style by remember { mutableStateOf(original.formatted("style")) }
-    var illustrated by remember { mutableStateOf(asset.has("static_key")) }
-    val needsImage = kind != "title" || illustrated
+    var titleMode by remember {
+        mutableStateOf(when {
+            base.isBlank() -> "text"
+            style.asObject()?.text("text").isNullOrBlank() -> "image"
+            else -> "overlay"
+        })
+    }
+    val needsImage = kind != "title" || titleMode != "text"
+    val pictureOnly = kind == "title" && titleMode == "image"
+    val options = remember(style) { style.asObject() }
+    val title = options?.text("text").orEmpty()
+    val color = options?.text("text_color").orEmpty().ifBlank { options?.text("color").orEmpty() }
+    val background = options?.text("background_color").orEmpty()
+    val emblem = Emblem(null, if (pictureOnly) name else title, color.titleInk(), pictureOnly, background.titleInk())
     var render by remember { mutableStateOf(asset.formatted("render")) }
+    val opacity = remember(render) { (render.asObject()?.optDouble("opacity", 1.0) ?: 1.0).toFloat().coerceIn(0f, 1f) }
     var preview by remember { mutableStateOf(false) }
     var manual by remember { mutableStateOf(false) }
     var thumbnail by remember { mutableStateOf<String?>(null) }
@@ -132,8 +157,10 @@ internal fun EditAsset(hub: AdminHub) {
         onDispose { if (MediaFiles.importingArt) MediaFiles.cancel() }
     }
     fun payload(): JSONObject? {
+        val metadata = style.asObject() ?: return null
+        if (pictureOnly) listOf("text", "text_color", "color", "background_color", "gradient").forEach(metadata::remove)
         val body = obj("name" to name, "kind" to kind, "active" to active, "description" to description,
-            "sort_order" to (order.toIntOrNull() ?: return null), "style" to (style.asObject() ?: return null))
+            "sort_order" to (order.toIntOrNull() ?: return null), "style" to metadata)
         if (!needsImage) return body
         if (kind == "chat_bubble" && (edges == null || edges[1] + edges[3] >= (width.toIntOrNull() ?: 0) ||
             edges[0] + edges[2] >= (height.toIntOrNull() ?: 0))) return null
@@ -148,32 +175,28 @@ internal fun EditAsset(hub: AdminHub) {
             kind = it
             style = template(it)
             fitArtwork()
-            illustrated = base.isNotBlank()
+            titleMode = if (base.isBlank()) "text" else "image"
         }
         AdminField("名称", name) { name = it }
         if (kind == "title") {
-            val options = style.asObject()
-            val title = options?.text("text").orEmpty()
-            val color = options?.text("text_color").orEmpty().ifBlank { options?.text("color").orEmpty() }
-            fun setColor(value: String) {
-                options?.let {
-                    it.remove("text_color")
-                    it.put("color", value.ifBlank { null })
-                    style = it.toString(2)
+            Choices("头衔样式", titleMode, linkedMapOf("text" to "文字", "image" to "纯图片",
+                "overlay" to "图片和文字"), !MediaFiles.importingArt) { titleMode = it }
+            if (!pictureOnly) {
+                fun update(key: String, value: String) {
+                    val next = style.asObject() ?: return
+                    if (key == "color") next.remove("text_color")
+                    if (value.isBlank()) next.remove(key) else next.put(key, value)
+                    style = next.toString(2)
                 }
-            }
-            AdminField("头衔文字", title) { value ->
-                options?.let { style = it.put("text", value).toString(2) }
-            }
-            AdminField("主题色 · #RRGGBB", color) { setColor(it.trim()) }
-            FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (hex in listOf("#394CC2", "#007967", "#A04007", "#AD3457", "#8343AE", "#37475E")) {
-                    Box(Modifier.size(44.dp).semantics { contentDescription = "主题色 $hex" }
-                        .clickable { setColor(hex) }.padding(9.dp).background(checkNotNull(hex.titleInk()), CircleShape))
+                AdminField("头衔文字", title) { update("text", it) }
+                TitleColor("文字颜色", color, listOf("#394CC2", "#007967", "#A04007", "#AD3457", "#8343AE", "#FFFFFF")) {
+                    update("color", it)
                 }
+                TitleColor("背景颜色", background, listOf("#EDEEFE", "#D4F3EC", "#FFE7C5", "#FFE1ED", "#F3E6FF", "#37475E")) {
+                    update("background_color", it)
+                }
+                if (!needsImage && title.isNotBlank()) TitlePlate(emblem, 220.dp)
             }
-            if (title.isNotBlank()) Nameplate(Worn(titles = listOf(Emblem(null, title, color.titleInk()))), all = true)
-            Option("使用图片底板", illustrated) { if (!MediaFiles.importingArt) illustrated = it }
         }
         AdminField("说明", description, 4) { description = it }
         AdminField("排序", order) { order = it }
@@ -198,8 +221,14 @@ internal fun EditAsset(hub: AdminHub) {
             if (base.isBlank()) Small("选取后直传素材，动态 WebP 自动生成静态首帧。")
             val w = width.toIntOrNull() ?: 0
             val h = height.toIntOrNull() ?: 0
-            if (kind == "chat_bubble" && path != null && edges != null && w in 1..4096 && h in 1..4096) {
-                SliceEditor(path, w, h, edges.fitGuides(w, h)) { values ->
+            if (path != null && w in 1..8192 && h in 1..8192 && kind == "title") {
+                TitlePlate(emblem, 220.dp, Artwork(path, w, h, null, 1f, 0f, 0f, opacity, false))
+            }
+            if (kind == "chat_bubble" && path != null && edges != null && w in 1..8192 && h in 1..8192) {
+                val padding = options?.optJSONArray("padding")?.takeIf { it.length() == 4 }?.let { a ->
+                    List(4) { a.optInt(it, 0).coerceIn(0, 32) }
+                } ?: listOf(8, 12, 8, 12)
+                SliceEditor(path, w, h, edges.fitGuides(w, h), padding, color.titleInk(), opacity) { values ->
                     style.asObject()?.let { style = it.put("insets", JSONArray(values)).toString(2) }
                 }
                 if (edges[1] + edges[3] >= w || edges[0] + edges[2] >= h) Small("九宫格中心至少要保留一个像素。")
@@ -231,6 +260,7 @@ internal fun EditAsset(hub: AdminHub) {
                 else save()
             }
         }, enabled = !hub.busy && !MediaFiles.importingArt && (!needsImage || base.isNotBlank()) && name.isNotBlank()
-            && (kind != "title" || !style.asObject()?.text("text").isNullOrBlank())) { Text("保存装扮") }
+            && (kind != "title" || pictureOnly || (title.isNotBlank() && (color.isBlank() || emblem.color != null)
+                && (background.isBlank() || emblem.background != null)))) { Text("保存装扮") }
     }
 }

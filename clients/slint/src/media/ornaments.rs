@@ -1,7 +1,7 @@
 //! Only visible rows ask for decoration pixels. Decoding happens on a single
 //! worker, and all Slint images stay in a bounded, account-local UI pool.
 use crate::{
-    ArtworkLayer, Skin, State,
+    ArtworkLayer, CutLines, Patch, Skin, State,
     controller::{artwork::decode, with_app},
 };
 use rble_desktop::{Artwork, Decoration, DecorationKey, render::TexturePool};
@@ -113,24 +113,17 @@ impl Surface {
         Some(Self { still, frames })
     }
     fn layer(self, item: &Artwork, insets: Option<[u16; 4]>) -> ArtworkLayer {
-        let image = |pixels: Pixels| {
-            let mut img = Image::from_rgba8(pixels);
-            if let Some(edges) = insets {
-                let size = img.size();
-                let [t, r, b, l] =
-                    slices(edges, [item.width, item.height], [size.width, size.height]);
-                img.set_nine_slice_edges(t, r, b, l);
-            }
-            img
-        };
         let delays = item
             .motion
             .as_ref()
             .map(|m| m.delays.iter().map(|v| *v as i32).collect::<Vec<_>>())
             .unwrap_or_default();
         ArtworkLayer {
-            still: image(self.still),
-            frames: model(self.frames.into_iter().map(image).collect()),
+            cuts: insets
+                .map(|v| cuts(v, [item.width, item.height]))
+                .unwrap_or_default(),
+            still: Image::from_rgba8(self.still),
+            frames: model(self.frames.into_iter().map(Image::from_rgba8).collect()),
             delays: model(delays),
             alpha: item.opacity,
             looping: item.looping,
@@ -141,7 +134,62 @@ impl Surface {
     }
 }
 
-pub(crate) fn slices(edges: [u16; 4], source: [u32; 2], target: [u32; 2]) -> [u16; 4] {
+pub(crate) fn cuts([top, right, bottom, left]: [u16; 4], [w, h]: [u32; 2]) -> CutLines {
+    if u32::from(left) + u32::from(right) >= w || u32::from(top) + u32::from(bottom) >= h {
+        return CutLines::default();
+    }
+    CutLines {
+        width: w as i32,
+        height: h as i32,
+        top: top.into(),
+        right: right.into(),
+        bottom: bottom.into(),
+        left: left.into(),
+    }
+}
+
+// Never change the source cuts to make a small message fit. A single scale
+// for all four caps keeps the aspect ratio, with a pixel left for the center.
+pub(crate) fn patches(c: CutLines, w: i32, h: i32, width: f32, height: f32) -> ModelRc<Patch> {
+    if w <= 0 || h <= 0 || width <= 0. || height <= 0. {
+        return ModelRc::default();
+    }
+    let [t, r, b, l] = slices(
+        [c.top, c.right, c.bottom, c.left].map(|n| n as u16),
+        [c.width as u32, c.height as u32],
+        [w as u32, h as u32],
+    )
+    .map(i32::from);
+    let scale = 1f32
+        .min((width - 1.) / (c.left + c.right).max(1) as f32)
+        .min((height - 1.) / (c.top + c.bottom).max(1) as f32)
+        .max(0.);
+    let edge = |size: i32, cap: i32| if size == 0 { 0. } else { cap as f32 * scale };
+    let xs = [0, l, w - r, w];
+    let ys = [0, t, h - b, h];
+    let dx = [0., edge(l, c.left), width - edge(r, c.right), width];
+    let dy = [0., edge(t, c.top), height - edge(b, c.bottom), height];
+    let mut out = Vec::with_capacity(9);
+    for row in 0..3 {
+        for col in 0..3 {
+            let patch = Patch {
+                sx: xs[col],
+                sy: ys[row],
+                sw: xs[col + 1] - xs[col],
+                sh: ys[row + 1] - ys[row],
+                x: dx[col],
+                y: dy[row],
+                w: dx[col + 1] - dx[col],
+                h: dy[row + 1] - dy[row],
+            };
+            if patch.sw > 0 && patch.sh > 0 && patch.w > 0. && patch.h > 0. {
+                out.push(patch);
+            }
+        }
+    }
+    model(out)
+}
+fn slices(edges: [u16; 4], source: [u32; 2], target: [u32; 2]) -> [u16; 4] {
     let axis = |a: u16, b: u16, src: u32, dst: u32| {
         if src == 0 || dst == 0 {
             return [0, 0];
@@ -303,6 +351,29 @@ pub fn accept(key: DecorationKey, data: Option<Box<Decoration>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nine_slice_preserves_marker_positions_and_covers_the_target() {
+        use slint::Model;
+        let make = |width, height| patches(cuts([8, 12, 14, 16], [128, 96]), 64, 48, width, height);
+        let large = make(250., 60.);
+        assert_eq!(large.row_count(), 9);
+        let top_left = large.row_data(0).unwrap();
+        assert_eq!(
+            (top_left.sw, top_left.sh, top_left.w, top_left.h),
+            (8, 4, 16., 8.)
+        );
+        let center = large.row_data(4).unwrap();
+        assert_eq!((center.sx, center.sy, center.sw, center.sh), (8, 4, 50, 37));
+        assert_eq!(
+            (center.x, center.y, center.w, center.h),
+            (16., 8., 222., 38.)
+        );
+        let small = make(15., 30.);
+        let cap = small.row_data(8).unwrap();
+        assert_eq!((cap.w, cap.h, cap.sw, cap.sh), (6., 7., 6, 7));
+        assert_eq!(small.row_data(4).unwrap().w, 1.);
+        assert_eq!(small.iter().map(|p| p.w * p.h).sum::<f32>(), 450.);
+    }
     #[test]
     fn slice_caps_preserve_a_center_even_in_small_animated_tiles() {
         assert_eq!(slices([8, 12, 8, 6], [160, 80], [80, 40]), [4, 6, 4, 3]);

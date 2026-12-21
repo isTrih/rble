@@ -1,5 +1,6 @@
+import { WindowLight } from "chrome.slint";
 import { ListView } from "std-widgets.slint";
-import { Member, ListRow } from "state.slint";
+import { Member, ListRow, State } from "state.slint";
 import { DeviceMark, Colors, Caption, Rich, Tool } from "controls.slint";
 
 component Participant inherits Rectangle {
@@ -46,7 +47,7 @@ component VoiceButton inherits Tool {
 
 export component VoiceWindow inherits Window {
     title:"Rble · 语音";
-    no-frame:true;always-on-top:true;background:transparent;
+    no-frame:true;always-on-top:true;background:State.apple?transparent:white;
     // Only the initial size belongs to Slint. Changing the preferred size
     // makes winit reset the panel's native resizability and Win32 styles.
     // size_overlay applies the expanded size at the current display scale.
@@ -70,7 +71,7 @@ export component VoiceWindow inherits Window {
     private property <length> people-height:content-height - 124px - (chat-available?chat-height:0px);
     callback action(string);
     Rectangle {
-        background:white;border-radius:22px;clip:true;
+        background:white;border-radius:State.apple?22px:8px;clip:true;
         opacity:root.foreground?1.0:0.82;
         WindowMoveArea {
             height:72px;y:0px;
@@ -109,7 +110,7 @@ export component VoiceWindow inherits Window {
                 Tool {width:31px;height:32px;border-radius:15px;label:root.expanded?"收起详情":"展开成员和新消息";
                     icon:root.expanded?@image-url("../../assets/lucide/chevron-up.svg"):@image-url("../../assets/lucide/chevron-down.svg");
                     clicked=>{root.action("expand");}}
-                Tool {width:29px;height:32px;border-radius:14px;label:"关闭悬浮窗，保持通话";
+                WindowLight {width:29px;height:32px;fill:#ff6159;label:"关闭悬浮窗，保持通话";
                     icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.action("close");}}
             }
         }

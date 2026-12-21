@@ -105,8 +105,9 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
             val (top, right, bottom, left) = insets
             val x = sliceAxis(left, right, w.toFloat() / sourceWidth, w)
             val y = sliceAxis(top, bottom, h.toFloat() / sourceHeight, h)
-            val dx = destinationAxis(left, right, x, density, width)
-            val dy = destinationAxis(top, bottom, y, density, height)
+            val scale = capScale(density, width, height, left + right, top + bottom)
+            val dx = destinationAxis(left, right, x, scale, width)
+            val dy = destinationAxis(top, bottom, y, scale, height)
             onDrawBehind {
                 val offset = origin()
                 for (col in 0..2) for (row in 0..2) {
@@ -132,6 +133,10 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
         }
     })
 }
+
+// Shrink both axes together only when the original corners cannot fit.
+internal fun capScale(density: Float, width: Int, height: Int, horizontal: Int, vertical: Int) =
+    minOf(density, (width - 1f) / maxOf(1, horizontal), (height - 1f) / maxOf(1, vertical))
 
 // A cap rounded away by the decoder cannot cover a strip of the destination.
 internal fun destinationAxis(start: Int, end: Int, source: IntArray, density: Float, length: Int): IntArray {

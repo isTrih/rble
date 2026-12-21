@@ -1,6 +1,30 @@
 import SwiftUI
 import ImageIO
 
+/// Source cuts are immutable. A narrow destination uniformly scales all
+/// corners by changing image density, never by moving the original guides.
+struct BubbleSlices {
+    let scale: CGFloat
+    let caps: EdgeInsets
+
+    init(edges: [Int], source: CGSize, pixels: CGSize, target: CGSize) {
+        func axis(_ first: Int, _ last: Int, _ decoded: CGFloat, _ original: CGFloat) -> (CGFloat, CGFloat) {
+            let ratio = decoded / max(1, original)
+            let a = min(max(0, decoded - 1), (CGFloat(first) * ratio).rounded())
+            let b = min(max(0, decoded - a - 1), (CGFloat(last) * ratio).rounded())
+            return (a, b)
+        }
+        let (left, right) = axis(edges[3], edges[1], pixels.width, source.width)
+        let (top, bottom) = axis(edges[0], edges[2], pixels.height, source.height)
+        let density = max(pixels.width / max(1, source.width), pixels.height / max(1, source.height),
+                          (left + right) / max(1, target.width - 1),
+                          (top + bottom) / max(1, target.height - 1))
+        scale = density
+        caps = EdgeInsets(top: top / density, leading: left / density,
+                          bottom: bottom / density, trailing: right / density)
+    }
+}
+
 /// The shared Rust layer supplies bounded local PNGs only. A sheet has a
 /// single decoded buffer. No display link runs while the scene is inactive.
 struct ThemeArtwork: View {
@@ -50,17 +74,6 @@ struct ThemeArtwork: View {
         return loaded
     }
 
-    private func caps(_ image: CGImage, size: CGSize) -> EdgeInsets {
-        guard let insets, insets.count == 4 else { return .init() }
-        // Always leave a center pixel, including when a row is narrower than both caps.
-        let x = min(CGFloat(image.width) / CGFloat(sourceWidth),
-                    max(0, size.width - 1) / CGFloat(max(1, insets[1] + insets[3])))
-        let y = min(CGFloat(image.height) / CGFloat(sourceHeight),
-                    max(0, size.height - 1) / CGFloat(max(1, insets[0] + insets[2])))
-        return EdgeInsets(top: floor(CGFloat(insets[0]) * y), leading: floor(CGFloat(insets[3]) * x),
-                          bottom: floor(CGFloat(insets[2]) * y), trailing: floor(CGFloat(insets[1]) * x))
-    }
-
     var body: some View {
         GeometryReader { box in
             if let image = (motion == nil ? nil : frame) ?? still {
@@ -68,9 +81,14 @@ struct ThemeArtwork: View {
                 if cover {
                     paint.resizable().scaledToFill()
                         .frame(width: box.size.width, height: box.size.height).clipped()
-                } else {
-                    paint.resizable(capInsets: caps(image, size: box.size), resizingMode: .stretch)
+                } else if let insets, insets.count == 4 {
+                    let slice = BubbleSlices(edges: insets, source: CGSize(width: sourceWidth, height: sourceHeight),
+                                             pixels: CGSize(width: image.width, height: image.height), target: box.size)
+                    Image(decorative: image, scale: slice.scale)
+                        .resizable(capInsets: slice.caps, resizingMode: .stretch)
                         .frame(width: box.size.width, height: box.size.height)
+                } else {
+                    paint.resizable().frame(width: box.size.width, height: box.size.height)
                 }
             }
         }
@@ -127,8 +145,11 @@ struct Decoration: Decodable {
     let textColor, linkColor: UInt32?
     let gradient: [UInt32]
 
-    var margins: EdgeInsets {
-        guard let p = padding, p.count == 4 else { return .init() }
+    var margins: EdgeInsets { Self.margins(padding ?? []) }
+
+    static func margins(_ values: [Int]) -> EdgeInsets {
+        guard values.count == 4 else { return .init(top: 8, leading: 12, bottom: 8, trailing: 12) }
+        let p = values.map { max(0, $0) }
         return EdgeInsets(top: CGFloat(min(32, p[0])), leading: CGFloat(min(32, p[3])),
                           bottom: CGFloat(min(32, p[2])), trailing: CGFloat(min(32, p[1])))
     }
@@ -172,6 +193,7 @@ struct ArtworkView: View {
     let art: Artwork
     var cover = false
     var allowOverflow = false
+    var natural = false
     var insets: [Int]?
 
     var body: some View {
@@ -179,8 +201,9 @@ struct ArtworkView: View {
             ThemeArtwork(path: art.path, animation: model.theme.animations ? art.motion : nil,
                          looping: art.looping, cover: cover, insets: insets,
                          sourceWidth: art.width, sourceHeight: art.height)
-                .scaleEffect(art.scale)
-                .offset(x: box.size.width * art.dx, y: box.size.height * art.dy)
+                .scaleEffect(natural || insets != nil ? 1 : art.scale)
+                .offset(x: natural || insets != nil ? 0 : box.size.width * art.dx,
+                        y: natural || insets != nil ? 0 : box.size.height * art.dy)
                 .opacity(art.opacity)
         }
         .modifier(ArtworkBounds(allowOverflow: allowOverflow))
@@ -221,35 +244,65 @@ extension Color {
     static func titleInk(_ hex: String?) -> Color? {
         guard let hex, [7, 9].contains(hex.utf8.count), hex.hasPrefix("#"),
               let rgb = UInt32(hex.dropFirst().prefix(6), radix: 16) else { return nil }
-        return .artwork(rgb)
+        guard hex.utf8.count == 9 else { return .artwork(rgb) }
+        guard let alpha = UInt8(hex.suffix(2), radix: 16) else { return nil }
+        return .artwork(rgb).opacity(Double(alpha) / 255)
+    }
+}
+
+struct TitleText: View {
+    let value: String
+    let ink: Color
+    let surface: Color
+    var limit: CGFloat
+    var skin: Decoration?
+    var draftPath: String?
+    var draftOpacity: Double = 1
+
+    var body: some View {
+        Glyphs.label(value).font(.caption2.weight(.semibold)).lineLimit(1)
+            .foregroundStyle(ink)
+            .padding(.horizontal, 3).padding(.vertical, 1)
+            .frame(maxWidth: limit)
+            .fixedSize(horizontal: true, vertical: true)
+            .background {
+                surface
+                if let draftPath {
+                    ThemeArtwork(path: draftPath, cover: false).opacity(draftOpacity)
+                } else if let skin {
+                    if !skin.gradient.isEmpty {
+                        LinearGradient(colors: skin.gradient.map(Color.artwork), startPoint: .leading, endPoint: .trailing)
+                    }
+                    ArtworkView(art: skin.base)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 4))
     }
 }
 
 struct TitlePlate: View {
     let item: Equipment.Item
+    var limit: CGFloat = 192
+    static let maxHeight: CGFloat = 19
+
     var body: some View {
         DecorationReader(key: item.art) { skin in
-            let color = skin?.textColor.map(Color.artwork) ?? Color.titleInk(item.color) ?? .iris
-            Glyphs.label(item.text ?? "").fontWeight(.semibold)
-                .foregroundStyle(color)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background {
-                    if item.textOnly == true {
-                        color.titleSurface
-                    } else {
-                        Color.softIris
-                    }
-                    if let skin {
-                        if !skin.gradient.isEmpty {
-                            LinearGradient(colors: skin.gradient.map(Color.artwork), startPoint: .leading, endPoint: .trailing)
-                                .opacity(0.11)
-                        }
-                        ArtworkView(art: skin.base).opacity(0.12)
-                    }
+            if item.imageOnly == true {
+                if let art = skin?.base {
+                    let width = min(limit, Self.maxHeight * art.ratio)
+                    ArtworkView(art: art, natural: true)
+                        .frame(width: width, height: width / art.ratio)
+                } else {
+                    Color.clear.frame(width: 0, height: Self.maxHeight)
                 }
-                .clipShape(.rect(cornerRadius: 5))
-                .accessibilityLabel("头衔 " + (item.text ?? ""))
+            } else {
+                let ink = Color.titleInk(item.color) ?? skin?.textColor.map(Color.artwork) ?? .iris
+                TitleText(value: item.text ?? "", ink: ink,
+                          surface: Color.titleInk(item.backgroundColor) ?? ink.titleSurface, limit: limit, skin: skin)
+            }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("头衔 " + (item.text ?? ""))
     }
 }
 
@@ -271,8 +324,7 @@ struct ChatSkin: ViewModifier {
                 .frame(maxWidth: forum ? .infinity : nil, alignment: .leading)
                 .background {
                     if let skin {
-                        Color.white
-                        ArtworkView(art: skin.base, insets: skin.insets).opacity(0.19)
+                        ArtworkView(art: skin.base, insets: skin.insets)
                     } else if !forum {
                         Color.white
                             .clipShape(.rect(topLeadingRadius: 16, bottomLeadingRadius: mine ? 16 : 5,

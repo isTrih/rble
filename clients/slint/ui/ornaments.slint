@@ -8,6 +8,7 @@ export component ArtLayer inherits Rectangle {
     in property <bool> cover;
     in property <bool> contain;
     in property <bool> overflow;
+    in property <bool> natural;
     private property <int> step:0;
     private property <bool> moving: !root.frozen && State.painting && State.theme-animations && !State.playing
         && !State.viewer && art.frames.length>1 && art.delays.length==art.frames.length;
@@ -16,13 +17,24 @@ export component ArtLayer inherits Rectangle {
     private property <image> still: art.still;
     changed still => { root.step=0; }
     clip:!overflow;
-    if art.still.width>0: Image {
-        width:root.width*root.art.zoom; height:root.height*root.art.zoom;
-        x:(root.width - self.width)/2 + root.width*root.art.dx;
-        y:(root.height - self.height)/2 + root.height*root.art.dy;
-        source:root.moving && root.step<root.art.frames.length ? root.art.frames[root.step] : root.art.still;
+    private property <image> frame: moving && step<art.frames.length ? art.frames[step] : art.still;
+    if root.frame.width>0 && root.art.cuts.width==0: Image {
+        width:root.width*(root.natural?1:root.art.zoom);height:root.height*(root.natural?1:root.art.zoom);
+        x:root.natural?0px:(root.width - self.width)/2 + root.width*root.art.dx;
+        y:root.natural?0px:(root.height - self.height)/2 + root.height*root.art.dy;
+        source:root.frame;
         image-fit:root.contain?ImageFit.contain:root.cover?ImageFit.cover:ImageFit.fill;
         opacity:root.art.alpha;
+    }
+    // Each slice samples the same texture and frame. Do not crop or tint a
+    // bubble with its parent rectangle, or stretch the four corner motifs.
+    if root.art.cuts.width>0: Rectangle {
+        for patch in State.patches(root.art.cuts,root.frame.width,root.frame.height,root.width / 1px,root.height / 1px): Image {
+            x:patch.x*1px;y:patch.y*1px;width:patch.w*1px;height:patch.h*1px;
+            source:root.frame;image-fit:fill;opacity:root.art.alpha;
+            source-clip-x:patch.sx;source-clip-y:patch.sy;
+            source-clip-width:patch.sw;source-clip-height:patch.sh;
+        }
     }
     Timer {
         running:root.moving && (root.art.looping || root.step+1<root.art.frames.length);

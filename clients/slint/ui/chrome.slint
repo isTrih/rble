@@ -1,34 +1,37 @@
 import { State } from "state.slint";
 import { Colors } from "controls.slint";
 
-// Keep the platform's familiar order, with a larger hit target than the dot.
-component WindowButton inherits Rectangle {
+// One hit target per light, independent of the painted circle. Reveal all
+// three glyphs together so they stay readable as the pointer moves across.
+export component WindowLight inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <color> fill;
-    in property <bool> close-button;
+    in property <bool> reveal;
+    in property <bool> enabled:true;
+    out property <bool> hovered:hit.has-hover;
     callback clicked;
-    width:State.apple?22px:35px;
-    height:26px;
-    accessible-role:button;
-    accessible-label:root.label;
-    accessible-action-default=>{root.clicked();}
+    width:22px;height:26px;
+    accessible-role:button;accessible-label:label;accessible-enabled:enabled;
+    accessible-action-default=>{if root.enabled {root.clicked();}}
     Tooltip {text:@markdown("\{root.label}");}
     Rectangle {
-        width:State.apple?14px:31px;height:State.apple?14px:24px;
-        border-radius:State.apple?7px:9px;
-        background: State.apple ? hit.pressed?root.fill.darker(15%):root.fill :
-            hit.pressed || hit.has-hover ? root.close-button?#ffe0e6:#e4eaf8 : transparent;
-        border-width:focus.has-focus ? 1px : 0px; border-color:Colors.iris;
-        if !State.apple || hit.has-hover || focus.has-focus: Image {
-            source:root.icon; width: State.apple?10px:14px;height:self.width;
-            colorize: State.apple? #242438bd : root.close-button && hit.has-hover ? Colors.warning : #485679;
+        width:14px;height:14px;border-radius:7px;
+        background:!root.enabled?#92dbaa:hit.pressed?root.fill.darker(14%):root.fill;
+        border-width:focus.has-focus?1.5px:0.75px;
+        border-color:focus.has-focus?Colors.iris:#19213e21;
+        if root.enabled && (root.reveal || hit.has-hover || focus.has-focus): Image {
+            source:root.icon;width:10px;height:10px;colorize:#201929bd;
         }
     }
     focus:=FocusScope {
+        enabled:root.enabled;
         key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.clicked();return accept;}return reject;}
     }
-    hit:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
+    hit:=TouchArea {
+        mouse-cursor:root.enabled?MouseCursor.pointer:MouseCursor.default;
+        clicked=>{if root.enabled {root.clicked();}}
+    }
 }
 
 export component WindowFrame inherits Rectangle {
@@ -38,31 +41,33 @@ export component WindowFrame inherits Rectangle {
     in-out property <bool> zoomed;
     in-out property <bool> iconic;
     callback dismiss;
-    border-radius:root.zoomed?0px:18px;
+    // DWM supplies the outer mask on Windows 11. Keep an opaque base behind
+    // clipped children so the DX12 surface never exposes black corner pixels.
+    border-radius:root.zoomed?0px:State.apple?18px:8px;
     background:white;clip:true;
     WindowMoveArea {
         y:0px;height:34px;
         Rectangle {
             background:root.fixed ? @linear-gradient(100deg,#e4e8ff,#daeaff) : #f7f9ff;
             HorizontalLayout {
-                x:State.apple?(parent.width - self.width)/2:14px;
-                width:self.preferred-width;spacing:6px;
-                if !root.fixed: Image {source:@image-url("../../assets/rble.svg");image-fit:contain;width:23px;}
-                Text {text:root.label;color:#384360;vertical-alignment:center;font-size:14px;font-weight:720;}
+                width:min(self.preferred-width,max(0px,parent.width - 180px));spacing:6px;
+                x:(parent.width - self.width)/2;
+                if !root.fixed: Image {source:@image-url("../../assets/rble.svg");image-fit:contain;width:21px;}
+                Text {text:root.label;color:#384360;vertical-alignment:center;font-size:14px;font-weight:680;overflow:elide;}
             }
         }
         TouchArea {double-clicked=>{if !root.fixed {root.zoomed=!root.zoomed;}}}
         HorizontalLayout {
-            width:self.preferred-width;x:State.apple?10px:parent.width - self.width - 7px;
-            padding-top:4px;padding-bottom:4px;
-            if State.apple: WindowButton {label:"关闭";close-button:true;fill:#ff827e;icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.dismiss();}}
-            WindowButton {label:"最小化";fill:#ffcb68;icon:@image-url("../../assets/lucide/minus.svg");clicked=>{if root.tray {State.action("minimize");}else{root.iconic=true;}}}
-            if !root.fixed: WindowButton {
-                label:root.zoomed?"还原":"最大化";fill:#57d9a0;
-                icon:root.zoomed?@image-url("../../assets/lucide/copy.svg"):State.apple?@image-url("../../assets/lucide/maximize-2.svg"):@image-url("../../assets/lucide/square.svg");
+            x:10px;width:self.preferred-width;padding-top:4px;padding-bottom:4px;
+            private property <bool> reveal:close-light.hovered || yellow.hovered || green.hovered;
+            close-light:=WindowLight {label:"关闭";reveal:parent.reveal;fill:#ff6159;icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.dismiss();}}
+            yellow:=WindowLight {label:"最小化";reveal:parent.reveal;fill:#ffbd44;icon:@image-url("../../assets/lucide/minus.svg");clicked=>{if root.tray {State.action("minimize");}else{root.iconic=true;}}}
+            green:=WindowLight {
+                label:root.fixed?"登录窗口大小固定":root.zoomed?"还原":"最大化";reveal:parent.reveal;
+                enabled:!root.fixed;fill:#2acb67;
+                icon:root.zoomed?@image-url("../../assets/lucide/copy.svg"):@image-url("../../assets/lucide/maximize-2.svg");
                 clicked=>{root.zoomed=!root.zoomed;}
             }
-            if !State.apple: WindowButton {label:"关闭";close-button:true;icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.dismiss();}}
         }
     }
     Rectangle {y:34px;height:parent.height - self.y;@children}

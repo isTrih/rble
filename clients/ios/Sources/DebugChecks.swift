@@ -4,6 +4,7 @@ import AVFAudio
 import AVFoundation
 import ActivityKit
 import UIKit
+import SwiftUI
 
 /// Exercise the actual protocol using an isolated, loopback-only CA. This
 /// code is excluded from both release and device builds. No mic is opened.
@@ -51,7 +52,21 @@ enum DebugChecks {
         guard !model.interrupted, model.phase == "offline" else { throw Failure(step: "canceljoin") }
     }
 
+    private static func checkDecorations() throws {
+        let pixels = CGSize(width: 100, height: 100)
+        let slice = BubbleSlices(edges: [20, 20, 20, 20], source: pixels, pixels: pixels,
+                                 target: CGSize(width: 300, height: 21))
+        let tight = TitleText(value: "队长", ink: .white, surface: .blue, limit: 88)
+        let wide = TitleText(value: String(repeating: "队长", count: 12), ink: .white, surface: .blue, limit: 88)
+        guard slice.scale == 2, slice.caps.leading == 10, slice.caps.top == 10,
+              Color.titleInk("#ABCDEF00") != nil, Color.titleInk("#ABCDEFXY") == nil,
+              let a = ImageRenderer(content: tight).uiImage, a.size.width < 48,
+              let b = ImageRenderer(content: wide).uiImage, b.size.width <= 88
+        else { throw Failure(step: "compact titles and proportional nine-slice corners") }
+    }
+
     private static func presentation() throws {
+        try checkDecorations()
         try routes()
         let src = "https://player.bilibili.com/player.html?isOutside=true&bvid=BV1Y3mfzdEeC&autoplay=0&page=2"
         let video = VideoLink(src: src, label: "视频")
@@ -332,7 +347,7 @@ enum DebugChecks {
                       still.corner != nil else { throw Failure(step: "nine slice") }
             }
             if still.kind == "avatar_frame", still.layers.count != 1 { throw Failure(step: "frame layer") }
-            if still.kind == "title", (still.textColor ?? 0xFFFFFF) >= 0x555555 { throw Failure(step: "contrast") }
+            if still.kind == "title", still.textColor != 0xF9FFFF { throw Failure(step: "original title color") }
             if still.kind == "badge" || still.kind == "avatar" { continue }
             key.motion = true
             guard still.canAnimate, let moving = await model.files.decoration(key),
@@ -634,6 +649,11 @@ enum DebugChecks {
             var status = "FAIL setup"
             defer { try? status.write(to: base.appending(path: "result"), atomically: true, encoding: .utf8) }
             do {
+                if env["RBLE_SMOKE_DECORATIONS"] == "1" {
+                    try checkDecorations()
+                    status = "PASS compact titles and nine-slice"
+                    return
+                }
                 let sample = Data(#"{"title":[{"id":1,"label":"👩‍💻 队长"}],"badge":[{"id":2,"label":"首发"},{"id":3},{"id":4,"label":"控制\u0007字符"}]}"#.utf8)
                 let equipment = try JSONDecoder().decode(Equipment.self, from: sample)
                 guard equipment.nameplate == "👩‍💻 队长", equipment.badges.map(\.id) == [2] else {
