@@ -178,6 +178,8 @@ mod tests {
         places[0].preview.can_join = true;
         places[0].preview.members.push(chat::Occupant {
             id: 30,
+            portrait: None,
+            managed_mute: None,
             nickname: "Member".into(),
             platform: Some("ios".into()),
             quality: None,

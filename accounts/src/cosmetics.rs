@@ -4,7 +4,10 @@ use crate::{
     security::valid_text,
     users::Page,
 };
-use rble_protocol::media::{Media, Purpose};
+use rble_protocol::{
+    bubble::BubbleTextBox,
+    media::{Media, Purpose},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -177,9 +180,11 @@ struct Style {
     #[serde(skip_serializing_if = "Option::is_none")]
     background_color: Option<String>,
     link_color: Option<String>,
-    // [top, right, bottom, left] in source pixels; never CSS strings.
+    // Insets are source pixels. Padding remains available to older clients.
     insets: Option<[u16; 4]>,
     padding: Option<[u16; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_box: Option<BubbleTextBox>,
     corner: Option<AssetDescriptor>,
     layers: Vec<AssetDescriptor>,
     scale: Option<f32>,
@@ -233,7 +238,12 @@ impl Cosmetic {
             check(self.kind == "title" && s.text.is_some())?;
         }
         if self.kind != "chat_bubble" {
-            check(s.insets.is_none() && s.padding.is_none() && s.corner.is_none())?
+            check(
+                s.insets.is_none()
+                    && s.padding.is_none()
+                    && s.text_box.is_none()
+                    && s.corner.is_none(),
+            )?
         }
         if self.kind != "avatar_frame" {
             check(s.layers.is_empty())?
@@ -245,7 +255,8 @@ impl Cosmetic {
                 check(
                     l + r < asset.width
                         && t + b < asset.height
-                        && s.padding.is_some_and(|p| p.iter().all(|v| *v <= 1024))
+                        && s.padding
+                            .map_or(s.text_box.is_some(), |p| p.iter().all(|v| *v <= 1024))
                         && s.text_color.is_some()
                         && s.link_color.is_some(),
                 )?;
@@ -272,10 +283,18 @@ pub fn save(
     now: i64,
     actor: &Actor,
     id: Option<i64>,
-    i: Cosmetic,
+    mut i: Cosmetic,
 ) -> Result<Value> {
     actor.require(P::COSMETICS_MANAGE)?;
     i.validate()?;
+    if let Some(cell) = i.style.text_box {
+        let asset = i.asset.as_ref().ok_or(Error::bad("invalid_cosmetic"))?;
+        let (padding, _) = cell
+            .projection(asset.width, asset.height)
+            .ok_or(Error::bad("invalid_text_box"))?;
+        // New editors own the glyph, older readers still get useful margins.
+        i.style.padding = Some(padding.map(|v| v.min(32)));
+    }
     let mut sources = BTreeSet::new();
     for descriptor in i.asset.iter().chain(&i.style.corner).chain(&i.style.layers) {
         if let Some(upload) = descriptor.managed_upload(db)? {
@@ -546,6 +565,55 @@ pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
 /// A public card can be sent to the UI before an asset is cached.
 pub fn public_equipment(db: &Connection, user: i64, now: i64) -> Result<rble_protocol::Equipment> {
     loadout(db, user, now, reference)
+}
+
+/// Resolve only already-visible accounts in one lookup. The selected personal
+/// avatar is a fallback, never a second visible face underneath worn art.
+pub(crate) fn portraits(
+    db: &Connection,
+    now: i64,
+    accounts: impl Iterator<Item = i64>,
+) -> Result<BTreeMap<i64, rble_protocol::chat::Portrait>> {
+    let ids: BTreeSet<_> = accounts.collect();
+    let mut portraits = BTreeMap::<i64, rble_protocol::chat::Portrait>::new();
+    if ids.is_empty() {
+        return Ok(portraits);
+    }
+    let mut stmt = db.prepare_cached(
+        "WITH visible(account) AS (SELECT value FROM json_each(?1))
+         SELECT p.account,NULL,NULL,p.asset_id,NULL FROM visible v
+         JOIN personal_avatars p ON p.account=v.account AND p.selected=1
+         JOIN accounts a ON a.id=p.account AND NOT a.disabled
+         UNION ALL
+         SELECT e.account,e.kind,e.cosmetic,c.asset_id,c.revision FROM visible v
+         JOIN equipped_cosmetics e ON e.account=v.account AND e.kind IN ('avatar','avatar_frame')
+         JOIN accounts a ON a.id=e.account AND NOT a.disabled
+         JOIN cosmetic_grants g ON g.id=e.grant_id AND g.account=e.account
+         JOIN cosmetics c ON c.id=e.cosmetic AND c.active
+         WHERE g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?2)",
+    )?;
+    let mut rows = stmt.query(params![serde_json::to_string(&ids)?, now])?;
+    while let Some(r) = rows.next()? {
+        let portrait = portraits.entry(r.get(0)?).or_default();
+        let asset_id = r.get(3)?;
+        if let Some(kind) = r.get::<_, Option<String>>(1)? {
+            if kind == "avatar" {
+                portrait.avatar_asset_id = Some(asset_id);
+            }
+            portrait.equipment.insert(
+                kind,
+                vec![rble_protocol::CosmeticRef {
+                    id: r.get(2)?,
+                    asset_id,
+                    revision: r.get(4)?,
+                    ..Default::default()
+                }],
+            );
+        } else {
+            portrait.avatar_asset_id.get_or_insert(asset_id);
+        }
+    }
+    Ok(portraits)
 }
 
 fn reference(r: &rusqlite::Row<'_>) -> rusqlite::Result<rble_protocol::CosmeticRef> {

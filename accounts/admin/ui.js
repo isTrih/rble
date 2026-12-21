@@ -122,6 +122,7 @@ export function errorText(code) {
     config_changed:t("线上配置已变化，请保留草稿内容并刷新后再发布。","This revision has changed. Copy your draft and refresh before publishing."),
     role_exists:t("角色名称已存在。","That role name is already taken."),
     invalid_override:t("请选择有效的作用域和权限。","Check the scope and permissions."),
+    invalid_text_box:t("请把字框完整放在气泡原图内。","Keep the entire glyph box within the bubble image."),
     invalid_cosmetic:t("请检查资产键、尺寸、颜色和样式约束。","Check the object keys, dimensions, colors and styling."),
     animation_pair_required:t("动态资产键和格式需要一起填写。","Supply both the animation key and format."),
     invalid_expiry:t("到期时间必须晚于现在。","Expiry must be in the future."),

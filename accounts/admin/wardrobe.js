@@ -1,3 +1,4 @@
+import {bubbleEditor} from "./bubble.js"
 import {
   api, badge, box, button, confirm, date, edit, el, expand, field, group, hint, input,
   jsonField, list, modal, number, object, run, select, t, table, toast,
@@ -25,13 +26,8 @@ function styleFields(kind,original) {
     delete more.background_color
   }
   if(kind==="chat_bubble") {
-    const sides=[t("上","Top"),t("右","Right"),t("下","Bottom"),t("左","Left")]
-    const edges=(label,name,values,max)=>el("fieldset",{},el("legend",{},label),
-      box("edges",sides.map((caption,i)=>field(caption,number(name+i,values?.[i]??8,0,max)))))
-    controls.push(edges(t("九宫格拉伸边距（像素）","Nine-slice insets (px)"),"inset",insets,8192),
-      edges(t("文字内边距（像素）","Text padding (px)"),"padding",padding,1024),
-      box("grid",field(t("文字颜色","Text color"),input("text_color",text_color??"#172148",{required:true})),
-        field(t("链接颜色","Link color"),input("link_color",link_color??"#3949C4",{required:true}))))
+    controls.push(bubbleEditor({insets,padding,text_color,link_color,text_box:more.text_box},!original))
+    delete more.text_box
   } else if(text && kind!=="title") more.text=text
   if(kind!=="chat_bubble") Object.assign(more,compact({text_color:kind==="title"?null:text_color,link_color}))
   return box("stack",controls,expand(t("其他样式","Other styles"),jsonField("JSON","style",more)))
@@ -53,6 +49,11 @@ function descriptor(v,kind) {
   }
   if (kind==="chat_bubble") {
     const edges=prefix=>[0,1,2,3].map(i=>+v[prefix+i])
+    if(v.glyph==="yes") {
+      const x=+v.glyph_x,y=+v.glyph_y,size=+v.glyph_size
+      if(size<1||x+size>+v.width||y+size>+v.height) throw new Error("invalid_text_box")
+      style.text_box={x,y,size}
+    } else delete style.text_box
     Object.assign(style,{text_color:v.text_color,link_color:v.link_color,insets:edges("inset"),padding:edges("padding")})
   }
   return {

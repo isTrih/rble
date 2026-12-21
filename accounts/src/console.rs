@@ -43,6 +43,7 @@ async fn file(Path(name): Path<String>) -> Result<Response, Error> {
         "access.js" => (js, include_str!("../admin/access.js")),
         "rooms.js" => (js, include_str!("../admin/rooms.js")),
         "media.js" => (js, include_str!("../admin/media.js")),
+        "bubble.js" => (js, include_str!("../admin/bubble.js")),
         "wardrobe.js" => (js, include_str!("../admin/wardrobe.js")),
         _ => return Err(Error::NOT_FOUND),
     };

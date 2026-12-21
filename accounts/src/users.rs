@@ -3,7 +3,7 @@ use crate::{
     policy::{self, Actor, Permissions as P},
     security::{digest, random_key, valid_code, valid_text},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -163,6 +163,12 @@ pub fn voice_mute(
             Some(id),
             json!({"muted":input.muted}),
         )?;
+        if let Some(channel) = db.query_row(
+            "SELECT instance FROM voice_sessions WHERE account=? AND server=1 AND joined_at IS NOT NULL AND last_seen>?",
+            params![id, now - 5], |r| r.get::<_, String>(0)
+        ).optional()? {
+            crate::directory::presence_changed(db, now, &channel)?;
+        }
     }
     Ok(json!({"ok":true}))
 }
@@ -367,6 +373,13 @@ pub fn list_users(
             );
         }
         list.push(u);
+    }
+    let portraits =
+        crate::cosmetics::portraits(db, now, list.iter().filter_map(|u| u["id"].as_i64()))?;
+    for user in &mut list {
+        if let Some(portrait) = user["id"].as_i64().and_then(|id| portraits.get(&id)) {
+            user["portrait"] = json!(portrait);
+        }
     }
     Ok(json!({"users":list,"serverTime":now,"presence":presence}))
 }

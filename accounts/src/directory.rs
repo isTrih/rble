@@ -246,6 +246,8 @@ fn preview(
              WHERE v.server=1 AND v.instance=? AND v.joined_at IS NOT NULL AND v.last_seen>? AND NOT a.disabled
              ORDER BY a.nickname COLLATE NOCASE,v.account")?
             .query_map(params![c.instance, now-5], |r| Ok(Occupant {
+                portrait: None,
+                managed_mute: None,
                 id: r.get(0)?,
                 nickname: r.get(1)?,
                 quality: r.get::<_,Option<String>>(2)?.and_then(|s|serde_json::from_str(&s).ok()),
@@ -355,8 +357,19 @@ pub struct Browse {
 }
 pub fn community(db: &Connection, now: i64, actor: &Actor, query: Browse) -> Result<Value> {
     let mut view = load(db, now, actor, false, true)?;
+    let ids: Vec<_> = view
+        .previews
+        .values()
+        .flat_map(|p| p.members.iter().map(|m| m.id))
+        .collect();
+    let portraits = crate::cosmetics::portraits(db, now, ids.iter().copied())?;
+    let controls = crate::policy::voice_controls(db, actor, &ids)?;
+    for member in view.previews.values_mut().flat_map(|p| &mut p.members) {
+        member.portrait = portraits.get(&member.id).cloned();
+        member.managed_mute = controls.get(&member.id).copied();
+    }
     if query.inbox {
-        view.direct = crate::chat::direct::list(db, actor)?;
+        view.direct = crate::chat::direct::list(db, now, actor)?;
     }
     Ok(json!(view))
 }

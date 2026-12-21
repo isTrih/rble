@@ -1,5 +1,6 @@
 //! Shared wire data only. Parsing, authorization and storage belong to the server.
 #![forbid(unsafe_code)]
+pub mod bubble;
 pub mod chat;
 pub mod config;
 pub mod media;
@@ -10,7 +11,7 @@ pub mod resources;
 /// Ownership identifiers and expiry times belong to private inventory only.
 pub type Equipment = std::collections::BTreeMap<String, Vec<CosmeticRef>>;
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CosmeticRef {
     pub id: i64,
     pub asset_id: i64,

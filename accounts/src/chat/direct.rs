@@ -64,14 +64,14 @@ pub(crate) fn is_private(db: &Connection, key: &str) -> Result<bool> {
         .exists([key])?)
 }
 
-fn items(db: &Connection, account: i64, one: Option<&str>) -> Result<Vec<Direct>> {
+fn items(db: &Connection, now: i64, account: i64, one: Option<&str>) -> Result<Vec<Direct>> {
     let sql = format!(
         "SELECT c.channel,c.instance,a.nickname,last.summary,
        (SELECT count(*) FROM (SELECT 1 FROM messages m WHERE m.instance=d.instance
          AND m.author=a.id AND m.content IS NOT NULL AND m.id>coalesce(
            (SELECT message FROM channel_reads WHERE account=?1 AND instance=d.instance),0)
          LIMIT 100)),
-       last.id,last.created_at,sender.nickname
+       last.id,last.created_at,sender.nickname,a.id
        {PAIR}
        LEFT JOIN messages last ON last.id=(SELECT m.id FROM messages m WHERE m.instance=d.instance
          AND m.content IS NOT NULL ORDER BY m.id DESC LIMIT 1)
@@ -82,7 +82,7 @@ fn items(db: &Connection, account: i64, one: Option<&str>) -> Result<Vec<Direct>
        ORDER BY last.id DESC,c.channel DESC"
     );
     let mut stmt = db.prepare_cached(&sql)?;
-    let list = stmt
+    let mut list: Vec<Direct> = stmt
         .query_map(params![account, one], |r| {
             Ok(Direct {
                 room: Listing {
@@ -95,6 +95,7 @@ fn items(db: &Connection, account: i64, one: Option<&str>) -> Result<Vec<Direct>
                 },
                 preview: Preview {
                     can_browse: true,
+                    peer_id: Some(r.get(8)?),
                     latest: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     unread: r.get(4)?,
                     latest_id: r.get::<_, Option<i64>>(5)?.unwrap_or_default(),
@@ -105,10 +106,18 @@ fn items(db: &Connection, account: i64, one: Option<&str>) -> Result<Vec<Direct>
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let portraits =
+        crate::cosmetics::portraits(db, now, list.iter().filter_map(|d| d.preview.peer_id))?;
+    for direct in &mut list {
+        direct.preview.portrait = direct
+            .preview
+            .peer_id
+            .and_then(|id| portraits.get(&id).cloned());
+    }
     Ok(list)
 }
-pub(crate) fn list(db: &Connection, actor: &Actor) -> Result<Vec<Direct>> {
-    items(db, actor.id, None)
+pub(crate) fn list(db: &Connection, now: i64, actor: &Actor) -> Result<Vec<Direct>> {
+    items(db, now, actor.id, None)
 }
 
 /// Runs under the normal immediate writer transaction. Simultaneous calls
@@ -168,7 +177,7 @@ pub(crate) fn open(db: &Connection, now: i64, actor: &Actor, peer: i64) -> Resul
     };
     // Opening an empty conversation should not notify the other member.
     Ok(json!(
-        items(db, actor.id, Some(&key))?
+        items(db, now, actor.id, Some(&key))?
             .pop()
             .ok_or(Error::NOT_FOUND)?
     ))

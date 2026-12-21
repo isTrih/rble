@@ -134,6 +134,11 @@ dialog [role=alert]:not(:empty) {margin-top:16px}
 .footer {justify-content:flex-end;padding-top:14px;border-top:1px solid var(--line)}
 fieldset {padding:10px 14px 14px;border:1px solid var(--line);border-radius:10px;min-width:0}
 legend {font-size:.9rem}
+.bubble-proof {width:100%;background:#edf0f8;border-radius:12px;touch-action:none;cursor:grab}
+.bubble-proof:active {cursor:grabbing}
+.swatch {display:grid;grid-template-columns:minmax(0,1fr) 48px;align-items:end;gap:8px}
+.swatch input[type=color] {padding:2px;height:38px;cursor:pointer}
+.edges[hidden] {display:none}
 .edges {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .layout-section {display:grid;gap:12px;background:var(--soft);padding:14px;border-radius:10px}
 .layout-section input {flex:1;min-width:124px}

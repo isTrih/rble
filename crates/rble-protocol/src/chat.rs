@@ -125,8 +125,17 @@ impl Mention {
     }
 }
 
+/// Public portrait only. No ownership IDs, grants or private member details.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Portrait {
+    pub avatar_asset_id: Option<i64>,
+    pub equipment: crate::Equipment,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TargetChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait: Option<Portrait>,
     pub target: Mention,
     pub name: String,
 }
@@ -378,6 +387,12 @@ impl Measurements {
 /// A permission-filtered snapshot. Never include device IDs, versions, session IDs or IPs.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Occupant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait: Option<Portrait>,
+    /// Present only to moderators allowed to act on this member. Independent
+    /// of client mute and of the native voice server's other restrictions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_mute: Option<bool>,
     pub id: i64,
     pub nickname: String,
     /// The device family of the current call, independent of concurrent logins.
@@ -388,6 +403,11 @@ pub struct Occupant {
 }
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Preview {
+    /// The other participant in a direct conversation, even before any post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait: Option<Portrait>,
     pub can_join: bool,
     pub can_browse: bool,
     pub announcement: String,

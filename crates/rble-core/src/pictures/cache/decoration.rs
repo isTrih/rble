@@ -3,6 +3,7 @@
 //! displaying the still. Unsupported formats never replace a working still.
 use super::*;
 use crate::{config::Resources, upload::Asset};
+use rble_protocol::bubble::{BubbleTextBox, bubble_layout};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
@@ -39,6 +40,8 @@ pub struct Decoration {
     /// Top, right, bottom, left in original pixels. Never platform font units.
     pub insets: Option<[u16; 4]>,
     pub padding: Option<[u16; 4]>,
+    /// Logical units per original pixel for the fixed nine-slice edges.
+    pub bubble_scale: f32,
     pub text_color: Option<u32>,
     pub link_color: Option<u32>,
     pub gradient: Vec<u32>,
@@ -74,6 +77,7 @@ struct Style {
     corner: Option<Layer>,
     insets: Option<[u16; 4]>,
     padding: Option<[u16; 4]>,
+    text_box: Option<BubbleTextBox>,
     color: Option<String>,
     text_color: Option<String>,
     link_color: Option<String>,
@@ -115,11 +119,18 @@ impl Style {
             let [t, r, b, l] = self.insets.ok_or_else(invalid)?.map(u32::from);
             if l + r >= base.width
                 || t + b >= base.height
+                || self
+                    .text_box
+                    .is_some_and(|cell| !cell.fits(base.width, base.height))
                 || !self.padding.is_some_and(|p| p.iter().all(|v| *v <= 1024))
             {
                 return Err(invalid());
             }
-        } else if self.corner.is_some() || self.insets.is_some() || self.padding.is_some() {
+        } else if self.text_box.is_some()
+            || self.corner.is_some()
+            || self.insets.is_some()
+            || self.padding.is_some()
+        {
             return Err(invalid());
         }
         Ok(())
@@ -292,6 +303,12 @@ impl PreviewStore {
             None
         };
         let can_animate = base.can_animate || layers.iter().chain(&corner).any(|l| l.can_animate);
+        let (padding, bubble_scale) = bubble_layout(
+            style.text_box,
+            [base.width, base.height],
+            style.insets.unwrap_or_default(),
+            style.padding.unwrap_or_default(),
+        );
         Ok(Decoration {
             kind,
             base,
@@ -299,7 +316,8 @@ impl PreviewStore {
             corner,
             can_animate,
             insets: style.insets,
-            padding: style.padding,
+            padding: style.padding.map(|_| padding),
+            bubble_scale,
             text_color: style.text_color.or(style.color).as_deref().and_then(color),
             link_color: style.link_color.as_deref().and_then(color),
             gradient: style.gradient.iter().filter_map(|c| color(c)).collect(),

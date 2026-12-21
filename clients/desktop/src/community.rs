@@ -3,7 +3,7 @@
 use super::{Emit, Update, room::Intent, timeline::Invalidation};
 use rble_core::{
     Error, Result, Session,
-    chat::{Community, Destination, Mention, Mode, Preview, TargetChoice},
+    chat::{Community, Destination, Mention, Mode, Portrait, Preview, TargetChoice},
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -14,6 +14,7 @@ use tokio::{
 
 #[derive(Clone, Serialize)]
 pub struct Choice {
+    pub portrait: Option<Portrait>,
     pub member: Option<i64>,
     pub kind: &'static str,
     pub name: String,
@@ -28,6 +29,7 @@ impl From<TargetChoice> for Choice {
         };
         Self {
             member,
+            portrait: item.portrait,
             kind,
             name: item.name,
             token: item.target.token(),

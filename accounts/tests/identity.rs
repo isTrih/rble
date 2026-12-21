@@ -768,6 +768,38 @@ async fn ordered_titles_survive_slot_conflicts_and_partial_revocation() {
 }
 
 #[tokio::test]
+async fn bubble_text_box_validates_source_bounds_and_preserves_legacy_padding() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let a = token(&admin);
+    for (kind, x, y, size) in [
+        ("badge", 8, 8, 32),
+        ("chat_bubble", 0, 0, 0),
+        ("chat_bubble", 97, 0, 32),
+        ("chat_bubble", 0, 97, 32),
+        ("chat_bubble", 65535, 0, 1),
+    ] {
+        let mut body = item(kind);
+        body["style"]["text_box"] = json!({"x":x,"y":y,"size":size});
+        f.post("admin/cosmetics", a, body, 400).await;
+    }
+    let mut body = item("chat_bubble");
+    let cell = json!({"x":32,"y":48,"size":32});
+    body["style"]["text_box"] = cell.clone();
+    body["style"].as_object_mut().unwrap().remove("padding");
+    let created = f.post("admin/cosmetics", a, body.clone(), 200).await;
+    let path = format!("admin/cosmetics/{}", created["id"]);
+    body["style"]["insets"] = json!([25, 35, 10, 14]);
+    f.call("PUT", &path, a, body, 200).await;
+    let list = f.get("cosmetics", a, 200).await;
+    let saved = &list["items"][0]["style"];
+    assert_eq!(saved["text_box"], cell);
+    assert_eq!(saved["padding"], json!([24, 32, 24, 16]));
+    assert_eq!(saved["insets"], json!([25, 35, 10, 14]));
+    assert_eq!(saved["text_color"], "#121212");
+}
+
+#[tokio::test]
 async fn all_cosmetics_validate_ownership_order_and_expiry() {
     let f = Fixture::new();
     let admin = f.admin().await;
@@ -1701,6 +1733,7 @@ async fn console_is_opt_in_origin_bound_and_ephemeral() {
     for path in [
         "/admin/",
         "/admin/app.js",
+        "/admin/bubble.js",
         "/admin/people.js",
         "/admin/config.js",
         "/admin/releases.js",

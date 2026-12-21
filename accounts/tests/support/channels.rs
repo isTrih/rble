@@ -78,6 +78,7 @@ async fn moderation_restricts_voice_without_revoking_device_or_overriding_owner(
     f.bridge().await;
     let admin = f.admin().await;
     let user = f.register("alice", SEED, 201).await;
+    f.public_catalog().await;
     let path = format!("admin/users/{}/voice-mute", id(&user));
     let mute = json!({"muted":true});
     f.call("PUT", &path, token(&user), mute.clone(), 403).await;
@@ -90,6 +91,16 @@ async fn moderation_restricts_voice_without_revoking_device_or_overriding_owner(
     )
     .await;
     f.admit(&user, ALICE, ROOT).await;
+    let member = |view: Value| view["previews"][ROOT]["members"][0].clone();
+    assert_eq!(
+        member(f.get("community", token(&admin), 200).await)["managed_mute"],
+        false
+    );
+    assert!(
+        member(f.get("community", token(&user), 200).await)
+            .get("managed_mute")
+            .is_none()
+    );
     let refresh = json!({"op":"refresh","server":1,"connections":[{"connection":ALICE,"sequence":2,
           "channel":0,"instance":ROOT,"text":true}]});
     for _ in 0..2 {
@@ -99,6 +110,15 @@ async fn moderation_restricts_voice_without_revoking_device_or_overriding_owner(
         .get(&format!("admin/users?q={}", id(&user)), token(&admin), 200)
         .await;
     assert_eq!(users["users"][0]["voice_muted"], true);
+    assert_eq!(
+        member(f.get("community", token(&admin), 200).await)["managed_mute"],
+        true
+    );
+    assert!(
+        member(f.get("community", token(&user), 200).await)
+            .get("managed_mute")
+            .is_none()
+    );
     assert_eq!(users["users"][0]["can_voice_mute"], true);
     let reply = f.voice_request(refresh.clone()).await;
     assert_eq!(reply["live"], json!([ALICE]));
@@ -1325,6 +1345,69 @@ async fn text_forums_and_message_threads_share_moderation_but_not_the_timeline()
 }
 
 #[tokio::test]
+async fn portrait_is_scoped_to_visible_members_and_tracks_unequip() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let owner = f.admin().await;
+    let alice = f.register("alice", SEED, 201).await;
+    let bob = f.register("bob", SEED, 201).await;
+    let (a, b, admin) = (token(&alice), token(&bob), token(&owner));
+    let mut worn = Vec::new();
+    for kind in ["avatar", "avatar_frame", "badge"] {
+        let cosmetic = f.post("admin/cosmetics", admin, item(kind), 200).await;
+        let grant = f
+            .post(
+                &format!("admin/users/{}/grants", id(&bob)),
+                admin,
+                json!({"cosmetic_id":cosmetic["id"]}),
+                200,
+            )
+            .await;
+        worn.push(grant["id"].clone());
+    }
+    let equip = f
+        .call("PUT", "me/equipment", b, json!({"grant_ids":worn}), 200)
+        .await;
+    f.admit(&bob, BOB, ROOT).await;
+    let guarded = f.get("community", a, 200).await;
+    assert_eq!(guarded["previews"][ROOT]["members"], json!([]));
+    f.public_catalog().await;
+    let open = f
+        .call("PUT", &format!("direct/{}", id(&bob)), a, Value::Null, 200)
+        .await;
+    let portrait = &open["preview"]["portrait"];
+    assert_eq!(
+        portrait["avatar_asset_id"],
+        equip["equipment"]["avatar"][0]["asset_id"]
+    );
+    assert_eq!(portrait["equipment"]["avatar_frame"][0]["revision"], 1);
+    assert!(portrait["equipment"].get("badge").is_none());
+    for private in ["grant_id", "expires_at", "username", "device_id"] {
+        assert!(!portrait.to_string().contains(private));
+    }
+    let inbox = f.get("community?inbox=true", a, 200).await;
+    assert_eq!(&inbox["previews"][ROOT]["members"][0]["portrait"], portrait);
+    assert_eq!(&inbox["direct"][0]["preview"]["portrait"], portrait);
+    assert_eq!(
+        &f.get("community/targets?q=bob", a, 200).await[0]["portrait"],
+        portrait
+    );
+    assert_eq!(
+        &f.get("admin/users?q=bob", admin, 200).await["users"][0]["portrait"],
+        portrait
+    );
+    f.call("PUT", "me/equipment", b, json!({"grant_ids":[]}), 200)
+        .await;
+    let inbox = f.get("community?inbox=true", a, 200).await;
+    assert!(
+        inbox["previews"][ROOT]["members"][0]
+            .get("portrait")
+            .is_none()
+    );
+    assert!(inbox["direct"][0]["preview"].get("portrait").is_none());
+}
+
+#[tokio::test]
 async fn private_pair_cannot_be_read_or_moderated_by_an_outsider() {
     let f = Fixture::new();
     f.bridge().await;
@@ -1336,6 +1419,7 @@ async fn private_pair_cannot_be_read_or_moderated_by_an_outsider() {
     let peer = format!("direct/{}", id(&bob));
     f.call("PUT", &peer, b, Value::Null, 404).await;
     let pair = f.call("PUT", &peer, a, Value::Null, 200).await;
+    assert_eq!(pair["preview"]["peer_id"], id(&bob));
     let key = pair["room"]["instance"].as_str().unwrap();
     let channel = pair["room"]["id"].as_u64().unwrap();
     assert!(channel >= 2_100_000_000);
@@ -1374,6 +1458,7 @@ async fn private_pair_cannot_be_read_or_moderated_by_an_outsider() {
             200,
         )
         .await;
+    assert_eq!(reciprocal["preview"]["peer_id"], id(&alice));
     assert_eq!(reciprocal["room"]["instance"], key);
     assert_eq!(reciprocal["preview"]["latest_by"], "alice");
     assert_eq!(reciprocal["preview"]["latest_id"], sent);

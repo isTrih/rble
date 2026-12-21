@@ -23,7 +23,8 @@ pub use rble_core::admin::{
     plugin_file,
 };
 pub use rble_core::pictures::{
-    Artwork, Decoration, DecorationKey, ImportedCosmetic, Motion, PastedPhoto, Preview,
+    Artwork, BubbleTextBox, Decoration, DecorationKey, ImportedCosmetic, Motion, PastedPhoto,
+    Preview, bubble_layout,
 };
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;

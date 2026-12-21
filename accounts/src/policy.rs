@@ -125,30 +125,79 @@ impl Actor {
     }
 }
 
+/// Aggregate role grants once, whether authorizing one request or projecting
+/// controls for an entire voice roster. Resource overrides cannot grant admin rights.
+#[derive(Default)]
+struct Grants {
+    bits: i64,
+    priority: i64,
+    owner: bool,
+}
+
+impl Grants {
+    fn add(&mut self, role: i64, rank: i64, mask: i64) {
+        self.priority = self.priority.max(rank);
+        self.bits |= mask;
+        self.owner |= role == OWNER;
+    }
+
+    fn permissions(&self) -> i64 {
+        // Peer addresses are restricted to built-in administrators.
+        if self.owner {
+            self.bits
+        } else {
+            self.bits & !P::IP_HISTORY_VIEW.bits()
+        }
+    }
+}
+
+pub(crate) fn voice_controls(
+    db: &Connection,
+    actor: &Actor,
+    members: &[i64],
+) -> Result<std::collections::BTreeMap<i64, bool>> {
+    let mut controls = std::collections::BTreeMap::new();
+    if members.is_empty() || !actor.permissions.contains(P::USERS_MANAGE) {
+        return Ok(controls);
+    }
+    let mut stmt = db.prepare_cached(
+        "WITH visible(account) AS (SELECT DISTINCT value FROM json_each(?1))
+         SELECT v.account, r.id,r.priority,r.permissions,m.account IS NOT NULL
+         FROM visible v JOIN roles r ON r.id=1 OR r.id IN (SELECT role FROM user_roles WHERE account=v.account)
+         LEFT JOIN voice_mutes m ON m.account=v.account
+         WHERE v.account<>?2 AND NOT EXISTS(SELECT 1 FROM extensions WHERE id=v.account)",
+    )?;
+    let mut rows = stmt.query(params![serde_json::to_string(members)?, actor.id])?;
+    let mut targets = std::collections::BTreeMap::<i64, (Grants, bool)>::new();
+    while let Some(row) = rows.next()? {
+        let (grants, muted) = targets.entry(row.get(0)?).or_default();
+        grants.add(row.get(1)?, row.get(2)?, row.get(3)?);
+        *muted = row.get(4)?;
+    }
+    for (id, (grants, muted)) in targets {
+        let target = Actor {
+            unmetered: false,
+            id,
+            session: String::new(),
+            permissions: P::from_bits(grants.permissions()).ok_or(Error::STORAGE)?,
+            priority: grants.priority,
+            owner: grants.owner,
+        };
+        if !target.owner && actor.can_manage(&target) {
+            controls.insert(id, muted);
+        }
+    }
+    Ok(controls)
+}
+
 pub fn resolve(db: &Connection, id: i64, session: String, scopes: &[(&str, i64)]) -> Result<Actor> {
     let mut roles=db.prepare_cached("SELECT id,priority,permissions FROM roles WHERE id=1 OR id IN (SELECT role FROM user_roles WHERE account=?)")?;
-    let roles = roles
-        .query_map([id], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut bits = 0;
-    let mut priority = 0;
-    let mut owner = false;
-    for (role, rank, mask) in roles {
-        priority = priority.max(rank);
-        bits |= mask;
-        owner |= role == OWNER;
+    let mut grants = Grants::default();
+    let mut rows = roles.query([id])?;
+    while let Some(row) = rows.next()? {
+        grants.add(row.get(0)?, row.get(1)?, row.get(2)?);
     }
-    // Raw peer addresses are restricted to built-in administrators. An
-    // imported or legacy delegated role cannot make them public.
-    if !owner {
-        bits &= !P::IP_HISTORY_VIEW.bits();
-    }
+    let mut bits = grants.permissions();
     let mut lookup=db.prepare_cached("SELECT CASE WHEN o.subject='user' THEN 1000001 ELSE r.priority END AS rank,o.allow,o.deny
         FROM permission_overrides o LEFT JOIN roles r ON o.subject='role' AND r.id=o.subject_id
         WHERE scope=? AND resource=? AND ((o.subject='user' AND o.subject_id=?) OR
@@ -172,8 +221,8 @@ pub fn resolve(db: &Connection, id: i64, session: String, scopes: &[(&str, i64)]
         id,
         session,
         permissions: P::from_bits(bits).ok_or(Error::STORAGE)?,
-        priority,
-        owner,
+        priority: grants.priority,
+        owner: grants.owner,
     })
 }
 pub fn metadata(input: &Value) -> Result<String> {

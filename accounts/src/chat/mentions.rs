@@ -39,6 +39,7 @@ pub(crate) fn search(db: &Connection, now: i64, a: &Actor, query: Search) -> Res
             if q.is_empty() || "全员".contains(q) || "everyone".contains(&q.to_ascii_lowercase())
             {
                 choices.push(TargetChoice {
+                    portrait: None,
                     target: Mention::Everyone,
                     name: "全员".into(),
                 });
@@ -49,6 +50,7 @@ pub(crate) fn search(db: &Connection, now: i64, a: &Actor, query: Search) -> Res
             )?;
             for row in roles.query_map([q], |r| {
                 Ok(TargetChoice {
+                    portrait: None,
                     target: Mention::Role(r.get(0)?),
                     name: r.get(1)?,
                 })
@@ -77,12 +79,26 @@ pub(crate) fn search(db: &Connection, now: i64, a: &Actor, query: Search) -> Res
             continue;
         }
         choices.push(TargetChoice {
+            portrait: None,
             target: Mention::Member(id),
             name,
         });
         count += 1;
         if count == 32 {
             break;
+        }
+    }
+    let portraits = crate::cosmetics::portraits(
+        db,
+        now,
+        choices.iter().filter_map(|c| match c.target {
+            Mention::Member(id) => Some(id),
+            _ => None,
+        }),
+    )?;
+    for choice in &mut choices {
+        if let Mention::Member(id) = choice.target {
+            choice.portrait = portraits.get(&id).cloned();
         }
     }
     Ok(json!(choices))

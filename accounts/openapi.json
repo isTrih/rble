@@ -8134,10 +8134,108 @@
         ],
         "description": "Recent client-reported RTT and server-observed uplink rates per thousand packets. No sample is shown while unknown. Rates are null on TLS and sparse UDP traffic."
       },
+      "Portrait": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "avatar_asset_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "equipment": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "avatar": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "asset_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "asset_id",
+                    "revision"
+                  ]
+                },
+                "maxItems": 1
+              },
+              "avatar_frame": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "asset_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "asset_id",
+                    "revision"
+                  ]
+                },
+                "maxItems": 1
+              }
+            },
+            "required": []
+          }
+        },
+        "required": [
+          "avatar_asset_id",
+          "equipment"
+        ],
+        "description": "Visible portrait only. Worn avatar takes precedence over a selected upload. No private grant details."
+      },
       "Preview": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "peer_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "portrait": {
+            "$ref": "#/components/schemas/Portrait"
+          },
           "can_join": {
             "type": "boolean"
           },
@@ -8179,6 +8277,13 @@
                 },
                 "quality": {
                   "$ref": "#/components/schemas/LinkQuality"
+                },
+                "portrait": {
+                  "$ref": "#/components/schemas/Portrait"
+                },
+                "managed_mute": {
+                  "type": "boolean",
+                  "description": "Only sent to authorized moderators. True if restricted by an administrator, independent of local mute."
                 }
               },
               "required": [
@@ -8434,6 +8539,9 @@
             },
             "target": {
               "$ref": "#/components/schemas/Mention"
+            },
+            "portrait": {
+              "$ref": "#/components/schemas/Portrait"
             }
           },
           "required": [
@@ -11299,6 +11407,40 @@
               }
             ]
           },
+          "text_box": {
+            "description": "Optional one-glyph guide for chat_bubble only. x and y are top-left coordinates, size is the square side in original pixels. The square must fit the right-facing artwork. Saving it derives legacy padding. Font size stays local.",
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8191
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8191
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8192
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "size"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "padding": {
             "anyOf": [
               {
@@ -11364,7 +11506,7 @@
           }
         },
         "required": [],
-        "description": "Nine-slice insets and content padding are [top,right,bottom,left] in source pixels. Opposite insets must sum to less than the corresponding dimension. Keep the original corners, extend each edge along one axis and the center along both. Padding does not change the cuts. Layers apply only to avatar frames. Only titles with text accept background_color (#RRGGBB or #RRGGBBAA)."
+        "description": "Insets are source pixels and fallback padding uses logical units, both ordered [top,right,bottom,left]. Opposite insets must sum to less than the corresponding dimension. Fix the four corners at template scale for every message. Extend edges along one axis and the center along both. text_box determines the text origin independently of insets. For incoming messages mirror only the artwork, corner ornament and left/right margins. Layers apply only to avatar frames. Only titles with text accept background_color (#RRGGBB or #RRGGBBAA)."
       },
       "Cosmetic": {
         "type": "object",
@@ -11506,6 +11648,32 @@
                       "maxLength": 64
                     }
                   }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "style"
+              ],
+              "properties": {
+                "style": {
+                  "required": [
+                    "text_box"
+                  ],
+                  "properties": {
+                    "text_box": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "kind": {
+                  "const": "chat_bubble"
                 }
               }
             }
@@ -12083,6 +12251,9 @@
                 "type": "null"
               }
             ]
+          },
+          "portrait": {
+            "$ref": "#/components/schemas/Portrait"
           },
           "ws_online": {
             "type": "boolean"
