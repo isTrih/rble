@@ -32,21 +32,21 @@ const equip = (priv:boolean) => {
   const item={id,asset_id:id,revision:id,...(priv?{grant_id:id,expires_at:optional(stamp)}:{})};
   return object(Object.fromEntries(kind.enum.map(k=>{
     const shown = k==="badge" || k==="title";
-    const props = shown ? {...item,label:{...text(64,1),description:priv?"The same plain-text fallback shown on public member cards.":k==="title"?"Title text":"Badge name"}} : item;
-    const title = k==="title" ? {color,text_only:{...flag,description:"Render label locally. Do not request art for this asset_id."}} : {};
+    const props = shown ? {...item,label:{...text(64,1),description:priv?"The same plain-text fallback shown on public member cards.":k==="title"?"Title text or the accessible name of an image-only title":"Badge name"}} : item;
+    const title = k==="title" ? {color,background_color:color,image_only:{...flag,description:"Render only the artwork, preserving its aspect ratio. Do not paint the accessible label over it."},text_only:{...flag,description:"Render label locally. Do not request art for this asset_id."}} : {};
     return [k,list(object({...props,...title},Object.keys(priv?item:props)), shown?16:1)];
   })),[]);
 };
 const account = {id,username,nickname:text(48),level:integer(),xp:integer(),disabled:flag,createdAt:stamp,lastLoginAt:optional(stamp)};
 const newLogin={username,password,device:ref("Device"),remember:flag};
 const role={name:text(48,1),priority:{type:"integer",description:"Zero only for the existing built-in Member role. Custom roles start at 1.",minimum:0,maximum:999999},permissions:mask,metadata:meta};
-const visual = {...optional(ref("AssetDescriptor")),description:"Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."};
+const visual = {...optional(ref("AssetDescriptor")),description:"Titles can use art alone, text alone or a text overlay on artwork. Omit style.text for image-only titles."};
 const cosmetics = {kind,name:text(64,1),description:text(512),asset:visual,style:ref("Style"),sort_order:integer(-2147483648,2147483647),active:flag};
 const listUsers={users:list(ref("Account"),100),serverTime:stamp,presence:flag};
 const invites={invites:list(ref("Invite"),100)}, audit={audit:list(ref("Audit"),100)};
 const style = {
   text:optional(text(64,1)),color:optional(color),gradient:list(color,8),
-  text_color:optional(color),link_color:optional(color),
+  text_color:optional(color),background_color:optional(color),link_color:optional(color),
   insets:optional(list(integer(0,65535),4,4)),padding:optional(list(integer(0,1024),4,4)),
   corner:optional(ref("AssetDescriptor")),layers:list(ref("AssetDescriptor"),4),
   scale:optional(num(0.05,8)),offset:optional(list(num(-4096,4096),2,2)),
@@ -254,18 +254,20 @@ const schemas:Record<string,Schema>={
   },
   Render:object({duration_ms:optional(integer(1,120000)),looping:flag,opacity:optional(num(0,1)),scale:optional(num(0.05,8)),
     offset_x:optional(num(-4096,4096)),offset_y:optional(num(-4096,4096)),anchor:optional(list(num(0,1),2,2))},[]),
-  Style:{...object(style,[]),description:"Nine-slice insets and content padding are [top,right,bottom,left] in source pixels. Opposite insets must sum to less than the corresponding dimension. Layers apply only to avatar frames."},
+  Style:{...object(style,[]),description:"Nine-slice insets and content padding are [top,right,bottom,left] in source pixels. Opposite insets must sum to less than the corresponding dimension. Keep the original corners, extend each edge along one axis and the center along both. Padding does not change the cuts. Layers apply only to avatar frames. Only titles with text accept background_color (#RRGGBB or #RRGGBBAA)."},
   Cosmetic:{...object(cosmetics,fields("kind name")),
     allOf:[
-      {if:{properties:{kind:{const:"title"}}},then:{required:["style"],properties:{style:{required:["text"],properties:{text:text(64,1)}}}},
+      {if:{properties:{kind:{const:"title"}}},then:{anyOf:[{required:["style"],properties:{style:{required:["text"],properties:{text:text(64,1)}}}},{required:["asset"],properties:{asset:ref("AssetDescriptor")}}]},
         else:{required:["asset"],properties:{asset:ref("AssetDescriptor")}}},
+      {if:{required:["style"],properties:{style:{required:["background_color"],properties:{background_color:color}}}},then:{properties:{kind:{const:"title"},style:{required:["text"],properties:{text:text(64,1)}}}}},
       {if:{properties:{kind:{const:"chat_bubble"}}},then:{required:["style"],properties:{style:{required:fields("insets padding text_color link_color"),properties:{insets:{type:"array"},padding:{type:"array"},text_color:color,link_color:color}}}}}
     ]
   },
   Catalog:object({items:list(object({id,...cosmetics,asset_id:id,revision:id}),100)}),
   GrantInput:object({cosmetic_id:id,expires_at:optional(stamp)},["cosmetic_id"]),
   Grant:object({grant_id:id,cosmetic_id:id,source:enumeration("admin","level","plugin"),granted_at:stamp,expires_at:optional(stamp),
-    kind,name:text(64),asset_id:id,revision:id,text_only:flag,role_bound:flag}),
+    kind,name:text(64),asset_id:id,revision:id,text_only:flag,role_bound:flag,
+    label:text(64),color:optional(color),background_color:optional(color),image_only:flag},fields("grant_id cosmetic_id source granted_at expires_at kind name asset_id revision text_only role_bound")),
   RoleGrants:object({
     roles:list(object({id,name:text(48),members:integer()})),
     grants:list(object({id,role_id:id,cosmetic_id:id,name:text(64),expires_at:optional(stamp)}))

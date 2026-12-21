@@ -69,6 +69,10 @@ pub struct Grant {
     pub asset_id: i64,
     #[serde(default)]
     pub text_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
     #[serde(default)]
     pub revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -578,7 +582,10 @@ impl Session {
                         && grant.kind == "title"
                         && grant.revision == item["revision"].as_i64().unwrap_or_default()
                     {
+                        grant.image_only = !grant.text_only && !style["text"].is_string();
                         grant.label = style["text"].as_str().map(str::to_owned);
+                        grant.background_color =
+                            style["background_color"].as_str().map(str::to_owned);
                         grant.color = style["text_color"]
                             .as_str()
                             .or(style["color"].as_str())

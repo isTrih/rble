@@ -17,10 +17,12 @@ function styleFields(kind,original) {
   const {insets,padding,text_color,link_color,text,...more}=compact(original)
   const controls=[]
   if(kind==="title") {
-    controls.push(box("grid",
+    controls.push(el("fieldset",{class:"grid","data-title-text":true},
       field(t("头衔文字","Title text"),input("text",text,{required:true,maxlength:64})),
-      field(t("主题色","Theme color"),input("color",(text_color??more.color??"#394CC2").slice(0,7),{type:"color"}))))
+      field(t("文字颜色","Text color"),input("color",text_color??more.color??"#394CC2",{required:true,maxlength:9})),
+      field(t("背景颜色","Background color"),input("background_color",more.background_color??"",{placeholder:"#EEF1FF",maxlength:9}))))
     delete more.color
+    delete more.background_color
   }
   if(kind==="chat_bubble") {
     const sides=[t("上","Top"),t("右","Right"),t("下","Bottom"),t("左","Left")]
@@ -37,9 +39,17 @@ function styleFields(kind,original) {
 function descriptor(v,kind) {
   const style=object(v.style)
   if (kind==="title") {
-    style.text=v.text
-    style.color=v.color
     delete style.text_color
+    if (v.title_mode==="image") {
+      delete style.text
+      delete style.color
+      delete style.background_color
+      delete style.gradient
+    } else {
+      style.text=v.text.trim()
+      style.color=v.color.trim()
+      style.background_color=v.background_color.trim()||null
+    }
   }
   if (kind==="chat_bubble") {
     const edges=prefix=>[0,1,2,3].map(i=>+v[prefix+i])
@@ -47,7 +57,7 @@ function descriptor(v,kind) {
   }
   return {
     kind,name:v.name.trim(),description:v.description,sort_order:+v.sort_order,active:v.active==="yes",style,
-    asset:kind==="title" && !v.illustrated ? null : {static_key:v.static_key.trim(),static_format:v.static_format,animated_key:v.animated_key.trim()||null,
+    asset:kind==="title" && v.title_mode==="text" ? null : {static_key:v.static_key.trim(),static_format:v.static_format,animated_key:v.animated_key.trim()||null,
       animated_format:v.animated_format||null,width:+v.width,height:+v.height,render:object(v.render)},
   }
 }
@@ -57,8 +67,10 @@ function editor(reload,r) {
   const styles=box("stack",styleFields(kind.value,r?.style))
   kind.addEventListener("change",()=>styles.replaceChildren(styleFields(kind.value)))
   const checked=input("active","yes",{type:"checkbox",checked:r?.active??true})
-  const illustrated=input("illustrated","yes",{type:"checkbox",checked:!!a})
-  const toggle=el("label",{class:"choice"},illustrated,t("使用图片底板","Use artwork"))
+  const mode=select("title_mode",a?(r.style?.text?"overlay":"image"):"text",[
+    ["text",t("文字","Text")],["image",t("纯图片","Image only")],["overlay",t("图片加文字","Text on artwork")],
+  ])
+  const toggle=field(t("头衔类型","Title style"),mode)
   const image=el("fieldset",{},box("grid",
       field(t("静态基图键","Static object key"),input("static_key",a?.static_key,{placeholder:"items/star.webp",required:true,maxlength:512}),
         t("只填写对象存储中的相对路径。游戏模式和首帧使用这张图。","Enter a relative object key. Used on first frame and in game mode.")),
@@ -70,15 +82,17 @@ function editor(reload,r) {
     expand(t("渲染参数","Render settings"),jsonField("JSON","render",compact(a?.render))))
   function reflectKind() {
     toggle.hidden = kind.value!=="title"
-    image.hidden = image.disabled = !toggle.hidden && !illustrated.checked
+    image.hidden = image.disabled = !toggle.hidden && mode.value==="text"
+    const text=styles.querySelector("[data-title-text]")
+    if (text) text.hidden=text.disabled=mode.value==="image"
   }
-  illustrated.addEventListener("change",reflectKind)
+  mode.addEventListener("change",reflectKind)
   kind.addEventListener("change",reflectKind)
   reflectKind()
   const sheet=edit(r?t("编辑装扮","Edit cosmetic"):t("新建装扮","New cosmetic"),[
     box("grid",field(t("类型","Kind"),kind),field(t("名称","Name"),input("name",r?.name,{required:true,maxlength:64}))),
     field(t("说明","Description"),input("description",r?.description,{maxlength:512})),
-    styles,toggle,image,box("grid",
+    toggle,styles,image,box("grid",
       field(t("排序","Sort order"),number("sort_order",r?.sort_order??0,-2147483648,2147483647)),
       el("label",{class:"choice"},checked,t("上架","Available"))),
     button(t("预览元数据","Preview metadata"),()=>{

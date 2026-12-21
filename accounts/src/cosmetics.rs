@@ -174,6 +174,8 @@ struct Style {
     color: Option<String>,
     gradient: Vec<String>,
     text_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background_color: Option<String>,
     link_color: Option<String>,
     // [top, right, bottom, left] in source pixels; never CSS strings.
     insets: Option<[u16; 4]>,
@@ -218,6 +220,7 @@ impl Cosmetic {
                     .iter()
                     .chain(s.color.iter())
                     .chain(s.text_color.iter())
+                    .chain(s.background_color.iter())
                     .chain(s.link_color.iter())
                     .all(|v| color(v))
                 && s.scale.is_none_or(|v| (0.05..=8.).contains(&v))
@@ -226,6 +229,9 @@ impl Cosmetic {
                     .as_ref()
                     .is_none_or(|t| !t.trim().is_empty() && valid_text(t, 64)),
         )?;
+        if s.background_color.is_some() {
+            check(self.kind == "title" && s.text.is_some())?;
+        }
         if self.kind != "chat_bubble" {
             check(s.insets.is_none() && s.padding.is_none() && s.corner.is_none())?
         }
@@ -247,7 +253,7 @@ impl Cosmetic {
                     corner.validate()?
                 }
             }
-            "title" => check(s.text.is_some())?,
+            "title" => check(s.text.is_some() || self.asset.is_some())?,
             "avatar_frame" => {
                 check(s.layers.len() <= 4)?;
                 for layer in &s.layers {
@@ -505,14 +511,26 @@ pub(crate) fn expire(db: &Connection, now: i64) -> Result<()> {
 }
 pub fn inventory(db: &Connection, now: i64, user: i64, page: &Page) -> Result<Value> {
     let mut q=db.prepare("SELECT g.id,g.cosmetic,g.source,g.granted_at,g.expires_at,c.kind,c.name,c.asset_id,c.revision,a.descriptor='null',
-        g.source='admin' AND coalesce(g.reference GLOB 'role:*',0)
+        g.source='admin' AND coalesce(g.reference GLOB 'role:*',0),
+        json_extract(c.style,'$.text'),coalesce(json_extract(c.style,'$.text_color'),json_extract(c.style,'$.color')),
+        json_extract(c.style,'$.background_color')
         FROM cosmetic_grants g JOIN cosmetics c ON g.cosmetic=c.id JOIN assets a ON a.id=c.asset_id
         WHERE g.account=? AND g.revoked_at IS NULL
         AND (g.expires_at IS NULL OR g.expires_at>?) AND c.active AND g.id>? ORDER BY g.id LIMIT ?")?;
-    let grants=q.query_map(params![user,now,page.cursor,page.limit()?],|r|Ok(json!({"grant_id":r.get::<_,i64>(0)?,
+    let grants=q.query_map(params![user,now,page.cursor,page.limit()?],|r|{
+        let mut grant = json!({"grant_id":r.get::<_,i64>(0)?,
         "cosmetic_id":r.get::<_,i64>(1)?,"source":r.get::<_,String>(2)?,"granted_at":r.get::<_,i64>(3)?,
         "expires_at":r.get::<_,Option<i64>>(4)?,"kind":r.get::<_,String>(5)?,"name":r.get::<_,String>(6)?,
-        "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?,"text_only":r.get::<_,bool>(9)?,"role_bound":r.get::<_,bool>(10)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?,"text_only":r.get::<_,bool>(9)?,"role_bound":r.get::<_,bool>(10)?});
+        if grant["kind"] == "title" {
+            let text = r.get::<_,Option<String>>(11)?;
+            grant["image_only"] = json!(text.is_none());
+            grant["label"] = text.map(Value::String).unwrap_or_else(||grant["name"].clone());
+            grant["color"] = json!(r.get::<_,Option<String>>(12)?);
+            grant["background_color"] = json!(r.get::<_,Option<String>>(13)?);
+        }
+        Ok(grant)
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"grants":grants,"equipment":equipment(db,user,now)?}))
 }
 pub fn equipment(db: &Connection, user: i64, now: i64) -> Result<Value> {
@@ -538,6 +556,8 @@ fn reference(r: &rusqlite::Row<'_>) -> rusqlite::Result<rble_protocol::CosmeticR
         label: r.get(6)?,
         text_only: r.get(7)?,
         color: r.get(8)?,
+        image_only: r.get(9)?,
+        background_color: r.get(10)?,
     })
 }
 
@@ -549,10 +569,12 @@ fn loadout<T>(
 ) -> Result<BTreeMap<String, Vec<T>>> {
     let mut q = db.prepare_cached(
         "SELECT e.kind, e.cosmetic, c.asset_id, c.revision, e.grant_id, g.expires_at,
-         CASE WHEN c.kind='title' THEN json_extract(c.style,'$.text')
+         CASE WHEN c.kind='title' THEN coalesce(json_extract(c.style,'$.text'),c.name)
               WHEN c.kind='badge' THEN c.name END,
          a.descriptor='null',
-         CASE WHEN c.kind='title' THEN coalesce(json_extract(c.style,'$.text_color'),json_extract(c.style,'$.color')) END
+         CASE WHEN c.kind='title' THEN coalesce(json_extract(c.style,'$.text_color'),json_extract(c.style,'$.color')) END,
+         c.kind='title' AND json_extract(c.style,'$.text') IS NULL,
+         CASE WHEN c.kind='title' THEN json_extract(c.style,'$.background_color') END
          FROM equipped_cosmetics e
          JOIN cosmetic_grants g ON g.id=e.grant_id JOIN cosmetics c ON c.id=e.cosmetic
          JOIN assets a ON a.id=c.asset_id

@@ -1864,6 +1864,8 @@ fn sample_equipment(author: i64) -> rble_desktop::Equipment {
         revision: 1,
         label: Some(label.into()),
         text_only: false,
+        image_only: false,
+        background_color: None,
         color: None,
     };
     if author == 1 {

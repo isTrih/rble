@@ -7602,7 +7602,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."
+            "description": "Titles can use art alone, text alone or a text overlay on artwork. Omit style.text for image-only titles."
           },
           "static_file": {
             "anyOf": [
@@ -9157,11 +9157,19 @@
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 64,
-                      "description": "Title text"
+                      "description": "Title text or the accessible name of an image-only title"
                     },
                     "color": {
                       "type": "string",
                       "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                    },
+                    "background_color": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                    },
+                    "image_only": {
+                      "type": "boolean",
+                      "description": "Render only the artwork, preserving its aspect ratio. Do not paint the accessible label over it."
                     },
                     "text_only": {
                       "type": "boolean",
@@ -10318,11 +10326,19 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 64,
-                            "description": "Title text"
+                            "description": "Title text or the accessible name of an image-only title"
                           },
                           "color": {
                             "type": "string",
                             "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                          },
+                          "background_color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                          },
+                          "image_only": {
+                            "type": "boolean",
+                            "description": "Render only the artwork, preserving its aspect ratio. Do not paint the accessible label over it."
                           },
                           "text_only": {
                             "type": "boolean",
@@ -10806,6 +10822,14 @@
                   "type": "string",
                   "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
                 },
+                "background_color": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                },
+                "image_only": {
+                  "type": "boolean",
+                  "description": "Render only the artwork, preserving its aspect ratio. Do not paint the accessible label over it."
+                },
                 "text_only": {
                   "type": "boolean",
                   "description": "Render label locally. Do not request art for this asset_id."
@@ -11236,6 +11260,17 @@
               }
             ]
           },
+          "background_color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "link_color": {
             "anyOf": [
               {
@@ -11329,7 +11364,7 @@
           }
         },
         "required": [],
-        "description": "Nine-slice insets and content padding are [top,right,bottom,left] in source pixels. Opposite insets must sum to less than the corresponding dimension. Layers apply only to avatar frames."
+        "description": "Nine-slice insets and content padding are [top,right,bottom,left] in source pixels. Opposite insets must sum to less than the corresponding dimension. Keep the original corners, extend each edge along one axis and the center along both. Padding does not change the cuts. Layers apply only to avatar frames. Only titles with text accept background_color (#RRGGBB or #RRGGBBAA)."
       },
       "Cosmetic": {
         "type": "object",
@@ -11365,7 +11400,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."
+            "description": "Titles can use art alone, text alone or a text overlay on artwork. Omit style.text for image-only titles."
           },
           "style": {
             "$ref": "#/components/schemas/Style"
@@ -11393,10 +11428,73 @@
               }
             },
             "then": {
+              "anyOf": [
+                {
+                  "required": [
+                    "style"
+                  ],
+                  "properties": {
+                    "style": {
+                      "required": [
+                        "text"
+                      ],
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "asset"
+                  ],
+                  "properties": {
+                    "asset": {
+                      "$ref": "#/components/schemas/AssetDescriptor"
+                    }
+                  }
+                }
+              ]
+            },
+            "else": {
+              "required": [
+                "asset"
+              ],
+              "properties": {
+                "asset": {
+                  "$ref": "#/components/schemas/AssetDescriptor"
+                }
+              }
+            }
+          },
+          {
+            "if": {
               "required": [
                 "style"
               ],
               "properties": {
+                "style": {
+                  "required": [
+                    "background_color"
+                  ],
+                  "properties": {
+                    "background_color": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "kind": {
+                  "const": "title"
+                },
                 "style": {
                   "required": [
                     "text"
@@ -11408,16 +11506,6 @@
                       "maxLength": 64
                     }
                   }
-                }
-              }
-            },
-            "else": {
-              "required": [
-                "asset"
-              ],
-              "properties": {
-                "asset": {
-                  "$ref": "#/components/schemas/AssetDescriptor"
                 }
               }
             }
@@ -11509,7 +11597,7 @@
                       "type": "null"
                     }
                   ],
-                  "description": "Only a title may have no artwork. Use style.text and optional style.color for emoji and plain text."
+                  "description": "Titles can use art alone, text alone or a text overlay on artwork. Omit style.text for image-only titles."
                 },
                 "style": {
                   "$ref": "#/components/schemas/Style"
@@ -11651,6 +11739,35 @@
             "type": "boolean"
           },
           "role_bound": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "background_color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image_only": {
             "type": "boolean"
           }
         },

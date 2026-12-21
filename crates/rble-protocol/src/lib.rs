@@ -23,6 +23,11 @@ pub struct CosmeticRef {
     pub text_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Use the image alone. The label remains available for accessibility.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
 }
 
 /// Shared by login validation and native device identification. Tools running

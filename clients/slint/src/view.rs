@@ -334,6 +334,8 @@ pub fn outfit(items: &[Grant], selected: &[i64]) -> Labels {
                 asset_id: grant.asset_id,
                 revision: grant.revision,
                 text_only: grant.text_only,
+                image_only: grant.image_only,
+                background_color: grant.background_color.clone(),
                 label: Some(grant.label.as_ref().unwrap_or(&grant.name).clone()),
                 color: grant.color.clone(),
             });
@@ -468,6 +470,8 @@ mod tests {
             expires_at: None,
             asset_id: 1,
             text_only: false,
+            image_only: false,
+            background_color: None,
             revision: 1,
             label: None,
             color: None,
@@ -481,6 +485,8 @@ mod tests {
             revision: 1,
             label: label.map(String::from),
             text_only: false,
+            image_only: false,
+            background_color: None,
             color: None,
         };
         let data = rble_desktop::Equipment::from([

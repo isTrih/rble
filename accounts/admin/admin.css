@@ -17,6 +17,7 @@
 }
 * {box-sizing:border-box}
 body, h1, h2, p, pre, fieldset {margin:0}
+.field[hidden], .grid[hidden] {display:none}
 h1 {font-size:1.72rem;letter-spacing:-.035em;line-height:1.28}
 h2 {font-size:1.12rem;letter-spacing:-.015em}
 p, strong, pre, small, td, h2 {overflow-wrap:anywhere}

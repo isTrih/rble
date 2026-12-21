@@ -618,8 +618,7 @@ async fn text_titles_need_no_image_and_preserve_grants_when_restyled() {
     let admin = f.admin().await;
     let member = f.register("title_member", SEED, 201).await;
     let (a, m) = (token(&admin), token(&member));
-    let mut title =
-        json!({"name":"值班","kind":"title","style":{"text":"🌙 夜班","color":"#2855BC"}});
+    let mut title = json!({"name":"值班","kind":"title","style":{"text":"🌙 夜班","color":"#2855BC","background_color":"#F2F6FFEE"}});
     f.post("admin/cosmetics", m, title.clone(), 403).await;
     for kind in [
         "avatar",
@@ -636,6 +635,7 @@ async fn text_titles_need_no_image_and_preserve_grants_when_restyled() {
     for invalid in [
         json!({"text":" "}),
         json!({"text":"星","color":"red"}),
+        json!({"text":"星","background_color":"red"}),
         json!({}),
     ] {
         let mut bad = title.clone();
@@ -664,12 +664,32 @@ async fn text_titles_need_no_image_and_preserve_grants_when_restyled() {
     assert_eq!(worn["text_only"], true);
     assert_eq!(worn["label"], "🌙 夜班");
     assert_eq!(worn["color"], "#2855BC");
+    assert_eq!(worn["background_color"], "#F2F6FFEE");
+    assert!(worn.get("image_only").is_none());
     let key = &worn["asset_id"];
     let path = format!("admin/cosmetics/{}", cosmetic["id"]);
     f.call("PUT", &path, a, item("title"), 200).await;
     let illustrated = f.get("me/cosmetics", m, 200).await;
     assert_eq!(illustrated["grants"][0]["text_only"], false);
     assert_eq!(illustrated["equipment"]["title"][0]["asset_id"], *key);
+    assert!(
+        illustrated["equipment"]["title"][0]
+            .get("image_only")
+            .is_none()
+    );
+    let pure = json!({"kind":"title","name":"头衔插画","asset":asset()});
+    f.call("PUT", &path, a, pure.clone(), 200).await;
+    let inventory = f.get("me/cosmetics", m, 200).await;
+    let image = &inventory["equipment"]["title"][0];
+    assert_eq!(image["asset_id"], *key);
+    assert_eq!(image["image_only"], true);
+    assert_eq!(image["label"], "头衔插画");
+    assert!(image.get("text_only").is_none());
+    assert_eq!(inventory["grants"][0]["image_only"], true);
+    assert_eq!(inventory["grants"][0]["label"], image["label"]);
+    let mut bad = pure;
+    bad["style"] = json!({"background_color":"#102030"});
+    f.post("admin/cosmetics", a, bad, 400).await;
     title["asset"] = Value::Null;
     f.call("PUT", &path, a, title, 200).await;
     let card = f
@@ -680,7 +700,8 @@ async fn text_titles_need_no_image_and_preserve_grants_when_restyled() {
     assert_eq!(public["label"], worn["label"]);
     assert_eq!(public["color"], worn["color"]);
     assert_eq!(public["text_only"], true);
-    assert_eq!(public["revision"], 3);
+    assert_eq!(public["background_color"], worn["background_color"]);
+    assert_eq!(public["revision"], 4);
     let meta = f.get(&format!("assets/{key}"), m, 200).await;
     assert!(meta["asset"].is_null());
     assert_eq!(meta["resources"], json!({}));
