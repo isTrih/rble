@@ -10,3 +10,5 @@ ignore-build-dependencies = true
 accepted = ["OpenSSL"]
 [audio_thread_priority]
 accepted = ["MPL-2.0"]
+[option-ext]
+accepted = ["MPL-2.0"]

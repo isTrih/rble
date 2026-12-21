@@ -64,7 +64,8 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
             std::process::exit(1);
         }
         let main = app.window();
-        if last_phase.replace(phase) != Some(phase) {
+        let entered = last_phase.replace(phase) != Some(phase);
+        if entered {
             let info = |w: &Window| w.with_winit_window(|w| (w.is_visible(), w.is_minimized(), w.outer_position().ok(), w.inner_size()));
             println!("phase {phase}: login={:?} main={:?}",info(login.window()),info(main));
         }
@@ -112,11 +113,18 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
                 let mut ready = false;
                 with_app(|c| {
                     let overlay = c.overlay.window();
+                    let width = overlay.size().width as f32 / overlay.scale_factor();
                     let height = overlay.size().height as f32 / overlay.scale_factor();
                     let expected = if phase == 8 { 366. } else { 72. };
-                    ready = reachable(overlay) && (height - expected).abs() <= 1.;
+                    let fixed = overlay.with_winit_window(|w| !w.is_resizable()) == Some(true);
+                    ready = reachable(overlay) && (height - expected).abs() <= 1. && (width - 352.).abs() <= 1. && fixed;
                     #[cfg(windows)]
                     { ready &= panel_style(overlay, true) && panel_style(main, false); }
+                    if entered {
+                        println!("overlay {width}x{height} expected=352x{expected} fixed={fixed} reachable={}", reachable(overlay));
+                        #[cfg(windows)]
+                        println!("overlay style={}, main style={}", panel_style(overlay, true), panel_style(main, false));
+                    }
                     if ready && phase < 9 { c.expand_float(); }
                 });
                 if !ready { return; }

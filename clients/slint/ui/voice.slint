@@ -47,8 +47,10 @@ component VoiceButton inherits Tool {
 export component VoiceWindow inherits Window {
     title:"Rble · 语音";
     no-frame:true;always-on-top:true;background:transparent;
-    // Winit enforces physical size on show, expansion and display changes.
-    preferred-width:352px; preferred-height:root.content-height;
+    // Only the initial size belongs to Slint. Changing the preferred size
+    // makes winit reset the panel's native resizability and Win32 styles.
+    // size_overlay applies the expanded size at the current display scale.
+    preferred-width:352px; preferred-height:72px;
     min-width:1px; min-height:1px;
     default-font-size:14px;
     in property <string> speaker;

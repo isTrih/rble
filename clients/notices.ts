@@ -31,8 +31,9 @@ export function notices(cwd:string, target:string, destination:string) {
     parts.push("Slint · https://slint.dev/ · SixtyFPS GmbH",own.filter(pkg=>pkg.name.includes("slint")).map(names).join(", "),
       readFileSync(join(dirname(slint.manifest_path),"LICENSES/LicenseRef-Slint-Royalty-free-2.0.md"),"utf8"));
   }
-  const priority=own.find(pkg=>pkg.name==="audio_thread_priority");
-  if(priority) parts.push(names(priority)+" · Unmodified source (MPL-2.0)\nhttps://crates.io/crates/audio_thread_priority/"+priority.version);
+  for (const pkg of own.filter(c=>["audio_thread_priority","option-ext"].includes(c.name))) {
+    parts.push(names(pkg)+" · Unmodified source (MPL-2.0)\nhttps://crates.io/crates/"+pkg.name+"/"+pkg.version);
+  }
   const opus=own.find(pkg=>pkg.name==="opusic-sys");
   if(!opus) throw new Error("The audio codec is missing from the dependency graph.");
   parts.push("libopus · https://opus-codec.org/",readFileSync(join(dirname(opus.manifest_path),"opus/COPYING"),"utf8"));
