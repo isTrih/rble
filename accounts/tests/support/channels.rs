@@ -276,6 +276,54 @@ async fn one_voice_device_ordered_membership_acl_and_directory() {
 }
 
 #[tokio::test]
+async fn markdown_from_desktop_roundtrips_through_send_and_edit() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let admin = f.admin().await;
+    f.admit(&admin, OWNER, ROOT).await;
+    let a = token(&admin);
+    let path = "channels/0/messages";
+    for (n, text) in ["# xxx", "**xxx**", "# **xxx**"].into_iter().enumerate() {
+        f.post(path, a, draft(n as u32 + 1, text), 200).await;
+    }
+    let state = f.get("channels/0", a, 200).await;
+    let messages = state["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    for message in messages {
+        assert_eq!(
+            message["content"]["runs"],
+            json!([{"text":"xxx","bold":true}])
+        );
+    }
+    let msg = format!("{path}/{}", messages[0]["id"]);
+    f.call(
+        "PATCH",
+        &msg,
+        a,
+        json!({"text":"# 标题\r\n正文 **加粗**"}),
+        200,
+    )
+    .await;
+    let state = f.get("channels/0", a, 200).await;
+    let body = &state["messages"][0]["content"];
+    assert_eq!(body["text"], "# 标题\n正文 **加粗**");
+    assert_eq!(body["runs"][0]["bold"], true);
+    assert_eq!(body["runs"][2]["text"], "正文 ");
+    assert_eq!(body["runs"][3]["bold"], true);
+    for (text, error) in [
+        ("x".repeat(4001), "message_too_long"),
+        ("**x** ".repeat(200), "message_too_complex"),
+        ("# <script>x</script>".into(), "unsupported_format"),
+        ("# [bad](javascript:x)".into(), "invalid_link"),
+    ] {
+        assert_eq!(
+            f.call("PATCH", &msg, a, json!({"text":text}), 400).await["error"],
+            error
+        );
+    }
+}
+
+#[tokio::test]
 async fn cards_shared_pins_edits_quotes_and_withdrawal_are_channel_scoped() {
     let f = Fixture::new();
     f.bridge().await;

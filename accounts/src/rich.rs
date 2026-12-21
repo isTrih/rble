@@ -1,10 +1,11 @@
 //! Parse only the subset supported by all clients. Never render user HTML.
 use crate::{Error, Result, security::valid_text};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rble_protocol::chat::{Attachment, Content, Draft, Run};
 use unicode_segmentation::UnicodeSegmentation;
 
 const INVALID: Error = Error::bad("invalid_message");
+const COMPLEX: Error = Error::bad("message_too_complex");
 
 pub fn emoji(s: &str) -> bool {
     s.is_empty() || (s.len() <= 64 && emojis::get(s).is_some())
@@ -14,7 +15,7 @@ pub fn multiline(s: &str, limit: usize) -> bool {
 }
 
 pub(crate) fn address(raw: &str) -> Result<String> {
-    let url = url::Url::parse(raw).map_err(|_| INVALID)?;
+    let url = url::Url::parse(raw).map_err(|_| Error::bad("invalid_link"))?;
     if !valid_text(raw, 1024)
         || raw.contains('\\')
         || !matches!(url.scheme(), "http" | "https")
@@ -32,7 +33,10 @@ fn push(runs: &mut Vec<Run>, style: &Run, text: &str) -> Result<()> {
     if text.is_empty() {
         return Ok(());
     }
-    if !multiline(text, 4000) || runs.len() >= 192 {
+    if runs.len() >= 192 {
+        return Err(COMPLEX);
+    }
+    if !multiline(text, 4000) {
         return Err(INVALID);
     }
     runs.push(Run {
@@ -45,20 +49,44 @@ fn push(runs: &mut Vec<Run>, style: &Run, text: &str) -> Result<()> {
 fn parse(source: &str) -> Result<Vec<Run>> {
     let mut runs = Vec::new();
     let mut parents = Vec::new();
+    let mut lists = Vec::new();
+    let mut marker_end = None;
     let mut style = Run::default();
     for event in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH) {
+        // Keep block boundaries in the existing run format. Loose lists have
+        // an extra paragraph right after the marker, tight lists do not.
+        if matches!(
+            event,
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::CodeBlock(_) | Tag::Item)
+                | Event::Rule
+        ) && marker_end != Some(runs.len())
+            && runs.last().is_some_and(|r: &Run| !r.text.ends_with('\n'))
+        {
+            push(&mut runs, &Run::default(), "\n")?;
+        }
         match event {
             Event::Start(tag) => {
                 if parents.len() >= 12 {
-                    return Err(INVALID);
+                    return Err(COMPLEX);
                 }
                 parents.push(style.clone());
                 match tag {
-                    Tag::Paragraph | Tag::CodeBlock(_) => {
-                        if runs.last().is_some_and(|r: &Run| !r.text.ends_with('\n')) {
-                            push(&mut runs, &Run::default(), "\n")?;
-                        }
-                        style.code = matches!(tag, Tag::CodeBlock(_));
+                    Tag::Paragraph => (),
+                    Tag::Heading { .. } => style.bold = true,
+                    Tag::CodeBlock(_) => style.code = true,
+                    Tag::List(first) => lists.push(first),
+                    Tag::Item => {
+                        let marker = match lists.last_mut().ok_or(INVALID)? {
+                            Some(number) => {
+                                let marker = format!("{number}. ");
+                                *number = number.saturating_add(1);
+                                marker
+                            }
+                            None => "• ".into(),
+                        };
+                        let indent = "  ".repeat(lists.len() - 1);
+                        push(&mut runs, &style, &format!("{indent}{marker}"))?;
+                        marker_end = Some(runs.len());
                     }
                     Tag::BlockQuote(_) => style.quote = true,
                     Tag::Strong => style.bold = true,
@@ -68,7 +96,16 @@ fn parse(source: &str) -> Result<Vec<Run>> {
                     _ => return Err(Error::bad("unsupported_format")),
                 }
             }
-            Event::End(_) => style = parents.pop().ok_or(INVALID)?,
+            Event::End(tag) => {
+                if matches!(tag, TagEnd::List(_)) {
+                    lists.pop().ok_or(INVALID)?;
+                }
+                if tag == TagEnd::Item {
+                    marker_end = None;
+                }
+                style = parents.pop().ok_or(INVALID)?;
+            }
+            Event::Rule => push(&mut runs, &style, "───")?,
             Event::Text(text) => push(&mut runs, &style, &text)?,
             Event::Code(code) => push(
                 &mut runs,
@@ -90,14 +127,21 @@ pub fn normalize_with(
     card: Option<rble_protocol::chat::Card>,
     transform: impl FnOnce(&mut Vec<Run>) -> Result<()>,
 ) -> Result<(String, String)> {
-    let text = input.text.replace("\r\n", "\n").replace('\t', "    ");
-    if text.len() > 8192 || !multiline(&text, 4000) || text.lines().count() > 100 {
+    let text = input
+        .text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ");
+    if text.len() > 8192 || text.chars().count() > 4000 || text.lines().count() > 100 {
+        return Err(Error::bad("message_too_long"));
+    }
+    if !multiline(&text, 4000) {
         return Err(INVALID);
     }
     let mut runs = parse(&text)?;
     transform(&mut runs)?;
     if runs.len() > 192 {
-        return Err(INVALID);
+        return Err(COMPLEX);
     }
     if input.card.is_some() {
         return Err(Error::FORBIDDEN);
@@ -156,7 +200,7 @@ pub fn normalize_with(
         image_sizes: Vec::new(),
     })?;
     if content.len() > 24 * 1024 {
-        return Err(INVALID);
+        return Err(COMPLEX);
     }
     Ok((content, summary))
 }
@@ -175,6 +219,37 @@ mod tests {
             |_| Ok(()),
         )
     }
+    #[test]
+    fn pasted_markdown_preserves_edit_source_and_renders_on_existing_clients() {
+        for text in ["**xxx**", "# xxx", "# **xxx**", "###### xxx"] {
+            let (raw, summary) = message(text).unwrap();
+            let body: Content = serde_json::from_str(&raw).unwrap();
+            assert_eq!(summary, "xxx");
+            assert_eq!(body.text, text);
+            assert_eq!(body.runs.len(), 1);
+            assert!(body.runs[0].bold);
+        }
+        let (raw, _) = message("# 标题\r\n**加粗**\r正文\n## 第二节\n- **项目**\n- 结束").unwrap();
+        let body: Content = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            body.runs
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<String>(),
+            "标题\n加粗\n正文\n第二节\n• 项目\n• 结束"
+        );
+        assert!(body.runs.iter().any(|r| r.text == "正文" && !r.bold));
+        assert!(body.runs.iter().any(|r| r.text == "项目" && r.bold));
+        assert_eq!(
+            message("1. 第一项\n2. 第二项").unwrap().1,
+            "1. 第一项 2. 第二项"
+        );
+        assert_eq!(
+            message("**第一行**\n\n---\n\n**第二行**").unwrap().1,
+            "第一行 ─── 第二行"
+        );
+    }
+
     #[test]
     fn subset_keeps_combined_styles_and_emoji() {
         let (raw, summary) = message(

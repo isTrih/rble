@@ -8841,7 +8841,7 @@
           "text": {
             "type": "string",
             "maxLength": 4000,
-            "description": "Up to 8 KiB of Markdown. Mention syntax is @{member:ID}, @{role:ID} or @{all}. No embedded HTML, images or scripts."
+            "description": "Up to 4000 characters, 8 KiB UTF-8 and 100 lines of Markdown. Headings render as bold lines. Lists, separators, emphasis, quotes, code and HTTP(S) links use existing text runs. Mention syntax is @{member:ID}, @{role:ID} or @{all}. No embedded HTML, images or scripts. Length, excessive structure and unsupported syntax return message_too_long, message_too_complex and unsupported_format respectively."
           },
           "attachments": {
             "type": "array",
@@ -8955,7 +8955,7 @@
           "text": {
             "type": "string",
             "maxLength": 4000,
-            "description": "Up to 8 KiB of Markdown. Mention syntax is @{member:ID}, @{role:ID} or @{all}. No embedded HTML, images or scripts."
+            "description": "Up to 4000 characters, 8 KiB UTF-8 and 100 lines of Markdown. Headings render as bold lines. Lists, separators, emphasis, quotes, code and HTTP(S) links use existing text runs. Mention syntax is @{member:ID}, @{role:ID} or @{all}. No embedded HTML, images or scripts. Length, excessive structure and unsupported syntax return message_too_long, message_too_complex and unsupported_format respectively."
           },
           "attachments": {
             "type": "array",
