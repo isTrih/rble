@@ -643,6 +643,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let mut reply_id = slint::SharedString::new();
     let mut earliest = slint::SharedString::new();
     let mut paragraph = 0;
+    let mut quote_highlighted = false;
     let mut forum = slint::SharedString::new();
     let weak = app.as_weak();
     let form = login.as_weak();
@@ -669,6 +670,12 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
         if ui.get_painting() && ui.get_loaded() && (ui.get_target_index() >= 0 || ui.get_restoring() || step == 187) {
             let _ = app.window().take_snapshot();
         }
+        // The highlight is deliberately transient. Snapshotting a tall post in
+        // software can outlast its fade. Verify both events in order without
+        // requiring the paint and the debounced reading mark in the same frame.
+        if step==187 && ui.get_return_key()==original && ui.get_highlight_key()==earliest {
+            quote_highlighted=true;
+        }
         let last=|| ui.get_posts().row_count().checked_sub(1).and_then(|i|ui.get_posts().row_data(i));
         let tap = |text:slint::SharedString| {
             use slint::platform::WindowEvent;
@@ -677,6 +684,11 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
         };
         if start.elapsed() > Duration::from_secs(130) || ui.get_error() ||
             (auth.get_error() && !matches!(step, 171 | 173)) || admin.get_error(){
+            if matches!(step, 181 | 182 | 187) {
+                eprintln!("Slint test quote highlighted={quote_highlighted} anchored={} waiting={} bottom={} parent={} child={}",
+                    ui.get_reading_key()==earliest, ui.get_target_index()>=0, ui.get_at_bottom(),
+                    ui.get_return_key()==original, ui.get_return_key()==reply_id);
+            }
             let cause=match (if admin.get_error(){admin.get_message()}else{ui.get_message()}).as_str() {
                 "操作太频繁，请稍后再试。" => "rate",
                 "请先进入对应语音频道。" => "stale-channel",
@@ -953,7 +965,10 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(ui.get_pending());
                 step=6;
             }
-            7 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain.contains("回环语音")&&p.card_title.is_empty())=>{
+            // A send acknowledgement can precede the next page. Both the long
+            // post and its reply contain the search term, so match the quote ID.
+            7 if !ui.get_pending() && last().is_some_and(|p|p.mine && p.quote_key==earliest &&
+                p.plain.contains("回环语音") && p.card_title.is_empty())=>{
                 assert!(ui.get_overlay()&&ui.get_draft().is_empty());
                 with_app(|c| {
                     assert!(c.panel_messages().last().is_some_and(|line| line.contains("回环语音")));
@@ -965,15 +980,15 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(!ui.get_reply().is_empty());
                 ui.set_draft("收到".into());ui.invoke_submit();
             }
-            8 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain=="收到"&&!p.quote.is_empty())=>{
+            8 if !ui.get_pending() && last().is_some_and(|p|p.mine && p.plain=="收到" && p.quote_key==original)=>{
                 reply_id=last().unwrap().key;
                 ui.invoke_post("locate".into(),reply_id.clone());
                 step=180;
             }
-            181 if ui.get_return_key()==reply_id && ui.get_highlight_key()==original=>{
+            181 if ui.get_return_key()==reply_id && ui.get_highlight_key()==original && ui.get_target_index()<0=>{
                 ui.invoke_post("locate".into(),original.clone());
             }
-            182 if ui.get_return_key()==original && ui.get_highlight_key()==earliest=>{
+            182 if ui.get_return_key()==original && ui.get_highlight_key()==earliest && ui.get_target_index()<0=>{
                 ui.invoke_post("return".into(),original.clone());
                 assert_eq!(ui.get_return_key(),reply_id);
                 ui.invoke_post("return".into(),reply_id.clone());
@@ -1000,14 +1015,14 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             185 if ui.get_find_key()==earliest && ui.get_find_index()==2=>{
                 ui.invoke_post("find-newer".into(),"".into());
             }
-            186 if ui.get_find_key()==original && ui.get_find_index()==1=>{
+            186 if ui.get_find_key()==original && ui.get_find_index()==1 && ui.get_target_index()<0=>{
                 tap(slint::platform::Key::Escape.into());
                 assert!(!ui.get_finding() && ui.get_find_key().is_empty() && ui.get_find_text().is_empty());
                 assert_eq!(ui.get_draft(),"查找期间的草稿");
                 with_app(|c|assert_eq!(c.test_session(),voice_session));
                 ui.invoke_post("locate".into(),original.clone());
             }
-            187 if ui.get_highlight_key()==earliest && ui.get_reading_key()==earliest && !ui.get_at_bottom()=>{
+            187 if quote_highlighted && ui.get_target_index()<0 && ui.get_reading_key()==earliest && !ui.get_at_bottom()=>{
                 paragraph=ui.get_reading_offset();
                 let voice=ui.get_lanes().iter().find(|p|p.id==0).unwrap();
                 ui.invoke_member_list(voice.instance.clone(), false);
@@ -2123,10 +2138,22 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                 }
                 3 => {
                     assert_eq!(ui.get_highlight_key(), "120");
-                    messages::position(&ui, &page, Some(13), None);
+                    // A second jump can arrive before the first seek has finished.
+                    // It must win even when both destinations have different heights.
+                    messages::position(&ui, &page, Some(38), None);
+                    let window = app.as_weak();
+                    let target = page.clone();
+                    Timer::single_shot(Duration::from_millis(100), move || {
+                        if let Some(app) = window.upgrade() {
+                            let ui = app.global::<State>();
+                            messages::position(&ui, &target, Some(13), Some(38));
+                        }
+                    });
                 }
                 4 => {
                     assert_eq!(ui.get_highlight_key(), "13");
+                    assert_eq!(ui.get_return_key(), "38");
+                    println!("PASS newest jump wins during an unfinished seek");
                     messages::restore(
                         &ui,
                         &page,
