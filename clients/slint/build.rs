@@ -34,6 +34,8 @@ fn main() {
         for kit in [
             "AppKit",
             "AVKit",
+            "WebKit",
+            "QuartzCore",
             "AVFoundation",
             "CoreMedia",
             "UserNotifications",

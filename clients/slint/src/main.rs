@@ -171,7 +171,13 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     overlay
         .global::<State>()
         .set_apple(cfg!(target_os = "macos"));
-    overlay.global::<State>().on_pieces(view::pieces);
+    let floating = overlay.global::<State>();
+    controller::management::bind_calls(&ui, false);
+    controller::management::bind_calls(&floating, true);
+    floating.on_pieces(view::pieces);
+    floating.on_skin(media::ornaments::get);
+    floating.on_load_skin(media::ornaments::request);
+    floating.on_contact(|key| with_app(|app| app.contact(&key)));
     overlay.on_action(|name| {
         with_app(|c| match name.as_str() {
             "close" => c.float(false),

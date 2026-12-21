@@ -18,6 +18,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
 
 // Only an edge changes. Padding and custom style keys are independent.
 internal fun List<Int>.withGuide(index: Int, value: Int, width: Int, height: Int): List<Int> {
@@ -34,13 +38,65 @@ internal fun List<Int>.fitGuides(width: Int, height: Int): List<Int> =
         if (value + this[(i + 2) % 4] < span) value else span / 4
     }
 
+internal data class BubbleGuide(val x: Int, val y: Int, val size: Int) {
+    fun json() = obj("x" to x, "y" to y, "size" to size)
+    fun unit(w: Int, h: Int) = minOf(16f / size, 128f / w, 96f / h)
+    fun padding(w: Int, h: Int) = listOf(y, w - x - size, h - y - size, x).map { (it * unit(w, h)).roundToInt() }
+    fun moved(dx: Int, dy: Int, resize: Boolean, w: Int, h: Int) = if (resize) {
+        copy(size = (size + (dx + dy) / 2).coerceIn(1, minOf(w - x, h - y)))
+    } else copy(x = (x + dx).coerceIn(0, w - size), y = (y + dy).coerceIn(0, h - size))
+
+    companion object {
+        fun centered(w: Int, h: Int): BubbleGuide {
+            val size = maxOf(1, minOf(w, h) * 2 / 5)
+            return BubbleGuide((w - size) / 2, (h - size) / 2, size)
+        }
+        fun read(value: org.json.JSONObject?, w: Int, h: Int) = value?.let {
+            BubbleGuide(it.optInt("x", -1), it.optInt("y", -1), it.optInt("size"))
+        }?.takeIf { it.size in 1..minOf(w, h) && it.x in 0..w - it.size && it.y in 0..h - it.size }
+    }
+}
+
+@Composable
+private fun TextGuide(box: BubbleGuide, width: Int, height: Int, scale: Dp, pixels: Float,
+                      ink: Color?, onChange: (BubbleGuide) -> Unit) {
+    val current by rememberUpdatedState(box)
+    val update by rememberUpdatedState(onChange)
+    val side = scale * box.size
+    fun Modifier.drag(resize: Boolean) = pointerInput(width, height, pixels, resize) {
+        var initial = current
+        var distance = Offset.Zero
+        detectDragGestures(onDragStart = { initial = current; distance = Offset.Zero }) { change, delta ->
+            change.consume()
+            distance += delta
+            val next = initial.moved((distance.x / pixels).roundToInt(), (distance.y / pixels).roundToInt(), resize, width, height)
+            if (next != current) update(next)
+        }
+    }
+    val guideColor = Color(0xff00796c)
+    Box(Modifier.absoluteOffset(scale * box.x, scale * box.y).requiredSize(side)
+        .background(guideColor.copy(alpha = .13f)).border(1.dp, guideColor)
+        .testTag("bubble-glyph").drag(false), contentAlignment = Alignment.Center) {
+        Text("字", color = ink ?: colors.onSurface, maxLines = 1,
+            fontSize = with(LocalDensity.current) { (side * .78f).toSp() })
+    }
+    Box(Modifier.absoluteOffset(scale * (box.x + box.size) - 16.dp, scale * (box.y + box.size) - 16.dp)
+        .requiredSize(32.dp).testTag("bubble-size").semantics { contentDescription = "缩放字框" }.drag(true),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(16.dp).background(guideColor, CircleShape).border(2.dp, Color.White, CircleShape))
+    }
+}
+
 @Composable
 internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>,
     padding: List<Int> = listOf(8, 12, 8, 12), ink: Color? = null, opacity: Float = 1f,
+    guide: BubbleGuide? = null, link: Color? = null, move: (BubbleGuide) -> Unit = {},
     edit: (List<Int>) -> Unit) {
     val density = LocalDensity.current
     val latest by rememberUpdatedState(edges)
     val update by rememberUpdatedState(edit)
+    val reference = guide ?: BubbleGuide.centered(width, height)
+    var mine by remember { mutableStateOf(true) }
     var long by remember { mutableStateOf(true) }
     var selected by remember { mutableIntStateOf(-1) }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -60,6 +116,7 @@ internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>
             // Draw the grips above all four line targets. Either grip remains
             // reachable when two guides are a single source pixel apart.
             repeat(8) { pass ->
+                if (pass == 4) TextGuide(reference, width, height, scale, pixels, ink, move)
                 val side = pass % 4
                 val grip = pass >= 4
                 val horizontal = side % 2 == 0
@@ -102,14 +159,26 @@ internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("拉伸预览", Modifier.weight(1f))
-        TextButton(onClick = { long = !long }) { Text(if (long) "短消息" else "长消息") }
+        Text("拖动「字」定位，拖绿点缩放", Modifier.weight(1f))
+        TextButton(onClick = { move(BubbleGuide.centered(width, height)) }) {
+            Text(if (guide == null) "启用字框" else "重置字框")
+        }
     }
-    Box {
-        ThemeArtwork(path, Modifier.matchParentSize(), cover = false, alpha = opacity,
-            insets = edges, sourceWidth = width, sourceHeight = height)
-        Text(if (long) "周末联赛开始报名啦，今晚八点在主频道集合！" else "一起出发吧！",
-            Modifier.padding(start = padding[3].dp, top = padding[0].dp, end = padding[1].dp, bottom = padding[2].dp),
-            color = ink ?: Color.Unspecified)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Small(if (mine) "本人视角" else "他人视角")
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = { mine = !mine }) { Text(if (mine) "切换到他人" else "切换到本人") }
+        TextButton(onClick = { long = !long }) { Text(if (long) "单字" else "长消息") }
+    }
+    val unit = guide?.unit(width, height) ?: minOf(1f, 128f / maxOf(1, edges[1] + edges[3]), 96f / maxOf(1, edges[0] + edges[2]))
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+        Box(Modifier.bubbleMinimum(edges, unit)) {
+            ThemeArtwork(path, Modifier.matchParentSize().bubbleDirection(mine), cover = false, alpha = opacity,
+                insets = edges, sourceWidth = width, sourceHeight = height, bubbleScale = unit)
+            Column(Modifier.padding((guide?.padding(width, height) ?: padding).bubblePadding(mine))) {
+                Text(if (long) "周末联赛开始报名啦，今晚八点在主频道集合！" else "字", color = ink ?: Color.Unspecified)
+                if (long) Text("查看活动详情", color = link ?: colors.primary)
+            }
+        }
     }
 }

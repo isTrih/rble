@@ -121,6 +121,19 @@ pub fn title_paint(hex: &str) -> crate::TitlePaint {
     }
 }
 
+/// Prefer the exact catalog revision of a worn avatar. Only personal
+/// uploads use the unversioned avatar key.
+pub fn portrait(data: Option<&rble_desktop::chat::Portrait>) -> Labels {
+    let Some(data) = data else {
+        return Labels::default();
+    };
+    let mut result = labels(&data.equipment);
+    if result.avatar.is_empty() {
+        result.avatar = crate::media::avatar(data.avatar_asset_id);
+    }
+    result
+}
+
 pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
     let key = |item: &rble_desktop::CosmeticRef| {
         if item.text_only {
@@ -245,11 +258,22 @@ pub fn room(ui: &State, room: &Room, active: &[u32], occupants: &[rble_desktop::
         .map(|m| {
             let u = &m.member;
             let occupant = u.user_id.and_then(|id| links.get(&i64::from(id)));
+            let mut worn = labels(&m.equipment);
+            if let Some(current) = occupant.and_then(|o| o.portrait.as_ref()) {
+                let fresh = portrait(Some(current));
+                worn.avatar = fresh.avatar;
+                worn.frame = fresh.frame;
+            }
             Member {
+                can_moderate: occupant.is_some_and(|p| p.managed_mute.is_some()),
+                managed_mute: occupant.and_then(|p| p.managed_mute).unwrap_or(false),
                 platform: platform(occupant.and_then(|p| p.platform.as_deref())),
                 connection: connection(occupant.and_then(|p| p.quality)),
-                picture: crate::media::avatar(m.avatar_asset_id),
-                labels: labels(&m.equipment),
+                picture: crate::media::avatar(
+                    m.avatar_asset_id
+                        .or_else(|| occupant.and_then(|o| o.portrait.as_ref()?.avatar_asset_id)),
+                ),
+                labels: worn,
                 id: u.session as i32,
                 volume: i32::from(m.volume),
                 user_id: u.user_id.unwrap_or(0) as i32,
@@ -395,6 +419,7 @@ pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
                         subtitle: format!("{kind}{expiry}").into(),
                         badge: grant.kind == "badge",
                         active: rank.is_some(),
+                        ..Default::default()
                     },
                 },
             )

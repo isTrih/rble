@@ -149,6 +149,57 @@ final class WatchStore {
         return current == generation && !Task.isCancelled ? image : nil
     }
 
+    func direct(_ member: Int64) async -> Room? {
+        guard let api, let session, member > 0, member != profile?.id else { return nil }
+        if let pair = directory?.direct?.first(where: { $0.preview.peerId == member && $0.preview.canBrowse }) {
+            return pair.room
+        }
+        let current = generation
+        do {
+            let pair = try await api.direct(session.token, member: member)
+            guard generation == current, !Task.isCancelled, let latest = directory else { return nil }
+            let previous = (latest.direct ?? []).filter { $0.room.instance != pair.room.instance }
+            directory = Community(channels: latest.channels, previews: latest.previews, direct: previous + [pair], layout: latest.layout)
+            return pair.room
+        } catch {
+            if generation == current { report(error) }
+            return nil
+        }
+    }
+
+    private func permits(_ member: RoomPreview.Member, in room: Room) -> Bool {
+        member.id > 0 && member.id != profile?.id && member.managedMute != nil &&
+        directory?.preview(room)?.members.contains { $0.id == member.id && $0.managedMute == member.managedMute } == true
+    }
+
+    func destinations(_ member: RoomPreview.Member, room: Room) async -> WatchDestinations? {
+        guard let session, let api, permits(member, in: room) else { return nil }
+        let current = generation
+        do {
+            let result = try await api.destinations(session.token, member: member.id)
+            guard current == generation, !Task.isCancelled, permits(member, in: room),
+                  result.source == room.instance, !result.visit.isEmpty else { return nil }
+            return result
+        } catch {
+            if current == generation { report(error) }
+            return nil
+        }
+    }
+
+    func moderate(_ member: RoomPreview.Member, room: Room, list: WatchDestinations?, target: String?) async {
+        guard let session, let api, let muted = member.managedMute, permits(member, in: room) else { return }
+        if let target {
+            guard let list, !target.isEmpty, target != room.instance, list.source == room.instance,
+                  list.destinations.contains(where: { $0.instance == target }) else { return }
+        }
+        let current = generation
+        do {
+            try await api.moderate(session.token, member: member.id, muted: target == nil ? !muted : nil,
+                                   visit: list?.visit ?? "", target: target ?? "")
+        } catch { if generation == current { report(error) } }
+        if generation == current { await refresh(quiet: true) }
+    }
+
     func history(_ room: Room, topic: Int64?) async throws -> History {
         guard let api, let session else { throw CancellationError() }
         let current = generation

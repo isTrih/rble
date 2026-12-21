@@ -99,10 +99,19 @@ struct VoiceLink: Decodable {
     }
 }
 
+struct Portrait: Decodable {
+    let avatarAssetId: Int64?
+    let equipment: Equipment?
+}
+
 struct Place: Decodable {
+    let peerId: Int64?
+    let portrait: Portrait?
     struct Occupant: Decodable, Identifiable {
         let id: Int64
         let nickname: String
+        let portrait: Portrait?
+        let managedMute: Bool?
         let quality: VoiceLink?
         let platform: String?
     }

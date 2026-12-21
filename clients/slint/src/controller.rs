@@ -79,6 +79,7 @@ pub struct Controller {
     cloud: cloud::Editor,
     extensions: extensions::Manager,
     releases: releases::Manager,
+    call_menu: Option<management::CallMenu>,
     admin_serial: u32,
     inbox: community::Inbox,
     editor: editor::Editor,
@@ -142,6 +143,7 @@ impl Controller {
             cloud: Default::default(),
             extensions: Default::default(),
             releases: Default::default(),
+            call_menu: None,
             admin_serial: 0,
             inbox: Default::default(),
             editor: Default::default(),
@@ -217,6 +219,7 @@ impl Controller {
         if !self.visible {
             return;
         }
+        self.dismiss_call_menu();
         self.suspend_admin();
         self.close_find();
         self.press(false);
@@ -239,6 +242,11 @@ impl Controller {
         ui.set_painting(false);
         ui.invoke_clear_players();
         crate::media::ornaments::clear(&ui);
+        let panel = self.overlay.global::<State>();
+        if panel.get_painting() {
+            panel.set_skin_revision(panel.get_skin_revision().wrapping_add(1));
+            panel.set_skin_epoch(panel.get_skin_epoch().wrapping_add(1));
+        }
         self.artwork.suspend(&ui);
         self.files.suspend(&self.desktop, &ui);
         view::release_images();
@@ -618,6 +626,9 @@ impl Controller {
                 }
             }
             Update::Media { event } => {
+                if let rble_desktop::MediaEvent::Ready { enabled, .. } = &event {
+                    self.overlay.global::<State>().set_media_ready(*enabled);
+                }
                 self.files.update(
                     &self.desktop,
                     self.window.window(),
@@ -705,6 +716,7 @@ impl Controller {
                 crate::mentions::clear();
                 self.appearance(Default::default());
                 self.close_admin();
+                self.dismiss_call_menu();
                 self.manager = Default::default();
                 ui.set_can_admin(false);
                 ui.set_can_catalog(false);
@@ -723,6 +735,8 @@ impl Controller {
                 self.joined_at = None;
                 ui.set_browsing(-1);
                 ui.set_destination("".into());
+                ui.set_peer_initial("".into());
+                ui.set_peer_portrait(Default::default());
                 ui.set_current(-1);
                 self.clear_chat();
                 self.clear_admin();
@@ -959,6 +973,9 @@ impl Controller {
                     self.press(false);
                     ui.set_current(-1);
                 }
+                if room.is_none() {
+                    self.close_floating_call_menu();
+                }
                 self.room = room;
                 self.after_voice(phase);
                 self.render_people();
@@ -1131,6 +1148,10 @@ impl Controller {
     }
 
     pub fn skin_ready(&self) {
+        let floating = self.overlay.global::<State>();
+        if floating.get_painting() {
+            floating.set_skin_revision(floating.get_skin_revision().wrapping_add(1));
+        }
         if let Some(window) = &self.admin {
             let ui = window.global::<State>();
             ui.set_skin_revision(ui.get_skin_revision().wrapping_add(1));
@@ -1140,7 +1161,7 @@ impl Controller {
     }
     pub fn decoration(&self, key: rble_desktop::DecorationKey) -> bool {
         let ui = self.window.global::<State>();
-        self.visible
+        (self.visible || (!key.motion && self.overlay.global::<State>().get_painting()))
             && ui.get_media_ready()
             && (!key.motion || (!ui.get_playing() && ui.get_theme_animations()))
             && self.desktop.dispatch(Command::Media {
@@ -1171,6 +1192,12 @@ impl Controller {
                     .filter(can_forward)
                     .map(|p| ListRow {
                         title: p.name.as_str().into(),
+                        initial: if p.mode == chat::Mode::Direct {
+                            rble_desktop::emoji::initial(&p.name).into()
+                        } else {
+                            Default::default()
+                        },
+                        portrait: view::portrait(p.preview.portrait.as_ref()),
                         key: p.instance.as_str().into(),
                         subtitle: if p.mode == chat::Mode::Direct {
                             "私聊"

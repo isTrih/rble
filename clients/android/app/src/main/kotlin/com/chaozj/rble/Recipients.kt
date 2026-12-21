@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-internal data class Recipient(val member: Long?, val kind: String, val name: String, val token: String) {
+internal data class Recipient(val member: Long?, val kind: String, val name: String, val token: String, val portrait: Portrait? = null) {
     val caption get() = member?.let { "#$it" } ?: if (kind == "role") "角色" else "全员"
 }
 
@@ -48,8 +48,13 @@ internal object Recipients {
     }
 
     fun direct(member: Long) {
-        if (pending) return
+        if (pending || member <= 0 || member == Calls.current.account?.id || Calls.current.account == null) return
         clear()
+        val known = Calls.current.places?.firstOrNull { it.direct && it.peer == member && it.browse }
+        if (known?.destination != null) {
+            destination = known.destination
+            return
+        }
         pending = Native.command("direct", "request" to sequence, "member" to member)
     }
 
@@ -61,15 +66,11 @@ internal object Recipients {
 }
 
 @Composable
-internal fun NewConversation(dismiss: () -> Unit, chat: () -> Unit) {
-    var query by remember { mutableStateOf("") }
+internal fun NewConversation(initial: String, dismiss: () -> Unit) {
+    var query by remember { mutableStateOf(initial.take(64)) }
     LaunchedEffect(query) { Recipients.search(query, null) }
     DisposableEffect(Unit) { onDispose { Recipients.clear() } }
-    LaunchedEffect(Recipients.destination) {
-        val next = Recipients.destination ?: return@LaunchedEffect
-        if (Calls.browse(next)) { dismiss(); chat() }
-    }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("发起私聊") }, text = {
+    AlertDialog(onDismissRequest = dismiss, title = { Text("查找成员") }, text = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(query, { if (it.length <= 64) query = it }, Modifier.fillMaxWidth(),
                 enabled = !Recipients.pending, placeholder = { Text("成员昵称或编号") }, singleLine = true)
@@ -81,7 +82,7 @@ internal fun NewConversation(dismiss: () -> Unit, chat: () -> Unit) {
                     Row(Modifier.fillMaxWidth().clickable(enabled = !Recipients.pending) { Recipients.direct(member) }
                         .padding(vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Monogram(item.name, size = 34)
+                        Monogram(item.name, size = 34, asset = item.portrait?.avatar, worn = item.portrait?.worn ?: Worn())
                         Text(item.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Small(item.caption)
                     }

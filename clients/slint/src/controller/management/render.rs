@@ -132,6 +132,11 @@ impl Access {
             ),
             _ => false,
         };
+        if page == USERS {
+            record.initial = rble_desktop::emoji::initial(text(v, "nickname")).into();
+            record.portrait =
+                view::portrait(serde_json::from_value(v["portrait"].clone()).ok().as_ref());
+        }
         record.active = page == USERS
             && (v["voice_online"] == true || v["ws_online"] == true)
             && v["disabled"] != true;
@@ -283,9 +288,6 @@ impl Manager {
                 let me = self.access.account as u64 == selected;
                 form.set_is_me(me);
                 form.set_disabled(v["disabled"] == true);
-                form.set_can_voice_mute(v["can_voice_mute"] == true && !me);
-                form.set_voice_muted(v["voice_muted"] == true);
-                form.set_can_move(members::movable(v, &self.access));
                 form.set_editable(self.access.has(2) && !me);
                 let mut details = vec![line("成员 ID", selected)];
                 if self.access.has(1) {
@@ -433,6 +435,7 @@ impl Manager {
                         subtitle: if active { "已分配" } else { "只读" }.into(),
                         badge: !self.access.assigns(r),
                         active,
+                        ..Default::default()
                     }
                 })
                 .collect(),

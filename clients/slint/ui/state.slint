@@ -9,7 +9,7 @@ export struct Discussion {
     pinned: bool, locked: bool, archived: bool, draft: bool,
 }
 // The same original-pixel cuts drive the editor, stills and animation frames.
-export struct CutLines { width: int, height: int, top: int, right: int, bottom: int, left: int }
+export struct CutLines { width: int, height: int, scale: float, min-w: int, min-h: int, top: int, right: int, bottom: int, left: int }
 export struct Patch {
     sx: int, sy: int, sw: int, sh: int,
     x: float, y: float, w: float, h: float,
@@ -34,6 +34,7 @@ export struct StudioInput {
 }
 export struct StudioDesign {
     skin: Skin, raw: ArtworkLayer, w: int, h: int,
+    glyph-x: int, glyph-y: int, glyph-size: int, calibrated: bool,
     opacity: int, scale: int, dx: int, dy: int, looping: bool, animated: bool,
     layers: int, corner: bool, insets: [int], padding: [int],
     ink: string, link: string, issue: string,
@@ -61,6 +62,7 @@ export struct Connection {
     details: string,
 }
 export struct Member {
+    can-moderate:bool, managed-mute:bool,
     platform: string,
     connection: Connection,
     picture: string,
@@ -79,6 +81,7 @@ export struct Member {
     volume: int,
 }
 export struct Lane {
+    portrait:Labels,
     id: int, instance: string, people: [Member], initial: string,
     label: string,
     activity: string,
@@ -100,6 +103,7 @@ export struct Lane {
     avatar: string,
 }
 export struct ListRow {
+    initial:string, portrait:Labels,
     key: string,
     title: string,
     subtitle: string,
@@ -145,7 +149,7 @@ export struct Post {
 }
 // This is a projection of the open attachment, never a second chat session.
 export struct ViewerData {
-    active: bool, video: bool, viewing: bool, picture: image, progress: int, request: int,
+    media-ready:bool, skin-revision:int, active: bool, video: bool, viewing: bool, picture: image, progress: int, request: int,
     index: int, count: int, choosing: bool, forwarding: bool, destinations: [ListRow],
     error: string
 }
@@ -223,6 +227,8 @@ export global State {
     in-out property <bool> may-browse;
     in-out property <string> destination;
     in-out property <string> destination-avatar;
+    in-out property <string> peer-initial;
+    in-out property <Labels> peer-portrait;
     in-out property <bool> forum;
     in-out property <bool> channel-forum;
     in-out property <bool> can-start;
@@ -298,6 +304,7 @@ export global State {
     in-out property <[Attachment]> files;
     in-out property <bool> painting;
     in-out property <int> skin-revision;
+    in-out property <int> skin-epoch;
     in-out property <Labels> own-style;
     pure callback skin(string, int) -> Skin;
     callback load-skin(string, bool);
@@ -306,7 +313,7 @@ export global State {
     in-out property <int> viewer-request;
     private property <ViewerData> empty-viewer;
     out property <ViewerData> viewer-data: viewer ? {
-        active: true, video: video, viewing: viewing, picture: full-image, progress: progress, request: viewer-request,
+        media-ready:media-ready, skin-revision:choosing?skin-revision:0, active: true, video: video, viewing: viewing, picture: full-image, progress: progress, request: viewer-request,
         index: photo-index, count: album.length, choosing: choosing, forwarding: forwarding,
         destinations: destinations, error: error ? message : ""
     } : empty-viewer;
@@ -334,6 +341,12 @@ export global State {
     in-out property <bool> at-bottom: true;
     callback search(string);
     callback contact(string);
+    callback call-menu(string,string);
+    in-out property <string> call-name;
+    in-out property <string> call-status;
+    in-out property <bool> call-muted;
+    in-out property <bool> call-busy;
+    in-out property <[ListRow]> call-choices;
     callback typing(int,int);
     callback mark(string,string,int,int) -> EditRange;
     callback paste-image() -> bool;
@@ -473,7 +486,7 @@ export global State {
     in-out property <int> reading-offset;
     in-out property <string> return-key;
     in-out property <string> highlight-key;
-    out property <bool> can-find: signed-in && panel==0 && loaded && may-browse && !voice-only &&
+    out property <bool> can-find: call-name=="" && signed-in && panel==0 && loaded && may-browse && !voice-only &&
         !show-topics && (!forum || topic.key!="") && !inline-viewer && !new-chat && !about && !confirm-logout &&
         discard=="" && pending-link=="" && removing=="";
     in-out property <bool> finding;

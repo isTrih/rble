@@ -1,12 +1,58 @@
 import SwiftUI
 
+/// Actions are attached only to current, individually authorized occupants.
+struct ParticipantActions: View {
+    @Environment(Model.self) private var model
+    let member: Place.Occupant
+    @State private var moving = false
+    @State private var applying = false
+    @State private var asking = false
+
+    var body: some View {
+        if let muted = member.managedMute, member.id != model.account?.id, let source = model.places?.first(where: {
+            $0.members.contains(where: { $0.id == member.id && $0.managedMute == muted })
+        })?.instance {
+            let title = muted ? "解除管理员闭麦" : "管理员闭麦"
+            Menu {
+                Button(title, systemImage: muted ? "mic" : "mic.slash") { asking = true }
+                Button("移动到语音频道", systemImage: "arrow.right.arrow.left") { moving = true }
+            } label: {
+                Image(systemName: muted ? "mic.slash.circle.fill" : "ellipsis.circle")
+                    .foregroundStyle(muted ? Color.red : Color.iris)
+                    .frame(width: 38, height: 42).contentShape(.rect)
+            }.buttonStyle(.borderless).disabled(applying)
+            .accessibilityLabel("管理\(member.nickname)的通话")
+            .confirmationDialog("\(title) · \(member.nickname)", isPresented: $asking, titleVisibility: .visible) {
+                Button(title) {
+                    applying = true
+                    model.admin.request(["kind": "voice_mute", "id": member.id, "muted": !muted]) { result in
+                        applying = false
+                        if result == nil { model.error("未确认结果，请刷新名单。") }
+                        model.send("refresh_community")
+                    }
+                }
+            } message: {
+                Text("对该成员的所有频道生效，不改变对方自己的麦克风设置。")
+            }
+            .sheet(isPresented: $moving) {
+                NavigationStack {
+                    VoiceDestination(member: member, source: source)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { moving = false } } }
+                }.withNotices().presentationDetents([.medium, .large])
+            }
+            .onChange(of: source) { _, _ in moving = false; asking = false }
+            .onChange(of: muted) { _, _ in asking = false }
+        }
+    }
+}
+
 // Only the returned visit and destination pair can move this connection.
 // Reconnection or an intervening channel change invalidates the visit.
 struct VoiceDestination: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let member: Entry
-    let page: AdminPage
+    let member: Place.Occupant
+    let source: String
     @State private var current: Entry?
     @State private var target: String?
     @State private var busy = false
@@ -18,12 +64,12 @@ struct VoiceDestination: View {
         busy = true
         model.admin.request(["kind": "voice_destinations", "id": member.id]) { result in
             busy = false
-            current = result.map(Entry.init)
+            current = result.map(Entry.init).flatMap { $0.text("source") == source ? $0 : nil }
         }
     }
 
     private func move(_ instance: String) {
-        guard !busy, let current, !current.text("visit").isEmpty, !instance.isEmpty,
+        guard !busy, let current, current.text("source") == source, !current.text("visit").isEmpty, !instance.isEmpty,
               current.items("destinations").contains(where: { $0.text("instance") == instance }) else { return }
         busy = true
         model.admin.request(["kind": "voice_move", "id": member.id,
@@ -34,7 +80,7 @@ struct VoiceDestination: View {
                 model.error("没有确认移动结果，请刷新通话信息。")
                 return
             }
-            page.load(model)
+            model.send("refresh_community")
             dismiss()
         }
     }
@@ -42,13 +88,13 @@ struct VoiceDestination: View {
     var body: some View {
         List {
             if let current {
-                LabeledContent(member.text("nickname"), value: current.text("name"))
+                LabeledContent(member.nickname, value: current.text("name"))
                 Section("移入频道") {
                     let choices = current.items("destinations")
                     if choices.isEmpty { Text("暂无可移入的频道").foregroundStyle(.secondary) }
                     ForEach(choices, id: \.instance) { row in
                         Button(row.text("name")) { target = row.instance }
-                            .confirmationDialog("将\(member.text("nickname"))从「\(current.text("name"))」移入「\(row.text("name"))」？",
+                            .confirmationDialog("将\(member.nickname)从「\(current.text("name"))」移入「\(row.text("name"))」？",
                                 isPresented: Binding(get: { target == row.instance }, set: { if !$0 { target = nil } }),
                                 titleVisibility: .visible) {
                                     Button("移动") { move(row.instance) }

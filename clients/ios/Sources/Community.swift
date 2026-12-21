@@ -22,6 +22,7 @@ struct CommunityList: View {
     @State private var query = ""
     @State private var filter = InboxFilter.all
     @State private var preview: String?
+    @State private var findingMember = false
 
     private var results: [(key: String, place: Place)] {
         let items = model.places ?? []
@@ -84,6 +85,9 @@ struct CommunityList: View {
             }.pickerStyle(.segmented)
                 .listRowInsets(.init(top: 4, leading: 16, bottom: 6, trailing: 16))
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            if !query.isEmpty {
+                Button("查找社区成员", systemImage: "person.crop.circle.badge.magnifyingglass") { findingMember = true }
+            }
             let rows = results
             if model.places == nil {
                 HStack { Spacer(); ProgressView("正在同步频道"); Spacer() }.listRowBackground(Color.clear)
@@ -123,6 +127,8 @@ struct CommunityList: View {
         .listStyle(.plain)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话、成员或公告")
         .refreshable { model.send("refresh_community") }
+        .sheet(isPresented: $findingMember) { NewConversation(query: query).withNotices() }
+        .onChange(of: model.path) { _, _ in preview = nil }
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             PlaceInfo(instance: preview ?? "")
         }
@@ -161,7 +167,9 @@ private struct ChannelRow: View {
         let tint: Color = live ? .leaf : place.direct ? .indigo : .iris
         return ZStack {
             Circle().fill(tint.opacity(0.12))
-            if place.avatar.isEmpty {
+            if place.direct {
+                Avatar(name: place.name, size: 50, asset: place.portrait?.avatarAssetId, equipment: place.portrait?.equipment)
+            } else if place.avatar.isEmpty {
                 Image(systemName: place.icon).font(.title3.weight(.medium)).foregroundStyle(tint)
             } else { Glyphs.label(place.avatar).font(.title2).lineLimit(1) }
         }

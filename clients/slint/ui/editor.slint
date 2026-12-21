@@ -1,7 +1,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { LineEdit } from "inputs.slint";
 import { State, ListRow, EditRange } from "state.slint";
-import { Colors, Rich, Tool, Caption } from "controls.slint";
+import { Colors, Rich, Tool, Caption, Avatar } from "controls.slint";
 
 export component RecipientRow inherits Rectangle {
     in property <ListRow> entry;
@@ -14,6 +14,8 @@ export component RecipientRow inherits Rectangle {
     accessible-action-default=>{root.choose();}
     HorizontalLayout {
         padding-left:12px;padding-right:12px;spacing:12px;
+        if root.entry.initial!="": Rectangle {width:30px;
+            Avatar {side:28px;letter:root.entry.initial;worn:root.entry.portrait;}}
         Rich {value:root.entry.title;weight:610;horizontal-stretch:1;}
         Caption {text:root.entry.subtitle;color:Colors.subtle;font-size:12px;}
     }

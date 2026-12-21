@@ -103,6 +103,9 @@ internal object MediaFiles {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var appContext: Application
     private lateinit var home: File
+    // Account-local metadata. Images stay in the bounded pixel cache.
+    private val artwork = LinkedHashMap<DecorationKey, Decoration>(32, .75f, true)
+    fun cachedDecoration(key: DecorationKey) = artwork[key]
     private val ornaments = mutableMapOf<DecorationKey, CompletableDeferred<Decoration?>>()
     private val previews = mutableMapOf<PictureKey, CompletableDeferred<String?>>()
     var album by mutableStateOf<List<Attachment>>(emptyList())
@@ -208,6 +211,7 @@ internal object MediaFiles {
         if (account) {
             ornaments.values.toList().forEach { it.complete(null) }
             ornaments.clear()
+            artwork.clear()
             ArtBitmaps.clear()
         }
         link = null
@@ -283,6 +287,7 @@ internal object MediaFiles {
     }
     suspend fun decoration(key: DecorationKey): Decoration? {
         if (!Calls.current.media) return null
+        artwork[key]?.let { return it }
         val reply = ornaments[key] ?: run {
             if (!action(obj("kind" to "decoration", "key" to key.json()))) return null
             CompletableDeferred<Decoration?>().also { ornaments[key] = it }
@@ -367,7 +372,12 @@ internal object MediaFiles {
             "decoration" -> {
                 val key = update.optJSONObject("key")?.decorationKey() ?: return
                 val reply = ornaments.remove(key) ?: return
-                reply.complete(update.optJSONObject("artwork")?.let { runCatching { it.decoration() }.getOrNull() })
+                val skin = update.optJSONObject("artwork")?.let { runCatching { it.decoration() }.getOrNull() }
+                if (skin != null) {
+                    artwork[key] = skin
+                    if (artwork.size > 256) artwork.remove(artwork.keys.first())
+                }
+                reply.complete(skin)
             }
             "preview" -> {
                 val key = update.optJSONObject("target") ?: return

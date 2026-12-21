@@ -114,11 +114,27 @@ struct Room: Decodable, Hashable, Identifiable, Sendable {
     }
 }
 
+struct WatchPortrait: Decodable, Sendable {
+    let avatarAssetId: Int64?
+    let equipment: WatchEquipment?
+    var key: PortraitKey? { equipment?.face ?? avatarAssetId.flatMap { $0 > 0 ? PortraitKey(id: $0, revision: 0) : nil } }
+}
+
+struct WatchDestinations: Decodable, Sendable {
+    struct Target: Decodable, Sendable { let instance, name: String }
+    let source, visit: String
+    let destinations: [Target]
+}
+
 struct RoomPreview: Decodable, Sendable {
+    let peerId: Int64?
+    let portrait: WatchPortrait?
     struct Member: Decodable, Identifiable, Sendable {
         let id: Int64
         let nickname: String
         let platform: String?
+        let portrait: WatchPortrait?
+        let managedMute: Bool?
     }
     let canJoin, canBrowse: Bool
     let announcement, latest: String
@@ -407,6 +423,26 @@ struct WatchAPI: Sendable {
     func directory(_ token: String) async throws -> Community {
         try await request("community?inbox=true", token: token)
     }
+    func direct(_ token: String, member: Int64) async throws -> Community.Direct {
+        guard member > 0 else { throw WatchFailure.invalid }
+        let result: Community.Direct = try await request("direct/\(member)", method: "PUT", token: token)
+        guard result.room.mode == "direct", !result.preview.canJoin, result.preview.canBrowse,
+              result.preview.peerId == member else { throw WatchFailure.invalid }
+        return result
+    }
+
+    func destinations(_ token: String, member: Int64) async throws -> WatchDestinations {
+        try await request("admin/users/\(member)/voice-move", token: token)
+    }
+
+    func moderate(_ token: String, member: Int64, muted: Bool?, visit: String, target: String) async throws {
+        let command = muted == nil ? "voice-move" : "voice-mute"
+        let payload: [String: Any] = if let muted { ["muted": muted] } else { ["visit": visit, "instance": target] }
+        let result: OK = try await request("admin/users/\(member)/\(command)", method: "PUT", token: token,
+                                           body: JSONSerialization.data(withJSONObject: payload))
+        guard result.ok else { throw WatchFailure.stale }
+    }
+
     func voiceTicket(_ token: String, room: Room, takeover: Bool) async throws -> String {
         let data = try JSONSerialization.data(withJSONObject: ["takeover": takeover, "instance": room.instance] as [String: Any])
         let response: Ticket = try await request("voice/tickets", method: "POST", token: token, body: data)

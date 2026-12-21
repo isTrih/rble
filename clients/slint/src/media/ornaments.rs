@@ -112,16 +112,14 @@ impl Surface {
         }
         Some(Self { still, frames })
     }
-    fn layer(self, item: &Artwork, insets: Option<[u16; 4]>) -> ArtworkLayer {
+    fn layer(self, item: &Artwork, cuts: CutLines) -> ArtworkLayer {
         let delays = item
             .motion
             .as_ref()
             .map(|m| m.delays.iter().map(|v| *v as i32).collect::<Vec<_>>())
             .unwrap_or_default();
         ArtworkLayer {
-            cuts: insets
-                .map(|v| cuts(v, [item.width, item.height]))
-                .unwrap_or_default(),
+            cuts,
             still: Image::from_rgba8(self.still),
             frames: model(self.frames.into_iter().map(Image::from_rgba8).collect()),
             delays: model(delays),
@@ -134,11 +132,15 @@ impl Surface {
     }
 }
 
-pub(crate) fn cuts([top, right, bottom, left]: [u16; 4], [w, h]: [u32; 2]) -> CutLines {
+pub(crate) fn cuts([top, right, bottom, left]: [u16; 4], [w, h]: [u32; 2], scale: f32) -> CutLines {
     if u32::from(left) + u32::from(right) >= w || u32::from(top) + u32::from(bottom) >= h {
         return CutLines::default();
     }
+    let minimum = |a: u16, b: u16| ((f32::from(a) + f32::from(b)) * scale).ceil() as i32 + 2;
     CutLines {
+        scale,
+        min_w: minimum(left, right),
+        min_h: minimum(top, bottom),
         width: w as i32,
         height: h as i32,
         top: top.into(),
@@ -148,8 +150,8 @@ pub(crate) fn cuts([top, right, bottom, left]: [u16; 4], [w, h]: [u32; 2]) -> Cu
     }
 }
 
-// Never change the source cuts to make a small message fit. A single scale
-// for all four caps keeps the aspect ratio, with a pixel left for the center.
+// Reserve the caps before measuring text. Even an undersized host temporarily
+// clipping its children must not shrink caps and grow them back on the next frame.
 pub(crate) fn patches(c: CutLines, w: i32, h: i32, width: f32, height: f32) -> ModelRc<Patch> {
     if w <= 0 || h <= 0 || width <= 0. || height <= 0. {
         return ModelRc::default();
@@ -160,10 +162,9 @@ pub(crate) fn patches(c: CutLines, w: i32, h: i32, width: f32, height: f32) -> M
         [w as u32, h as u32],
     )
     .map(i32::from);
-    let scale = 1f32
-        .min((width - 1.) / (c.left + c.right).max(1) as f32)
-        .min((height - 1.) / (c.top + c.bottom).max(1) as f32)
-        .max(0.);
+    let scale = c.scale;
+    let width = width.max(c.min_w as f32);
+    let height = height.max(c.min_h as f32);
     let edge = |size: i32, cap: i32| if size == 0 { 0. } else { cap as f32 * scale };
     let xs = [0, l, w - r, w];
     let ys = [0, t, h - b, h];
@@ -236,7 +237,7 @@ impl Prepared {
     }
     fn finish(self, motion: bool) -> Skin {
         let d = self.data;
-        let [t, r, b, l] = d.padding.unwrap_or_default().map(|v| i32::from(v.min(32)));
+        let [t, r, b, l] = d.padding.unwrap_or_default().map(i32::from);
         let color = |n| Color::from_argb_encoded(0xff000000 | n);
         let ink = d.text_color.unwrap_or(if d.kind == "title" {
             0x383b8c
@@ -245,19 +246,27 @@ impl Prepared {
         });
         let shade = |v: Option<&u32>| v.copied().map(color).unwrap_or_default();
         Skin {
-            base: self.base.layer(&d.base, d.insets),
+            base: self.base.layer(
+                &d.base,
+                d.insets
+                    .map(|insets| cuts(insets, [d.base.width, d.base.height], d.bubble_scale))
+                    .unwrap_or_default(),
+            ),
             layers: model(
                 self.layers
                     .into_iter()
                     .zip(&d.layers)
                     // Preserve source indexes for reordering partially cached frame layers.
-                    .map(|(p, i)| p.map(|part| part.layer(i, None)).unwrap_or_default())
+                    .map(|(p, i)| {
+                        p.map(|part| part.layer(i, Default::default()))
+                            .unwrap_or_default()
+                    })
                     .collect(),
             ),
             corner: self
                 .corner
                 .zip(d.corner.as_ref())
-                .map(|(p, i)| p.layer(i, None))
+                .map(|(p, i)| p.layer(i, Default::default()))
                 .unwrap_or_default(),
             playable: d.can_animate,
             loaded_motion: motion,
@@ -286,7 +295,7 @@ fn read_preview(request: String, draft: rble_desktop::ImportedCosmetic) {
         .artwork()
         .and_then(|art| Surface::read(&art, &mut 0).map(|surface| (surface, art)));
     let _ = slint::invoke_from_event_loop(move || {
-        let layer = layer.map(|(surface, art)| surface.layer(&art, None));
+        let layer = layer.map(|(surface, art)| surface.layer(&art, Default::default()));
         with_app(|app| app.catalog_preview(&request, draft.asset, layer));
     });
 }
@@ -354,7 +363,8 @@ mod tests {
     #[test]
     fn nine_slice_preserves_marker_positions_and_covers_the_target() {
         use slint::Model;
-        let make = |width, height| patches(cuts([8, 12, 14, 16], [128, 96]), 64, 48, width, height);
+        let make =
+            |width, height| patches(cuts([8, 12, 14, 16], [128, 96], 1.), 64, 48, width, height);
         let large = make(250., 60.);
         assert_eq!(large.row_count(), 9);
         let top_left = large.row_data(0).unwrap();
@@ -370,9 +380,31 @@ mod tests {
         );
         let small = make(15., 30.);
         let cap = small.row_data(8).unwrap();
-        assert_eq!((cap.w, cap.h, cap.sw, cap.sh), (6., 7., 6, 7));
-        assert_eq!(small.row_data(4).unwrap().w, 1.);
-        assert_eq!(small.iter().map(|p| p.w * p.h).sum::<f32>(), 450.);
+        assert_eq!((cap.w, cap.h, cap.sw, cap.sh), (12., 14., 6, 7));
+        assert_eq!(small.row_data(4).unwrap().w, 2.);
+        assert_eq!(small.iter().map(|p| p.w * p.h).sum::<f32>(), 900.);
+    }
+
+    #[test]
+    fn glyph_scale_locks_all_corners_and_both_edge_axes() {
+        use slint::Model;
+        let grid = cuts([28, 52, 24, 40], [160, 96], 0.5);
+        let make = |w, h| patches(grid.clone(), 80, 48, w, h);
+        let one = make(48., 28.);
+        for (w, h) in [(48., 92.), (355., 28.), (355., 192.)] {
+            let many = make(w, h);
+            assert_eq!(many.row_count(), 9);
+            for (i, (a, b)) in one.iter().zip(many.iter()).enumerate() {
+                assert_eq!((a.sx, a.sy, a.sw, a.sh), (b.sx, b.sy, b.sw, b.sh));
+                if i % 3 != 1 {
+                    assert_eq!(a.w, b.w);
+                }
+                if i / 3 != 1 {
+                    assert_eq!(a.h, b.h);
+                }
+            }
+            assert_eq!(many.iter().map(|p| p.w * p.h).sum::<f32>(), w * h);
+        }
     }
     #[test]
     fn slice_caps_preserve_a_center_even_in_small_animated_tiles() {

@@ -503,9 +503,9 @@ class VoiceTest {
         waitFor("removed topic") { it.chat?.forum == true && it.chat.topics.isEmpty() && it.selection?.topic == null }
         check(!Calls.current.inCall)
         icon("返回")
-        inboxAction("发起私聊", "成员昵称或编号")
-        // The unfiltered list is capped. Look up the intended test member.
-        compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput(user.toString())
+        compose.onNodeWithTag("inbox-query").performTextInput(user.toString())
+        compose.waitUntilExactlyOneExists(hasText("查找社区成员"), 5000)
+        click("查找社区成员")
         waitFor("member candidates") { Recipients.items.firstOrNull()?.member == user && !Recipients.fetching }
         settleKeyboard()
         val person = Recipients.items.first { it.member == user }

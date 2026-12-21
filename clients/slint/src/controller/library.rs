@@ -66,6 +66,7 @@ impl Library {
                     .into(),
                     badge: f.can_delete,
                     active: false,
+                    ..Default::default()
                 })
                 .collect::<Vec<_>>()
         } else {
@@ -77,6 +78,7 @@ impl Library {
                     subtitle: format!("{} 个文件", folder.count).into(),
                     badge: false,
                     active: true,
+                    ..Default::default()
                 })
                 .collect()
         };

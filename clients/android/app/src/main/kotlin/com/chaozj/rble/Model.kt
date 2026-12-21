@@ -29,12 +29,15 @@ internal data class VoiceLink(
         if (loss != null && late != null) append(" · 上行丢包 ${loss / 10.0}% · 迟到 ${late / 10.0}%")
     }
 }
-internal data class Occupant(val id: Long, val name: String, val quality: VoiceLink?, val platform: String = "")
+internal data class Portrait(val avatar: Long?, val worn: Worn)
+internal fun JSONObject.portrait() = optJSONObject("portrait")?.let { Portrait(it.number("avatar_asset_id"), it.equipment()) }
+internal data class Occupant(val id: Long, val name: String, val quality: VoiceLink?, val platform: String = "",
+    val portrait: Portrait? = null, val managedMute: Boolean? = null)
 private fun occupant(data: JSONObject) = Occupant(data.getLong("id"), data.text("nickname"),
     data.optJSONObject("quality")?.let {
         VoiceLink(it.text("transport"), it.text("grade"), it.getInt("rtt_ms"),
             it.number("loss_per_mille")?.toInt(), it.number("late_per_mille")?.toInt())
-    }, data.text("platform"))
+    }, data.text("platform"), data.portrait(), data.opt("managed_mute") as? Boolean)
 
 internal data class Place(
     val id: Long?, val instance: String, val name: String, val avatar: String, val mode: String,
@@ -42,6 +45,7 @@ internal data class Place(
     val people: List<Occupant>, val latest: String, val unread: Int,
     val mentions: Int = 0, val mentionTopic: Long? = null,
     val latestId: Long = 0, val latestAt: Long = 0, val latestBy: String = "",
+    val peer: Long? = null, val portrait: Portrait? = null,
 ) {
     val destination get() = id?.takeIf { browse }?.let { Destination(it, instance) }
     val forum get() = mode == "forum"
@@ -318,7 +322,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
             p.text("avatar"), p.text("mode"), p.optBoolean("can_join"), p.optBoolean("can_browse"),
             p.text("announcement"), p.text("description"), p.rows("members", ::occupant),
             p.text("latest"), p.optInt("unread"), p.optInt("mentions"), p.number("mention_topic"),
-            p.optLong("latest_id"), p.optLong("latest_at"), p.text("latest_by")) }
+            p.optLong("latest_id"), p.optLong("latest_at"), p.text("latest_by"), p.number("peer_id"), p.portrait()) }
         change { state ->
             val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
             state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid },
@@ -329,7 +333,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "targets" -> {
         val request = event.getInt("request")
         val choices = event.rows("items") { value ->
-            Recipient(value.number("member"), value.text("kind"), value.text("name"), value.text("token"))
+            Recipient(value.number("member"), value.text("kind"), value.text("name"), value.text("token"), value.portrait())
         }
         change { Recipients.receive(request, choices); it }
     }

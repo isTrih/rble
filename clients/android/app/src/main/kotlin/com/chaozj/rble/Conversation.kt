@@ -188,7 +188,7 @@ internal fun DeviceMark(platform: String?) {
 
 @Composable
 private fun MessagePortrait(item: Message, show: Boolean) {
-    if (show) Monogram(item.nickname, size = 38, asset = item.avatar, worn = item.worn)
+    if (show) Monogram(item.nickname, size = 38, asset = item.avatar, worn = item.worn, recipient = item.author)
     else Spacer(Modifier.width(38.dp))
 }
 
@@ -259,7 +259,7 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (floor != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Monogram(item.nickname, size = 36, asset = item.avatar, worn = item.worn)
+                        Monogram(item.nickname, size = 36, asset = item.avatar, worn = item.worn, recipient = item.author)
                         Box(Modifier.weight(1f)) {
                             AuthorLines(item, false, page.messages.firstOrNull()?.let { it.floor == 1 && it.author == item.author } == true)
                         }

@@ -1,3 +1,5 @@
+import { CallButton } from "call.slint";
+import { HintAnchor, TipBubble } from "hints.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { ProfileTip } from "identity.slint";
 import { DeviceMark, Colors, Caption, Action, Avatar, Rich, Tool } from "controls.slint";
@@ -32,7 +34,7 @@ component DockItem inherits Rectangle {
         }
     }
     focus:=FocusScope {key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.clicked();return accept;}return reject;}}
-    hit:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}Tooltip {text:@markdown("\{root.label}");}}
+    hit:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}HintAnchor {active:parent.has-hover && !parent.pressed;label:root.label;}}
 }
 
 component ServerBar inherits Rectangle {
@@ -71,7 +73,7 @@ component MemberLine inherits Rectangle {
         HorizontalLayout {
             padding-left:6px;padding-right:8px;spacing:8px;
             Rectangle {width:24px;
-                Avatar {side:24px;mine:root.person.mine;picture:root.person.picture;letter:root.person.letter;talking:root.person.talking;worn:root.person.labels;
+                Avatar {target:root.person.user-id+"";side:24px;mine:root.person.mine;picture:root.person.picture;letter:root.person.letter;talking:root.person.talking;worn:root.person.labels;
                     Tooltip {ProfileTip {name:root.person.name;letter:root.person.letter;picture:root.person.picture;labels:root.person.labels;
                         detail:root.person.username!=""?"@"+root.person.username+root.person.level:"成员 #"+root.person.user-id;
                         platform:root.person.platform;}}
@@ -79,6 +81,7 @@ component MemberLine inherits Rectangle {
             Rich {value:root.person.name;weight:root.person.talking?650:510;size:13px;
                 ink:root.person.talking?Colors.leaf:#44526e;horizontal-stretch:1;}
             if root.person.platform!="": DeviceMark {platform:root.person.platform;}
+            if root.person.can-moderate: CallButton {person:root.person;}
             if root.person.mine: Caption {text:"我";font-size:11px;}
             if root.live && (root.person.talking || root.person.deaf || root.person.muted): Image {
                 width:15px;image-fit:contain;colorize:root.person.talking?Colors.leaf:Colors.subtle;
@@ -138,7 +141,7 @@ component ChannelRow inherits Rectangle {
             spacing:8px;padding-left:10px;padding-right:root.foldable?34px:9px;
             Rectangle {
                 width:root.lane.direct?32px:22px;
-                if root.lane.direct: Avatar {side:32px;letter:root.lane.initial;}
+                if root.lane.direct: Avatar {side:32px;letter:root.lane.initial;worn:root.lane.portrait;}
                 if !root.lane.direct && root.lane.avatar!="": Rich {value:root.lane.avatar;size:17px;centered:true;}
                 if !root.lane.direct && root.lane.avatar=="": Image {
                     width:19px;height:19px;image-fit:contain;colorize:root.live?Colors.leaf:root.current?Colors.iris:#75839d;
@@ -178,7 +181,7 @@ component ChannelRow inherits Rectangle {
             mouse-cursor:pointer;
             clicked=>{root.visit();}
             double-clicked=>{if root.lane.enter && !root.live {State.join(root.lane.id);}}
-            Tooltip {text:@markdown("\{root.lane.label}  \n\{root.lane.hint}\{root.lane.announcement==""?"":"  \n公告 · "+root.lane.announcement}");}
+            Tooltip {TipBubble {label:"\{root.lane.label}  \n\{root.lane.hint}\{root.lane.announcement==""?"":"  \n公告 · "+root.lane.announcement}";}}
         }
         if root.foldable: Tool {
             x:parent.width - self.width - 3px;width:28px;height:28px;size:15px;
@@ -223,7 +226,7 @@ component Footer inherits Rectangle {
                         Caption {text:State.voice-speaker!=""?(State.browsing==State.current?"正在说话":State.channel-name):"语音已连接";height:17px;font-size:12px;}
                     }
                     TouchArea {mouse-cursor:pointer;clicked=>{State.browse(State.current,"");}
-                        Tooltip {text:@markdown("\{State.channel-name} · \{State.udp?"UDP":"TLS"}");}}
+                        Tooltip {TipBubble {label:"\{State.channel-name} · \{State.udp?"UDP":"TLS"}";}}}
                 }
                 Rectangle {width:33px;Tool {label:State.overlay?"收起悬浮窗":"打开悬浮窗";selected:State.overlay;
                     icon:@image-url("../../assets/lucide/picture-in-picture-2.svg");clicked=>{State.float-window(!State.overlay);}}}
@@ -248,7 +251,7 @@ component Footer inherits Rectangle {
                     Rectangle {x:22px;y:31px;width:11px;height:11px;border-radius:6px;border-width:2px;border-color:white;background:State.online?#10a978:#d39a3b;}
                     Rich {x:39px;width:parent.width - 40px;size:14px;value:State.nickname;weight:650;}
                     TouchArea {mouse-cursor:pointer;clicked=>{State.account-menu=true;}
-                        Tooltip {text:@markdown("\{State.nickname} · 账号菜单");}}
+                        Tooltip {TipBubble {label:"\{State.nickname} · 账号菜单";}}}
                 }
                 if State.connected: Rectangle {width:31px;Tool {width:31px;height:31px;label:State.muted?"打开麦克风":"闭麦";danger:State.muted;selected:State.muted;
                     icon:State.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");clicked=>{State.action("mute");}}}
@@ -385,7 +388,7 @@ export component Rail inherits Rectangle {
                         }
                         TouchArea {mouse-cursor:pointer;clicked=>{State.account-menu=true;}
                             accessible-role:button;accessible-label:"打开社区与账号菜单";
-                            Tooltip {text:@markdown("\{State.host}");}}
+                            Tooltip {TipBubble {label:"\{State.host}";}}}
                     }
                     HorizontalLayout {
                         height:39px;padding-left:11px;padding-right:9px;spacing:4px;padding-bottom:5px;
@@ -419,8 +422,6 @@ export component Rail inherits Rectangle {
                                 clicked=>{root.close-search();}}
                         }
 
-                        Tool {label:"发起私聊";icon:@image-url("../../assets/lucide/square-pen.svg");size:19px;
-                            ink:Colors.iris;clicked=>{State.contact("new");}}
                     }
                     if !State.online: Caption {text:"正在连接…";horizontal-alignment:center;height:24px;color:Colors.iris;}
                     if State.theme-banner.width>0 && root.height>=710px: Rectangle {
@@ -430,7 +431,7 @@ export component Rail inherits Rectangle {
                     if State.welcome!="": Rectangle {
                         height:38px; background:Colors.lilac;
                         Caption { x:15px; width:parent.width - 30px; text:State.welcome;color:Colors.ink;
-                            Tooltip {text:@markdown("\{State.welcome}");} }
+                            Tooltip {TipBubble {label:"\{State.welcome}";}} }
                     }
                     if State.shortcuts.length>0: HorizontalLayout {
                         alignment:start;spacing:9px;padding-left:12px;
@@ -446,11 +447,15 @@ export component Rail inherits Rectangle {
                     }
 
                     if root.searching: InboxTabs {}
+                    if root.searching && State.inbox-query!="": Action {
+                        label:"查找社区成员";light:true;size:13px;
+                        clicked=>{State.contact("new");}
+                    }
                     if !root.searching && State.inbox-filter==2 && State.lanes.length>0 && !State.lanes[0].heading: SectionLabel {label:"频道";}
                     if State.lanes.length==0: Caption {
                         height:58px;horizontal-alignment:center;font-size:13px;
                         text:!State.online?"正在同步会话":State.inbox-query!=""?"没有匹配的会话":
-                            State.inbox-filter==1?"没有未读消息":State.inbox-filter==3?"点右上角发起私聊":"暂无频道";
+                            State.inbox-filter==1?"没有未读消息":State.inbox-filter==3?"点成员头像开始私聊":"暂无频道";
                     }
                     ListView {
                         for c in State.lanes: ChannelRow {

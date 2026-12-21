@@ -4,6 +4,12 @@ typealias Fields = [String: Any]
 
 struct Entry: Identifiable {
     let raw: Fields
+    var portrait: Portrait? {
+        guard raw["portrait"] != nil else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try? decoder.decode(Portrait.self, from: Data(json("portrait").utf8))
+    }
     var id: Int64 { number(raw["grant_id"] != nil ? "grant_id" : "id") }
     func text(_ field: String) -> String { raw[field] as? String ?? "" }
     func number(_ field: String) -> Int64 { (raw[field] as? NSNumber)?.int64Value ?? Int64(text(field)) ?? 0 }
@@ -307,7 +313,8 @@ private struct People: View {
                 } else {
                     NavigationLink { MemberControl(page: page, original: row) } label: {
                         HStack {
-                            Avatar(name: row.text("nickname"), size: 38)
+                            let portrait = row.portrait
+                            Avatar(name: row.text("nickname"), size: 38, asset: portrait?.avatarAssetId, equipment: portrait?.equipment)
                             VStack(alignment: .leading, spacing: 3) {
                                 Glyphs.label(row.text("nickname")).font(.headline)
                                 Text("@\(row.text("username"))  ·  Lv.\(row.number("level"))")
@@ -350,9 +357,7 @@ private struct MemberControl: View {
     @State private var action = ""
     @State private var confirm = false
     @State private var edit = false
-    private let titles = ["reset": "重置密码", "signout": "强制下线", "disable": "禁用账号", "enable": "启用账号",
-                          "mute": "全服禁麦", "unmute": "解除禁麦"]
-    private var isVoiceAction: Bool { action == "mute" || action == "unmute" }
+    private let titles = ["reset": "重置密码", "signout": "强制下线", "disable": "禁用账号", "enable": "启用账号"]
     private var member: Entry { page.rows.first { $0.id == original.id } ?? original }
     private var target: String {
         let name = member.text("username")
@@ -396,15 +401,6 @@ private struct MemberControl: View {
                         }
                         if actor.has(2) {
                             Button("等级、经验与扩展资料") { edit = true }
-                            if member.flag("can_voice_mute") {
-                                if member.flag("voice_online") {
-                                    NavigationLink("移动语音频道") { VoiceDestination(member: member, page: page) }
-                                }
-                                let muted = member.flag("voice_muted")
-                                Button(muted ? "解除禁麦" : "全服禁麦", systemImage: muted ? "mic" : "mic.slash") {
-                                    ask(muted ? "unmute" : "mute")
-                                }
-                            }
                             if !member.flag("disabled") {
                                 Button("强制下线") { ask("signout") }
                                 Button("重置密码", role: .destructive) { ask("reset") }
@@ -421,15 +417,10 @@ private struct MemberControl: View {
         .confirmationDialog("\(titles[action] ?? "") · \(target)？",
                             isPresented: $confirm, titleVisibility: .visible) {
             Button(titles[action] ?? "确认", role: .destructive) {
-                if isVoiceAction {
-                    page.mutate(model, ["kind": "voice_mute", "muted": action == "mute", "id": member.id])
-                } else {
-                    page.mutate(model, ["kind": "account", "action": action, "id": member.id])
-                }
+                page.mutate(model, ["kind": "account", "action": action, "id": member.id])
             }
         } message: {
-            if isVoiceAction { Text("对所有设备生效。保留通话和收听，解除限制不会打开成员主动关闭的麦克风。") }
-            else { Text(action == "reset" ? "旧密码和所有登录会话将立即失效。请先核实身份，再将 15 分钟内有效的一次性重置码私下交给本人。" : "该成员的现有会话会失效。") }
+            Text(action == "reset" ? "旧密码和所有登录会话将立即失效。请先核实身份，再将 15 分钟内有效的一次性重置码私下交给本人。" : "该成员的现有会话会失效。")
         }
     }
 }

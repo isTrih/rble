@@ -233,7 +233,14 @@ export component AssetForm inherits VerticalLayout {
                 if State.catalog-kind==4: VerticalLayout {
                     spacing:15px;
                     Margins {label:"九宫格边距";field:"insets";values:root.design.insets;enabled:root.ready;help:"拖动原图上的两条横线和两条竖线。四角固定，边缘沿单方向伸缩，中间随消息大小变化。";}
-                    Margins {label:"文字内边距";field:"padding";values:root.design.padding;enabled:root.ready;help:"上、右、下、左分别留白 0 到 32 像素，独立于四条切线。";}
+                    if State.catalog-slot==0 && root.design.w>0: HorizontalLayout {
+                        height:35px;spacing:6px;
+                        Caption {text:root.design.calibrated?"字框  "+root.design.glyph-size+" px":"沿用旧版留白";font-size:14px;horizontal-stretch:1;}
+                        Hint {help:"拖动「字」设定文字起点，拖右下绿点改变气泡与文字的比例。聊天字号保持不变。";}
+                        Action {label:root.design.calibrated?"重置字框":"使用字框";light:true;size:13px;enabled:root.ready;
+                            clicked=>{State.catalog-action("tune:glyph","");}}
+                    }
+                    if !root.design.calibrated: Margins {label:"文字内边距";field:"padding";values:root.design.padding;enabled:root.ready;help:"上、右、下、左分别留白 0 到 32 像素，独立于四条切线。";}
                     Swatches {enabled:root.ready;label:"文字色";field:"text_color";code:root.design.ink;}
                     Swatches {enabled:root.ready;label:"链接色";field:"link_color";code:root.design.link;}
                 }

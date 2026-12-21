@@ -4,7 +4,7 @@ use super::{json_object, text};
 use crate::{
     ArtworkLayer, Skin, State, StudioArt, StudioDesign, StudioInput, media::ornaments::cuts, view,
 };
-use rble_desktop::Artwork;
+use rble_desktop::{Artwork, BubbleTextBox, bubble_layout};
 use serde_json::Value;
 use slint::{Model, ModelRc, SharedString, VecModel};
 
@@ -98,6 +98,25 @@ fn dimension(asset: &Value, name: &str) -> u32 {
         .filter(|n| (1..=8192).contains(n))
         .unwrap_or_default() as u32
 }
+pub(super) fn glyph(asset: &Value, style: &Value) -> Option<BubbleTextBox> {
+    let cell: BubbleTextBox = serde_json::from_value(style["text_box"].clone()).ok()?;
+    cell.fits(dimension(asset, "width"), dimension(asset, "height"))
+        .then_some(cell)
+}
+
+pub(super) fn set_glyph(
+    asset: &Value,
+    style: &mut Value,
+    cell: Option<BubbleTextBox>,
+) -> Result<(), &'static str> {
+    let (w, h) = (dimension(asset, "width"), dimension(asset, "height"));
+    let cell = cell.unwrap_or_else(|| BubbleTextBox::centered(w, h));
+    let (padding, _) = cell.projection(w, h).ok_or("请把「字」放在气泡原图内")?;
+    style["text_box"] = serde_json::json!(cell);
+    style["padding"] = serde_json::json!(padding.map(|n| n.min(32)));
+    Ok(())
+}
+
 // A replacement image can be smaller than the old caps. Keep the valid
 // axis and all unrelated metadata (including the independent text padding).
 pub(super) fn fit_guides(asset: &Value, style: &mut Value) {
@@ -112,6 +131,8 @@ pub(super) fn fit_guides(asset: &Value, style: &mut Value) {
         }
     }
     style["insets"] = serde_json::json!(caps);
+    let cell = glyph(asset, style);
+    let _ = set_glyph(asset, style, cell);
 }
 
 pub(super) fn validate(asset: &Value, style: &Value, kind: i32) -> Result<(), &'static str> {
@@ -130,6 +151,9 @@ pub(super) fn validate(asset: &Value, style: &Value, kind: i32) -> Result<(), &'
             && (t + b >= dimension(asset, "height") || l + r >= dimension(asset, "width"))
         {
             return Err("九宫格边距超出原图，请给中心保留至少 1 像素");
+        }
+        if !style["text_box"].is_null() && glyph(asset, style).is_none() {
+            return Err("请把「字」放在气泡原图内");
         }
         if !edges(&style["padding"]).is_some_and(|p| p.iter().all(|v| *v <= 1024)) {
             return Err("请检查四个文字内边距，范围为 0 至 1024");
@@ -163,7 +187,7 @@ fn preview_layer(
     input: &StudioInput,
     asset: &Value,
     style: Option<&Value>,
-    guides: [u16; 4],
+    slices: crate::CutLines,
 ) -> ArtworkLayer {
     let layer = raw(input, asset);
     if layer.still.size().width == 0 {
@@ -173,14 +197,7 @@ fn preview_layer(
         return ArtworkLayer::default();
     };
     ArtworkLayer {
-        cuts: if input.kind == 4 && style.is_some() {
-            cuts(
-                guides,
-                [dimension(asset, "width"), dimension(asset, "height")],
-            )
-        } else {
-            Default::default()
-        },
+        cuts: slices,
         zoom,
         dx,
         dy,
@@ -215,7 +232,11 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
     let h = dimension(focus, "height") as i32;
     let guides = edges(&style["insets"]).unwrap_or_default();
     let padding = edges(&style["padding"]).unwrap_or_default();
-    let [top, right, bottom, left] = padding.map(|v| i32::from(v.min(32)));
+    let size = [dimension(&asset, "width"), dimension(&asset, "height")];
+    let cell = glyph(&asset, &style);
+    let box_ = cell.unwrap_or_else(|| BubbleTextBox::centered(size[0], size[1]));
+    let (logical, scale) = bubble_layout(cell, size, guides, padding);
+    let [top, right, bottom, left] = logical.map(i32::from);
     let ink = style["text_color"]
         .as_str()
         .or(style["color"].as_str())
@@ -229,10 +250,15 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
     };
     let colors = style["gradient"].as_array();
     let layers = style["layers"].as_array().map_or(0, |v| v.len().min(4));
-    let base = preview_layer(&input, &asset, Some(&style), guides);
-    let corner = preview_layer(&input, &style["corner"], None, [0; 4]);
+    let slices = if input.kind == 4 {
+        cuts(guides, size, scale)
+    } else {
+        Default::default()
+    };
+    let base = preview_layer(&input, &asset, Some(&style), slices);
+    let corner = preview_layer(&input, &style["corner"], None, Default::default());
     let extra = (0..layers)
-        .map(|i| preview_layer(&input, &style["layers"][i], None, [0; 4]))
+        .map(|i| preview_layer(&input, &style["layers"][i], None, Default::default()))
         .collect::<Vec<_>>();
     let playable = base.frames.row_count() > 1
         || corner.frames.row_count() > 1
@@ -264,6 +290,10 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
         raw,
         w,
         h,
+        glyph_x: box_.x.into(),
+        glyph_y: box_.y.into(),
+        glyph_size: box_.size.into(),
+        calibrated: cell.is_some(),
         layers: layers as i32,
         corner: style["corner"].is_object(),
         animated: focus["animated_key"].is_string(),

@@ -52,6 +52,8 @@ export component SkinSource inherits Rectangle {
     private property <string> motion-key: !frozen && ready && skin.playable && !skin.loaded-motion
         && State.theme-animations && !State.playing && !State.viewer ? wanted : "";
     init => { if root.wanted!="" { State.load-skin(root.wanted,root.motion-key!=""); } }
+    private property <int> epoch:State.skin-epoch;
+    changed epoch => { if root.wanted!="" { State.load-skin(root.wanted,false); } }
     changed wanted => { if root.wanted!="" { State.load-skin(root.wanted,false); } }
     changed motion-key => { if root.motion-key!="" { State.load-skin(root.motion-key,true); } }
 }
@@ -65,12 +67,17 @@ export component Ornament inherits SkinSource {
     for item in root.skin.layers: ArtLayer {art:item;cover:root.cover;contain:root.contain;overflow:root.overflow;frozen:root.frozen;}
 }
 
-export component BubbleCorner inherits ArtLayer {
+export component BubbleCorner inherits Rectangle {
+    in property <ArtworkLayer> art;
+    in property <bool> frozen;
+    in property <bool> mirrored;
+    in property <length> span;
+    x:mirrored?-7px:span - self.width + 7px;y:-7px;
     // Anchor on the cap, not on top of the last glyph. Preserve the original
     // proportions and allow artwork to extend beyond its nominal box.
     height:31px;
     width:min(88px,self.height * self.art.still.width / max(1,self.art.still.height));
-    contain:true;overflow:true;
+    ArtLayer {art:root.art;frozen:root.frozen;contain:true;overflow:true;transform-scale-x:root.mirrored?-1:1;}
 }
 
 export component BadgeIcon inherits Rectangle {

@@ -9,6 +9,9 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 mod access;
+mod call;
+pub(super) use call::CallMenu;
+pub(crate) use call::bind as bind_calls;
 mod members;
 mod operations;
 #[cfg(feature = "preview")]
@@ -68,7 +71,6 @@ struct Page {
     selected: Option<Value>,
     roles: Vec<Value>,
     batch: members::Batch,
-    voice: Value,
     allow: u64,
     deny: u64,
     query: String,
@@ -79,7 +81,6 @@ enum Job {
     List(bool),
     Roles,
     Batch,
-    Voice(u64),
     Save,
 }
 enum Proposal {
@@ -393,6 +394,10 @@ impl Controller {
     }
 
     pub(super) fn admin_reply(&mut self, request: u32, data: Option<Value>) {
+        if self.call_pending(request) {
+            self.call_reply(request, data);
+            return;
+        }
         let Some(window) = &self.admin else { return };
         let ui = window.global::<State>();
         let missing = data.is_none();
@@ -485,11 +490,7 @@ impl Manager {
     }
     fn clear_details(&mut self, ui: &State<'_>, form: &Console<'_>) {
         self.page.selected = None;
-        self.page.voice = Value::Null;
         form.set_batch(false);
-        form.set_can_move(false);
-        form.set_moving(false);
-        form.set_voice_source("".into());
         self.page.allow = 0;
         self.page.deny = 0;
         self.page.history.clear();

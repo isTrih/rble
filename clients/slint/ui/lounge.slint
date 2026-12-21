@@ -1,3 +1,5 @@
+import { CallButton } from "call.slint";
+import { TipBubble } from "hints.slint";
 import { Rail, MenuRow } from "sidebar.slint";
 import { Ornament, BadgeIcon } from "ornaments.slint";
 import { ListView, Slider, ScrollView } from "std-widgets.slint";
@@ -20,10 +22,11 @@ component ConversationMark inherits Rectangle {
     width:side;height:side;border-radius:side/2;
     private property <int> tone:mod(abs(key),5);
     background:root.tone==0?#d8edff:root.tone==1?#e2e1fc:root.tone==2?#cbeee7:root.tone==3?#ffead5:#fae1ec;
-    if root.avatar!="": Rich {
+    if root.direct: Avatar {side:root.side;letter:State.peer-initial;worn:State.peer-portrait;}
+    if !root.direct && root.avatar!="": Rich {
         value:root.avatar;size:root.side*0.53;centered:true;width:root.width;height:root.height;
     }
-    if root.avatar=="": Image {
+    if !root.direct && root.avatar=="": Image {
         width:root.side*0.49;height:self.width;image-fit:contain;
         colorize:root.tone==0?#1967a4:root.tone==1?#5351a0:root.tone==2?#157561:root.tone==3?#975616:#ad476e;
         source:root.restricted?@image-url("../../assets/lucide/lock-keyhole.svg"):
@@ -76,7 +79,7 @@ component Person inherits Rectangle {
     HorizontalLayout {
         y:0px;height:root.header-height;padding-left:10px;padding-right:10px;spacing:9px;
         Rectangle {width:35px;
-            Avatar {picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;
+            Avatar {target:root.member.user-id+"";picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;
                 Tooltip {ProfileTip {labels:root.member.labels;name:root.member.name;letter:root.member.letter;picture:root.member.picture;
                     detail:"@"+root.member.username+root.member.level;platform:root.member.platform;}}
             }
@@ -90,10 +93,11 @@ component Person inherits Rectangle {
                     text:root.member.connection.delay;font-size:11px;font-weight:600;
                     color:root.member.connection.grade==1?#147354:root.member.connection.grade==2?#965607:#bb324a;
                     vertical-alignment:center;
-                    Tooltip {text:@markdown("\{root.member.connection.details}");}
+                    Tooltip {TipBubble {label:"\{root.member.connection.details}";}}
                 }
             }
         }
+        if root.member.can-moderate: CallButton {person:root.member;}
         if root.member.id>0: Image {width:16px;image-fit:contain;colorize:root.member.talking?Colors.leaf:#838da8;
             source:root.member.talking?@image-url("../../assets/lucide/audio-lines.svg"):
                 root.member.deaf?@image-url("../../assets/lucide/volume-x.svg"):
@@ -107,7 +111,7 @@ component Person inherits Rectangle {
             BadgeIcon {key:root.member.labels.badge-art[index];label:name;limit:82px;}
             Rich {
                 value:name;size:12px;ink:#176c59;horizontal-stretch:1;
-                Tooltip {text:@markdown("\{name}");}
+                Tooltip {TipBubble {label:"\{name}";}}
             }
         }
         HorizontalLayout {height:30px;

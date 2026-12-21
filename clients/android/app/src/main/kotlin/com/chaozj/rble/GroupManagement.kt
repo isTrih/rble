@@ -7,49 +7,87 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-// A visit refers to a single live voice session. Never reuse it after a
-// disconnect, a manual move or a failed request with an uncertain outcome.
+// Only rows for which the server sent an explicit capability expose this menu.
 @Composable
-internal fun VoiceDestination(hub: AdminHub) {
-    val member = hub.row
-    val page = hub.page
-    var current by remember(page.revision) { mutableStateOf<JSONObject?>(null) }
-    LaunchedEffect(page.revision) {
-        page.loading = true
-        current = AdminRequests.send(obj("kind" to "voice_destinations", "id" to member.rowId))
-        page.loading = false
-    }
-    AdminForm {
-        val data = current
-        val visit = data?.text("visit").orEmpty()
-        if (data == null || visit.isEmpty()) {
-            if (page.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else TextButton(onClick = { page.revision++ }) { Text("重新获取通话信息") }
-            return@AdminForm
+internal fun ParticipantActions(member: Occupant, source: String) {
+    val muted = member.managedMute ?: return
+    if (source.isBlank() || member.id == Calls.current.account?.id) return
+    var state by remember(member.id, source, muted) { mutableStateOf("") }
+    var busy by remember(member.id, source) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val muteLabel = if (muted) "解除管理员闭麦" else "管理员闭麦"
+    fun apply(action: JSONObject) {
+        if (busy) return
+        busy = true
+        state = ""
+        scope.launch {
+            try {
+                val result = AdminRequests.send(action)
+                Native.command("refresh_community")
+                if (result == null) Calls.notice("未确认结果，请刷新名单。")
+            } finally { busy = false }
         }
-        val name = member.text("nickname")
-        val source = data.text("name")
-        AdminLine(name, "当前在「$source」")
-        Small("移入频道")
-        val destinations = data.entries("destinations")
-        if (destinations.isEmpty()) Small("暂无可移入的频道")
-        Pane {
-            destinations.forEach { target ->
-                val to = target.text("name")
-                val instance = target.text("instance")
-                AdminLine(to, enabled = instance.isNotEmpty() && !hub.busy) {
-                    hub.ask("将 $name 从「$source」移入「$to」？") {
-                        current = null
-                        hub.submit(obj("kind" to "voice_move", "id" to member.rowId,
-                            "visit" to visit, "instance" to instance)) { Calls.notice("已移入「$to」") }
-                    }
+    }
+    Box {
+        IconButton(onClick = { state = "menu" }, enabled = !busy, modifier = Modifier.size(38.dp)) {
+            Glyph(if (muted) R.drawable.ic_mic_off else R.drawable.ic_ellipsis, "管理通话", 20,
+                if (muted) colors.error else colors.primary)
+        }
+        DropdownMenu(expanded = state == "menu", onDismissRequest = { state = "" }) {
+            DropdownMenuItem(text = { Text(muteLabel) }, onClick = { state = "mute" })
+            DropdownMenuItem(text = { Text("移动到语音频道") }, onClick = { state = "move" })
+        }
+    }
+    if (state == "mute") {
+        AlertDialog(onDismissRequest = { state = "" }, title = { Text("$muteLabel · " + member.name) },
+            text = { Text("对该成员的所有频道生效，不改变对方自己的麦克风设置。") },
+            confirmButton = { TextButton(onClick = {
+                apply(obj("kind" to "voice_mute", "id" to member.id, "muted" to !muted))
+            }) { Text(muteLabel) } },
+            dismissButton = { TextButton(onClick = { state = "" }) { Text("取消") } })
+    }
+    if (state == "move") key(member.id, source) {
+        VoiceDestination(member, source, { state = "" }, ::apply)
+    }
+}
+
+// One visit, one source and only destinations returned by the server.
+@Composable
+private fun VoiceDestination(member: Occupant, source: String, close: () -> Unit, move: (JSONObject) -> Unit) {
+    var loading by remember { mutableStateOf(true) }
+    var data by remember { mutableStateOf<JSONObject?>(null) }
+    var target by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(member.id, source) {
+        data = AdminRequests.send(obj("kind" to "voice_destinations", "id" to member.id))
+            ?.takeIf { it.text("source") == source && it.text("visit").isNotEmpty() }
+        loading = false
+    }
+    val choices = data?.entries("destinations").orEmpty().filter {
+        it.text("instance").isNotEmpty() && it.text("instance") != source
+    }
+    val choice = target
+    AlertDialog(onDismissRequest = close, title = { Text("移动 " + member.name) }, text = {
+        when {
+            loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            data == null -> Text("通话可能已变化，请刷新名单。")
+            choices.isEmpty() -> Text("暂无可移入的频道")
+            choice != null -> Text("移入「" + choice.text("name") + "」？")
+            else -> LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                items(choices, key = { it.text("instance") }) { row ->
+                    TextButton(onClick = { target = row }) { Text(row.text("name")) }
                 }
             }
         }
-    }
+    }, confirmButton = {
+        if (choice != null && choices.contains(choice)) TextButton(onClick = {
+            move(obj("kind" to "voice_move", "id" to member.id, "visit" to data?.text("visit"),
+                "instance" to choice.text("instance")))
+        }) { Text("移动") }
+    }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
 }
 
 @Composable

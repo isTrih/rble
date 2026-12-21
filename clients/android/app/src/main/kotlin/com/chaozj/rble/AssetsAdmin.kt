@@ -129,8 +129,10 @@ internal fun EditAsset(hub: AdminHub) {
         val values = metadata.optJSONArray("insets")?.takeIf { it.length() == 4 } ?: return
         val old = List(4) { values.optInt(it, -1) }
         if (old.any { it !in 0..8191 }) return
-        val fitted = old.fitGuides(width.toIntOrNull() ?: return, height.toIntOrNull() ?: return)
-        if (fitted != old) style = metadata.put("insets", JSONArray(fitted)).toString(2)
+        val w = width.toIntOrNull()?.takeIf { it in 1..8192 } ?: return
+        val h = height.toIntOrNull()?.takeIf { it in 1..8192 } ?: return
+        style = metadata.put("insets", JSONArray(old.fitGuides(w, h)))
+            .put("text_box", BubbleGuide.centered(w, h).json()).toString(2)
     }
     val resolver = LocalContext.current.contentResolver
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -228,7 +230,16 @@ internal fun EditAsset(hub: AdminHub) {
                 val padding = options?.optJSONArray("padding")?.takeIf { it.length() == 4 }?.let { a ->
                     List(4) { a.optInt(it, 0).coerceIn(0, 32) }
                 } ?: listOf(8, 12, 8, 12)
-                SliceEditor(path, w, h, edges.fitGuides(w, h), padding, color.titleInk(), opacity) { values ->
+                val guide = BubbleGuide.read(options?.optJSONObject("text_box"), w, h)
+                val palette = listOf("#1E2233", "#FFFFFF", "#394CC2", "#007967", "#A04007", "#AD3457", "#8343AE")
+                val link = options?.text("link_color").orEmpty()
+                fun update(field: String, value: Any) {
+                    style.asObject()?.let { style = it.put(field, value).toString(2) }
+                }
+                TitleColor("文字颜色", color, palette) { update("text_color", it) }
+                TitleColor("链接颜色", link, palette) { update("link_color", it) }
+                SliceEditor(path, w, h, edges.fitGuides(w, h), padding, color.titleInk(), opacity,
+                    guide, link.titleInk(), { update("text_box", it.json()) }) { values ->
                     style.asObject()?.let { style = it.put("insets", JSONArray(values)).toString(2) }
                 }
                 if (edges[1] + edges[3] >= w || edges[0] + edges[2] >= h) Small("九宫格中心至少要保留一个像素。")

@@ -1,3 +1,4 @@
+import { TipBubble } from "hints.slint";
 import { ListView } from "std-widgets.slint";
 import { State, ListRow } from "state.slint";
 import { Action, Tool, Caption, H1, Colors } from "controls.slint";
@@ -20,7 +21,7 @@ component Entry inherits Rectangle {
                 source:root.data.active?@image-url("../../assets/lucide/folder.svg"):@image-url("../../assets/lucide/file.svg");}
         }
         VerticalLayout {horizontal-stretch:1;spacing:4px;alignment:center;
-            Caption {text:root.data.title;color:Colors.ink;font-size:15px;font-weight:620; Tooltip {text:@markdown("\{root.data.title}");}}
+            Caption {text:root.data.title;color:Colors.ink;font-size:15px;font-weight:620; Tooltip {TipBubble {label:"\{root.data.title}";}}}
             Caption {text:root.data.subtitle;font-size:12px;}
         }
         if root.data.active: Tool {label:"打开目录";icon:@image-url("../../assets/lucide/chevron-right.svg");clicked=>{State.library("folder",root.data.key);}}

@@ -1,3 +1,4 @@
+import { TipBubble } from "hints.slint";
 import { Labels, WornTitle, Skin } from "state.slint";
 import { Avatar, Caption, Colors, DeviceMark, Rich } from "controls.slint";
 import { ArtLayer, BadgeIcon, Ornament, SkinSource } from "ornaments.slint";
@@ -41,7 +42,7 @@ component TitleChip inherits Rectangle {
         surface:root.title.paint.surface;ink:root.title.paint.ink;
         image-only:root.title.image-only;limit:root.limit;
     }
-    Tooltip {text:@markdown("\{root.title.caption}");}
+    Tooltip {TipBubble {label:"\{root.title.caption}";}}
 }
 
 export component BadgeStrip inherits HorizontalLayout {
@@ -57,7 +58,7 @@ export component BadgeStrip inherits HorizontalLayout {
     }
     if root.remaining>0: Caption {
         text:"+"+root.remaining;font-size:11px;color:Colors.subtle;
-        Tooltip {text:@markdown("\{root.labels.all-badges}");}
+        Tooltip {TipBubble {label:"\{root.labels.all-badges}";}}
     }
 }
 
@@ -81,12 +82,12 @@ export component Identity inherits Rectangle {
         }
         if root.rest>0 && root.budget>28px: Caption {
             width:23px;text:"+"+root.rest;font-size:11px;color:Colors.iris;
-            Tooltip {text:@markdown("\{root.labels.all-titles}");}
+            Tooltip {TipBubble {label:"\{root.labels.all-titles}";}}
         }
         nick:=Rich {
             value:root.name;size:13px;weight:640;ink:#364964;
             width:min(self.content-width,max(0px,root.available - root.budget));
-            Tooltip {text:@markdown("\{root.name}");}
+            Tooltip {TipBubble {label:"\{root.name}";}}
         }
         if root.platform!="": DeviceMark {platform:root.platform;}
         if root.pinned: Image {width:13px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.subtle;}

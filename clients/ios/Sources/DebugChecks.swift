@@ -55,10 +55,18 @@ enum DebugChecks {
     private static func checkDecorations() throws {
         let pixels = CGSize(width: 100, height: 100)
         let slice = BubbleSlices(edges: [20, 20, 20, 20], source: pixels, pixels: pixels,
-                                 target: CGSize(width: 300, height: 21))
+                                 unit: 0.5)
         let tight = TitleText(value: "队长", ink: .white, surface: .blue, limit: 88)
         let wide = TitleText(value: String(repeating: "队长", count: 12), ink: .white, surface: .blue, limit: 88)
-        guard slice.scale == 2, slice.caps.leading == 10, slice.caps.top == 10,
+        let guide = BubbleGuide(x: 50, y: 12, size: 32)
+        let projected = guide.layout(width: 160, height: 96)
+        guard projected.padding == [6, 39, 26, 25], projected.unit == 0.5,
+              guide.moved(-500, 800, resize: false, width: 160, height: 96).fields == ["x": 0, "y": 64, "size": 32]
+        else { throw Failure(step: "bubble text guide") }
+        let mirrored = Decoration.margins([6, 39, 26, 25], mine: false)
+        let minimum = Decoration.minimum([20, 20, 20, 20], unit: 0.5)
+        guard mirrored.leading == 39, mirrored.trailing == 25, minimum == CGSize(width: 22, height: 22),
+              slice.scale == 2, slice.caps.leading == 10, slice.caps.top == 10,
               Color.titleInk("#ABCDEF00") != nil, Color.titleInk("#ABCDEFXY") == nil,
               let a = ImageRenderer(content: tight).uiImage, a.size.width < 48,
               let b = ImageRenderer(content: wide).uiImage, b.size.width <= 88

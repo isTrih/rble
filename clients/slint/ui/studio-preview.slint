@@ -1,9 +1,9 @@
 import { TitlePlate } from "identity.slint";
 import { ScrollView } from "std-widgets.slint";
 import { State, StudioDesign, Skin } from "state.slint";
-import { Colors, Caption, Rich, Tool } from "controls.slint";
+import { Colors, Caption, Rich, Tool, Action } from "controls.slint";
 import { ArtLayer, BubbleCorner } from "ornaments.slint";
-import { LayerHandles, SliceGuide } from "studio-handles.slint";
+import { LayerHandles, SliceGuide, GlyphGuide } from "studio-handles.slint";
 
 // The sample messages use exactly the same alpha, insets and padding as the
 // timeline. Raw mode shows source pixels before the nine-slice transform.
@@ -13,26 +13,27 @@ component SampleMessage inherits Rectangle {
     in property <bool> decorated;
     in property <bool> frozen;
     in property <bool> long;
-    private property <length> inset-left:decorated?skin.left*1px:13px;
-    private property <length> inset-right:decorated?skin.right*1px:13px;
+    in property <bool> mirrored;
+    private property <length> inset-left:decorated?(mirrored?skin.right:skin.left)*1px:13px;
+    private property <length> inset-right:decorated?(mirrored?skin.left:skin.right)*1px:13px;
     in property <length> available;
-    width:root.long?available:min(available,110px + inset-left + inset-right);
-    height:stack.preferred-height;
+    width:root.long?available:min(available,max(skin.base.cuts.min-w * 1px,19px + inset-left + inset-right));
+    height:max(skin.base.cuts.min-h * 1px,stack.preferred-height);
     background:root.decorated?transparent:white;border-radius:15px;border-bottom-left-radius:5px;
-    if root.decorated: ArtLayer {art:root.skin.base;frozen:root.frozen;}
+    if root.decorated: ArtLayer {art:root.skin.base;frozen:root.frozen;transform-scale-x:root.mirrored?-1:1;}
     stack:=VerticalLayout {
         padding-left:root.inset-left;padding-right:root.inset-right;
         padding-top:root.decorated?root.skin.top*1px:10px;
         padding-bottom:root.decorated?root.skin.bottom*1px:10px;
-        spacing:4px;
-        Text {text:root.long?"周末联赛开始报名啦，今晚八点在主频道集合！":"一起出发吧！";
+        spacing:4px;alignment:start;
+        Text {text:root.long?"周末联赛开始报名啦，今晚八点在主频道集合！":"字";
             wrap:word-wrap;font-size:15px;line-height-factor:1.28;
             color:root.decorated?root.skin.ink:Colors.ink;}
         if root.long: Caption {text:"查看活动详情";font-size:14px;color:root.decorated?root.skin.link:Colors.iris;}
     }
     if root.decorated && root.skin.corner.still.width>0: BubbleCorner {
-        art:root.skin.corner;x:parent.width - self.width + 7px;y:-7px;frozen:root.frozen;
-        if State.catalog-slot==5: LayerHandles {design:root.design;}
+        art:root.skin.corner;span:parent.width;mirrored:root.mirrored;frozen:root.frozen;
+        if State.catalog-slot==5 && !root.mirrored: LayerHandles {design:root.design;}
     }
 }
 
@@ -109,7 +110,9 @@ component Original inherits Rectangle {
         }
         if root.sliced: Rectangle {
             // Grips sit above all line targets, even if the center is a single pixel wide.
-            for i in 8: SliceGuide {side:mod(i,4);grip:i>=4;design:root.design;scale:root.scale;canvas-width:parent.width;canvas-height:parent.height;}
+            for i in 4: SliceGuide {side:i;design:root.design;scale:root.scale;canvas-width:parent.width;canvas-height:parent.height;}
+            GlyphGuide { design:root.design;scale:root.scale; }
+            for i in 4: SliceGuide {side:i;grip:true;design:root.design;scale:root.scale;canvas-width:parent.width;canvas-height:parent.height;}
         }
     }
 }
@@ -119,6 +122,7 @@ export component StudioPreview inherits Rectangle {
     in-out property <bool> frozen;
     private property <bool> original;
     private property <bool> long:true;
+    private property <bool> mirrored;
     private property <bool> available:root.design.raw.still.width>0;
     private property <bool> grid:State.catalog-kind==4 && State.catalog-slot==0 && root.available;
     private property <bool> showing-original:root.original && root.available;
@@ -131,6 +135,10 @@ export component StudioPreview inherits Rectangle {
         HorizontalLayout {
             height:34px;spacing:6px;
             Caption {text:root.grid?"九宫格气泡":root.showing-original?"静态原图":"佩戴预览";color:Colors.ink;font-size:16px;font-weight:680;horizontal-stretch:1;}
+            if State.catalog-kind==4 && !root.showing-original: Action {
+                label:root.mirrored?"他人":"本人";size:13px;light:true;
+                clicked=>{root.mirrored=!root.mirrored;}
+            }
             if root.available: Tool {label:root.showing-original?"查看佩戴效果":root.grid?"放大九宫格":"查看静态原图";selected:root.showing-original;
                 icon:@image-url("../../assets/lucide/eye.svg");clicked=>{root.original=!root.original;}}
             if State.catalog-kind==4 && !root.showing-original: Tool {label:root.long?"预览短消息":"预览长消息";
@@ -147,7 +155,7 @@ export component StudioPreview inherits Rectangle {
                 if !root.grid: SampleCard {design:root.design;frozen:root.frozen;}
                 Rectangle {
                     height:message.height;
-                    message:=SampleMessage {x:0px;available:parent.width;design:root.design;decorated:State.catalog-kind==4;
+                    message:=SampleMessage {mirrored:root.mirrored;x:root.mirrored?0px:parent.width - self.width;available:parent.width;design:root.design;decorated:State.catalog-kind==4;
                         frozen:root.frozen;long:root.long;}
                 }
                 if State.catalog-kind==6: Rectangle {
@@ -162,7 +170,7 @@ export component StudioPreview inherits Rectangle {
         }
         if root.design.issue=="" && root.design.w>0: Caption {
             text:!root.available?"这张素材还没有可用的预览":root.grid?
-                "拖动四条线调整拉伸范围，四角保持原样":root.design.w+" × "+root.design.h+"  ·  "+
+                "拖「字」定位，拖绿点缩放，蓝线控制拉伸":root.design.w+" × "+root.design.h+"  ·  "+
                 (root.showing-original?"静态基图":root.design.animated?
                     (root.fallback || root.design.raw.frames.length<2?"静态基图":"动态 WebP"):"静态");
             horizontal-alignment:center;height:19px;

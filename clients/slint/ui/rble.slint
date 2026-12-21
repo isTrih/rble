@@ -1,3 +1,4 @@
+import { CallMenu } from "call.slint";
 import { WindowFrame } from "chrome.slint";
 import { NewChat } from "editor.slint";
 import { MediaViewer } from "viewer.slint";
@@ -67,6 +68,7 @@ export component MainWindow inherits Window {
             Lounge {}
         }
         if State.new-chat: NewChat {}
+        if State.call-name!="": CallMenu {}
         if State.inline-viewer: MediaViewer {data:State.viewer-data;}
         if State.about: About {}
         if State.confirm-logout || State.removing!="" || State.discard!="" || State.pending-link!="": Confirm {}

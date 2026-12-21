@@ -461,7 +461,7 @@ struct MessageRow: View {
 
     @ViewBuilder private var portrait: some View {
         if grouped || post.content == nil { Color.clear.frame(width: 32, height: 1) }
-        else { Avatar(name: post.nickname, size: 32, asset: post.avatarAssetId, equipment: post.equipment) }
+        else { Avatar(name: post.nickname, size: 32, asset: post.avatarAssetId, equipment: post.equipment, recipient: post.author, onOpen: dismiss) }
     }
 
     var body: some View {
@@ -472,7 +472,7 @@ struct MessageRow: View {
             VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 3) {
                 if let floor = post.floor {
                     HStack(spacing: 5) {
-                        Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId, equipment: post.equipment)
+                        Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId, equipment: post.equipment, recipient: post.author, onOpen: dismiss)
                         AuthorLine(post: post, trailing: false)
                         if post.author == model.timeline?.topic?.author {
                             Text("楼主").foregroundStyle(Color.iris).fontWeight(.semibold)

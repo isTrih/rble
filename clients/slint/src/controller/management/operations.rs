@@ -233,21 +233,6 @@ impl Manager {
                     "等级、经验与扩展资料可能影响已有规则。",
                 ))
             }
-            (USERS, "voice-mute")
-                if editable && self.access.has(2) && v["can_voice_mute"] == true =>
-            {
-                let muted = v["voice_muted"] != true;
-                let label = if muted {
-                    "全服禁麦"
-                } else {
-                    "解除禁麦"
-                };
-                Ok((
-                    Operation::VoiceMute { id: target, muted },
-                    format!("{label} · 成员 #{target}？"),
-                    "对该成员所有设备生效，保留通话和收听。解除限制不会打开成员主动关闭的麦克风。",
-                ))
-            }
             (USERS, "disable" | "enable" | "signout" | "reset")
                 if editable && self.access.has(2) =>
             {

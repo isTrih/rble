@@ -67,6 +67,12 @@ pub fn render(
         drop(check);
         return Ok(());
     }
+    if std::env::var_os("RBLE_PREVIEW_HINTS").is_some() {
+        let probe = hover(&app, directory);
+        slint::run_event_loop()?;
+        drop(probe);
+        return Ok(());
+    }
     login.show()?;
     overlay.set_channel("一起打游戏 🎮".into());
     overlay.set_detail("2 人 · 21:03 加入".into());
@@ -91,6 +97,112 @@ pub fn render(
     capture_when_ready(login, app, overlay, admin, directory, 24);
     slint::run_event_loop()?;
     Ok(())
+}
+
+// Exercise real pointer delivery and capture painted pixels. In particular,
+// a tooltip that becomes a pointer target must not strand the button.
+fn hover(app: &MainWindow, dir: PathBuf) -> Timer {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let timer = Timer::default();
+    let app = app.clone_strong();
+    let ui = app.global::<State>();
+    ui.set_apple(false);
+    ui.set_signed_in(true);
+    ui.set_painting(true);
+    ui.set_online(true);
+    ui.set_panel(5);
+    ui.set_ptt(true);
+    ui.set_hotkey_ready(true);
+    ui.set_audio_devices_loaded(true);
+    ui.set_username("lark".into());
+    ui.set_nickname("云雀 🐣".into());
+    ui.set_initial("云".into());
+    let step = std::cell::Cell::new(0);
+    let last_event = std::cell::Cell::new(std::time::Instant::now());
+    let clicked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let pressed = clicked.clone();
+    ui.on_action(move |v| {
+        if v == "minimize" {
+            pressed.set(true);
+        }
+    });
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(300),
+        move || {
+            // A synchronous GPU readback can take longer than a tick. Measure
+            // from the last dispatched event, not the start of that frame.
+            if last_event.get().elapsed() < Duration::from_millis(240) {
+                return;
+            }
+            let w = app.window();
+            let width = w.size().to_logical(w.scale_factor()).width;
+            let position = slint::LogicalPosition::new(width - 107., 17.);
+            // Count the panel color in logical coordinates, independent of
+            // text rasterization and monitor scale. Ignore other dark labels.
+            let visible = |x: f32, y: f32, dx: f32, dy: f32| {
+                let frame = w.take_snapshot().unwrap();
+                let scale = w.scale_factor();
+                let px = |v: f32| (v * scale) as usize;
+                let filled = frame
+                    .as_bytes()
+                    .chunks_exact(frame.width() as usize * 4)
+                    .skip(px(y))
+                    .take(px(dy))
+                    .map(|line| {
+                        line.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .skip(px(x))
+                            .take(px(dx))
+                            .filter(|p| {
+                                p[0].abs_diff(44) < 5
+                                    && p[1].abs_diff(50) < 5
+                                    && p[2].abs_diff(82) < 5
+                            })
+                            .count()
+                    })
+                    .sum::<usize>();
+                filled > px(20.) * px(20.)
+            };
+            let title_hint = || visible(width - 160., 35., 160., 50.);
+            match step.get() {
+                0 => w.dispatch_event(WindowEvent::PointerMoved { position }),
+                1 => {
+                    snapshot(&app, &dir.join("windows-hint.png")).unwrap();
+                    assert!(title_hint(), "hover hint did not appear");
+                    let button = PointerEventButton::Left;
+                    w.dispatch_event(WindowEvent::PointerPressed { position, button });
+                    w.dispatch_event(WindowEvent::PointerReleased { position, button });
+                    assert!(clicked.get(), "hint blocked click");
+                    w.dispatch_event(WindowEvent::PointerExited);
+                }
+                2 => {
+                    snapshot(&app, &dir.join("windows-hint-exit.png")).unwrap();
+                    assert!(!title_hint(), "hover hint did not dismiss");
+                    // Check a multiline explanation on the standard desktop layout.
+                    w.dispatch_event(WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(675., 213.),
+                    });
+                }
+                3 => {
+                    snapshot(&app, &dir.join("windows-help.png")).unwrap();
+                    assert!(visible(522., 239., 302., 62.), "settings hint is missing");
+                    w.dispatch_event(WindowEvent::PointerMoved { position });
+                }
+                4 => {
+                    assert!(title_hint(), "hover target did not change");
+                    assert!(!visible(522., 239., 302., 62.), "stale settings hint");
+                    eprintln!("PASS title and settings hints, click through, exit and retarget");
+                    let _ = slint::quit_event_loop();
+                }
+                _ => (),
+            }
+            last_event.set(std::time::Instant::now());
+            step.set(step.get() + 1);
+        },
+    );
+    timer
 }
 
 // On a cold GPU the first swapchain may not exist for several frames.
@@ -272,6 +384,8 @@ fn capture_when_ready(
                 Member {
                     id: 2,
                     user_id: 2,
+                    can_moderate: true,
+                    picture: "9/1".into(),
                     platform: "windows".into(),
                     labels: crate::view::labels(&sample_equipment(2)),
                     name: "摩卡 👩‍💻".into(),
@@ -313,7 +427,54 @@ fn capture_when_ready(
             if std::env::var_os("RBLE_PREVIEW_SETTINGS").is_some() {
                 settings_navigation(&app, &directory)?;
             }
-            ui.set_update_version("0.2.0 · 预览版 16".into());
+            if std::env::var_os("RBLE_PREVIEW_CALLS").is_some() {
+                let floating = overlay.global::<State>();
+                floating.set_painting(true);
+                floating.set_media_ready(true);
+                sample_badges(&floating)?;
+                let clicked = std::rc::Rc::new(std::cell::Cell::new(false));
+                let hit = clicked.clone();
+                floating.on_contact(move |v| hit.set(v == "member/2"));
+                let action = std::rc::Rc::new(std::cell::Cell::new(false));
+                let hit = action.clone();
+                floating.on_call_menu(move |op, key| hit.set(op == "open" && key == "2"));
+                snapshot(&overlay, &directory.join("windows-roster.png"))?;
+                let click = |x, y| {
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let position = slint::LogicalPosition::new(x, y);
+                    let button = PointerEventButton::Left;
+                    overlay
+                        .window()
+                        .dispatch_event(WindowEvent::PointerMoved { position });
+                    overlay
+                        .window()
+                        .dispatch_event(WindowEvent::PointerPressed { position, button });
+                    overlay
+                        .window()
+                        .dispatch_event(WindowEvent::PointerReleased { position, button });
+                };
+                click(30., 174.);
+                assert!(
+                    clicked.get(),
+                    "participant avatar should open the direct conversation"
+                );
+                click(319., 174.);
+                assert!(
+                    action.get(),
+                    "participant actions should open from the panel"
+                );
+                floating.set_call_name("摩卡".into());
+                floating.set_call_status("移动到语音频道".into());
+                floating.set_call_choices(ModelRc::new(VecModel::from(vec![crate::ListRow {
+                    key: "target".into(),
+                    title: "合作训练".into(),
+                    ..Default::default()
+                }])));
+                snapshot(&overlay, &directory.join("windows-voice-menu.png"))?;
+                println!("PASS floating participant avatar, direct conversation and menu");
+                return Ok(());
+            }
+            ui.set_update_version("0.2.0 · 预览版 18".into());
             ui.set_update_remembered(true);
             ui.set_update_note("下载和校验已完成。".into());
             ui.set_update_ready(true);
@@ -696,12 +857,14 @@ fn studio_examples(
             .into(),
     );
     ui.set_catalog_summary("128 × 96 · 静态".into());
-    ui.set_catalog_style(json!({"insets":[16,16,16,16],"padding":[14,16,14,16],"text_color":"#283453","link_color":"#455AC3"}).to_string().into());
+    ui.set_catalog_style(json!({"insets":[16,16,16,16],"padding":[14,16,14,16],"text_box":{"x":40,"y":24,"size":48},"text_color":"#283453","link_color":"#455AC3"}).to_string().into());
     let pixels = image::RgbaImage::from_fn(128, 96, |x, y| {
         let l = x.min(127 - x);
         let t = y.min(95 - y);
         let distance = (15_u32.saturating_sub(l)).pow(2) + (15_u32.saturating_sub(t)).pow(2);
-        if distance > 225 {
+        if x > 110 && y.abs_diff(56) < x.saturating_sub(110) / 2 {
+            image::Rgba([10, 111, 124, 255])
+        } else if distance > 225 {
             image::Rgba([0, 0, 0, 0])
         } else if distance > 121 || l < 4 || t < 4 {
             image::Rgba([9, 124, 133, 255])
@@ -762,7 +925,7 @@ fn studio_examples(
         assert_eq!(changed["render"]["opacity"], 0.85);
         snapshot(admin, &directory.join("windows-studio-dragged.png"))?;
         ui.set_catalog_kind(4);
-        ui.set_catalog_style(json!({"insets":[16,16,16,16],"padding":[14,16,14,16],"text_color":"#283453","link_color":"#455AC3"}).to_string().into());
+        ui.set_catalog_style(json!({"insets":[16,16,16,16],"padding":[14,16,14,16],"text_box":{"x":40,"y":24,"size":48},"text_color":"#283453","link_color":"#455AC3"}).to_string().into());
         let _ = admin.window().take_snapshot();
         drag(1064., 205., 1064., 205.);
         snapshot(admin, &directory.join("windows-studio-guides.png"))?;
@@ -791,16 +954,30 @@ fn studio_examples(
             }
             assert_eq!(after["padding"], before["padding"]);
         }
+        let before = style();
+        drag(926., 460., 905., 445.);
+        let moved = style();
+        assert!(moved["text_box"]["x"].as_u64().unwrap() < 40);
+        assert!(moved["text_box"]["y"].as_u64().unwrap() < 24);
+        assert_eq!(moved["insets"], before["insets"]);
+        let edge = |axis: &str, origin: f32| {
+            origin + (moved["text_box"][axis].as_u64().unwrap() + 48) as f32 * (366. / 128.)
+        };
+        let x = edge("x", 743.);
+        let y = edge("y", 326.);
+        drag(x, y, x + 16., y + 16.);
+        assert!(style()["text_box"]["size"].as_u64().unwrap() > 48);
+        assert_eq!(style()["insets"], before["insets"]);
         snapshot(admin, &directory.join("windows-studio-guides-edited.png"))?;
         drag(1104., 205., 1104., 205.);
         snapshot(admin, &directory.join("windows-studio-live.png"))?;
-        drag(850., 336., 850., 510.);
+        drag(878., 336., 878., 510.);
         let limited = style();
         assert_eq!(
             limited["insets"][0].as_u64().unwrap() + limited["insets"][2].as_u64().unwrap(),
             95
         );
-        assert_eq!(limited["padding"], json!([14, 16, 14, 16]));
+        assert!(limited["text_box"]["size"].as_u64().unwrap() > 48);
         // At a one-pixel gap the lines overlap each other's hit areas.
         // Re-grab the top grip to expand the center without moving the bottom.
         drag(878., 466., 878., 400.);

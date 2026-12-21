@@ -141,6 +141,8 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     @ObservationIgnored private var remaining: [PhotosPickerItem] = []
     @ObservationIgnored private var preparation: Task<Void, Never>?
     @ObservationIgnored private var request: String?
+    // Small metadata entries only. Pixel buffers live in ThemeArtwork's NSCache.
+    @ObservationIgnored private var artwork = [DecorationKey: Decoration]()
     @ObservationIgnored private var ornaments = [DecorationKey: [CheckedContinuation<Decoration?, Never>]]()
     @ObservationIgnored private var waiting = [PictureKey: [CheckedContinuation<String?, Never>]]()
     private(set) var opening: Int64?
@@ -175,7 +177,12 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             } else { finish() }
         case "decoration":
             guard let key = event.key else { return }
-            ornaments.removeValue(forKey: key)?.forEach { $0.resume(returning: event.artwork) }
+            guard let callbacks = ornaments.removeValue(forKey: key) else { return }
+            if let skin = event.artwork {
+                if artwork.count >= 256, let first = artwork.keys.first { artwork[first] = nil }
+                artwork[key] = skin
+            }
+            callbacks.forEach { $0.resume(returning: event.artwork) }
         case "preview":
             guard let key = event.target else { return }
             waiting.removeValue(forKey: key)?.forEach { $0.resume(returning: event.path) }
@@ -231,7 +238,9 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             waiting[key, default: []].append(result)
         }
     }
+    func cachedDecoration(_ key: DecorationKey) -> Decoration? { artwork[key] }
     func decoration(_ key: DecorationKey) async -> Decoration? {
+        if let cached = artwork[key] { return cached }
         guard enabled, !model.background, !Task.isCancelled else { return nil }
         return await withCheckedContinuation { reply in
             if ornaments[key] == nil && !action(["kind": "decoration", "key": [
@@ -246,6 +255,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         if includeArtwork {
             for callbacks in ornaments.values { callbacks.forEach { $0.resume(returning: nil) } }
             ornaments.removeAll()
+            artwork.removeAll()
         }
         close()
         for callbacks in waiting.values { callbacks.forEach { $0.resume(returning: nil) } }

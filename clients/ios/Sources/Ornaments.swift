@@ -1,13 +1,12 @@
 import SwiftUI
 import ImageIO
 
-/// Source cuts are immutable. A narrow destination uniformly scales all
-/// corners by changing image density, never by moving the original guides.
+/// Template density and minimum size never depend on the message.
 struct BubbleSlices {
     let scale: CGFloat
     let caps: EdgeInsets
 
-    init(edges: [Int], source: CGSize, pixels: CGSize, target: CGSize) {
+    init(edges: [Int], source: CGSize, pixels: CGSize, unit: CGFloat) {
         func axis(_ first: Int, _ last: Int, _ decoded: CGFloat, _ original: CGFloat) -> (CGFloat, CGFloat) {
             let ratio = decoded / max(1, original)
             let a = min(max(0, decoded - 1), (CGFloat(first) * ratio).rounded())
@@ -16,9 +15,7 @@ struct BubbleSlices {
         }
         let (left, right) = axis(edges[3], edges[1], pixels.width, source.width)
         let (top, bottom) = axis(edges[0], edges[2], pixels.height, source.height)
-        let density = max(pixels.width / max(1, source.width), pixels.height / max(1, source.height),
-                          (left + right) / max(1, target.width - 1),
-                          (top + bottom) / max(1, target.height - 1))
+        let density = max(pixels.width / max(1, source.width), pixels.height / max(1, source.height)) / max(0.0001, unit)
         scale = density
         caps = EdgeInsets(top: top / density, leading: left / density,
                           bottom: bottom / density, trailing: right / density)
@@ -35,6 +32,8 @@ struct ThemeArtwork: View {
     var insets: [Int]?
     var sourceWidth = 1
     var sourceHeight = 1
+    var bubbleScale: CGFloat = 1
+    @State private var loadedPath = ""
     @State private var still: CGImage?
     @State private var frame: CGImage?
     @Environment(\.scenePhase) private var phase
@@ -76,14 +75,16 @@ struct ThemeArtwork: View {
 
     var body: some View {
         GeometryReader { box in
-            if let image = (motion == nil ? nil : frame) ?? still {
+            let cached = Self.cache.object(forKey: path as NSString)
+            let ready = loadedPath == path ? still : nil
+            if let image = (motion == nil || loadedPath != path ? nil : frame) ?? ready ?? cached {
                 let paint = Image(decorative: image, scale: 1)
                 if cover {
                     paint.resizable().scaledToFill()
                         .frame(width: box.size.width, height: box.size.height).clipped()
                 } else if let insets, insets.count == 4 {
                     let slice = BubbleSlices(edges: insets, source: CGSize(width: sourceWidth, height: sourceHeight),
-                                             pixels: CGSize(width: image.width, height: image.height), target: box.size)
+                                             pixels: CGSize(width: image.width, height: image.height), unit: bubbleScale)
                     Image(decorative: image, scale: slice.scale)
                         .resizable(capInsets: slice.caps, resizingMode: .stretch)
                         .frame(width: box.size.width, height: box.size.height)
@@ -96,10 +97,9 @@ struct ThemeArtwork: View {
         .accessibilityHidden(true)
         .onDisappear { still = nil; frame = nil }
         .task(id: phase == .background ? nil : path) {
-            still = nil
-            guard phase != .background else { return }
+            guard phase != .background else { still = nil; return }
             let image = await Self.load(path)
-            if !Task.isCancelled { still = image }
+            if !Task.isCancelled { loadedPath = path; still = image }
         }
         .task(id: motion) {
             frame = nil
@@ -142,16 +142,22 @@ struct Decoration: Decodable {
     let corner: Artwork?
     let canAnimate: Bool
     let insets, padding: [Int]?
+    let bubbleScale: CGFloat?
     let textColor, linkColor: UInt32?
     let gradient: [UInt32]
 
-    var margins: EdgeInsets { Self.margins(padding ?? []) }
+    var minimum: CGSize { Self.minimum(insets ?? [], unit: bubbleScale ?? 1) }
+    static func minimum(_ cuts: [Int], unit: CGFloat) -> CGSize {
+        guard cuts.count == 4 else { return .zero }
+        return CGSize(width: ceil(CGFloat(cuts[3] + cuts[1]) * unit) + 2,
+                      height: ceil(CGFloat(cuts[0] + cuts[2]) * unit) + 2)
+    }
 
-    static func margins(_ values: [Int]) -> EdgeInsets {
+    static func margins(_ values: [Int], mine: Bool = true) -> EdgeInsets {
         guard values.count == 4 else { return .init(top: 8, leading: 12, bottom: 8, trailing: 12) }
-        let p = values.map { max(0, $0) }
-        return EdgeInsets(top: CGFloat(min(32, p[0])), leading: CGFloat(min(32, p[3])),
-                          bottom: CGFloat(min(32, p[2])), trailing: CGFloat(min(32, p[1])))
+        let p = values.map { CGFloat(min(128, max(0, $0))) }
+        return EdgeInsets(top: p[0], leading: mine ? p[3] : p[1],
+                          bottom: p[2], trailing: mine ? p[1] : p[3])
     }
 }
 
@@ -168,20 +174,20 @@ struct DecorationReader<Content: View>: View {
     var body: some View {
         let visible = model.files.enabled && !model.background ? key : nil
         let animate = phase == .active && !reduce && model.theme.animations
-        let item = visible != nil && visible == current ? value : nil
+        let item = visible.flatMap { $0 == current ? value : model.files.cachedDecoration($0) }
         // Empty overlays still need a mounted task to load their first image.
         ZStack { content(item) }
             .task(id: visible) {
-                current = nil
-                value = nil
-                guard let visible, let result = await model.files.decoration(visible), !Task.isCancelled else { return }
+                guard let visible else { current = nil; value = nil; return }
+                guard visible != current, let result = await model.files.decoration(visible), !Task.isCancelled else { return }
                 current = visible
                 value = result
             }
             .task(id: animate && item?.canAnimate == true ? visible : nil) {
                 guard animate, item?.canAnimate == true, var next = visible else { return }
                 next.motion = true
-                guard let result = await model.files.decoration(next), !Task.isCancelled, current == visible else { return }
+                guard let result = await model.files.decoration(next), !Task.isCancelled else { return }
+                current = visible
                 value = result
             }
             .onDisappear { value = nil; current = nil }
@@ -195,12 +201,13 @@ struct ArtworkView: View {
     var allowOverflow = false
     var natural = false
     var insets: [Int]?
+    var bubbleScale: CGFloat = 1
 
     var body: some View {
         GeometryReader { box in
             ThemeArtwork(path: art.path, animation: model.theme.animations ? art.motion : nil,
                          looping: art.looping, cover: cover, insets: insets,
-                         sourceWidth: art.width, sourceHeight: art.height)
+                         sourceWidth: art.width, sourceHeight: art.height, bubbleScale: bubbleScale)
                 .scaleEffect(natural || insets != nil ? 1 : art.scale)
                 .offset(x: natural || insets != nil ? 0 : box.size.width * art.dx,
                         y: natural || insets != nil ? 0 : box.size.height * art.dy)
@@ -319,23 +326,26 @@ struct ChatSkin: ViewModifier {
             content
                 .foregroundStyle(skin?.textColor.map(Color.artwork) ?? Color.primary)
                 .tint(skin?.linkColor.map(Color.artwork) ?? Color.iris)
-                .padding(skin?.margins ?? EdgeInsets(top: forum ? 2 : 8, leading: forum ? 0 : 12,
+                .padding(skin.map { Decoration.margins($0.padding ?? [], mine: mine) } ?? EdgeInsets(top: forum ? 2 : 8, leading: forum ? 0 : 12,
                                                     bottom: forum ? 2 : 8, trailing: forum ? 0 : 12))
-                .frame(maxWidth: forum ? .infinity : nil, alignment: .leading)
+                .frame(minWidth: skin?.minimum.width, maxWidth: forum ? .infinity : nil,
+                       minHeight: skin?.minimum.height, alignment: .topLeading)
                 .background {
                     if let skin {
-                        ArtworkView(art: skin.base, insets: skin.insets)
+                        ArtworkView(art: skin.base, insets: skin.insets, bubbleScale: skin.bubbleScale ?? 1)
+                            .scaleEffect(x: mine ? 1 : -1, y: 1)
                     } else if !forum {
                         Color.white
                             .clipShape(.rect(topLeadingRadius: 16, bottomLeadingRadius: mine ? 16 : 5,
                                              bottomTrailingRadius: mine ? 5 : 16, topTrailingRadius: 16))
                     }
                 }
-                .overlay(alignment: .topTrailing) {
+                .overlay(alignment: mine ? .topTrailing : .topLeading) {
                     if let ornament = skin?.corner {
                         let width = min(82, 30 * ornament.ratio)
                         ArtworkView(art: ornament, allowOverflow: true)
-                            .frame(width: width, height: width / ornament.ratio).offset(x: 6, y: -7)
+                            .frame(width: width, height: width / ornament.ratio)
+                            .scaleEffect(x: mine ? 1 : -1, y: 1).offset(x: mine ? 6 : -6, y: -7)
                     }
                 }
         }

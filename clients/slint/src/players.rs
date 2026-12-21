@@ -102,6 +102,7 @@ mod native {
         view: WebView,
         area: Area,
         check: Timer,
+        hidden: bool,
         #[cfg(feature = "preview")]
         serial: u64,
     }
@@ -131,6 +132,7 @@ mod native {
                 view,
                 area,
                 check: Timer::default(),
+                hidden: false,
                 #[cfg(feature = "preview")]
                 serial: {
                     static CREATED: std::sync::atomic::AtomicU64 =
@@ -174,41 +176,106 @@ mod native {
         #[cfg(windows)]
         fn place(&self, a: Area) -> Option<()> {
             use windows_sys::Win32::{
-                Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
-                UI::HiDpi::GetDpiForWindow,
+                Graphics::Gdi::{
+                    CreateRectRgn, DeleteObject, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_NOERASE,
+                    RedrawWindow, SetWindowRgn,
+                },
+                UI::{
+                    HiDpi::GetDpiForWindow,
+                    WindowsAndMessaging::{
+                        SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SetWindowPos,
+                    },
+                },
             };
             use wry::WebViewExtWindows;
-            // Keep the WebView2 controller at full size, even at the edge
-            // of the message list. Changing its height on every wheel event
-            // reflows video controls and can expose a clear compositor frame.
+            // Wry normally resizes the WebView2 controller and asynchronously
+            // moves the child. Keep the page size stable during scroll and
+            // publish the new region and position together, without erasing.
             let hwnd = self.view.hwnd().0;
-            // SAFETY: this is the child created by Wry on this thread. A
-            // successful SetWindowRgn transfers ownership of its GDI region.
+            // SAFETY: Wry owns this child on the UI thread. Windows owns a
+            // successfully installed region. We delete it only on failure.
             unsafe {
                 let dpi = GetDpiForWindow(hwnd);
                 if dpi == 0 {
                     return None;
                 }
-                let px = |v: u32| ((u64::from(v) * u64::from(dpi) + 48) / 96) as i32;
-                let region = CreateRectRgn(
-                    0,
-                    px(a.cut as u32),
-                    px(a.width),
-                    px(a.cut as u32 + a.visible),
-                );
+                let px = |v: i32| (f64::from(v) * f64::from(dpi) / 96.).round() as i32;
+                let (w, h) = (px(a.width as i32), px(a.height as i32));
+                let controller = self.view.controller();
+                let mut bounds = windows::Win32::Foundation::RECT::default();
+                controller.Bounds(&mut bounds).ok()?;
+                if bounds.right != w || bounds.bottom != h {
+                    controller
+                        .SetBounds(windows::Win32::Foundation::RECT {
+                            left: 0,
+                            top: 0,
+                            right: w,
+                            bottom: h,
+                        })
+                        .ok()?;
+                }
+                let region = CreateRectRgn(0, px(a.cut), w, px(a.cut + a.visible as i32).min(h));
                 if region.is_null() {
                     return None;
                 }
-                if SetWindowRgn(hwnd, region, 1) == 0 {
+                if SetWindowRgn(hwnd, region, 0) == 0 {
                     DeleteObject(region);
                     return None;
                 }
+                if SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    px(a.left),
+                    px(a.top - a.cut),
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS | SWP_NOREDRAW,
+                ) == 0
+                {
+                    return None;
+                }
+                RedrawWindow(
+                    hwnd,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE,
+                );
             }
-            self.view.set_bounds(a.bounds()).ok()
+            Some(())
         }
         fn position(&mut self, area: Area) {
-            if self.area != area && self.place(area).is_some() {
-                self.area = area;
+            if self.area == area && !self.hidden {
+                return;
+            }
+            if self.place(area).is_none() {
+                self.conceal();
+                return;
+            }
+            self.area = area;
+            if self.hidden && self.view.set_visible(true).is_ok() {
+                self.hidden = false;
+            }
+        }
+        fn conceal(&mut self) {
+            if self.hidden {
+                return;
+            }
+            self.hidden = true;
+            let _ = self
+                .view
+                .evaluate_script("document.querySelectorAll('video,audio').forEach(v=>v.pause())");
+            let _ = self.view.set_visible(false);
+            #[cfg(target_os = "macos")]
+            {
+                use wry::WebViewExtMacOS;
+                unsafe extern "C" {
+                    fn rble_hide_player(view: *const std::ffi::c_void);
+                }
+                let view = self.view.webview();
+                // SAFETY: retained view, synchronous call on the UI thread.
+                unsafe {
+                    rble_hide_player(objc2::rc::Retained::as_ptr(&view).cast());
+                }
             }
         }
     }
@@ -238,6 +305,7 @@ mod native {
         dirty: Cell<bool>,
         measure: Timer,
         commit: Timer,
+        retire: Timer,
     }
 
     impl Host {
@@ -248,6 +316,7 @@ mod native {
             self.missing.borrow_mut().clear();
             self.measure.stop();
             self.commit.stop();
+            self.retire.stop();
             self.requested.borrow_mut().clear();
             self.active.borrow_mut().clear();
         }
@@ -258,22 +327,31 @@ mod native {
             }
             let wanted = self.requested.take();
             let generation = self.generation.get();
-            // A virtual row can miss a single layout pass while it is
-            // recycled. Retire only after two independent empty samples.
-            let previous = self.missing.take();
+            // Hide immediately. A short, bounded grace period preserves the
+            // same child across virtual-row recycling and direction changes.
             let mut missing = HashSet::new();
-            self.active.borrow_mut().retain(|key, _| {
-                if wanted.contains_key(key) {
-                    return true;
+            for (key, frame) in self.active.borrow_mut().iter_mut() {
+                if !wanted.contains_key(key) {
+                    if let Some(frame) = frame {
+                        frame.conceal();
+                    }
+                    missing.insert(key.clone());
                 }
-                if previous.contains(key) {
-                    return false;
-                }
-                missing.insert(key.clone());
-                true
-            });
-            if !missing.is_empty() {
-                self.dirty.set(true);
+            }
+            if !missing.is_empty() && !self.retire.running() {
+                let weak = Rc::downgrade(self);
+                self.retire.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(260),
+                    move || {
+                        if let Some(host) = weak.upgrade() {
+                            let expired = host.missing.take();
+                            host.active
+                                .borrow_mut()
+                                .retain(|key, _| !expired.contains(key));
+                        }
+                    },
+                );
             }
             self.missing.replace(missing);
             for (key, area) in wanted {
@@ -294,8 +372,12 @@ mod native {
                 }
                 self.active.borrow_mut().insert(key, frame);
             }
-            app.global::<State>()
-                .set_player_unavailable(self.active.borrow().values().any(Option::is_none));
+            app.global::<State>().set_player_unavailable(
+                self.active
+                    .borrow()
+                    .iter()
+                    .any(|(key, value)| value.is_none() && !self.missing.borrow().contains(key)),
+            );
             self.queued.set(false);
             if self.dirty.replace(false) {
                 app.global::<State>().invoke_arrange_players();
@@ -492,9 +574,7 @@ mod native {
         ui.on_player_frame(move |id, src, x, y, w, h, top, bottom| {
             if let Some(area) = Area::clipped(x, y, w, h, top, bottom) {
                 let key = (id, src);
-                if let Some(Some(frame)) = frames.active.borrow_mut().get_mut(&key) {
-                    frame.position(area);
-                }
+                frames.missing.borrow_mut().remove(&key);
                 frames.requested.borrow_mut().insert(key, area);
             }
         });
@@ -523,15 +603,12 @@ mod native {
                     ui.set_player_sample(ui.get_player_sample().wrapping_add(1));
                     let shared = shared.clone();
                     let window = window.clone();
-                    host.commit.start(
-                        TimerMode::SingleShot,
-                        Duration::from_millis(12),
-                        move || {
+                    host.commit
+                        .start(TimerMode::SingleShot, Duration::ZERO, move || {
                             if let (Some(host), Some(app)) = (shared.upgrade(), window.upgrade()) {
                                 host.layout(&app);
                             }
-                        },
-                    );
+                        });
                 });
         });
     }

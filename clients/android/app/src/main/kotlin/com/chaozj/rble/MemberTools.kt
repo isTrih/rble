@@ -95,6 +95,8 @@ internal fun AdminRows(hub: AdminHub) {
                                     if (checked) panel.selected[id] = nickname else panel.selected.remove(id)
                                 }, enabled = id in panel.selected || panel.selected.size < 100)
                             }
+                            val portrait = item.portrait()
+                            Monogram(nickname, size = 34, asset = portrait?.avatar, worn = portrait?.worn ?: Worn())
                             AdminLine(nickname, "@" + item.text("username") + " · Lv." +
                                 item.optLong("level") + " · " + status) { hub.open(Tool.Member, item) }
                         }
@@ -204,16 +206,6 @@ internal fun MemberTools(hub: AdminHub) {
             if (!mine && user.has(4)) AdminLine("分配角色") { hub.open(Tool.Assign, item) }
             if (!mine && user.has(2)) {
                 AdminLine("等级、经验与扩展资料") { hub.open(Tool.Level, item) }
-                if (item.optBoolean("can_voice_mute")) {
-                    if (item.optBoolean("voice_online")) AdminLine("移动语音频道") { hub.open(Tool.Move, item) }
-                    val mute = !item.optBoolean("voice_muted")
-                    val label = if (mute) "全服禁麦" else "解除禁麦"
-                    AdminLine(label) {
-                        hub.ask("$label · $name (#$id)？保留通话和收听，解除限制不会打开成员主动关闭的麦克风。") {
-                            hub.submit(obj("kind" to "voice_mute", "muted" to mute, "id" to id), pop = false)
-                        }
-                    }
-                }
                 if (!item.optBoolean("disabled")) {
                     AdminLine("强制下线") { account("signout", "让所有设备下线") }
                     AdminLine("重置密码") { account("reset", "使原密码和所有会话立即失效并生成 15 分钟内有效的一次性重置码") }

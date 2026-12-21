@@ -32,6 +32,7 @@ struct InlinePlayer: View {
     @Environment(\.scenePhase) private var phase
     @Environment(Model.self) private var model
     @State private var visible = false
+    @State private var retained = false
     @State private var state = PlayerState.loading
     @State private var attempt = 0
     let video: VideoLink
@@ -40,7 +41,7 @@ struct InlinePlayer: View {
         if let url = video.playerURL {
             Color(white: 0.12).aspectRatio(16 / 9, contentMode: .fit)
                 .overlay {
-                    if visible && phase != .background && !model.protected {
+                    if (visible || retained) && phase != .background && !model.protected {
                         if state == .failed {
                             Button {
                                 attempt += 1
@@ -49,7 +50,7 @@ struct InlinePlayer: View {
                                 Label("加载失败，重试", systemImage: "arrow.clockwise")
                             }.buttonStyle(.bordered).tint(.white)
                         } else {
-                            PlayerSurface(video: video, url: url, state: $state)
+                            PlayerSurface(video: video, url: url, visible: visible, state: $state)
                                 .id(url)
                                 .overlay {
                                     if state == .loading {
@@ -66,6 +67,14 @@ struct InlinePlayer: View {
                 }
                 .clipShape(.rect(cornerRadius: 10))
                 .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+                .task(id: visible) {
+                    if visible { retained = true; return }
+                    guard retained else { return }
+                    try? await Task.sleep(for: .milliseconds(260))
+                    if !Task.isCancelled { retained = false }
+                }
+                .onDisappear { retained = false; visible = false }
+                .transaction { $0.animation = nil }
                 .accessibilityLabel("哔哩哔哩视频")
         }
     }
@@ -74,6 +83,7 @@ struct InlinePlayer: View {
 private struct PlayerSurface: UIViewRepresentable {
     let video: VideoLink
     let url: URL
+    let visible: Bool
     @Binding var state: PlayerState
 
     final class Policy: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -136,13 +146,20 @@ private struct PlayerSurface: UIViewRepresentable {
         view.uiDelegate = context.coordinator
         view.scrollView.isScrollEnabled = false
         view.allowsLinkPreview = false
-        view.isOpaque = false
-        view.underPageBackgroundColor = .clear
+        let base = UIColor(white: 0.12, alpha: 1)
+        view.isOpaque = true
+        view.clipsToBounds = true
+        view.backgroundColor = base
+        view.scrollView.backgroundColor = base
+        view.underPageBackgroundColor = base
         view.load(URLRequest(url: url, timeoutInterval: 16))
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if !visible && !view.isHidden { view.pauseAllMediaPlayback() }
+        view.isHidden = !visible
+    }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Policy) {
         coordinator.update = nil

@@ -4,13 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArtworkTest {
-    @Test fun tinyBubblesScaleBothAxesTogether() {
-        val scale = capScale(3f, 300, 21, 40, 40)
-        assertEquals(0.5f, scale)
+    @Test fun messageLengthNeverChangesTheFourCorners() {
+        val guide = BubbleGuide(50, 12, 32)
+        val unit = guide.unit(160, 96)
+        assertEquals(.5f, unit)
+        assertEquals(listOf(6, 39, 26, 25), guide.padding(160, 96))
+        assertEquals(BubbleGuide(0, 64, 32), guide.moved(-500, 800, false, 160, 96))
+        assertEquals(BubbleGuide(50, 12, 84), guide.moved(500, 800, true, 160, 96))
         val cuts = sliceAxis(20, 20, 1f, 100)
-        assertArrayEquals(intArrayOf(0, 10, 290, 300), destinationAxis(20, 20, cuts, scale, 300))
-        assertArrayEquals(intArrayOf(0, 10, 11, 21), destinationAxis(20, 20, cuts, scale, 21))
-        assertEquals(2f, capScale(2f, 400, 280, 40, 40))
+        for (length in listOf(22, 65, 300, 1200)) {
+            assertArrayEquals(intArrayOf(0, 10, length - 10, length), destinationAxis(20, 20, cuts, unit, length))
+        }
     }
 
     @Test fun titleColorTakesTrailingAlpha() {

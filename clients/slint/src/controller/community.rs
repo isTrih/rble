@@ -157,6 +157,9 @@ fn activity(timestamp: i64, now: OffsetDateTime) -> SharedString {
 fn preview_member(m: &chat::Occupant, account: i64) -> Member {
     Member {
         name: m.nickname.as_str().into(),
+        labels: view::portrait(m.portrait.as_ref()),
+        can_moderate: m.managed_mute.is_some(),
+        managed_mute: m.managed_mute.unwrap_or_default(),
         platform: view::platform(m.platform.as_deref()),
         connection: view::connection(m.quality),
         user_id: i32::try_from(m.id).unwrap_or_default(),
@@ -199,6 +202,7 @@ fn lane(p: &Place, draft: bool, now: OffsetDateTime, account: i64, folded: bool)
         id: p.id.map_or(-1, |v| v as i32),
         instance: p.instance.as_str().into(),
         initial: emoji::initial(&p.name).into(),
+        portrait: crate::view::portrait(view.portrait.as_ref()),
         folded,
         people: if !folded
             && matches!(p.mode, chat::Mode::Mixed | chat::Mode::VoiceOnly)
@@ -388,6 +392,8 @@ impl Controller {
         if let Some(place) = self.selected_place() {
             ui.set_destination(place.name.as_str().into());
             ui.set_destination_avatar(place.avatar.as_str().into());
+            ui.set_peer_initial(emoji::initial(&place.name).into());
+            ui.set_peer_portrait(view::portrait(place.preview.portrait.as_ref()));
             ui.set_direct(place.mode == chat::Mode::Direct);
             ui.set_may_join(place.preview.can_join);
             ui.set_may_browse(place.preview.can_browse);
@@ -408,6 +414,7 @@ impl Controller {
         self.inbox.drafts.retain(|v| allowed(&v.target));
         let previous = self.selected_place().map(|p| p.preview.can_browse);
         self.inbox.places = items;
+        self.reconcile_call_menu();
         if self.room.is_some() {
             self.refresh_overlay();
         }

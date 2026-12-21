@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.foundation.clickable
 import android.view.View
 import android.view.WindowManager
 import androidx.core.content.edit
@@ -169,9 +170,13 @@ internal fun Brand(size: Int) {
 }
 
 @Composable
-internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, asset: Long? = null, worn: Worn = Worn()) {
+internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, asset: Long? = null, worn: Worn = Worn(),
+                      recipient: Long? = null, close: (() -> Unit)? = null) {
     val initial = if (name.isEmpty()) "R" else name.substring(0, name.offsetByCodePoints(0, 1))
-    Box(Modifier.size(size.dp).background(if (talking) colors.tertiary else colors.primaryContainer, CircleShape),
+    val hit = if (recipient != null && recipient > 0 && recipient != Calls.current.account?.id) {
+        Modifier.clickable(onClickLabel = "与${name}私聊") { close?.invoke(); Recipients.direct(recipient) }
+    } else Modifier
+    Box(Modifier.size(size.dp).then(hit).background(if (talking) colors.tertiary else colors.primaryContainer, CircleShape),
         contentAlignment = Alignment.Center) {
         Text(initial, color = if (talking) colors.onTertiary else colors.onPrimaryContainer,
             fontSize = (size * 0.4f).sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -213,6 +218,11 @@ private fun Rble(picture: CallPicture) {
     val snackbar = remember { SnackbarHostState() }
     val account = state.account
     var tab by rememberSaveable(account?.id) { mutableStateOf(Tab.Channels) }
+    LaunchedEffect(Recipients.destination, account?.id) {
+        val next = Recipients.destination ?: return@LaunchedEffect
+        if (account != null && Calls.browse(next)) tab = Tab.Chat
+        Recipients.clear()
+    }
     val link = MentionAlerts.pending
     LaunchedEffect(link, account?.id, state.places != null, state.chat?.destination) {
         if (link == null || account == null || state.places == null) return@LaunchedEffect

@@ -177,30 +177,6 @@ impl Controller {
                 self.manager.page.batch.begin(&form, &roles);
                 self.manager.page.roles = roles;
             }
-            Job::Voice(member) => {
-                if page != USERS
-                    || !self.manager.page.selected.as_ref().is_some_and(|v| {
-                        id(v) == member && members::movable(v, &self.manager.access)
-                    })
-                {
-                    return;
-                }
-                let choices = rows(&data, "destinations")
-                    .filter(|v| !text(v, "instance").is_empty())
-                    .map(|v| ListRow {
-                        key: text(v, "instance").into(),
-                        title: text(v, "name").into(),
-                        ..Default::default()
-                    })
-                    .collect::<Vec<_>>();
-                if choices.is_empty() || text(&data, "visit").is_empty() {
-                    return issue(&ui, "没有可移入的语音频道。");
-                }
-                form.set_assignments(model(choices));
-                form.set_voice_source(text(&data, "name").into());
-                form.set_moving(true);
-                self.manager.page.voice = data;
-            }
             Job::Save => {
                 form.set_dirty(false);
                 let field = if page == INVITES { "code" } else { "resetCode" };
@@ -241,10 +217,6 @@ impl Controller {
                         number(&data, "affected"),
                         number(&data, "unchanged")
                     );
-                } else if form.get_moving() {
-                    self.manager.page.voice = Value::Null;
-                    form.set_moving(false);
-                    result = "已移入所选语音频道。".into();
                 }
                 ui.set_message(result.into());
                 self.load_console(false);
@@ -331,8 +303,6 @@ impl Controller {
                     | "disable"
                     | "enable"
                     | "signout"
-                    | "voice-mute"
-                    | "destinations"
                     | "batch"
                     | "assignments"
                     | "assign"
@@ -401,41 +371,6 @@ impl Controller {
                     Job::Batch,
                 );
             }
-            "destinations"
-                if page == USERS
-                    && self
-                        .manager
-                        .page
-                        .selected
-                        .as_ref()
-                        .is_some_and(|v| members::movable(v, &self.manager.access)) =>
-            {
-                self.send_admin(
-                    Operation::VoiceDestinations { id: member },
-                    Job::Voice(member),
-                );
-            }
-            "move"
-                if page == USERS
-                    && form.get_moving()
-                    && self
-                        .manager
-                        .page
-                        .selected
-                        .as_ref()
-                        .is_some_and(|v| members::movable(v, &self.manager.access)) =>
-            {
-                match members::destination(member, &self.manager.page.voice, key) {
-                    Ok((action, note)) => self.manager.ask(
-                        &form,
-                        Proposal::Change(action),
-                        &format!("移动「{}」的语音？", form.get_title()),
-                        &note,
-                        false,
-                    ),
-                    Err(reason) => issue(&ui, reason),
-                }
-            }
             "search" if matches!(page, USERS | MEDIA) => {
                 if form.get_dirty() {
                     return issue(&ui, "请先保存修改，或刷新以放弃修改。");
@@ -495,8 +430,6 @@ impl Controller {
                 );
             }
             "back" if page == USERS => {
-                form.set_moving(false);
-                self.manager.page.voice = Value::Null;
                 form.set_showing_roles(false);
                 form.set_showing_history(false);
                 self.manager.page.history.clear();
@@ -540,7 +473,7 @@ impl Controller {
                 ui.set_catalog_target(member.to_string().into());
             }
             "save" | "remove" | "assign" | "unassign" | "disable" | "enable" | "signout"
-            | "reset" | "voice-mute" => {
+            | "reset" => {
                 let result = self.manager.operation(page, &form, op, key);
                 match result {
                     Ok((action, title, note)) => {

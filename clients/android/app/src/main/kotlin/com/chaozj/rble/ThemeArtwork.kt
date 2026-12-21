@@ -32,6 +32,7 @@ internal object ArtBitmaps {
         epoch++
         images.evictAll()
     }
+    fun cached(path: String) = images[path]
     suspend fun get(path: String): ImageBitmap? {
         val current = epoch
         return withContext(decoder) {
@@ -49,10 +50,9 @@ internal object ArtBitmaps {
 
 @Composable
 private fun localImage(path: String?): ImageBitmap? {
-    val image by produceState<ImageBitmap?>(null, path) {
-        value = null
-        if (path == null) return@produceState
-        value = ArtBitmaps.get(path)
+    if (path == null) return null
+    val image by produceState(ArtBitmaps.cached(path), path) {
+        if (value == null) value = ArtBitmaps.get(path)
     }
     return image
 }
@@ -68,7 +68,7 @@ internal fun sliceAxis(start: Int, end: Int, scale: Float, length: Int): IntArra
 @Composable
 internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMotion? = null, alpha: Float = 1f,
     looping: Boolean = true, cover: Boolean = true, insets: List<Int> = emptyList(),
-    sourceWidth: Int = 1, sourceHeight: Int = 1, contain: Boolean = false) {
+    sourceWidth: Int = 1, sourceHeight: Int = 1, contain: Boolean = false, bubbleScale: Float = 1f) {
     val active by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (active < Lifecycle.State.STARTED) return
     val still = key(path) { localImage(path) }
@@ -105,7 +105,7 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
             val (top, right, bottom, left) = insets
             val x = sliceAxis(left, right, w.toFloat() / sourceWidth, w)
             val y = sliceAxis(top, bottom, h.toFloat() / sourceHeight, h)
-            val scale = capScale(density, width, height, left + right, top + bottom)
+            val scale = density * bubbleScale
             val dx = destinationAxis(left, right, x, scale, width)
             val dy = destinationAxis(top, bottom, y, scale, height)
             onDrawBehind {
@@ -134,13 +134,9 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
     })
 }
 
-// Shrink both axes together only when the original corners cannot fit.
-internal fun capScale(density: Float, width: Int, height: Int, horizontal: Int, vertical: Int) =
-    minOf(density, (width - 1f) / maxOf(1, horizontal), (height - 1f) / maxOf(1, vertical))
-
 // A cap rounded away by the decoder cannot cover a strip of the destination.
 internal fun destinationAxis(start: Int, end: Int, source: IntArray, density: Float, length: Int): IntArray {
     val left = if (source[1] == 0) 0 else start
     val right = if (source[2] == source[3]) 0 else end
-    return sliceAxis(left, right, minOf(density, (length - 1f) / maxOf(left + right, 1)), length)
+    return sliceAxis(left, right, density, length)
 }

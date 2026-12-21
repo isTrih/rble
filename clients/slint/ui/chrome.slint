@@ -1,5 +1,6 @@
 import { State } from "state.slint";
-import { Colors } from "controls.slint";
+import { Colors, Tool } from "controls.slint";
+import { HintAnchor, HintLayer } from "hints.slint";
 
 // One hit target per light, independent of the painted circle. Reveal all
 // three glyphs together so they stay readable as the pointer moves across.
@@ -14,7 +15,7 @@ export component WindowLight inherits Rectangle {
     width:22px;height:26px;
     accessible-role:button;accessible-label:label;accessible-enabled:enabled;
     accessible-action-default=>{if root.enabled {root.clicked();}}
-    Tooltip {text:@markdown("\{root.label}");}
+    HintAnchor {active:hit.has-hover && !hit.pressed;label:root.label;}
     Rectangle {
         width:14px;height:14px;border-radius:7px;
         background:!root.enabled?#92dbaa:hit.pressed?root.fill.darker(14%):root.fill;
@@ -34,6 +35,13 @@ export component WindowLight inherits Rectangle {
     }
 }
 
+export component WindowButton inherits Tool {
+    width:38px;height:26px;size:15px;border-radius:8px;
+    ink:root.danger && root.hovered?white:#465574;
+    hover-color:root.danger?#da4362:#dfe6fa;
+    pressed-color:root.danger?#bd3052:#cfdaf4;
+}
+
 export component WindowFrame inherits Rectangle {
     in property <bool> fixed;
     in property <bool> tray;
@@ -50,14 +58,14 @@ export component WindowFrame inherits Rectangle {
         Rectangle {
             background:root.fixed ? @linear-gradient(100deg,#e4e8ff,#daeaff) : #f7f9ff;
             HorizontalLayout {
-                width:min(self.preferred-width,max(0px,parent.width - 180px));spacing:6px;
+                width:min(self.preferred-width,max(0px,parent.width - (State.apple?180px:root.fixed?184px:272px)));spacing:6px;
                 x:(parent.width - self.width)/2;
                 if !root.fixed: Image {source:@image-url("../../assets/rble.svg");image-fit:contain;width:21px;}
                 Text {text:root.label;color:#384360;vertical-alignment:center;font-size:14px;font-weight:680;overflow:elide;}
             }
         }
         TouchArea {double-clicked=>{if !root.fixed {root.zoomed=!root.zoomed;}}}
-        HorizontalLayout {
+        if State.apple: HorizontalLayout {
             x:10px;width:self.preferred-width;padding-top:4px;padding-bottom:4px;
             private property <bool> reveal:close-light.hovered || yellow.hovered || green.hovered;
             close-light:=WindowLight {label:"关闭";reveal:parent.reveal;fill:#ff6159;icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.dismiss();}}
@@ -69,7 +77,25 @@ export component WindowFrame inherits Rectangle {
                 clicked=>{root.zoomed=!root.zoomed;}
             }
         }
+        if !State.apple: HorizontalLayout {
+            x:parent.width - self.width - 6px;width:self.preferred-width;
+            spacing:3px;padding-top:4px;padding-bottom:4px;
+            WindowButton {
+                label:"最小化";icon:@image-url("../../assets/lucide/minus.svg");
+                clicked=>{if root.tray {State.action("minimize");}else{root.iconic=true;}}
+            }
+            if !root.fixed: WindowButton {
+                label:root.zoomed?"还原":"最大化";size:14px;
+                icon:root.zoomed?@image-url("../../assets/lucide/copy.svg"):@image-url("../../assets/lucide/square.svg");
+                clicked=>{root.zoomed=!root.zoomed;}
+            }
+            WindowButton {
+                label:"关闭";danger:true;icon:@image-url("../../assets/lucide/x.svg");size:17px;
+                clicked=>{root.dismiss();}
+            }
+        }
     }
     Rectangle {y:34px;height:parent.height - self.y;@children}
+    HintLayer {}
     if !root.zoomed: Rectangle {border-radius:root.border-radius;border-width:1px;border-color:#54659629;}
 }

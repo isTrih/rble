@@ -36,16 +36,20 @@ impl Controller {
             .collect()
     }
 
-    pub fn float(&self, visible: bool) {
+    pub fn float(&mut self, visible: bool) {
+        if !visible {
+            self.close_floating_call_menu();
+        }
         self.window.global::<State>().set_overlay(visible);
         self.refresh_overlay();
     }
 
-    pub fn toggle_float(&self) {
+    pub fn toggle_float(&mut self) {
         self.float(!self.overlay.window().is_visible());
     }
 
-    pub fn expand_float(&self) {
+    pub fn expand_float(&mut self) {
+        self.close_floating_call_menu();
         self.overlay.set_expanded(!self.overlay.get_expanded());
         self.refresh_overlay();
         crate::presentation::size_overlay(&self.overlay);
@@ -86,14 +90,14 @@ impl Controller {
         let Some(room) = &self.room else {
             return ModelRc::default();
         };
-        let platforms: std::collections::HashMap<_, _> = self
+        let occupants: std::collections::HashMap<_, _> = self
             .inbox
             .places
             .iter()
             .find(|p| p.id == Some(room.current))
             .into_iter()
             .flat_map(|p| p.preview.members.iter())
-            .filter_map(|m| Some((m.id, m.platform.as_deref()?)))
+            .map(|m| (m.id, m))
             .collect();
         let people = room
             .members
@@ -102,12 +106,21 @@ impl Controller {
             .map(|p| {
                 let m = &p.member;
                 let mine = m.session == room.session;
+                let occupant = m
+                    .user_id
+                    .and_then(|id| occupants.get(&i64::from(id)).copied());
+                let labels = occupant
+                    .and_then(|o| o.portrait.as_ref())
+                    .map(|v| crate::view::portrait(Some(v)))
+                    .unwrap_or_else(|| crate::view::labels(&p.equipment));
+                let managed = occupant.and_then(|o| o.managed_mute);
                 Member {
                     id: m.session as i32,
-                    platform: crate::view::platform(
-                        m.user_id
-                            .and_then(|id| platforms.get(&i64::from(id)).copied()),
-                    ),
+                    user_id: m.user_id.unwrap_or_default() as i32,
+                    labels,
+                    can_moderate: !mine && managed.is_some(),
+                    managed_mute: managed.unwrap_or(false),
+                    platform: crate::view::platform(occupant.and_then(|o| o.platform.as_deref())),
                     name: p.display.as_str().into(),
                     letter: emoji::initial(&p.display).into(),
                     mine,
@@ -133,6 +146,13 @@ impl Controller {
         let ui = self.window.global::<State>();
         let panel = &self.overlay;
         let shown = ui.get_overlay() && ui.get_connected();
+        let floating = panel.global::<State>();
+        let expanded = shown && panel.get_expanded();
+        if !expanded && floating.get_painting() && !self.visible {
+            crate::media::ornaments::clear(&ui);
+        }
+        floating.set_painting(expanded);
+        floating.set_media_ready(ui.get_media_ready());
         let lane = self.room.as_ref().and_then(|room| {
             room.navigation
                 .iter()
@@ -175,7 +195,6 @@ impl Controller {
                 )
                 .into(),
             );
-            // The panel uses only local initials. It never decodes a profile picture.
             panel.set_people(if panel.get_expanded() {
                 people
             } else {

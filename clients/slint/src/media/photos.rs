@@ -33,6 +33,9 @@ fn sync(app: &MainWindow, slot: &mut Option<PhotoWindow>) -> Result<(), Platform
         // A click in chat should also bring a minimized preview back. Loading
         // progress and forwarding status must never steal keyboard focus.
         let opened = panel.get_data().request != data.request;
+        let ui = panel.global::<State>();
+        ui.set_media_ready(data.media_ready);
+        ui.set_skin_revision(data.skin_revision);
         panel.set_data(data);
         if opened {
             panel.window().set_minimized(false);
@@ -51,6 +54,11 @@ fn sync(app: &MainWindow, slot: &mut Option<PhotoWindow>) -> Result<(), Platform
     ui.set_accent(source.get_accent());
     ui.set_tint(source.get_tint());
     ui.on_pieces(crate::view::pieces);
+    ui.set_media_ready(data.media_ready);
+    ui.set_skin_revision(data.skin_revision);
+    ui.set_painting(true);
+    ui.on_skin(super::ornaments::get);
+    ui.on_load_skin(super::ornaments::request);
     let main = app.as_weak();
     let child = panel.as_weak();
     ui.on_file(move |op, value| {

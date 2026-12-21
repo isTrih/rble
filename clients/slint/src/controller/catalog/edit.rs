@@ -164,11 +164,21 @@ pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
                 ui.set_catalog_slot(next);
             }
         }
+    } else if kind == 4 && field == "glyph" {
+        let asset = json_object(&ui.get_catalog_asset()).ok_or("请先选择气泡素材")?;
+        let cell = if value.is_empty() {
+            None
+        } else {
+            let [x, y, size]: [u16; 3] =
+                serde_json::from_str(value).map_err(|_| "请检查字框位置和大小")?;
+            Some(rble_desktop::BubbleTextBox { x, y, size })
+        };
+        super::studio::set_glyph(&asset, &mut style, cell)?;
     } else if kind == 4 && matches!(field, "text_color" | "link_color") {
         style[field] = json!(value.trim());
     } else if kind == 4
         && let Some((axis, side)) = field.split_once('.')
-        && matches!(axis, "insets" | "padding")
+        && (axis == "insets" || (axis == "padding" && style["text_box"].is_null()))
     {
         let side = side
             .parse::<usize>()
@@ -235,9 +245,20 @@ mod tests {
     fn replacing_small_art_only_refits_the_invalid_axis() {
         let mut style = json!({"insets":[12,5,12,4],"padding":[8,12,8,12],"color":"#394CC2"});
         super::super::studio::fit_guides(&json!({"width":96,"height":21}), &mut style);
-        assert_eq!(
-            style,
-            json!({"insets":[5,5,5,4],"padding":[8,12,8,12],"color":"#394CC2"})
+        assert_eq!(style["insets"], json!([5, 5, 5, 4]));
+        assert_eq!(style["color"], "#394CC2");
+        assert_eq!(style["text_box"], json!({"x":44,"y":6,"size":8}));
+        let before = style.clone();
+        let cell = rble_desktop::BubbleTextBox {
+            x: 10,
+            y: 1,
+            size: 18,
+        };
+        studio::set_glyph(&json!({"width":96,"height":21}), &mut style, Some(cell)).unwrap();
+        assert_eq!(style["insets"], before["insets"]);
+        assert_eq!(style["padding"], json!([1, 32, 2, 9]));
+        assert!(
+            studio::set_glyph(&json!({"width":12,"height":21}), &mut style, Some(cell)).is_err()
         );
     }
 

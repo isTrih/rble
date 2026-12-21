@@ -115,7 +115,10 @@ private struct Inbox: View {
                             HStack(spacing: 7) {
                                 ZStack {
                                     Circle().fill(.indigo.opacity(0.32))
-                                    if room.avatar.isEmpty { Image(systemName: room.symbol).foregroundStyle(.white) }
+                                    if room.mode == "direct" {
+                                        WatchAvatar(name: room.title, face: preview?.portrait?.key,
+                                                    frame: preview?.portrait?.equipment?.frame, side: 30)
+                                    } else if room.avatar.isEmpty { Image(systemName: room.symbol).foregroundStyle(.white) }
                                     else { Text(room.avatar) }
                                 }.frame(width: 30, height: 30)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -435,6 +438,50 @@ private struct MessageBody: View {
     }
 }
 
+private struct ParticipantActions: View {
+    @Environment(WatchStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let room: Room
+    let member: RoomPreview.Member
+    @State private var list: WatchDestinations?
+    @State private var pending: String?
+    @State private var loading = true
+    @State private var saving = false
+
+    var body: some View {
+        let title = member.managedMute == true ? "解除管理员闭麦" : "管理员闭麦"
+        let channel = list?.destinations.first { $0.instance == pending }
+        List {
+            Button(title) { pending = "" }
+            Section("移动到语音频道") {
+                if loading { ProgressView() }
+                else if let list, !list.destinations.isEmpty {
+                    ForEach(list.destinations, id: \.instance) { target in
+                        Button(target.name) { pending = target.instance }
+                    }
+                } else { Text("暂无可移入的频道").font(.caption2) }
+            }
+        }
+        .navigationTitle(member.nickname).disabled(saving)
+        .task {
+            list = await store.destinations(member, room: room)
+            loading = false
+        }
+        .confirmationDialog(member.nickname, isPresented: Binding(get: { pending != nil },
+            set: { if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { action in
+            Button(action.isEmpty ? title : "移入「\(channel?.name ?? "")」") {
+                saving = true
+                Task {
+                    await store.moderate(member, room: room, list: list, target: action.isEmpty ? nil : action)
+                    dismiss()
+                }
+            }
+        } message: { action in
+            if action.isEmpty { Text("所有频道生效，保留对方自己的麦克风设置。") }
+        }
+    }
+}
+
 private struct Conversation: View {
     @Environment(WatchStore.self) private var store
     @Environment(\.scenePhase) private var phase
@@ -447,6 +494,17 @@ private struct Conversation: View {
     @State private var serial = 0
     @State private var latestVisible = false
     @State private var showMembers = false
+    @State private var direct: Room?
+    @State private var opening = false
+
+    private func open(_ id: Int64) {
+        guard !opening, preview?.peerId != id, store.profile?.id != id else { return }
+        opening = true
+        Task {
+            direct = await store.direct(id)
+            opening = false
+        }
+    }
     @State private var unread = 0
     @State private var readThrough: Int64 = 0
     @State private var scroll = 0
@@ -519,8 +577,19 @@ private struct Conversation: View {
                         }
                         ForEach(preview.members.prefix(showMembers ? preview.members.count : 2)) { member in
                             HStack {
+                                Button { open(member.id) } label: {
+                                    WatchAvatar(name: member.nickname, face: member.portrait?.key,
+                                                frame: member.portrait?.equipment?.frame, side: 26)
+                                        .frame(width: 32, height: 34).contentShape(Rectangle())
+                                }.buttonStyle(.plain).disabled(member.id == store.profile?.id)
+                                    .accessibilityLabel("与\(member.nickname)私聊")
                                 DeviceMark(member.platform)
                                 Text(verbatim: member.nickname).lineLimit(1)
+                                if member.managedMute != nil, member.id != store.profile?.id {
+                                    NavigationLink { ParticipantActions(room: room, member: member) } label: {
+                                        Image(systemName: "ellipsis.circle")
+                                    }.buttonStyle(.plain).accessibilityLabel("管理通话")
+                                }
                             }.font(.caption).foregroundStyle(.mint)
                         }
                     }
@@ -545,7 +614,7 @@ private struct Conversation: View {
                         ForEach(rows) { item in
                             let trailing = topic == nil && item.author == store.profile?.id
                             VStack(alignment: trailing ? .trailing : .leading, spacing: 4) {
-                                MessageIdentity(item: item, trailing: trailing)
+                                MessageIdentity(item: item, trailing: trailing, open: open)
                                 MessageBody(item: item).font(.body)
                                     .multilineTextAlignment(.leading)
                                     .padding(.horizontal, 9).padding(.vertical, 6)
@@ -605,6 +674,7 @@ private struct Conversation: View {
                     }
                 }
             }
+            .navigationDestination(item: $direct) { Conversation(room: $0) }
             .navigationTitle(topic?.title ?? room.title)
             .task(id: phase) {
                 guard phase == .active else { return }

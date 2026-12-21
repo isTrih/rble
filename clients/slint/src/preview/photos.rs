@@ -91,7 +91,7 @@ fn step(app: MainWindow, dir: PathBuf, gallery: Gallery, index: u8, tries: u8) {
             );
             if index == 9 {
                 println!(
-                    "PASS standalone gallery, navigation, forwarding, zoom, outside click, red light, Esc and native close"
+                    "PASS standalone gallery, navigation, forwarding, zoom, outside click, platform close button, Esc and native close"
                 );
                 slint::quit_event_loop().unwrap();
                 return;
@@ -152,7 +152,14 @@ fn step(app: MainWindow, dir: PathBuf, gallery: Gallery, index: u8, tries: u8) {
                     });
                 }
                 4 => {
-                    let red = LogicalPosition::new(21., 17.);
+                    let red = LogicalPosition::new(
+                        if panel.global::<State>().get_apple() {
+                            21.
+                        } else {
+                            size.width - 25.
+                        },
+                        17.,
+                    );
                     window.dispatch_event(WindowEvent::PointerMoved { position: red });
                     super::snapshot(&panel, &dir.join("windows-viewer-hover.png")).unwrap();
                     drag(window, red, red);

@@ -67,14 +67,15 @@ component VideoSlot inherits Rectangle {
     in property <length> view-bottom;
     in property <length> span;
     width:span;height:max(1px,span * 9 / 16);
-    background:#e5eafa;border-radius:12px;
+    // This must cover every pixel exposed between native compositor updates.
+    background:#1c1f2a;
     accessible-role:image;accessible-label:"哔哩哔哩视频";
     if State.playing || !State.player-unavailable: Caption {
         horizontal-alignment:center;
-        text:State.playing?"游戏模式已暂停播放器":"正在加载视频…";
+        color:#f1f3fc;text:State.playing?"游戏模式已暂停播放器":"正在加载视频…";
     }
     if State.player-unavailable && !State.playing: Action {
-        light:true;label:"视频加载失败，重试";clicked=>{State.retry-player(root.key,root.source);State.arrange-players();}
+        primary:true;label:"视频加载失败，重试";clicked=>{State.retry-player(root.key,root.source);State.arrange-players();}
     }
     private property <int> sample:State.player-sample;
     private property <length> top:self.absolute-position.y;
@@ -142,8 +143,8 @@ component Message inherits Rectangle {
     private property <length> identity-height:identity?(decorated?44px:24px):0px;
     private property <length> limit:min(620px,max(160px,root.width * 0.78 - 40px));
     private property <length> gap:67px;
-    private property <length> pad-left:picture-only?0px:skin.ready?skin.skin.left*1px:topic?16px:12px;
-    private property <length> pad-right:picture-only?0px:skin.ready?skin.skin.right*1px:topic?16px:12px;
+    private property <length> pad-left:picture-only?0px:skin.ready?(outgoing?skin.skin.left:skin.skin.right)*1px:topic?16px:12px;
+    private property <length> pad-right:picture-only?0px:skin.ready?(outgoing?skin.skin.right:skin.skin.left)*1px:topic?16px:12px;
     private property <length> natural:max(item.players.length>0?438px:0px,item.files.length>0 || item.card-title!="" ? 330px:0px,
         root.item.quote!="" ? min(330px,quote-size.preferred-width + 27px) : 0px,
         root.item.removed ? 96px:0px,measure.preferred-width * 1.04 + 4px);
@@ -156,7 +157,7 @@ component Message inherits Rectangle {
     hover:=TouchArea {
         if root.identity: Avatar {
             x:root.outgoing?root.width - self.width - 15px:15px;y:root.inset + 1px;
-            picture:root.item.picture;worn:root.item.labels;side:38px;letter:root.item.initial;mine:root.item.mine;
+            target:root.item.author-id;picture:root.item.picture;worn:root.item.labels;side:38px;letter:root.item.initial;mine:root.item.mine;
             Tooltip { ProfileTip {
                 labels:root.item.labels;name:root.item.author;letter:root.item.initial;picture:root.item.picture;
                 detail:root.item.mine?"@"+State.username+"  "+State.level:State.profile-detail(root.item.author-id, State.members);
@@ -170,15 +171,19 @@ component Message inherits Rectangle {
             width:parent.width - root.gap - 14px;
         }
         surface:=Rectangle {
-            width:root.topic?root.width:root.picture-only?root.photo-width:min(root.limit,max(40px,root.natural + root.pad-left + root.pad-right));
+            width:root.topic?root.width:root.picture-only?root.photo-width:min(root.limit,max(skin.ready?skin.skin.base.cuts.min-w*1px:40px,root.natural + root.pad-left + root.pad-right));
             x:root.topic?0px:root.outgoing?root.width - self.width - root.gap:root.gap;
-            y:root.inset + root.identity-height;height:stack.preferred-height;
+            y:root.inset + root.identity-height;height:max(stack.preferred-height,skin.skin.base.cuts.min-h*1px);
             background:root.picture-only || skin.ready?transparent:white;
             border-top-left-radius:root.topic?12px:!root.outgoing && root.item.grouped?6px:15px;
             border-top-right-radius:root.topic?12px:root.outgoing && root.item.grouped?6px:15px;
             border-bottom-left-radius:root.topic?12px:root.outgoing?15px:5px;
             border-bottom-right-radius:root.topic?12px:root.outgoing?5px:15px;
-            skin:=Ornament {key:root.topic || root.picture-only?"":root.item.labels.bubble;}
+            skin:=Ornament {
+                key:root.topic || root.picture-only?"":root.item.labels.bubble;
+                // Only the artwork faces the sender. Keep message selection, links and attachments upright.
+                transform-scale-x:root.outgoing?1:-1;
+            }
             ContextMenuArea {
                 Menu {
                     MenuItem {title:"回复";enabled:State.can-send && !root.item.removed;activated=>{State.post("reply",root.item.key);}}
@@ -191,7 +196,7 @@ component Message inherits Rectangle {
                     MenuItem {title:"撤回";enabled:!root.item.removed && (root.item.mine || State.can-moderate);activated=>{State.discard=root.item.key;}}
                 }
                 stack:=VerticalLayout {
-                    padding-left:root.pad-left;padding-right:root.pad-right;spacing:root.topic?9px:4px;
+                    padding-left:root.pad-left;padding-right:root.pad-right;spacing:root.topic?9px:4px;alignment:start;
                     padding-top:root.picture-only?0px:skin.ready?skin.skin.top*1px:root.topic?15px:8px;
                     padding-bottom:root.picture-only?0px:skin.ready?skin.skin.bottom*1px:root.topic?14px:8px;
                     if root.topic: HorizontalLayout {
@@ -199,7 +204,7 @@ component Message inherits Rectangle {
                         Rectangle {
                             width:38px;
                             Avatar {
-                                picture:root.item.picture;worn:root.item.labels;letter:root.item.initial;mine:root.item.mine;side:32px;
+                                target:root.item.author-id;picture:root.item.picture;worn:root.item.labels;letter:root.item.initial;mine:root.item.mine;side:32px;
                                 Tooltip { ProfileTip {
                                     labels:root.item.labels;name:root.item.author;letter:root.item.initial;picture:root.item.picture;
                                     detail:root.item.mine?"@"+State.username+"  "+State.level:State.profile-detail(root.item.author-id, State.members);platform:root.item.platform;
@@ -254,7 +259,7 @@ component Message inherits Rectangle {
                 }
             }
             if skin.skin.corner.still.width>0: BubbleCorner {
-                art:skin.skin.corner;x:parent.width - self.width + 7px;y:-7px;
+                art:skin.skin.corner;span:parent.width;mirrored:!root.outgoing;
             }
         }
         if !root.topic && (root.item.edited || root.item.read!="" || hover.has-hover): Caption {

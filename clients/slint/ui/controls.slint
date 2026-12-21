@@ -1,3 +1,4 @@
+import { HintAnchor, TipBubble } from "hints.slint";
 import { State, Labels } from "state.slint";
 import { Ornament } from "ornaments.slint";
 import { LineEdit } from "inputs.slint";
@@ -15,7 +16,7 @@ export component DeviceMark inherits Rectangle {
             root.platform=="watchos"?@image-url("../../assets/DeviceMarks.xcassets/device-watchos.imageset/watchos.svg"):
             @image-url("../../assets/DeviceMarks.xcassets/device-windows.imageset/windows.svg");
     }
-    Tooltip {text:@markdown("\{root.accessible-label}");}
+    Tooltip {TipBubble {label:root.accessible-label;}}
 }
 
 export global Colors {
@@ -187,6 +188,9 @@ export component Banner inherits Rectangle {
 }
 
 export component Tool inherits Rectangle {
+    out property <bool> hovered:touch.has-hover;
+    in property <color> hover-color:#e9edf9;
+    in property <color> pressed-color:Colors.lilac;
     in property <image> icon;
     in property <bool> selected;
     in property <bool> solid;
@@ -198,16 +202,16 @@ export component Tool inherits Rectangle {
     callback clicked();
     width: 34px; height: 34px;
     border-radius: 9px;
-    background: touch.pressed ? (root.solid ? Colors.iris.darker(12%) : Colors.lilac) :
+    background: touch.pressed ? (root.solid ? Colors.iris.darker(12%) : root.pressed-color) :
         root.solid ? (touch.has-hover ? Colors.iris.darker(8%) : Colors.iris) : root.danger && root.selected ? #ffedf1 :
-        root.selected ? Colors.lilac : focus.has-focus || touch.has-hover ? #e9edf9 : transparent;
+        root.selected ? Colors.lilac : focus.has-focus || touch.has-hover ? root.hover-color : transparent;
     opacity: root.enabled ? 1 : 0.42;
     border-width: 1px;
     border-color: focus.has-focus ? Colors.iris : transparent;
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled {root.clicked();} }
     Image { source: root.icon; width: root.size; height: root.size; image-fit: contain; colorize: root.solid ? white : root.ink; }
-    Tooltip { text: @markdown("\{root.label}"); }
+    HintAnchor {active:touch.has-hover && !touch.pressed;label:root.label;}
     focus := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => {
@@ -220,24 +224,10 @@ export component Tool inherits Rectangle {
         clicked => {root.clicked();}
     }
 }
-// Built-in tooltips wait half a second. Help targets open once on hover
-// and close with the target, including when a settings page is destroyed.
 component HelpTarget inherits TouchArea {
     in property <string> help;
     mouse-cursor:MouseCursor.help;
-    changed has-hover => {
-        if self.has-hover { wait.start(); } else { wait.stop();tip.close(); }
-    }
-    wait:=Timer {running:false;interval:135ms;triggered=>{self.stop();if root.has-hover && root.help!="" {tip.show();}}}
-    tip:=PopupWindow {
-        x:0px;y:root.height + 3px;
-        width:312px;height:content.preferred-height + 20px;
-        Rectangle {
-            background:#23334a;border-radius:10px;
-            content:=Text {x:12px;y:10px;width:parent.width - 24px;text:root.help;wrap:word-wrap;
-                font-size:13px;line-height-factor:1.23;color:white;}
-        }
-    }
+    HintAnchor {active:root.has-hover && !root.pressed;label:root.help;}
 }
 export component Hint inherits Rectangle {
     in property <string> help;
@@ -270,6 +260,8 @@ export component Preview inherits Image {
     changed wanted => { if self.wanted!="" { State.fetch(self.wanted); } }
 }
 export component Avatar inherits Rectangle {
+    in property <string> target;
+    in property <bool> frozen;
     in property <string> picture;
     in property <Labels> worn;
     in property <string> letter;
@@ -283,11 +275,17 @@ export component Avatar inherits Rectangle {
     background: root.mine ? #e6e8ff : #dcf5ed;
     Rectangle {
         width:root.width - 4px;height:self.width;border-radius:self.width/2;clip:true;
-        preview:=Ornament {key:root.worn.avatar!=""?root.worn.avatar:root.picture;cover:true;}
+        preview:=Ornament {frozen:root.frozen;key:root.worn.avatar!=""?root.worn.avatar:root.picture;cover:true;}
     }
     if !preview.ready: Rich {value:root.letter;size:root.side*0.44;width:root.side - 4px;centered:true;weight:650;ink:root.mine?Colors.iris:#177761;}
     if root.worn.frame!="": Ornament {
-        key:root.worn.frame;contain:true;overflow:true;
+        key:root.worn.frame;contain:true;overflow:true;frozen:root.frozen;
         width:root.side*1.38;height:root.side*1.38;x:(root.side - self.width)/2;y:(root.side - self.height)/2;
+    }
+    if !root.mine && root.target!="" && root.target!="0": TouchArea {
+        mouse-cursor:pointer;
+        accessible-role:button;accessible-label:"发起私聊";
+        accessible-action-default=>{State.contact("member/"+root.target);}
+        clicked=>{State.contact("member/"+root.target);}
     }
 }

@@ -1,0 +1,62 @@
+// One non-interactive overlay per window. Keep hover off the focus stack and
+// out of the input path. A single delayed timer avoids e.g. 50 per-item clocks.
+global Hints {
+    in-out property <string> text;
+    in-out property <length> center;
+    in-out property <length> top;
+    in-out property <length> bottom;
+    in-out property <int> generation;
+}
+
+export component TipBubble inherits Rectangle {
+    in property <string> label;
+    in property <length> limit:310px;
+    width:min(root.limit,measure.preferred-width + 49px);
+    height:max(36px,content.preferred-height + 16px);
+    border-radius:13px;
+    background:#2c3252;
+    border-color:#454e77;border-width:1px;
+    accessible-role:text;accessible-label:root.label;
+    measure:=Text {visible:false;text:root.label;font-size:13px;font-weight:540;}
+    Image {x:8px;y:7px;width:22px;height:22px;image-fit:contain;source:@image-url("../../assets/rble.svg");}
+    content:=Text {
+        x:36px;y:8px;width:max(1px,parent.width - 48px);
+        text:root.label;font-size:13px;font-weight:540;color:white;
+        wrap:word-wrap;line-height-factor:1.22;vertical-alignment:center;
+        height:self.preferred-height;
+    }
+}
+
+export component HintAnchor inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    private property <int> generation:-1;
+    changed active=>{
+        if root.active && root.label!="" {
+            Hints.center=root.absolute-position.x + root.width/2;
+            Hints.top=root.absolute-position.y;
+            Hints.bottom=Hints.top + root.height;
+            Hints.text=root.label;
+            Hints.generation+=1;
+            root.generation=Hints.generation;
+        } else if root.generation==Hints.generation {Hints.text="";}
+    }
+    changed label=>{if root.active && root.generation==Hints.generation {Hints.text=root.label;}}
+}
+
+export component HintLayer inherits Rectangle {
+    private property <int> generation:Hints.generation;
+    private property <bool> active:Hints.text!="";
+    private property <bool> shown;
+    changed generation=>{root.shown=false;show.start();show.restart();expire.stop();}
+    changed active=>{if !root.active {root.shown=false;show.stop();expire.stop();}}
+    show:=Timer {running:false;interval:165ms;triggered=>{self.stop();if root.active {root.shown=true;expire.start();expire.restart();}}}
+    // Bound a stale hint even when its virtualized anchor is destroyed.
+    expire:=Timer {running:false;interval:7s;triggered=>{self.stop();root.shown=false;}}
+    if root.shown && root.active: TipBubble {
+        label:Hints.text;limit:min(310px,parent.width - 16px);
+        x:clamp(Hints.center - self.width/2,8px,parent.width - self.width - 8px);
+        y:Hints.bottom + 8px + self.height < parent.height?Hints.bottom + 6px:max(4px,Hints.top - self.height - 6px);
+        drop-shadow-color:#20244026;drop-shadow-offset-y:3px;drop-shadow-blur:10px;
+    }
+}

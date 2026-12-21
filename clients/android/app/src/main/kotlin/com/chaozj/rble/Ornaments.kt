@@ -76,13 +76,14 @@ private fun JSONObject.artwork() = Artwork(text("path"), getInt("width"), getInt
     getDouble("opacity").toFloat(), getBoolean("looping"))
 internal data class Decoration(
     val base: Artwork, val layers: List<Artwork>, val corner: Artwork?, val canAnimate: Boolean,
-    val insets: List<Int>, val padding: List<Int>, val ink: Color?, val link: Color?, val gradient: List<Color>,
+    val insets: List<Int>, val padding: List<Int>, val ink: Color?, val link: Color?, val gradient: List<Color>, val bubbleScale: Float = 1f,
 )
 private fun rgb(n: Long) = Color(n.toInt() or 0xff000000.toInt())
 internal fun JSONObject.decoration() = Decoration(
     getJSONObject("base").artwork(), rows("layers") { it.artwork() }, optJSONObject("corner")?.artwork(),
-    getBoolean("can_animate"), ids("insets").map(Long::toInt), ids("padding").map { it.toInt().coerceIn(0, 32) },
+    getBoolean("can_animate"), ids("insets").map(Long::toInt), ids("padding").map { it.toInt().coerceIn(0, 128) },
     number("text_color")?.let(::rgb), number("link_color")?.let(::rgb), ids("gradient").map(::rgb),
+    optDouble("bubble_scale", 1.0).toFloat().coerceIn(.0001f, 16f),
 )
 
 internal val LocalAnimations = compositionLocalOf { false }
@@ -94,9 +95,10 @@ internal fun decoration(ref: DecorationKey?): Decoration? {
     if (phase < Lifecycle.State.STARTED) return null
     val animate = phase == Lifecycle.State.RESUMED && LocalAnimations.current && ValueAnimator.areAnimatorsEnabled()
     return key(ref) {
-        val still by produceState<Decoration?>(null, ref) { value = MediaFiles.decoration(ref) }
+        val still by produceState(MediaFiles.cachedDecoration(ref), ref) { if (value == null) value = MediaFiles.decoration(ref) }
         if (animate && still?.canAnimate == true) {
-            val moving by produceState<Decoration?>(null, ref) { value = MediaFiles.decoration(ref.copy(motion = true)) }
+            val animated = ref.copy(motion = true)
+            val moving by produceState(MediaFiles.cachedDecoration(animated), ref) { if (value == null) value = MediaFiles.decoration(animated) }
             moving ?: still
         } else still
     }
@@ -104,14 +106,14 @@ internal fun decoration(ref: DecorationKey?): Decoration? {
 
 @Composable
 internal fun Art(art: Artwork, modifier: Modifier, alpha: Float = 1f, cover: Boolean = false,
-    insets: List<Int> = emptyList(), contain: Boolean = false) {
+    insets: List<Int> = emptyList(), contain: Boolean = false, bubbleScale: Float = 1f) {
     ThemeArtwork(art.path, if (insets.size == 4) modifier else modifier.graphicsLayer {
         scaleX = art.scale
         scaleY = art.scale
         translationX = art.dx * size.width
         translationY = art.dy * size.height
     }, art.motion.takeIf { LocalAnimations.current }, alpha * art.opacity, art.looping, cover,
-        insets, art.width, art.height, contain)
+        insets, art.width, art.height, contain, bubbleScale)
 }
 
 @Composable
@@ -217,6 +219,16 @@ internal fun WardrobeDetails(worn: Worn, close: () -> Unit) {
         confirmButton = { TextButton(onClick = close) { Text("关闭") } })
 }
 
+internal fun Modifier.bubbleMinimum(cuts: List<Int>, scale: Float): Modifier {
+    if (cuts.size != 4) return this
+    fun span(i: Int) = (kotlin.math.ceil((cuts[i] + cuts[i + 2]) * scale) + 2).dp
+    return sizeIn(minWidth = span(1), minHeight = span(0))
+}
+internal fun List<Int>.bubblePadding(mine: Boolean) =
+    PaddingValues(start = get(if (mine) 3 else 1).dp, end = get(if (mine) 1 else 3).dp,
+        top = get(0).dp, bottom = get(2).dp)
+internal fun Modifier.bubbleDirection(mine: Boolean) = if (mine) this else graphicsLayer { scaleX = -1f }
+
 @Composable
 internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean, bare: Boolean = false,
     content: @Composable ColumnScope.(Decoration?) -> Unit) {
@@ -228,24 +240,22 @@ internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean, bare: Bo
     val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
         bottomStart = if (mine) 16.dp else 5.dp, bottomEnd = if (mine) 5.dp else 16.dp)
     val surface = when {
-        image != null -> Modifier
+        image != null -> Modifier.bubbleMinimum(image.insets, image.bubbleScale)
         forum -> Modifier.background(colors.surface)
         else -> Modifier.clip(shape).background(colors.surface)
     }
     val padding = when {
         forum -> PaddingValues(0.dp)
-        image != null -> {
-            val (top, right, bottom, left) = image.padding
-            PaddingValues(start = left.dp, end = right.dp, top = top.dp, bottom = bottom.dp)
-        }
+        image != null -> image.padding.bubblePadding(mine)
         else -> PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     }
     Box(surface) {
-        if (image != null) Art(image.base, Modifier.matchParentSize(), insets = image.insets)
+        if (image != null) Art(image.base, Modifier.matchParentSize().bubbleDirection(mine), insets = image.insets, bubbleScale = image.bubbleScale)
         Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(3.dp)) { content(image) }
         image?.corner?.let { corner ->
             val width = minOf(88.dp, 30.dp * (corner.width.toFloat() / corner.height.coerceAtLeast(1)))
-            Art(corner, Modifier.align(Alignment.TopEnd).offset(7.dp, (-7).dp).requiredSize(width, 30.dp), contain = true)
+            Art(corner, Modifier.align(if (mine) Alignment.TopEnd else Alignment.TopStart)
+                .offset(if (mine) 7.dp else (-7).dp, (-7).dp).requiredSize(width, 30.dp).bubbleDirection(mine), contain = true)
         }
     }
 }

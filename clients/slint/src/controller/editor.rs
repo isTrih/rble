@@ -150,6 +150,11 @@ impl Editor {
             .filter(|c| !ui.get_new_chat() || c.member.is_some())
             .map(|c| ListRow {
                 key: c.token.as_str().into(),
+                initial: c
+                    .member
+                    .map(|_| rble_desktop::emoji::initial(&c.name).into())
+                    .unwrap_or_default(),
+                portrait: crate::view::portrait(c.portrait.as_ref()),
                 title: c.name.as_str().into(),
                 subtitle: match c.member {
                     Some(id) => format!("#{id}").into(),
@@ -209,12 +214,53 @@ impl Controller {
     }
 
     pub fn contact(&mut self, key: &str) {
+        if let Some(member) = key
+            .strip_prefix("member/")
+            .and_then(|s| s.parse::<i64>().ok())
+        {
+            if member <= 0 || member == self.account_id || self.account_id <= 0 {
+                return;
+            }
+            if !self.visible {
+                self.show();
+            }
+            let ui = self.window.global::<State>();
+            if ui.get_contacting() || ui.get_applying() || ui.get_viewer() {
+                return;
+            }
+            self.editor.dismiss(&ui);
+            ui.set_pins_visible(false);
+            if let Some(id) = self
+                .inbox
+                .places
+                .iter()
+                .find(|p| {
+                    p.mode == chat::Mode::Direct
+                        && p.preview.peer_id == Some(member)
+                        && p.preview.can_browse
+                })
+                .and_then(|p| p.id)
+            {
+                self.browse(id as i32, None);
+                return;
+            }
+            ui.set_contacting(self.desktop.dispatch(Command::Direct {
+                request: self.editor.next(),
+                member,
+            }));
+            if !ui.get_contacting() {
+                self.update_error("暂时无法打开私聊，请重试。");
+            }
+            return;
+        }
         let ui = self.window.global::<State>();
         match key {
             "new" => {
                 self.editor.dismiss(&ui);
                 ui.set_new_chat(true);
-                self.search("");
+                let query = ui.get_inbox_query();
+                ui.set_recipient_query(query.clone());
+                self.search(&query);
             }
             "close" => self.editor.dismiss(&ui),
             token if ui.get_new_chat() && !ui.get_contacting() => {
@@ -237,7 +283,7 @@ impl Controller {
 
     pub(super) fn direct(&mut self, request: u32, destination: Option<chat::Destination>) {
         let ui = self.window.global::<State>();
-        if request != self.editor.sequence || !ui.get_contacting() || !ui.get_new_chat() {
+        if request != self.editor.sequence || !ui.get_contacting() {
             return;
         }
         ui.set_contacting(false);

@@ -143,7 +143,21 @@ struct Avatar: View {
     var size: CGFloat = 42
     var asset: Int64?
     var equipment: Equipment?
+    var recipient: Int64?
+    var onOpen: (() -> Void)?
+    @Environment(Model.self) private var model
+
     var body: some View {
+        if let recipient, recipient > 0, recipient != model.account?.id {
+            Button {
+                onOpen?()
+                model.recipients.start(recipient)
+            } label: { image.contentShape(Circle()) }
+            .buttonStyle(.plain).accessibilityLabel("与\(name)私聊")
+        } else { image }
+    }
+
+    private var image: some View {
         Glyphs.label(String(name.prefix(1)))
             .font(.system(size: size * 0.43, weight: .semibold))
             .foregroundStyle(talking ? Color.leaf : .iris)

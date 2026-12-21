@@ -48,9 +48,11 @@ On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/
 
 登录后，左栏按社区分组列出频道。左侧图标切换私聊和提及，点搜索框展开筛选。左右两边的成员名单都能记住开合状态。单击频道浏览文字，点标题查看公告、文件、置顶和语音成员。双击频道进入语音。切到其他会话时，左下角仍显示正在说话的成员。左下角齿轮和头像菜单里的「设置」打开同一个设置栏。Windows 按 `Ctrl+,`，Mac 按 `⌘,`，按 Esc 返回聊天。管理中心仍从盾牌独立打开，调色板直达「我的装扮」。展开语音悬浮窗可以滚动名单、查看最近的频道消息。
 
-Windows 和 Mac 的登录、聊天、管理和照片窗口使用左上角红黄绿按钮。照片周围留出 7 个逻辑像素的白边。关闭、Esc 或单击图外只关闭照片。转发时先用 Esc 退回照片。预览窗口只接收附件状态和操作，主会话保留权限校验、缓存和下载。关闭时释放附加窗口，视频保留原生播放器。Windows 11 优先使用 DWM 圆角，Windows 10 随显示比例裁剪。
+Windows 的登录、聊天、管理和照片窗口使用右上角圆角按钮，Mac 保留左上角红黄绿按钮。图标、问号和术语共用窗口内延时提示。每个窗口只维护一组显示和收起计时器，空闲时不轮询。照片周围留出 7 个逻辑像素的白边。关闭、Esc 或单击图外只关闭照片。转发时先用 Esc 退回照片。预览窗口只接收附件状态和操作，主会话保留权限校验、缓存和下载。关闭时释放附加窗口，视频保留原生播放器。Windows 11 优先使用 DWM 圆角，Windows 10 随显示比例裁剪。
 
 语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
+
+点其他成员的聊天或语音头像发起私聊，也可以从搜索查找成员。通话管理员直接在语音名单里选择成员，设置或解除管理员闭麦、移到允许进入的频道。桌面悬浮窗提供相同操作。解除限制保留个人闭麦。服务端按当前通话、角色优先级与目标频道复核权限。
 
 ## Chat and management
 
@@ -65,6 +67,8 @@ Use the magnifier in a chat, DM or topic to search loaded messages. Windows acce
 Each sign-in retains up to 32 reading positions keyed by channel, instance and topic. The UI reports a stable message ID and offset after scrolling settles. Previous pages are read through the same authorized endpoint as regular chat. Restoration stops at 256 messages or 1.5 seconds of additional reads and uses the nearest available message if necessary. The first post of a topic stays available. The clients also keep up to 16 inactive drafts in memory. Only the marker is shown in conversation lists. Sign-out clears this state.
 
 Windows and Mac open Management in its own native window. The server checks each operation. Only an account with the built-in Owner role may change the default Member permissions, and the Owner mask stays locked. Desktop and mobile check `can_edit_permissions` before offering the editor. Permission changes never grant file upload implicitly through the media upload setting.
+
+Use `RBLE_PREVIEW_HINTS=1` to check pointer delivery, multiline help and dismissal. Use `RBLE_PREVIEW_CALLS=1` for direct messages and moderation in the floating roster. Both options need `RBLE_PREVIEW_DIR` and a development build.
 
 Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. The gallery fixture exercises a separate native window and verifies the white border, navigation, forwarding chooser and close paths without a user session. Add `RBLE_PREVIEW_SETTINGS=1` to exercise the gear, avatar menu, shortcuts, navigation and draft retention in both call states. At the default window size, `RBLE_PREVIEW_STUDIO=1` drags all four guides, checks the one-pixel limit and separates overlapping handles. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height navigation and measure the restored offset. In the isolated voice sandbox, run the desktop preview smoke test, the iOS simulator with `--navigation` and Android's VoiceTest to exercise nested replies, message search, draft isolation and reading restoration while connected over UDP. Keep the loopback test account and its storage separate from public screenshots.
 
@@ -136,9 +140,9 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 
 多头衔与徽章分别记忆顺序，各最多 16 件。头像、头像框、气泡框、资料卡背景和界面背景每类一件。发放给用户组时，绑定会随成员进出而生效或收回，批量授予个人则按当时的有效成员发放。同一件装扮可有多条授权，只能佩戴一次。
 
-头衔支持纯图片、彩色文字和图文叠加。图片保持比例，最多 19 个逻辑像素高。相邻头衔留出 2 个逻辑像素。文字的前景色和背景色可分别配置。聊天气泡直接使用带透明度的原图，窄于两侧固定区域之和时按比例缩小四角。
+头衔支持纯图片、彩色文字和图文叠加。图片保持比例，最多 19 个逻辑像素高。相邻头衔留出 2 个逻辑像素。文字的前景色和背景色可分别配置。聊天气泡直接使用带透明度的原图。布局为最短消息预留边角和伸缩区，四角大小与消息长度无关。
 
-编辑聊天气泡时，拖动原图上的两横两竖来标记拉伸区。分割线和白色手柄都可拖动。四角固定，中心至少保留一个原图像素，调整时不修改文字内边距。桌面预览还能拖动图层、等比缩放和双击重置。
+按本人视角上传尖角朝右的底图。显示他人的气泡时镜像底图，交换左右文字留白，文字保持正向。拖动「字」设置文字位置，拖动圆点调整底图相对字号的比例。字框由 `style.text_box` 记录原图像素坐标和边长。文字与链接分别选色。拖动原图上的两横两竖来标记拉伸区。分割线和白色手柄都可拖动。四角固定，中心至少保留一个原图像素，调整时不修改文字内边距。桌面预览还能拖动图层、等比缩放和双击重置。
 
 在桌面「管理中心 → 装扮管理」或手机管理中心维护七类装扮。目录编辑与发放分别需要第 5、6 位权限。选择 PNG、JPEG 或 WebP 后，客户端去除源文件元数据，生成静态 WebP 和可选的动画变体，通过 `media/prepare` 直传或复用。动态 WebP 的静态首帧、图层与角标按需下载，气泡按上右下左的顺序解释边距。游戏态使用静态基图。当前动效限每边 1024 像素、2 至 36 帧、累计 2400 万像素，最长边降采样至 320，帧间隔至少 100 ms。其他声明格式使用兼容的静态基图。
 

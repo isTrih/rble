@@ -126,3 +126,73 @@ export component SliceGuide inherits Rectangle {
         }
     }
 }
+
+// The glyph and the four cuts are separate source-pixel guides. Send all
+// three glyph values together so the preview never sees a half-applied drag.
+export component GlyphGuide inherits Rectangle {
+    in property <StudioDesign> design;
+    in property <float> scale;
+    private property <bool> ready:scale>0 && !State.catalog-uploading && !State.catalog-busy && State.catalog-confirm=="";
+    x:design.glyph-x * scale * 1px;y:design.glyph-y * scale * 1px;
+    width:design.glyph-size * scale * 1px;height:self.width;
+    border-width:1.5px;border-color:move.has-hover || grab.has-hover || move.pressed || grab.pressed?#006050:#138574;
+    border-radius:4px;
+    Text {
+        font-size:max(1px,root.width);text:"字";horizontal-alignment:center;vertical-alignment:center;
+        color:root.design.skin.ink;
+    }
+    function apply(x:int,y:int,s:int) {
+        if x!=root.design.glyph-x || y!=root.design.glyph-y || s!=root.design.glyph-size || !root.design.calibrated {
+            State.catalog-action("tune:glyph","["+x+","+y+","+s+"]");
+        }
+    }
+    move:=TouchArea {
+        enabled:root.ready;mouse-cursor:self.pressed?MouseCursor.grabbing:MouseCursor.grab;
+        private property <length> start-x;
+        private property <length> start-y;
+        private property <int> initial-x;
+        private property <int> initial-y;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                self.start-x=self.absolute-position.x + self.mouse-x;
+                self.start-y=self.absolute-position.y + self.mouse-y;
+                self.initial-x=root.design.glyph-x;self.initial-y=root.design.glyph-y;
+            }
+        }
+        moved=>{
+            if self.pressed && root.scale>0 {
+                let dx=(self.absolute-position.x + self.mouse-x - self.start-x)/(root.scale * 1px);
+                let dy=(self.absolute-position.y + self.mouse-y - self.start-y)/(root.scale * 1px);
+                let n=root.design.glyph-size;
+                root.apply(clamp(round(self.initial-x + dx),0,root.design.w - n),clamp(round(self.initial-y + dy),0,root.design.h - n),n);
+            }
+        }
+        double-clicked=>{State.catalog-action("tune:glyph","");}
+    }
+    Rectangle {
+        width:22px;height:22px;x:parent.width - 11px;y:parent.height - 11px;
+        Rectangle {
+            width:grab.has-hover?16px:13px;height:self.width;border-radius:8px;
+            background:#138574;border-color:white;border-width:2px;
+        }
+        grab:=TouchArea {
+            enabled:root.ready;mouse-cursor:MouseCursor.nwse-resize;
+            private property <length> start;
+            private property <int> initial;
+            pure function point()->length {return self.absolute-position.x + self.mouse-x + self.absolute-position.y + self.mouse-y;}
+            pointer-event(e)=>{
+                if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                    self.start=self.point();self.initial=root.design.glyph-size;
+                }
+            }
+            moved=>{
+                if self.pressed && root.scale>0 {
+                    let n=round(self.initial + (self.point() - self.start)/(root.scale * 2px));
+                    let x=root.design.glyph-x;
+                    let y=root.design.glyph-y;
+                    root.apply(x,y,clamp(n,1,min(root.design.w - x,root.design.h - y)));
+                }
+            }
+        }
+    }
+}

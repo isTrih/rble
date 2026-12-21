@@ -1,7 +1,9 @@
-import { WindowLight } from "chrome.slint";
+import { CallMenu, CallButton } from "call.slint";
+import { HintLayer, HintAnchor } from "hints.slint";
+import { WindowLight, WindowButton } from "chrome.slint";
 import { ListView } from "std-widgets.slint";
 import { Member, ListRow, State } from "state.slint";
-import { DeviceMark, Colors, Caption, Rich, Tool } from "controls.slint";
+import { DeviceMark, Colors, Caption, Rich, Tool, Avatar } from "controls.slint";
 
 component Participant inherits Rectangle {
     in property <Member> person;
@@ -13,12 +15,9 @@ component Participant inherits Rectangle {
             padding-left:7px;padding-right:10px;spacing:9px;
             Rectangle {
                 width:28px;
-                Rectangle {
-                    height:28px;border-radius:14px;
-                    background:root.person.talking?#bdeeda:root.person.mine?#e4eaff:#e9eff7;
-                    Rich {value:root.person.letter;size:13px;weight:680;centered:true;
-                        ink:root.person.talking?Colors.leaf:root.person.mine?Colors.iris:#3c536e;}
-                }
+                Avatar {side:28px;mine:root.person.mine;letter:root.person.letter;
+                    target:root.person.user-id+"";picture:root.person.picture;worn:root.person.labels;
+                    talking:root.person.talking;frozen:true;}
             }
             Rich {value:root.person.name;size:14px;weight:580;horizontal-stretch:1;}
             if root.person.platform!="": DeviceMark {platform:root.person.platform;}
@@ -33,6 +32,7 @@ component Participant inherits Rectangle {
                 accessible-role:image;
                 accessible-label:root.person.talking?"正在说话":root.person.deaf?"已关闭声音":root.person.muted?"已闭麦":"麦克风开启";
             }
+            if root.person.can-moderate: CallButton {person:root.person;}
         }
     }
 }
@@ -97,7 +97,7 @@ export component VoiceWindow inherits Window {
             TouchArea {
                 width:204px;x:0px;mouse-cursor:grab;
                 double-clicked=>{root.action("chat");}
-                Tooltip {text:@markdown("双击打开频道，拖动可移动");}
+                HintAnchor {active:parent.has-hover && !parent.pressed;label:"双击打开频道，拖动可移动";}
             }
             HorizontalLayout {
                 x:207px;width:137px;height:32px;spacing:4px;
@@ -110,7 +110,9 @@ export component VoiceWindow inherits Window {
                 Tool {width:31px;height:32px;border-radius:15px;label:root.expanded?"收起详情":"展开成员和新消息";
                     icon:root.expanded?@image-url("../../assets/lucide/chevron-up.svg"):@image-url("../../assets/lucide/chevron-down.svg");
                     clicked=>{root.action("expand");}}
-                WindowLight {width:29px;height:32px;fill:#ff6159;label:"关闭悬浮窗，保持通话";
+                if !State.apple: WindowButton {width:29px;height:30px;danger:true;label:"关闭悬浮窗，保持通话";
+                    icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.action("close");}}
+                if State.apple: WindowLight {width:29px;height:32px;fill:#ff6159;label:"关闭悬浮窗，保持通话";
                     icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.action("close");}}
             }
         }
@@ -145,6 +147,8 @@ export component VoiceWindow inherits Window {
                 }
             }
         }
-        Rectangle {border-radius:22px;border-width:1px;border-color:#687caf3d;}
+        if root.expanded && State.call-name!="": CallMenu {}
+        HintLayer {}
+        Rectangle {border-radius:State.apple?22px:8px;border-width:1px;border-color:#687caf3d;}
     }
 }

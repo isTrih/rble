@@ -5,7 +5,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
@@ -115,7 +115,7 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
     val list = remember(state.places, filter, query) { state.places?.let { filter.rows(it, query) } }
     var composing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    if (composing) NewConversation({ composing = false }, chat)
+    if (composing) NewConversation(query) { composing = false }
     val backdrop = decoration(state.account?.worn?.background)
     Box(Modifier.fillMaxSize().background(colors.surface)) {
         if (backdrop != null) {
@@ -150,7 +150,6 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                 if (!state.inCall && state.account?.has(0) == true) IconButton(onClick = { Calls.join() }) {
                     Glyph(R.drawable.ic_headphones, "连接语音", color = colors.primary)
                 }
-                IconButton(onClick = { composing = true }) { Glyph(R.drawable.ic_square_pen, "发起私聊", color = colors.primary) }
             }
             LazyColumn(Modifier.fillMaxSize().testTag("channel-directory"), contentPadding = PaddingValues(bottom = 16.dp)) {
                 item("inbox-filter") {
@@ -159,7 +158,7 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                         .heightIn(min = 42.dp).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Glyph(R.drawable.ic_search, "搜索会话", 18, colors.onSurfaceVariant)
-                        BasicTextField(state = search, inputTransformation = InputTransformation.maxLength(128),
+                        BasicTextField(state = search, inputTransformation = InputTransformation.maxLengthTrim(128),
                             modifier = Modifier.weight(1f).testTag("inbox-query").semantics { contentDescription = "搜索会话、成员或公告" },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface), lineLimits = TextFieldLineLimits.SingleLine,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -174,6 +173,10 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                         if (query.isNotEmpty()) IconButton(onClick = { search.edit { replace(0, length, "") }; focus.clearFocus() }, modifier = Modifier.size(40.dp)) {
                             Glyph(R.drawable.ic_x, "清除搜索", 18)
                         }
+                    }
+                    if (query.isNotBlank()) TextButton(onClick = { composing = true; focus.clearFocus() }) {
+                        Glyph(R.drawable.ic_user_round)
+                        Text("查找社区成员")
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
                         InboxFilter.entries.forEach { choice ->
@@ -243,11 +246,14 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
 
 @Composable
 internal fun ChannelMark(lane: Place, active: Boolean, size: Int = 50) {
+    if (lane.direct) {
+        Monogram(lane.name, size = size, asset = lane.portrait?.avatar, worn = lane.portrait?.worn ?: Worn())
+        return
+    }
     Box(Modifier.size(size.dp).background(if (active) colors.tertiaryContainer else colors.primaryContainer, CircleShape),
         contentAlignment = Alignment.Center) {
         if (lane.avatar.isNotBlank()) ChannelGlyph(lane.avatar)
         else Glyph(when {
-            lane.direct -> R.drawable.ic_user_round
             !lane.browse -> R.drawable.ic_lock_keyhole
             lane.forum -> R.drawable.ic_message_square_text
             lane.mode == "voice_only" -> R.drawable.ic_headset
@@ -319,7 +325,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
             Box(Modifier.fillMaxWidth()) {
                 decoration(target.worn.profile)?.let { Art(it.base, Modifier.matchParentSize(), 0.12f, cover = true) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Monogram(target.display, asset = target.avatar, worn = target.worn)
+                    Monogram(target.display, asset = target.avatar, worn = target.worn, recipient = target.user, close = close)
                     Text(target.display)
                 }
             }
@@ -374,7 +380,8 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                         selected = member.user
                     }.padding(start = 20.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Monogram(member.display, speaking, asset = member.avatar, worn = member.worn)
+                        Monogram(member.display, speaking, asset = peer?.portrait?.avatar ?: member.avatar,
+                            worn = peer?.portrait?.worn ?: member.worn, recipient = member.user, close = close)
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(member.display, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
@@ -385,6 +392,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                             Nameplate(member.worn)
                             if (member.location.isNotBlank()) Small(member.location)
                         }
+                        if (peer != null && !myself) ParticipantActions(peer, lane.instance)
                         LinkBadge(peer?.quality)
                         if (member.volume != 100) Small("${member.volume}%")
                         when {
@@ -398,9 +406,10 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                 items(lane.people, key = { it.id }) { person ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Monogram(person.name, size = 36)
+                        Monogram(person.name, size = 36, asset = person.portrait?.avatar, worn = person.portrait?.worn ?: Worn(), recipient = person.id, close = close)
                         Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         DeviceMark(person.platform)
+                        ParticipantActions(person, lane.instance)
                         LinkBadge(person.quality)
                     }
                 }

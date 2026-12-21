@@ -134,12 +134,17 @@ private fun player(context: Context, video: VideoLink, chrome: PlayerChrome): Vi
 internal fun InlinePlayer(video: VideoLink) {
     var attempt by remember(video.src) { mutableIntStateOf(0) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    var visible by remember { mutableStateOf(false) }
+    var visible by remember(video.src) { mutableStateOf(false) }
+    var retained by remember(video.src) { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (!visible && retained) delay(260)
+        retained = visible
+    }
     val chrome = remember(video.src, attempt) { PlayerChrome() }
     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
         .background(Color(0xff191a22)).onVisibilityChanged(minFractionVisible = 0.01f) { visible = it },
         contentAlignment = Alignment.Center) {
-        if ((visible || chrome.full != null) && lifecycle.isAtLeast(Lifecycle.State.STARTED)) {
+        if ((visible || retained || chrome.full != null) && lifecycle.isAtLeast(Lifecycle.State.STARTED)) {
             if (chrome.status == Status.Failed) {
                 TextButton(onClick = { attempt++ }) { Text("加载失败，重试", color = Color.White) }
             } else key(chrome) {
@@ -153,6 +158,19 @@ internal fun InlinePlayer(video: VideoLink) {
                     chrome.released = false
                     player(it, video, chrome)
                 },
+                    update = { view ->
+                        if (view is WebView && !chrome.rendererGone) {
+                            val show = visible || chrome.full != null
+                            if (show && view.visibility != View.VISIBLE) {
+                                view.visibility = View.VISIBLE
+                                view.onResume()
+                            } else if (!show && view.visibility == View.VISIBLE) {
+                                view.evaluateJavascript("document.querySelectorAll('video,audio').forEach(v=>v.pause())", null)
+                                view.onPause()
+                                view.visibility = View.INVISIBLE
+                            }
+                        }
+                    },
                     onRelease = { view ->
                         chrome.released = true
                         chrome.onHideCustomView()

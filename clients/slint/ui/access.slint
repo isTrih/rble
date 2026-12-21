@@ -1,7 +1,7 @@
 import { ListView, ScrollView, ComboBox, TextEdit } from "std-widgets.slint";
 import { LineEdit, CheckBox } from "inputs.slint";
 import { State, ListRow } from "state.slint";
-import { Colors, Rich, Action, Caption, Field, Tool, Hint } from "controls.slint";
+import { Colors, Rich, Avatar, Action, Caption, Field, Tool, Hint } from "controls.slint";
 
 export struct AdminSection { id:int, name:string }
 export struct PermissionRow { bit:string, name:string, mode:int, editable:bool }
@@ -24,8 +24,6 @@ export global Console {
     in-out property <bool> creating;
     in-out property <bool> editable;
     in-out property <bool> disabled;
-    in-out property <bool> can-voice-mute;
-    in-out property <bool> voice-muted;
     in-out property <bool> is-me;
     in-out property <bool> owner;
     in-out property <bool> can-list;
@@ -44,9 +42,6 @@ export global Console {
     in-out property <bool> batch;
     in-out property <[string]> marked;
     in-out property <[string]> recipients;
-    in-out property <bool> can-move;
-    in-out property <bool> moving;
-    in-out property <string> voice-source;
     in-out property <bool> showing-roles;
     in-out property <bool> showing-history;
     in-out property <bool> dirty;
@@ -73,6 +68,8 @@ component ListEntry inherits Rectangle {
                     icon:root.marked?@image-url("../../assets/lucide/check.svg"):@image-url("../../assets/lucide/square.svg");
                     clicked=>{Console.act("mark",root.item.key);}}
             }
+            if root.item.initial!="": Rectangle {width:30px;
+                Avatar {side:30px;letter:root.item.initial;worn:root.item.portrait;frozen:true;}}
             VerticalLayout {horizontal-stretch:1;alignment:center;spacing:2px;
                 Rich {height:22px;value:root.item.title;weight:620;ink:root.item.key==Console.selected?Colors.iris:Colors.ink;}
                 Caption {height:18px;font-size:12px;text:root.item.subtitle;}
@@ -202,25 +199,13 @@ component Invitation inherits VerticalLayout {
 
 component UserForm inherits VerticalLayout {
     vertical-stretch:0;spacing:12px;
-    if !Console.showing-roles && !Console.showing-history && !Console.moving: HorizontalLayout {
+    if !Console.showing-roles && !Console.showing-history: HorizontalLayout {
         height:36px;alignment:start;spacing:7px;
         if Console.can-roles && !Console.is-me: Action {label:"分配角色";size:13px;enabled:!Console.busy && !Console.dirty;clicked=>{Console.act("assignments","");}}
         if State.can-grant: Action {label:"装扮";size:13px;enabled:!Console.busy && !Console.dirty;clicked=>{Console.act("grants","");}}
         if State.can-view-ip || Console.is-me: Action {label:"连接记录";size:13px;clicked=>{Console.act("history","");}}
     }
-    if !Console.showing-roles && !Console.showing-history && !Console.moving: Details {}
-    if Console.moving: VerticalLayout {
-        spacing:8px;
-        HorizontalLayout {spacing:8px;height:36px;
-            Action {label:"返回成员资料";light:true;clicked=>{Console.act("back","");}}
-            Caption {text:"当前频道 · "+Console.voice-source;horizontal-stretch:1;}
-        }
-        for target in Console.assignments: HorizontalLayout {
-            spacing:8px;height:38px;
-            Rich {value:target.title;horizontal-stretch:1;weight:560;}
-            Action {label:"移入";enabled:!Console.busy;clicked=>{Console.act("move",target.key);}}
-        }
-    }
+    if !Console.showing-roles && !Console.showing-history: Details {}
     if Console.showing-roles: VerticalLayout {
         spacing:7px;
         Action {label:"返回成员资料";light:true;clicked=>{Console.act("back","");}}
@@ -245,15 +230,8 @@ component UserForm inherits VerticalLayout {
         }
         if State.more-history: Action {label:"更早记录";clicked=>{Console.act("history-more","");}}
     }
-    if Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history && !Console.moving: VerticalLayout {
+    if Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history: VerticalLayout {
         spacing:11px;
-        if Console.can-voice-mute: HorizontalLayout {
-            spacing:8px;height:36px;
-            Caption {text:Console.voice-muted?"已禁麦 · 所有频道":"语音发言";vertical-alignment:center;}
-            if Console.can-move: Action {label:"移动频道";enabled:!Console.dirty && !Console.busy;clicked=>{Console.act("destinations","");}}
-            Action {label:Console.voice-muted?"解除禁麦":"全服禁麦";enabled:!Console.dirty && !Console.busy;
-                clicked=>{Console.act("voice-mute","");}}
-        }
         HorizontalLayout {spacing:10px;
             Field {caption:"等级";value<=>Console.level;modified=>{Console.dirty=true;}}
             Field {caption:"经验";value<=>Console.xp;modified=>{Console.dirty=true;}}
@@ -283,7 +261,7 @@ component Inspector inherits VerticalLayout {
             Rich {value:Console.title;size:18px;weight:660;height:28px;}
             if Console.subtitle!="": Caption {text:Console.subtitle;height:20px;}
         }
-        if State.panel==12 && Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history && !Console.moving: AccountActions {}
+        if State.panel==12 && Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history: AccountActions {}
         ScrollView {
             VerticalLayout {
                 padding-right:12px;alignment:start;spacing:10px;

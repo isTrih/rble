@@ -3,7 +3,6 @@ import SwiftUI
 struct Lounge: View {
     @Environment(Model.self) private var model
     @State private var settings = false
-    @State private var direct = false
 
     var body: some View {
         @Bindable var state = model
@@ -39,9 +38,6 @@ struct Lounge: View {
                                 }
                         }.accessibilityLabel("主菜单")
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("发起私聊", systemImage: "square.and.pencil") { direct = true }
-                    }
                 }
                 .navigationDestination(for: Destination.self) { destination in
                     ChannelScreen(destination: destination)
@@ -53,7 +49,6 @@ struct Lounge: View {
             CallPictureSource().frame(width: 160, height: 44).allowsHitTesting(false)
         }
         .overlay { CallOverlay() }
-        .sheet(isPresented: $direct) { NewConversation().withNotices() }
         .sheet(isPresented: $library.presented) { FileBrowser() }
         .sheet(isPresented: $settings) { SettingsPage() }
         .sheet(isPresented: $state.showAdmin) { SettingsPage(managing: true) }
@@ -166,6 +161,11 @@ private struct ChannelScreen: View {
                 if let place { Menu("更多频道操作", systemImage: "ellipsis") { channelActions(place) } }
             }
         }
+        .onChange(of: model.path) { _, _ in
+            pins = false
+            info = false
+            discussions = false
+        }
         .sheet(isPresented: $info) { PlaceInfo(instance: destination.instance) }
         .sheet(isPresented: $discussions) {
             NavigationStack {
@@ -250,22 +250,22 @@ struct OccupantRow: View {
     @State private var expanded = false
 
     var body: some View {
-        Button {
-            expanded.toggle()
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Avatar(name: peer.nickname, size: 36)
-                    Glyphs.label(peer.nickname).lineLimit(1)
-                    DeviceMark(peer.platform)
-                    Spacer()
-                    LinkBadge(quality: peer.quality)
-                }
-                if expanded, let q = peer.quality {
-                    Text(q.detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(peer.quality == nil)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Avatar(name: peer.nickname, size: 36, asset: peer.portrait?.avatarAssetId,
+                       equipment: peer.portrait?.equipment, recipient: peer.id)
+                Button { expanded.toggle() } label: {
+                    HStack {
+                        Glyphs.label(peer.nickname).lineLimit(1)
+                        DeviceMark(peer.platform)
+                        Spacer()
+                        LinkBadge(quality: peer.quality)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                ParticipantActions(member: peer)
+            }
+            if expanded, let q = peer.quality { Text(q.detail).font(.caption).foregroundStyle(.secondary) }
+        }
     }
 }
 
@@ -277,11 +277,14 @@ struct MemberList: View {
         let links = model.places?.first { $0.id == room.current }?.members ?? []
         List(room.participants) { peer in
             let occupant = links.first { $0.id == peer.userId }
-            NavigationLink {
-                PeerPage(session: peer.id)
-            } label: {
-                HStack(spacing: 12) {
-                    Avatar(name: peer.display, talking: model.talking.contains(peer.id), asset: peer.avatarAssetId, equipment: peer.equipment)
+            HStack(spacing: 10) {
+                Avatar(name: peer.display, talking: model.talking.contains(peer.id),
+                       asset: occupant?.portrait?.avatarAssetId ?? peer.avatarAssetId,
+                       equipment: occupant?.portrait?.equipment ?? peer.equipment, recipient: peer.userId)
+                NavigationLink {
+                    PeerPage(session: peer.id)
+                } label: {
+                    HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Glyphs.label(peer.display).font(.headline).lineLimit(1)
@@ -301,7 +304,9 @@ struct MemberList: View {
                     } else if model.talking.contains(peer.id) {
                         Image(systemName: "waveform").foregroundStyle(Color.leaf)
                     }
-                }.padding(.vertical, 5)
+                    }.padding(.vertical, 5)
+                }.buttonStyle(.plain)
+                if let occupant { ParticipantActions(member: occupant) }
             }
         }.listStyle(.plain)
     }
@@ -316,7 +321,7 @@ private struct PeerPage: View {
             if let room = model.room, let member = room.participants.first(where: { $0.id == session }) {
                 Section {
                     HStack(spacing: 14) {
-                        Avatar(name: member.display, talking: model.talking.contains(session), size: 60, asset: member.avatarAssetId, equipment: member.equipment)
+                        Avatar(name: member.display, talking: model.talking.contains(session), size: 60, asset: member.avatarAssetId, equipment: member.equipment, recipient: member.userId)
                         VStack(alignment: .leading, spacing: 4) {
                             Glyphs.label(member.display).font(.headline)
                             Text("@\(member.username)").font(.callout).foregroundStyle(.secondary)

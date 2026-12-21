@@ -135,10 +135,9 @@ private struct AssetEditor: View {
               w > 0, h > 0, var options = Entry.parse(style),
               let edges = options["insets"] as? [Int] else { return }
         let fitted = SliceEditor.fitted(edges, width: w, height: h)
-        if fitted != edges {
-            options["insets"] = fitted
-            style = Entry(raw: ["style": options]).json("style")
-        }
+        options["insets"] = fitted
+        options["text_box"] = BubbleGuide.centered(w, h).fields
+        style = Entry(raw: ["style": options]).json("style")
     }
 
     private func imported(_ art: ImportedCosmetic) {
@@ -166,17 +165,18 @@ private struct AssetEditor: View {
         })
     }
 
-    private func titleColor(_ background: Bool) -> Binding<Color> {
-        let field = background ? "background_color" : "color"
+    private func titleColor(_ background: Bool, bubble: String? = nil) -> Binding<Color> {
+        let field = bubble ?? (background ? "background_color" : "color")
         return Binding(get: {
             let options = Entry.parse(style)
             let ink = Color.titleInk((options?["text_color"] as? String) ?? (options?["color"] as? String)) ?? .iris
+            if let bubble { return Color.titleInk(options?[bubble] as? String) ?? .iris }
             return background ? (Color.titleInk(options?[field] as? String) ?? ink.titleSurface) : ink
         }, set: { color in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
             guard var options = Entry.parse(style), UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
             func byte(_ x: CGFloat) -> Int { min(255, max(0, Int((x * 255).rounded()))) }
-            if !background { options.removeValue(forKey: "text_color") }
+            if !background && bubble == nil { options.removeValue(forKey: "text_color") }
             let rgb = String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
             options[field] = byte(a) == 255 ? rgb : rgb + String(format: "%02X", byte(a))
             style = Entry(raw: ["style": options]).json("style")
@@ -234,6 +234,10 @@ private struct AssetEditor: View {
             model.error("请检查图片尺寸和渲染参数。"); return nil
         }
         if kind == "chat_bubble" {
+            if style["text_box"] != nil && BubbleGuide.read(style, width: w, height: h) == nil {
+                model.error("请把字框放在原图内，或重置字框。")
+                return nil
+            }
             guard let edges = style["insets"] as? [Int], edges.count == 4,
                   edges.allSatisfy({ (0...8191).contains($0) }),
                   edges[0] + edges[2] < h, edges[1] + edges[3] < w else {
@@ -322,6 +326,8 @@ private struct AssetEditor: View {
                     }
                     if kind == "chat_bubble", !key.isEmpty, let w = Int(width), let h = Int(height),
                        (1...8192).contains(w), (1...8192).contains(h) {
+                        ColorPicker("文字颜色", selection: titleColor(false, bubble: "text_color"), supportsOpacity: false)
+                        ColorPicker("链接颜色", selection: titleColor(false, bubble: "link_color"), supportsOpacity: false)
                         if let thumbnail, thumbnailKey == key {
                             SliceEditor(path: thumbnail, width: w, height: h, style: $style, opacity: Entry.parse(render)?["opacity"] as? Double ?? 1)
                         } else if let original, original.flag("active"), key == Entry(raw: original.object("asset")).text("static_key") {

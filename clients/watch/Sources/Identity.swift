@@ -26,14 +26,22 @@ struct WatchEquipment: Decodable, Sendable {
             return Color(red: component(16), green: component(8), blue: component(0))
         }
     }
-    let avatar, title, badge: [Item]?
+    let avatar, title, badge, avatarFrame: [Item]?
+    var face: PortraitKey? { avatar?.first?.art }
+    var frame: PortraitKey? { avatarFrame?.first?.art }
+}
+
+extension WatchEquipment.Item {
+    var art: PortraitKey? {
+        guard let id = assetId, let revision, id > 0, revision > 0 else { return nil }
+        return PortraitKey(id: id, revision: revision)
+    }
 }
 
 extension WatchMessage {
     var portrait: PortraitKey? {
         guard content != nil else { return nil }
-        if let art = equipment?.avatar?.first, let id = art.assetId, let revision = art.revision,
-           id > 0, revision > 0 { return PortraitKey(id: id, revision: revision) }
+        if let face = equipment?.face { return face }
         guard let id = avatarAssetId, id > 0 else { return nil }
         return PortraitKey(id: id, revision: 0)
     }
@@ -150,30 +158,58 @@ final class WatchImages {
     }
 }
 
+struct WatchAvatar: View {
+    @Environment(WatchStore.self) private var store
+    let name: String
+    let face: PortraitKey?
+    let frame: PortraitKey?
+    var side: CGFloat = 22
+    private struct Request: Equatable { let key: PortraitKey?; let calling: Bool }
+    @State private var loaded: (PortraitKey, CGImage)?
+    @State private var border: (PortraitKey, CGImage)?
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.indigo.opacity(0.45))
+            if let (key, image) = loaded, face == key {
+                Image(decorative: image, scale: 2).resizable().scaledToFill()
+            } else {
+                Text(String(name.prefix(1))).font(.caption2).fontWeight(.semibold)
+            }
+        }
+        .frame(width: side, height: side).clipShape(Circle())
+        .overlay {
+            if let (key, image) = border, frame == key {
+                Image(decorative: image, scale: 2).resizable().scaledToFit()
+                    .frame(width: side * 1.33, height: side * 1.33)
+            }
+        }.accessibilityHidden(true)
+        .task(id: Request(key: face, calling: store.call.room != nil), priority: .background) {
+            if let face, loaded?.0 != face, let image = await store.preview(.portrait(face)), !Task.isCancelled {
+                loaded = (face, image)
+            }
+        }
+        .task(id: Request(key: frame, calling: store.call.room != nil), priority: .background) {
+            if let frame, border?.0 != frame, let image = await store.preview(.portrait(frame)), !Task.isCancelled {
+                border = (frame, image)
+            }
+        }
+    }
+}
+
 struct MessageIdentity: View {
     @Environment(WatchStore.self) private var store
     let item: WatchMessage
     let trailing: Bool
-    private struct Request: Equatable { let key: PortraitKey?; let calling: Bool }
-    @State private var loaded: (PortraitKey, CGImage)?
+    var open: (Int64) -> Void
 
-    private var portrait: some View {
-        ZStack {
-            Circle().fill(Color.indigo.opacity(0.45))
-            if let (key, image) = loaded, item.portrait == key {
-                Image(decorative: image, scale: 2).resizable().scaledToFill()
-            } else {
-                Text(String(item.nickname.prefix(1))).font(.caption2).fontWeight(.semibold)
-            }
-        }
-        .frame(width: 22, height: 22).clipShape(Circle()).accessibilityHidden(true)
-        .task(id: Request(key: item.portrait, calling: store.call.room != nil), priority: .background) {
-            if loaded?.0 == item.portrait { return }
-            loaded = nil
-            if let key = item.portrait, let image = await store.preview(.portrait(key)), !Task.isCancelled {
-                loaded = (key, image)
-            }
-        }
+    @ViewBuilder private var portrait: some View {
+        let avatar = WatchAvatar(name: item.nickname, face: item.portrait,
+                                 frame: item.content == nil ? nil : item.equipment?.frame)
+        if item.author > 0, item.author != store.profile?.id, item.content != nil {
+            Button { open(item.author) } label: { avatar.frame(width: 30, height: 32).contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel("与\(item.nickname)私聊")
+        } else { avatar }
     }
 
     private var stamp: some View {

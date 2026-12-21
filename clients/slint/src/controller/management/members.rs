@@ -117,14 +117,6 @@ impl Batch {
     }
 }
 
-pub(super) fn movable(v: &Value, actor: &Access) -> bool {
-    actor.has(2)
-        && id(v) > 0
-        && id(v) != actor.account as u64
-        && v["can_voice_mute"] == true
-        && v["voice_online"] == true
-}
-
 pub(super) fn destination(
     target: u64,
     data: &Value,

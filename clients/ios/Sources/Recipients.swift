@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MemberChoice: Decodable, Identifiable {
+    let portrait: Portrait?
     let member: Int64?
     let kind, name, token: String
     var id: String { token }
@@ -39,7 +40,12 @@ struct MemberChoice: Decodable, Identifiable {
         self.items = items
     }
     func start(_ member: Int64) {
-        guard pending == nil else { return }
+        guard pending == nil, member > 0, let me = model.account?.id, member != me else { return }
+        if let place = model.places?.first(where: { $0.direct && $0.peerId == member && $0.canBrowse }) {
+            model.callSheet = false
+            model.browse(place)
+            return
+        }
         sequence &+= 1
         if model.send("direct", ["request": sequence, "member": member]) { pending = sequence }
     }
@@ -48,6 +54,7 @@ struct MemberChoice: Decodable, Identifiable {
         pending = nil
         guard let destination, let place = model.places?.first(where: { $0.instance == destination.instance && $0.direct })
             else { return }
+        model.callSheet = false
         model.browse(place)
     }
 }
@@ -55,7 +62,7 @@ struct MemberChoice: Decodable, Identifiable {
 struct NewConversation: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
+    @State var query = ""
 
     var body: some View {
         let picker = model.recipients
@@ -64,7 +71,7 @@ struct NewConversation: View {
                 if let id = item.member {
                     Button { picker.start(id) } label: {
                         HStack(spacing: 12) {
-                            Avatar(name: item.name, size: 40)
+                            Avatar(name: item.name, size: 40, asset: item.portrait?.avatarAssetId, equipment: item.portrait?.equipment)
                             Glyphs.label(item.name).font(.body).lineLimit(1)
                             Spacer()
                             Text(item.caption).font(.caption).foregroundStyle(.secondary)
@@ -76,7 +83,7 @@ struct NewConversation: View {
                 if picker.fetching || picker.pending != nil { ProgressView() }
                 else if picker.items.isEmpty { ContentUnavailableView("没有匹配的成员", systemImage: "person.crop.circle") }
             }
-            .navigationTitle("发起私聊").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("查找成员").navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "成员昵称或编号")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
             .onChange(of: query, initial: true) { _, value in picker.search(value, inChannel: false) }
