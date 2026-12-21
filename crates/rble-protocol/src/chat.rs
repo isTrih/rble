@@ -175,6 +175,10 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor: Option<i64>,
     pub author: i64,
+    /// Coarse platform of the authenticated sending session. Absent on older
+    /// posts and service-generated messages. Never a permission signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     /// Older servers omit this. A delayed profile fetch must never revert
     /// the author shown on a more recent message or channel pin.
     #[serde(default)]
@@ -348,11 +352,14 @@ impl Measurements {
     }
 }
 
-/// A permission-filtered snapshot. Never include session ids, device data or IPs.
+/// A permission-filtered snapshot. Never include device IDs, versions, session IDs or IPs.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Occupant {
     pub id: i64,
     pub nickname: String,
+    /// The device family of the current call, independent of concurrent logins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<LinkQuality>,
 }

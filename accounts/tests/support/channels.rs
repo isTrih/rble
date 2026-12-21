@@ -854,6 +854,49 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn message_and_voice_platforms_follow_their_own_sessions() {
+    let f = Fixture::new();
+    f.bridge().await;
+    let mac = f.register("alice", SEED, 201).await;
+    let pc = f.login("alice", PW, 200).await;
+    f.admit(&mac, ALICE, ROOT).await;
+    f.public_catalog().await;
+    let target = format!("channels/0/messages?instance={ROOT}");
+    let get = format!("channels/0?instance={ROOT}");
+    let mut forged = draft(0, "spoofed");
+    forged["platform"] = json!("android");
+    f.post(&target, token(&pc), forged, 400).await;
+    let first = f.post(&target, token(&pc), draft(1, "desktop"), 200).await;
+    let sent = f.post(&target, token(&mac), draft(2, "laptop"), 200).await;
+    let edit = format!("channels/0/messages/{}?instance={ROOT}", first["id"]);
+    f.call(
+        "PATCH",
+        &edit,
+        token(&mac),
+        json!({"text":"corrected"}),
+        200,
+    )
+    .await;
+    let page = f.get(&get, token(&mac), 200).await;
+    assert_eq!(page["messages"][0]["platform"], "windows");
+    assert_eq!(page["messages"][1]["platform"], "macos");
+    assert_eq!(page["messages"][1]["id"], sent["id"]);
+    assert!(!page.to_string().contains("device_id"));
+    let active = f.get("community", token(&pc), 200).await;
+    assert_eq!(active["previews"][ROOT]["members"][0]["platform"], "macos");
+    f.admit(&pc, PC, ROOT).await;
+    let moved = f.get("community", token(&mac), 200).await;
+    assert_eq!(moved["previews"][ROOT]["members"][0]["platform"], "windows");
+    assert!(!moved.to_string().contains("device_id"));
+    f.call("DELETE", &edit, token(&mac), Value::Null, 200).await;
+    assert!(
+        f.get(&get, token(&mac), 200).await["messages"][0]
+            .get("platform")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn voice_quality_is_ephemeral_filtered_and_never_breaks_admission() {
     let f = Fixture::new();
     f.bridge().await;
@@ -898,7 +941,7 @@ async fn voice_quality_is_ephemeral_filtered_and_never_breaks_admission() {
         assert_eq!(refresh(i as i64 + 3, bad).await["live"], json!([ALICE]));
         assert_eq!(
             f.get("community", b, 200).await["previews"][ROOT]["members"],
-            json!([{"id":id(&alice),"nickname":"alice"}])
+            json!([{"id":id(&alice),"nickname":"alice","platform":"macos"}])
         );
     }
     assert_eq!(
@@ -912,7 +955,7 @@ async fn voice_quality_is_ephemeral_filtered_and_never_breaks_admission() {
     assert!(f.presence(ALICE, 10, ROOT, true).await);
     assert_eq!(
         f.get("community", b, 200).await["previews"][ROOT]["members"],
-        json!([{"id":id(&alice),"nickname":"alice"}])
+        json!([{"id":id(&alice),"nickname":"alice","platform":"macos"}])
     );
     assert_eq!(refresh(11, quality).await["live"], json!([ALICE]));
     f.db()
@@ -944,7 +987,7 @@ async fn browse_and_send_without_voice_or_in_another_channel() {
     let lounge = &first["previews"][LOUNGE];
     assert_eq!(
         lounge["members"],
-        json!([{"id":id(&bob),"nickname":"bobby"}])
+        json!([{"id":id(&bob),"nickname":"bobby","platform":"macos"}])
     );
     assert_eq!(lounge["announcement"], "晚八点");
     assert!(!first.to_string().contains("device_id"));

@@ -25,6 +25,7 @@ const color = {...text(),pattern:"^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"};
 const num = (minimum:number,maximum:number)=>({type:"number",minimum,maximum});
 const kind = enumeration("avatar","avatar_frame","badge","title","chat_bubble","profile_background","ui_background");
 const meta = {type:"object",description:"UTF-8 JSON object, at most 4096 encoded bytes."};
+const publicPlatform = enumeration("windows","macos","android","ios","watchos");
 const device = {device_id:{...text(96),pattern:"^[A-Za-z0-9._-]*$"},platform:enumeration("windows","macos","android","ios","watchos","unknown"),app_version:text(48),icon_pack_version:integer(0,4294967295)};
 const savedDevice={...device,platform:enumeration(...device.platform.enum,"web_admin")};
 const equip = (priv:boolean) => {
@@ -183,7 +184,7 @@ const schemas:Record<string,Schema>={
   Directory:object(directory),
   LinkQuality:{...object({grade:enumeration("good","fair","poor"),transport:enumeration("udp","tls"),rtt_ms:integer(0,10000),loss_per_mille:optional(integer(0,1000)),late_per_mille:optional(integer(0,1000))}),description:"Recent client-reported RTT and server-observed uplink rates per thousand packets. No sample is shown while unknown. Rates are null on TLS and sparse UDP traffic."},
   Preview:object({can_join:flag,can_browse:flag,announcement:text(512),description:text(1024),
-    members:list(object({id,nickname:text(48),quality:ref("LinkQuality")},fields("id nickname"))),
+    members:list(object({id,nickname:text(48),platform:publicPlatform,quality:ref("LinkQuality")},fields("id nickname"))),
     latest:text(),latest_id:integer(),latest_at:stamp,latest_by:text(48),unread:integer(0,100),mentions:integer(),mention_topic:optional(id)}),
   Direct:object({room:listing,preview:ref("Preview")}),
   Community:object({...directory,previews:{type:"object",propertyNames:instance,additionalProperties:ref("Preview")},direct:list(ref("Direct"))},fields("layout channels previews")),
@@ -206,7 +207,7 @@ const schemas:Record<string,Schema>={
   SendMessage:object({nonce:{...text(64,16),pattern:"^[A-Za-z0-9_-]+$"},reply_to:optional(id),body:ref("Draft")},["nonce","body"]),
   Run:object({text:text(),bold:flag,italic:flag,strike:flag,code:flag,quote:flag,url:httpLink,mention:ref("Mention")},["text"]),
   Content:object({...draft,card:optional(ref("Card")),runs:list(ref("Run"),192)}),
-  Message:object({id,author:id,profile_revision:id,nickname:text(48),equipment:equip(false),avatar_asset_id:optional(id),created_at:stamp,edited_at:optional(stamp),
+  Message:object({id,author:id,platform:publicPlatform,profile_revision:id,nickname:text(48),equipment:equip(false),avatar_asset_id:optional(id),created_at:stamp,edited_at:optional(stamp),
     content:optional(ref("Content")),quote:optional(object({id,nickname:text(48),summary:optional(text())})),pinned:flag,floor:id},fields("id author profile_revision nickname equipment avatar_asset_id created_at edited_at content quote pinned")),
   ChannelState:object({channel:ref("Channel"),access:object({send:flag,create_topic:flag,upload:flag,pin:flag,moderate:flag,configure:flag}),
     revision:id,messages:list(ref("Message"),32),pins:list(ref("Message"),12),before:optional(id),delta:flag,topics:list(ref("Topic"),32),topic:optional(ref("Topic")),more_topics:optional(id),peer_read:id,opener:ref("Message")},fields("channel access revision messages pins before delta topics topic more_topics")),

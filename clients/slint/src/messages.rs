@@ -450,6 +450,7 @@ mod tests {
             id: 1,
             author: 1,
             nickname: "Trih".into(),
+            platform: None,
             profile_revision: 1,
             equipment: Default::default(),
             avatar_asset_id: None,

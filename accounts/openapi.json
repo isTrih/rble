@@ -7877,6 +7877,16 @@
                   "type": "string",
                   "maxLength": 48
                 },
+                "platform": {
+                  "type": "string",
+                  "enum": [
+                    "windows",
+                    "macos",
+                    "android",
+                    "ios",
+                    "watchos"
+                  ]
+                },
                 "quality": {
                   "$ref": "#/components/schemas/LinkQuality"
                 }
@@ -8676,6 +8686,16 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 9007199254740991
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "windows",
+              "macos",
+              "android",
+              "ios",
+              "watchos"
+            ]
           },
           "profile_revision": {
             "type": "integer",

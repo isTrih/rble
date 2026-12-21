@@ -131,7 +131,8 @@ fn history(
     };
     let limit = if pins { MAX_PINS } else { PAGE + 1 } as i64;
     let sql=format!("SELECT m.id,m.author,a.nickname,m.created_at,m.edited_at,m.content,m.pinned_at IS NOT NULL,
-        q.id,qa.nickname,q.summary,a.profile_revision,CASE WHEN m.id=?3 THEN 1 ELSE m.floor END FROM messages m JOIN accounts a ON a.id=m.author
+        q.id,qa.nickname,q.summary,a.profile_revision,CASE WHEN m.id=?3 THEN 1 ELSE m.floor END,
+        CASE WHEN m.content IS NOT NULL THEN m.platform END FROM messages m JOIN accounts a ON a.id=m.author
         LEFT JOIN messages q ON q.id=m.reply_to AND q.instance=m.instance LEFT JOIN accounts qa ON qa.id=q.author
         WHERE m.instance=?1 AND (m.topic IS ?3 OR m.id=?3) {filter} LIMIT ?2");
     let mut statement = db.prepare_cached(&sql)?;
@@ -175,6 +176,7 @@ fn history(
         let raw: Option<String> = row.get(5)?;
         result.push(Message {
             floor: row.get(11)?,
+            platform: row.get(12)?,
             id: row.get(0)?,
             author,
             profile_revision: row.get(10)?,
@@ -455,9 +457,10 @@ fn insert(
     let (content, summary, targets) = mentions::normalize(db, now, r, input.body, card)?;
     let revision = next(db, key)?;
     db.execute(
-        "INSERT INTO messages(instance,author,nonce,created_at,content,summary,reply_to,revision,topic,floor)
+        "INSERT INTO messages(instance,author,nonce,created_at,content,summary,reply_to,revision,topic,floor,platform)
         VALUES(?,?,?,?,?,?,?,?,?,CASE WHEN ?9 IS NOT NULL THEN
-          (SELECT coalesce(max(floor),1)+1 FROM messages WHERE topic=?9) END)",
+          (SELECT coalesce(max(floor),1)+1 FROM messages WHERE topic=?9) END,
+          (SELECT platform FROM session_platforms WHERE id=?10 AND account=?2))",
         params![
             key,
             actor.id,
@@ -466,7 +469,7 @@ fn insert(
             content,
             summary,
             input.reply_to,
-            revision,topic
+            revision,topic,actor.session
         ],
     )?;
     let event = if input.reply_to.is_some() {

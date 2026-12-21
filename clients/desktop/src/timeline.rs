@@ -774,6 +774,7 @@ mod tests {
             floor: None,
             id,
             author: 2,
+            platform: None,
             profile_revision: 1,
             nickname: "成员".into(),
             equipment: Default::default(),

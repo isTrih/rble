@@ -1433,6 +1433,7 @@ fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
         floor: None,
         id,
         author,
+        platform: None,
         profile_revision: 1,
         nickname: if author == 1 {
             "云雀 🐣".into()
