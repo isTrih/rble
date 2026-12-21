@@ -1,7 +1,8 @@
 import SwiftUI
 import WebKit
 
-/// Supplied by the local Rust link recognizer, never by a message author.
+/// Rust strips tracking parameters. A message can never supply a document,
+/// arbitrary web origin, script or autoplay preference.
 struct VideoLink: Decodable {
     let src, label: String
 
@@ -9,22 +10,58 @@ struct VideoLink: Decodable {
         guard src.wholeMatch(of: /https:\/\/player\.bilibili\.com\/player\.html\?isOutside=true&bvid=BV1[A-Za-z0-9]{9}&autoplay=0(?:&page=[1-9][0-9]{0,4})?/) != nil else { return nil }
         return URL(string: src, encodingInvalidCharacters: false)
     }
+
+    // The official player replaces itself with the touch player on mobile.
+    // Some versions append p for a multi-part video, others retain only page.
+    func allows(_ target: URL) -> Bool {
+        guard let url = playerURL, let query = url.query else { return false }
+        let next = target.absoluteString
+        if next == src { return true }
+        let mobile = "https://www.bilibili.com/blackboard/webplayer/mbplayer.html?" + query
+        if next == mobile { return true }
+        guard let page = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "page" })?.value else { return false }
+        return next == mobile + "&p=" + page
+    }
 }
 
-/// The aspect ratio is reserved before WebKit exists, so loading or removing
-/// an offscreen video never changes the reader's scroll position.
+private enum PlayerState { case loading, ready, failed }
+
+/// The reserved frame never changes height, including during retries.
 struct InlinePlayer: View {
     @Environment(\.scenePhase) private var phase
     @Environment(Model.self) private var model
     @State private var visible = false
+    @State private var state = PlayerState.loading
+    @State private var attempt = 0
     let video: VideoLink
 
     var body: some View {
         if let url = video.playerURL {
-            Color.black.aspectRatio(16 / 9, contentMode: .fit)
+            Color(white: 0.12).aspectRatio(16 / 9, contentMode: .fit)
                 .overlay {
                     if visible && phase != .background && !model.protected {
-                        PlayerSurface(url: url).id(url)
+                        if state == .failed {
+                            Button {
+                                attempt += 1
+                                state = .loading
+                            } label: {
+                                Label("加载失败，重试", systemImage: "arrow.clockwise")
+                            }.buttonStyle(.bordered).tint(.white)
+                        } else {
+                            PlayerSurface(video: video, url: url, state: $state)
+                                .id(url)
+                                .overlay {
+                                    if state == .loading {
+                                        ProgressView().tint(.white).allowsHitTesting(false)
+                                    }
+                                }
+                                .task(id: attempt) {
+                                    try? await Task.sleep(for: .seconds(18))
+                                    if !Task.isCancelled && state == .loading { state = .failed }
+                                }
+                                .onDisappear { if state == .ready { state = .loading } }
+                        }
                     }
                 }
                 .clipShape(.rect(cornerRadius: 10))
@@ -35,26 +72,53 @@ struct InlinePlayer: View {
 }
 
 private struct PlayerSurface: UIViewRepresentable {
+    let video: VideoLink
     let url: URL
+    @Binding var state: PlayerState
 
     final class Policy: NSObject, WKNavigationDelegate, WKUIDelegate {
-        let url: URL
-        init(_ url: URL) { self.url = url }
+        let video: VideoLink
+        var update: ((PlayerState) -> Void)?
+        init(_ video: VideoLink) { self.video = video }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let frame = action.targetFrame, let target = action.request.url,
-                  !action.shouldPerformDownload else { return .cancel }
-            if frame.isMainFrame { return target.absoluteString == "about:blank" ? .allow : .cancel }
-            return target == url ? .allow : .cancel
+            guard action.targetFrame?.isMainFrame == true, let target = action.request.url,
+                  action.request.httpMethod == "GET", !action.shouldPerformDownload, video.allows(target) else { return .cancel }
+            return .allow
         }
+
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            guard response.isForMainFrame, response.canShowMIMEType, let result = response.response as? HTTPURLResponse,
+                  result.statusCode == 200, let target = result.url, video.allows(target) else {
+                if response.isForMainFrame { update?(.failed) }
+                return .cancel
+            }
+            return .allow
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // A completed shell alone can be a blank rectangle. Check for
+            // the actual player without exposing a message bridge to JS.
+            webView.evaluateJavaScript("!!window.player && document.body.offsetHeight > 0") { [weak self] result, _ in
+                if result as? Bool == true { self?.update?(.ready) }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code != NSURLErrorCancelled { update?(.failed) }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code != NSURLErrorCancelled { update?(.failed) }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { update?(.failed) }
 
         func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
-                     initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
-            .deny
-        }
+                     initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
     }
 
-    func makeCoordinator() -> Policy { Policy(url) }
+    func makeCoordinator() -> Policy { Policy(video) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -63,29 +127,28 @@ private struct PlayerSurface: UIViewRepresentable {
         config.allowsPictureInPictureMediaPlayback = false
         config.mediaTypesRequiringUserActionForPlayback = .all
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // The PC shell can render controls without providing playable media
+        // on iPhone. Use the official touch redirect even on desktop-mode iPad.
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
         let view = WKWebView(frame: .zero, configuration: config)
+        context.coordinator.update = { state = $0 }
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.scrollView.isScrollEnabled = false
         view.allowsLinkPreview = false
         view.isOpaque = false
-        let src = url.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
-        view.loadHTMLString("""
-            <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https://player.bilibili.com; style-src 'unsafe-inline'">
-            <style>body{margin:0;background:#111}iframe{border:0;width:100%;height:100%;position:absolute}</style>
-            <iframe src="\(src)" title="哔哩哔哩视频" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" allowfullscreen></iframe>
-            """, baseURL: nil)
+        view.underPageBackgroundColor = .clear
+        view.load(URLRequest(url: url, timeoutInterval: 16))
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Policy) {
+        coordinator.update = nil
         view.pauseAllMediaPlayback()
         view.stopLoading()
         view.navigationDelegate = nil
         view.uiDelegate = nil
-        view.loadHTMLString("", baseURL: nil)
     }
 }

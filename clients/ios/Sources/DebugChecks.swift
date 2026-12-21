@@ -52,6 +52,16 @@ enum DebugChecks {
 
     private static func presentation() throws {
         try routes()
+        let src = "https://player.bilibili.com/player.html?isOutside=true&bvid=BV1Y3mfzdEeC&autoplay=0&page=2"
+        let video = VideoLink(src: src, label: "视频")
+        let touch = src.replacingOccurrences(of: "player.bilibili.com/player.html",
+                                             with: "www.bilibili.com/blackboard/webplayer/mbplayer.html")
+        guard let original = video.playerURL, video.allows(original),
+              let next = URL(string: touch + "&p=2"), video.allows(next),
+              let wrong = URL(string: touch + "&p=3"), !video.allows(wrong),
+              !video.allows(next.appending(queryItems: [.init(name: "autoplay", value: "1")])),
+              VideoLink(src: src + "#more", label: "视频").playerURL == nil
+        else { throw Failure(step: "guest player navigation") }
         let tile = CallTileBounds(size: CGSize(width: 390, height: 790), width: 235)
         let start = tile.center(right: true, fraction: 1)
         let moved = tile.move(start, by: CGSize(width: -72, height: -215))

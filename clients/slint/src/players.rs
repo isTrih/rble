@@ -15,7 +15,7 @@ mod native {
     use slint::{Timer, TimerMode, winit_030::WinitWindowAccessor};
     use std::{
         cell::{Cell, RefCell},
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         rc::Rc,
         time::Duration,
     };
@@ -52,14 +52,14 @@ mod native {
         }
         fn bounds(self) -> wry::Rect {
             wry::Rect {
-                position: LogicalPosition::new(self.left, self.top).into(),
-                size: LogicalSize::new(self.width, self.visible).into(),
+                position: LogicalPosition::new(self.left, self.top - self.cut).into(),
+                size: LogicalSize::new(self.width, self.height).into(),
             }
         }
     }
 
-    // Only a canonical source produced by rble-core may be used as an HTML
-    // attribute. Both the normal message URL and message HTML are untrusted.
+    // Only accept the canonical player constructed by the local Rust core.
+    // Both user-generated HTML and arbitrary destinations are untrusted.
     fn accepted(src: &str) -> bool {
         let Some(tail) =
             src.strip_prefix("https://player.bilibili.com/player.html?isOutside=true&bvid=")
@@ -80,29 +80,40 @@ mod native {
                 }))
     }
 
+    // WebKit's desktop player can remain at 00:00 while the official
+    // lightweight player has already rendered a poster and touch controls.
+    // Navigate the child itself. Opaque HTML parents suppress the official
+    // mobile redirect and can reject storage or the entire embed.
+    fn player_url(src: &str) -> Option<String> {
+        if !accepted(src) {
+            return None;
+        }
+        if cfg!(target_os = "macos") {
+            let query = src.split_once('?')?.1.replace("&page=", "&p=");
+            Some(format!(
+                "https://www.bilibili.com/blackboard/webplayer/mbplayer.html?{query}"
+            ))
+        } else {
+            Some(src.to_owned())
+        }
+    }
+
     struct Frame {
         view: WebView,
         area: Area,
+        check: Timer,
+        #[cfg(feature = "preview")]
+        serial: u64,
     }
     impl Frame {
         fn create(app: &MainWindow, src: &str, area: Area) -> Option<Self> {
-            if !accepted(src) {
-                return None;
-            }
-            let allowed = src.to_owned();
-            let html = format!(
-                r#"<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';frame-src https://player.bilibili.com;style-src 'unsafe-inline'">
-<style>body{{margin:0;overflow:hidden;background:#111}}iframe{{position:absolute;width:100%;border:0}}</style>
-<iframe style="height:{}px;top:-{}px" src="{}" sandbox="allow-scripts allow-same-origin" title="哔哩哔哩视频" referrerpolicy="no-referrer" allowfullscreen></iframe>"#,
-                area.height,
-                area.cut,
-                src.replace('&', "&amp;")
-            );
+            let allowed = player_url(src)?;
             let view = app.window().with_winit_window(|parent| {
                 WebViewBuilder::new()
-                    .with_html(html)
+                    .with_url(allowed.clone())
                     .with_bounds(area.bounds())
+                    .with_visible(false)
+                    .with_background_color((28, 31, 42, 255))
                     .with_focused(false)
                     .with_devtools(false)
                     .with_incognito(true)
@@ -110,25 +121,109 @@ mod native {
                     .with_autoplay(false)
                     .with_hotkeys_zoom(false)
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-                    .with_navigation_handler(move |url| url == "about:blank" || url == allowed)
+                    .with_navigation_handler(move |url| url == allowed)
                     .with_download_started_handler(|_, _| false)
                     .with_permission_handler(|_| wry::PermissionResponse::Deny)
                     .build_as_child(parent)
                     .ok()
             })??;
-            Some(Self { view, area })
+            let frame = Self {
+                view,
+                area,
+                check: Timer::default(),
+                #[cfg(feature = "preview")]
+                serial: {
+                    static CREATED: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                },
+            };
+            frame.place(area)?;
+            frame.view.set_visible(true).ok()?;
+            Some(frame)
+        }
+        #[cfg(target_os = "macos")]
+        fn place(&self, a: Area) -> Option<()> {
+            use wry::WebViewExtMacOS;
+            unsafe extern "C" {
+                fn rble_place_player(
+                    view: *const std::ffi::c_void,
+                    left: i32,
+                    top: i32,
+                    width: i32,
+                    height: i32,
+                    cut: i32,
+                    visible: i32,
+                );
+            }
+            let view = self.view.webview();
+            // SAFETY: the retained native view stays alive for this synchronous UI call.
+            unsafe {
+                rble_place_player(
+                    objc2::rc::Retained::as_ptr(&view).cast(),
+                    a.left,
+                    a.top,
+                    a.width as i32,
+                    a.height as i32,
+                    a.cut,
+                    a.visible as i32,
+                );
+            }
+            Some(())
+        }
+        #[cfg(windows)]
+        fn place(&self, a: Area) -> Option<()> {
+            use windows_sys::Win32::{
+                Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
+                UI::HiDpi::GetDpiForWindow,
+            };
+            use wry::WebViewExtWindows;
+            // Keep the WebView2 controller at full size, even at the edge
+            // of the message list. Changing its height on every wheel event
+            // reflows video controls and can expose a clear compositor frame.
+            let hwnd = self.view.hwnd().0;
+            // SAFETY: this is the child created by Wry on this thread. A
+            // successful SetWindowRgn transfers ownership of its GDI region.
+            unsafe {
+                let dpi = GetDpiForWindow(hwnd);
+                if dpi == 0 {
+                    return None;
+                }
+                let px = |v: u32| ((u64::from(v) * u64::from(dpi) + 48) / 96) as i32;
+                let region = CreateRectRgn(
+                    0,
+                    px(a.cut as u32),
+                    px(a.width),
+                    px(a.cut as u32 + a.visible),
+                );
+                if region.is_null() {
+                    return None;
+                }
+                if SetWindowRgn(hwnd, region, 1) == 0 {
+                    DeleteObject(region);
+                    return None;
+                }
+            }
+            self.view.set_bounds(a.bounds()).ok()
         }
         fn position(&mut self, area: Area) {
-            if self.area == area {
-                return;
+            if self.area != area && self.place(area).is_some() {
+                self.area = area;
             }
-            // Clip the outer child at the transcript edges while keeping the
-            // actual player 16:9. Only numeric layout values enter the wrapper.
-            if (self.area.height, self.area.cut) != (area.height, area.cut) {
-                let _=self.view.evaluate_script(&format!("document.querySelector('iframe')?.setAttribute('style','height:{}px;top:-{}px')", area.height,area.cut));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    impl Drop for Frame {
+        fn drop(&mut self) {
+            use wry::WebViewExtMacOS;
+            unsafe extern "C" {
+                fn rble_remove_player(view: *const std::ffi::c_void);
             }
-            let _ = self.view.set_bounds(area.bounds());
-            self.area = area;
+            let view = self.view.webview();
+            // SAFETY: release our clipping parent before the child drops.
+            unsafe {
+                rble_remove_player(objc2::rc::Retained::as_ptr(&view).cast());
+            }
         }
     }
 
@@ -139,6 +234,8 @@ mod native {
         generation: Cell<u64>,
         requested: RefCell<HashMap<Key, Area>>,
         active: RefCell<HashMap<Key, Option<Frame>>>,
+        missing: RefCell<HashSet<Key>>,
+        dirty: Cell<bool>,
         measure: Timer,
         commit: Timer,
     }
@@ -147,21 +244,38 @@ mod native {
         fn clear(&self) {
             self.generation.set(self.generation.get().wrapping_add(1));
             self.queued.set(false);
+            self.dirty.set(false);
+            self.missing.borrow_mut().clear();
             self.measure.stop();
             self.commit.stop();
             self.requested.borrow_mut().clear();
             self.active.borrow_mut().clear();
         }
-        fn layout(&self, app: &MainWindow) {
+        fn layout(self: &Rc<Self>, app: &MainWindow) {
             if !app.window().is_visible() || !app.global::<State>().get_players_enabled() {
                 self.clear();
                 return;
             }
             let wanted = self.requested.take();
             let generation = self.generation.get();
-            self.active
-                .borrow_mut()
-                .retain(|key, _| wanted.contains_key(key));
+            // A virtual row can miss a single layout pass while it is
+            // recycled. Retire only after two independent empty samples.
+            let previous = self.missing.take();
+            let mut missing = HashSet::new();
+            self.active.borrow_mut().retain(|key, _| {
+                if wanted.contains_key(key) {
+                    return true;
+                }
+                if previous.contains(key) {
+                    return false;
+                }
+                missing.insert(key.clone());
+                true
+            });
+            if !missing.is_empty() {
+                self.dirty.set(true);
+            }
+            self.missing.replace(missing);
             for (key, area) in wanted {
                 // Creating a native WebView2 controller can pump window messages.
                 // Do not hold a RefCell borrow or a Slint controller across it.
@@ -175,10 +289,65 @@ mod native {
                 if self.generation.get() != generation {
                     return;
                 }
+                if let Some(created) = &frame {
+                    self.verify(app, key.clone(), created);
+                }
                 self.active.borrow_mut().insert(key, frame);
             }
             app.global::<State>()
                 .set_player_unavailable(self.active.borrow().values().any(Option::is_none));
+            self.queued.set(false);
+            if self.dirty.replace(false) {
+                app.global::<State>().invoke_arrange_players();
+            }
+        }
+
+        // One bounded check after navigation. No idle tick, page bridge,
+        // access to messages, or offscreen player activity.
+        fn verify(self: &Rc<Self>, app: &MainWindow, key: Key, frame: &Frame) {
+            use std::sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            };
+            let weak = Rc::downgrade(self);
+            let window = app.as_weak();
+            frame
+                .check
+                .start(TimerMode::SingleShot, Duration::from_secs(15), move || {
+                    let Some(host) = weak.upgrade() else { return };
+                    let ok = Arc::new(AtomicBool::new(false));
+                    let reply = ok.clone();
+                    let active = host.active.borrow();
+                    let Some(Some(frame)) = active.get(&key) else {
+                        return;
+                    };
+                    let _ = frame.view.evaluate_script_with_callback(
+                        // A desktop shell with 00:00 / 00:00 can still have
+                        // both a video element and a player object.
+                        r"(() => {
+                            const v = document.querySelector('video');
+                            return !!window.player && !!v && document.body.offsetHeight > 0 &&
+                                (!v.paused || v.duration > 0 || /\b(?!00:00)\d{2,}:\d\d\b/.test(document.body.innerText));
+                        })()",
+                        move |value| {
+                            reply.store(value == "true" || value == "1", Ordering::Relaxed)
+                        },
+                    );
+                    let (key, weak, window) = (key.clone(), weak.clone(), window.clone());
+                    // Store the deadline on this particular frame. Recycling
+                    // its message cancels the stale result too.
+                    frame
+                        .check
+                        .start(TimerMode::SingleShot, Duration::from_secs(3), move || {
+                            if ok.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if let (Some(host), Some(app)) = (weak.upgrade(), window.upgrade()) {
+                                host.active.borrow_mut().insert(key.clone(), None);
+                                app.global::<State>().set_player_unavailable(true);
+                            }
+                        });
+                });
         }
     }
 
@@ -191,7 +360,39 @@ mod native {
             atomic::{AtomicBool, Ordering},
         };
         let response = Arc::new(AtomicBool::new(false));
-        Timer::single_shot(Duration::from_secs(8), move || {
+        let baseline = Rc::new(Cell::new(None));
+        for i in 0..20 {
+            let (window, host, baseline) = (window.clone(), host.clone(), baseline.clone());
+            Timer::single_shot(Duration::from_millis(4100 + i * 60), move || {
+                use slint::platform::WindowEvent;
+                let app = window.unwrap();
+                let (serial, area) = {
+                    let active = host.active.borrow();
+                    let frame = active
+                        .values()
+                        .next()
+                        .and_then(Option::as_ref)
+                        .expect("lost visible player");
+                    (frame.serial, frame.area)
+                };
+                if let Some((first, top)) = baseline.get() {
+                    assert_eq!(serial, first, "scroll recreated native player");
+                    if i == 10 {
+                        assert!(area.top > top + 5, "the row did not move");
+                    }
+                } else {
+                    baseline.set(Some((serial, area.top)));
+                }
+                let position =
+                    slint::LogicalPosition::new(area.left as f32 + 15., area.top as f32 - 14.);
+                app.window().dispatch_event(WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.,
+                    delta_y: if i < 10 { 8. } else { -8. },
+                });
+            });
+        }
+        Timer::single_shot(Duration::from_secs(9), move || {
             let app = window.unwrap();
             let ui = app.global::<State>();
             {
@@ -205,6 +406,8 @@ mod native {
                     .as_ref()
                     .expect("native child");
                 let area = frame.area;
+                assert_eq!(baseline.get().unwrap().0, frame.serial);
+                println!("PASS same native child through 20 scroll events");
                 assert!(area.visible > 80 && area.width > 200);
                 println!(
                     "Native player {} x {}, visible {}",
@@ -212,7 +415,7 @@ mod native {
                 );
                 let confirmed = response.clone();
                 frame.view.evaluate_script_with_callback(
-                    r#"(() => { const f=document.querySelector('iframe'); return !!f && document.readyState==='complete' && f.clientWidth > 200 && f.clientHeight > 80 && f.src==='https://player.bilibili.com/player.html?isOutside=true&bvid=BV1Y3mfzdEeC&autoplay=0' })()"#,
+                    r#"(() => { const video=document.querySelector('video'); return !!window.player && !!video && video.paused && new URL(location.href).searchParams.get('bvid')==='BV1Y3mfzdEeC' && document.documentElement.clientWidth > 200 && document.documentElement.clientHeight > 80 })()"#,
                     move |v| { confirmed.store(v == "true" || v == "1",Ordering::Relaxed); }
                 ).expect("read player layout");
                 #[cfg(target_os = "macos")]
@@ -231,7 +434,7 @@ mod native {
             Timer::single_shot(Duration::from_secs(3), move || {
                 assert!(
                     response.load(Ordering::Relaxed),
-                    "official iframe not ready"
+                    "official player not ready"
                 );
                 let app = window.unwrap();
                 let ui = app.global::<State>();
@@ -282,9 +485,17 @@ mod native {
         let frames = host.clone();
         ui.on_clear_players(move || frames.clear());
         let frames = host.clone();
+        ui.on_retry_player(move |id, src| {
+            frames.active.borrow_mut().remove(&(id, src));
+        });
+        let frames = host.clone();
         ui.on_player_frame(move |id, src, x, y, w, h, top, bottom| {
             if let Some(area) = Area::clipped(x, y, w, h, top, bottom) {
-                frames.requested.borrow_mut().insert((id, src), area);
+                let key = (id, src);
+                if let Some(Some(frame)) = frames.active.borrow_mut().get_mut(&key) {
+                    frame.position(area);
+                }
+                frames.requested.borrow_mut().insert(key, area);
             }
         });
         // Sample once after a layout change, then reconcile all visible rows
@@ -292,6 +503,7 @@ mod native {
         let window = app.as_weak();
         ui.on_arrange_players(move || {
             if host.queued.replace(true) {
+                host.dirty.set(true);
                 return;
             }
             let window = window.clone();
@@ -301,7 +513,7 @@ mod native {
                     let (Some(host), Some(app)) = (shared.upgrade(), window.upgrade()) else {
                         return;
                     };
-                    host.queued.set(false);
+                    host.dirty.set(false);
                     let ui = app.global::<State>();
                     if !ui.get_players_enabled() {
                         host.clear();
@@ -311,12 +523,15 @@ mod native {
                     ui.set_player_sample(ui.get_player_sample().wrapping_add(1));
                     let shared = shared.clone();
                     let window = window.clone();
-                    host.commit
-                        .start(TimerMode::SingleShot, Duration::from_millis(1), move || {
+                    host.commit.start(
+                        TimerMode::SingleShot,
+                        Duration::from_millis(12),
+                        move || {
                             if let (Some(host), Some(app)) = (shared.upgrade(), window.upgrade()) {
                                 host.layout(&app);
                             }
-                        });
+                        },
+                    );
                 });
         });
     }
@@ -335,7 +550,7 @@ mod native {
             assert!(Area::clipped(0., 400., 320., 180., 100., 400.).is_none());
         }
         #[test]
-        fn html_uses_an_exact_player_origin_and_parameters() {
+        fn view_uses_an_exact_player_origin_and_parameters() {
             let url = rble_desktop::links::bilibili(
                 "https://www.bilibili.com/video/BV1Y3mfzdEeC?p=2",
                 "",
@@ -343,6 +558,15 @@ mod native {
             .unwrap()
             .src;
             assert!(accepted(&url));
+            let target = player_url(&url).unwrap();
+            if cfg!(target_os = "macos") {
+                assert_eq!(
+                    target,
+                    "https://www.bilibili.com/blackboard/webplayer/mbplayer.html?isOutside=true&bvid=BV1Y3mfzdEeC&autoplay=0&p=2"
+                );
+            } else {
+                assert_eq!(target, url);
+            }
             assert!(!accepted(
                 &url.replace("bilibili.com", "bilibili.com.example.org")
             ));

@@ -470,6 +470,7 @@ export global State {
         !picker && !account-menu && !update-open;
     callback arrange-players();
     callback clear-players();
+    callback retry-player(string,string);
     callback player-frame(string,string,length,length,length,length,length,length);
     callback post(string,string);
     callback volume(int,int);

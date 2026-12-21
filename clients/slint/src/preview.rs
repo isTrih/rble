@@ -47,7 +47,16 @@ pub fn render(
             .iter()
             .find(|p| p.players.row_count() == 1)
             .unwrap();
-        ui.set_posts(ModelRc::new(VecModel::from(vec![video])));
+        let mut rows = Vec::with_capacity(25);
+        for i in 0..24 {
+            let mut row = ui.get_posts().row_data(0).unwrap();
+            row.key = format!("sample-{i}").into();
+            row.day = "".into();
+            rows.push(row);
+        }
+        rows.push(video);
+        ui.set_posts(ModelRc::new(VecModel::from(rows)));
+        ui.set_scroll_request(ui.get_scroll_request() + 1);
         slint::run_event_loop()?;
         return Ok(());
     }

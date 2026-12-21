@@ -65,12 +65,15 @@ component VideoSlot inherits Rectangle {
     in property <length> view-top;
     in property <length> view-bottom;
     in property <length> span;
-    height:max(1px,span * 9 / 16);
-    background:#eff3ff;border-radius:12px;
+    width:span;height:max(1px,span * 9 / 16);
+    background:#e5eafa;border-radius:12px;
     accessible-role:image;accessible-label:"哔哩哔哩视频";
-    Caption {
+    if State.playing || !State.player-unavailable: Caption {
         horizontal-alignment:center;
-        text:State.playing?"游戏模式已暂停播放器":State.player-unavailable?"播放器不可用，可打开上方链接":"哔哩哔哩  ·  视频";
+        text:State.playing?"游戏模式已暂停播放器":"正在加载视频…";
+    }
+    if State.player-unavailable && !State.playing: Action {
+        light:true;label:"视频加载失败，重试";clicked=>{State.retry-player(root.key,root.source);State.arrange-players();}
     }
     private property <int> sample:State.player-sample;
     private property <length> top:self.absolute-position.y;
@@ -80,6 +83,9 @@ component VideoSlot inherits Rectangle {
     changed left=>{State.arrange-players();}
     changed span=>{State.arrange-players();}
     changed source=>{State.arrange-players();}
+    changed key=>{State.arrange-players();}
+    changed view-top=>{State.arrange-players();}
+    changed view-bottom=>{State.arrange-players();}
     changed sample=>{
         if State.players-enabled && self.top<self.view-bottom && self.top + self.height>self.view-top {
             State.player-frame(self.key,self.source,self.left,self.top,self.width,self.height,self.view-top,self.view-bottom);
