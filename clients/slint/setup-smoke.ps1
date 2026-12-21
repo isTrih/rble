@@ -31,6 +31,7 @@ Invoke-RbleSetup $true
 $exe = "$destination\Rble.exe"
 $expected = (Get-FileHash "$stage\Rble\Rble.exe").Hash
 if ((Get-FileHash $exe).Hash -ne $expected -or -not (Test-Path $menu) -or -not (Test-Path $registry)) { throw 'Install incomplete' }
+$installedMenu = (Get-FileHash $menu).Hash
 Set-Content "$destination\untouched.txt" 'user file'
 $lock = [IO.File]::Open($exe, 'Open', 'Read', 'None')
 try { Invoke-RbleSetup $false } finally { $lock.Dispose() }
@@ -52,14 +53,35 @@ try {
 if (-not $installer.WaitForExit(60000) -or $installer.ExitCode -ne 0) { throw 'Automatic installation failed' }
 if ((Get-FileHash $exe).Hash -ne $expected) { throw 'Reconstructed update has wrong bytes' }
 $reopened = Get-Process -Name Rble -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
-if (-not $reopened) { throw 'Automatic installation did not relaunch Rble' }
+if (@($reopened).Count -ne 1) { throw 'Automatic installation must relaunch exactly one Rble process' }
 $command = (Get-CimInstance Win32_Process -Filter "ProcessId=$($reopened.Id)").CommandLine
 if ($command -notmatch '\s--after-update-call$') { throw 'Missing the one-time call return marker' }
-# Only the hosted account created for this fixture may be touched.
-$reopened | Stop-Process -Force
-$reopened | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+# Wait on the original process handle. Another lookup by name or PID can
+# race with termination, and the executable can still be locked briefly.
+try {
+    $reopened.Kill()
+    if (-not $reopened.WaitForExit(10000)) { throw 'Relaunched client did not stop' }
+} finally { $reopened.Dispose() }
+$timer = [Diagnostics.Stopwatch]::StartNew()
+while ($true) {
+    try {
+        $probe = [IO.File]::Open($exe, 'Open', 'ReadWrite', 'None')
+        $probe.Dispose()
+        break
+    } catch [IO.IOException] {
+        if ($timer.ElapsedMilliseconds -ge 10000) { throw 'Rble.exe is still in use after exit' }
+        Start-Sleep -Milliseconds 100
+    }
+}
+Write-Output "Executable unlocked after $($timer.ElapsedMilliseconds) ms"
 # NSIS _?= runs the uninstaller in place so that we wait for actual completion.
 $result = Start-Process -FilePath "$destination\Uninstall.exe" -ArgumentList "/S _?=$destination" -Wait -PassThru
-if ($result.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $registry) -or (Test-Path $menu)) { throw 'Uninstall incomplete' }
+if ($result.ExitCode -ne 0) { throw "Uninstaller exited with code $($result.ExitCode)" }
+if (Test-Path $exe) { throw 'Uninstall left the application executable' }
+if (Test-Path $registry) { throw 'Uninstall left its registry entry' }
+if (Test-Path $menu) {
+    if ((Get-FileHash $menu).Hash -ne $installedMenu) { throw 'Start menu link changed before uninstall' }
+    throw 'Uninstall left the original Start menu link'
+}
 if ((Get-Content $desktop) -ne 'preserve existing shortcut' -or (Get-Content "$destination\untouched.txt") -ne 'user file') { throw 'User data was modified' }
 Write-Output 'PASS install, locked update refusal, repair, silent update and relaunch, uninstall, preserving user files'
