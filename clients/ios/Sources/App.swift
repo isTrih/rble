@@ -99,8 +99,18 @@ extension ServerTheme {
     }
 }
 
-// A sheet has its own presentation layer above the root notices.
 extension View {
+    @ViewBuilder func rbleButtonStyle(prominent: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            if prominent { buttonStyle(.glassProminent) }
+            else { buttonStyle(.glass) }
+        } else {
+            if prominent { buttonStyle(.borderedProminent) }
+            else { buttonStyle(.bordered) }
+        }
+    }
+
+    // A sheet has its own presentation layer above the root notices.
     func withNotices() -> some View { overlay(alignment: .top) { NoticeLayer() } }
 }
 
@@ -211,8 +221,14 @@ final class SwitcherPreview {
                 }
                 model.interruption(began: type == .began, shouldResume: resume)
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.availableInputsChangeNotification)
-                .receive(on: DispatchQueue.main)) { _ in model.inputsChanged() }
+            .task {
+                // Route changes below refresh both ports on all versions. iOS 26
+                // also notifies us about inputs that do not change the active route.
+                if #available(iOS 26, *) {
+                    let changes = NotificationCenter.default.notifications(named: AVAudioSession.availableInputsChangeNotification)
+                    for await _ in changes { model.inputsChanged() }
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
                 .receive(on: DispatchQueue.main)) { note in
                 let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0

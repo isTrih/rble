@@ -52,7 +52,7 @@ struct ForumList: View {
         .safeAreaInset(edge: .bottom) {
             if showNew && page.access.createTopic {
                 Button("发布帖子", systemImage: "square.and.pencil") { creating = true }
-                    .buttonStyle(.glassProminent).controlSize(.large).padding(.vertical, 8)
+                    .rbleButtonStyle(prominent: true).controlSize(.large).padding(.vertical, 8)
             }
         }
         .sheet(isPresented: $creating) { NewPost().withNotices() }

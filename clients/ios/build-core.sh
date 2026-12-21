@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-export IPHONEOS_DEPLOYMENT_TARGET=26.0
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
 export CMAKE_GENERATOR='Unix Makefiles'
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
@@ -18,7 +18,7 @@ case "$sdk" in
   *) echo "Select Xcode 27 with DEVELOPER_DIR before building Rble."; exit 1 ;;
 esac
 # CMake caches absolute compiler paths. Keep final library paths stable for Xcode.
-export CARGO_BUILD_BUILD_DIR="$PWD/target/apple-sdk-$sdk"
+export CARGO_BUILD_BUILD_DIR="$PWD/target/apple-sdk-$sdk-ios-$IPHONEOS_DEPLOYMENT_TARGET"
 if [ "$CONFIGURATION" = Release ]; then
   # Rust stringifies source paths for diagnostics even in a stripped app.
   # Use Cargo's argument separator so a checkout with spaces is supported.

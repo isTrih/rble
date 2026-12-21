@@ -88,7 +88,7 @@ struct OneTimeValue: View {
                         UIPasteboard.general.setItems([["public.utf8-plain-text": item.value]],
                             options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(60)])
                         copied = true
-                    }.buttonStyle(.glassProminent)
+                    }.rbleButtonStyle(prominent: true)
                 }.padding(24)
                 .navigationTitle(item.title).navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("完成") { model.admin.hideSecrets() } }

@@ -16,7 +16,7 @@ Rble 服务自建语音社区。成员在游戏或团队协作时通话和收发
 
 ## Operating Context
 
-生产环境是 Linux。Windows 10 22H2+ x64 和 macOS 26+ 共享 Slint 桌面端。iOS 26+ 使用 SwiftUI。各端共用 Rust 协议和语音层。首版不发布 Android 或 Web 用户端。
+生产环境是 Linux。Windows 10 22H2+ x64 和 macOS 26+ 共享 Slint 桌面端。iOS 18+ 与 watchOS 26+ 使用 SwiftUI。Android 10+ 使用 Compose，仅支持 arm64-v8a。各端共用 Rust 协议和语音层。暂不发布 Web 用户端。
 
 ## Capabilities and Constraints
 

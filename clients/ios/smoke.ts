@@ -1,4 +1,4 @@
-// Run after installing a Debug build on a dedicated iOS 26 simulator.
+// Run after installing a Debug build on a dedicated iOS 18+ simulator.
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";

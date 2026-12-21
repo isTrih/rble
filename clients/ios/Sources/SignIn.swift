@@ -94,7 +94,7 @@ struct SignInView: View {
                             else { Text(mode == .register ? "注册并登录" : mode.rawValue).fontWeight(.semibold) }
                         }.frame(maxWidth: .infinity, minHeight: 38)
                     }
-                    .buttonStyle(.glassProminent).controlSize(.large).disabled(!ready)
+                    .rbleButtonStyle(prominent: true).controlSize(.large).disabled(!ready)
                     if model.resumable && mode == .login {
                         Button("恢复已保存的会话") { model.send("resume", ["host": model.host]) }
                             .disabled(model.busy)

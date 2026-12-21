@@ -106,8 +106,9 @@ struct Conversation: View {
                     ContentUnavailableView("还没有消息", systemImage: "bubble.left.and.bubble.right")
                         .padding(.vertical, 45)
                 }
-                ForEach(page.messages.enumerated().dropFirst(topic && page.messages.first?.floor == 1 ? 1 : 0),
-                        id: \.element.id) { index, post in
+                let rows = page.messages.indices.dropFirst(topic && page.messages.first?.floor == 1 ? 1 : 0)
+                    .lazy.map { (index: $0, post: page.messages[$0]) }
+                ForEach(rows, id: \.post.id) { index, post in
                     row(post, previous: index > 0 ? page.messages[index - 1] : nil)
                 }
             }
@@ -228,7 +229,7 @@ struct Conversation: View {
                     }
                 }
             }
-            .buttonStyle(.glass).buttonBorderShape(.circle).tint(Color.iris)
+            .rbleButtonStyle().buttonBorderShape(.circle).tint(Color.iris)
             .padding(.trailing, 14).padding(.bottom, 10)
         }
         if page.access.send && !model.finding { Composer() }

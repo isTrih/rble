@@ -402,6 +402,7 @@ struct OutputMenu: View {
         .disabled(model.interrupted || !model.connected || model.switchingDevice || model.openingMic)
         .accessibilityLabel(input ? "通话麦克风" : "通话输出")
         .accessibilityValue(name)
+        .onAppear { model.inputsChanged() }
         .accessibilityIdentifier(input ? "call-input" : "call-output")
     }
 }
@@ -450,9 +451,9 @@ struct VoiceBar: View {
                     Spacer()
                 }
                 Button("离开语音", systemImage: "phone.down.fill", role: .destructive) { model.leave() }
-                    .buttonStyle(.glassProminent).tint(.red)
+                    .rbleButtonStyle(prominent: true).tint(.red)
             }
-            .controlSize(.large).labelStyle(.iconOnly).buttonStyle(.glass)
+            .controlSize(.large).labelStyle(.iconOnly).rbleButtonStyle()
         }
         .padding(.horizontal).padding(.vertical, 8)
         .background(.bar)

@@ -2,7 +2,7 @@
 
 [Desktop](slint) · [iOS](ios) · [Android](android) · [Shared session](desktop) · [Voice and DSP](../crates/rble-core) · [Protocol](../crates/rble-protocol)
 
-首版使用同一套账号、频道、音频和消息逻辑。Windows 10 22H2+ 只支持 x64。macOS 与 iOS 从 26 开始。保留的 [macOS SwiftUI](macos) 仅供参考。Android 构建 13 起支持 Android 10+，仅构建 arm64-v8a，详见[构建与实机验证](android/README.md)。
+首版使用同一套账号、频道、音频和消息逻辑。Windows 10 22H2+ 只支持 x64。macOS 和 watchOS 最低版本为 26。iPhone 从 0.2.0 构建 28 起支持 iOS 18。保留的 [macOS SwiftUI](macos) 仅供参考。Android 构建 13 起支持 Android 10+，仅构建 arm64-v8a，详见[构建与实机验证](android/README.md)。
 
 The Slint, SwiftUI and Compose front ends consume state changes from one Rust session. They do not link the upstream desktop SDK. A local installation ID is scoped by server. The OS vault holds a rotating login grant. The local SQLite cache holds preferences, including per-member playback levels. Enter a hostname or IP with a valid certificate for that name. Native clients use 64739 HTTPS/WSS and 64738 TLS/UDP.
 
@@ -78,7 +78,7 @@ Choosing **立即安装** during a call saves one short-lived handoff in the sys
 
 ## iOS
 
-Use Apple Silicon, Xcode 27, stable Rust, CMake and Bun. The main app and its Live Activity extension still run on iOS 26+. Set `DEVELOPER_DIR` for this terminal when multiple Xcode versions are installed. Keep `SDKROOT` platform-relative so Xcode can also build for Simulator. The app target is `com.chaozj.rble`. The Xcode build phase compiles the appropriate Rust static library. Release builds collect third-party notices using cargo-about.
+Use Apple Silicon, Xcode 27, stable Rust, CMake and Bun. The main app, the Rust audio library and the Live Activity extension target iOS 18.0. The independent Watch app requires watchOS 26. The Rust build directory includes the deployment target to keep CMake from reusing newer object files. Set `DEVELOPER_DIR` for this terminal when multiple Xcode versions are installed. Keep `SDKROOT` platform-relative so Xcode can also build for Simulator. The app target is `com.chaozj.rble`. The Xcode build phase compiles the appropriate Rust static library. Release builds collect third-party notices using cargo-about.
 
 ```sh
 xcrun --sdk iphoneos --show-sdk-version
@@ -88,7 +88,9 @@ xcodebuild -project clients/ios/Rble.xcodeproj -scheme Rble -configuration Debug
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-Use an authorized Apple team to archive. Keep signing keys and profiles outside source control. Verify microphone and local network usage strings, privacy declarations, interruptions, background voice and headset changes on a device. A local signed export still needs an App Store Connect app record, processing and TestFlight assignment.
+Use an authorized Apple team to archive. Keep signing keys and profiles outside source control. Verify microphone and local network usage strings, privacy declarations, interruptions, background voice and headset changes on a device. Keep `MARKETING_VERSION` at `0.2.0`. Increment `CURRENT_PROJECT_VERSION` together for the phone, Live Activity and Watch targets. Export for external TestFlight testing with automatic build renumbering disabled. Keep the owner group and assign each new build to the existing public beta group. This beta is unavailable in France.
+
+On iOS 18, `AVAssetWriterInput` requests samples on per-track queues. On iOS 26 and newer, the encoder uses asynchronous providers and receivers. Both paths share the frame limit, video size and bitrate budget, AAC track, MP4 streaming layout and poster generation. The app listens for route changes on both versions. On iOS 26 it also observes changes to available inputs.
 
 While a channel is active, the phone uses its audio background mode for playback or capture. Returning from another app revalidates the audio session and checks both enabled endpoints for driver callbacks. Healthy streams stay open. Only an in-flight handshake gets a short background task. With both audio directions disabled iOS may suspend the process. A long suspension can still expire the server session. Reconnection targets the same channel and keeps the original entry time.
 

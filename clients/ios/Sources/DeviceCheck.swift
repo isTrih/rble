@@ -190,7 +190,7 @@ struct DeviceCheckView: View {
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }
-                .buttonStyle(.glassProminent).controlSize(.large)
+                .rbleButtonStyle(prominent: true).controlSize(.large)
                 .tint(test.listening ? Color.red : .iris)
                 .disabled(test.mode == .network)
                 .padding(.horizontal, 22).padding(.bottom, 12)
