@@ -108,6 +108,9 @@ class VoiceTest {
         waitFor("media post") { it.chat?.messages?.lastOrNull()?.files?.size == 2 }
         val post = checkNotNull(Calls.current.chat).messages.last()
         check(post.files.last().video)
+        if (InstrumentationRegistry.getArguments().getString("imageSizes") == "true") {
+            check(post.imageSizes == mapOf(checkNotNull(post.files.first().id) to PhotoSize(800, 450)))
+        }
         val cache = File(root, "lab/previews")
         waitFor("media preview") { cache.walkTopDown().count { it.isFile && it.extension == "png" } >= 3 }
         screenshot("attachments")
@@ -524,7 +527,8 @@ class VoiceTest {
         check(Calls.current.chat?.messages?.last()?.runs?.map { it.url }?.filter { it.isNotEmpty() } ==
             listOf("https://rble.example/guide", "tg://resolve?domain=rble"))
         screenshot("links")
-        send((1..26).joinToString("\n") { "翻阅历史 · 第 $it 行" })
+        send((1..40).joinToString("\n") { "翻阅历史 · 第 $it 行" })
+        val longPost = checkNotNull(Calls.current.chat).messages.last().id
         scrollTo(reply.id)
         compose.onNodeWithText("┃ " + reply.quote).performClick()
         compose.waitUntilExactlyOneExists(hasContentDescription("返回引用处"), 4000)
@@ -579,8 +583,10 @@ class VoiceTest {
         compose.waitUntilExactlyOneExists(hasText("无结果"), 4000)
         icon("关闭查找")
         settleKeyboard()
-        scrollTo(source)
-        waitFor("remember reading") { it.reading?.id == source }
+        // A reverse list clamps at its oldest edge. The first short message can
+        // be visible without becoming the anchor on a tall or empty test phone.
+        scrollTo(longPost)
+        waitFor("remember reading") { it.reading?.id == longPost }
         val position = checkNotNull(Calls.current.reading)
         val session = checkNotNull(Calls.current.room).session
         val other = Calls.current.places.orEmpty().first { it.id == Calls.current.room?.channel && it.browse }
@@ -593,7 +599,7 @@ class VoiceTest {
         onMain { check(Calls.browse(page.destination)) }
         waitFor("restored position") { it.chat?.destination == page.destination && it.reading == position }
         compose.waitUntilExactlyOneExists(latest, 4000)
-        compose.onNodeWithTag("post-$source").assertIsDisplayed()
+        compose.onNodeWithTag("post-$longPost").assertIsDisplayed()
         check(Calls.current.room?.session == session)
         icon("跳到最新消息")
         waitFor("cleared position") { it.reading == null }
