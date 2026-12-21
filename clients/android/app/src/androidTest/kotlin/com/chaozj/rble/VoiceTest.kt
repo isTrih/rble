@@ -10,6 +10,7 @@ import android.os.Build
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.WindowManager
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.core.view.ViewCompat
@@ -311,10 +312,24 @@ class VoiceTest {
 
     private fun management(user: Long) {
         check(Calls.current.host == "10.0.2.2" && File(root, "loopback.pem").isFile)
+        // PiP transitions and temporary notices can overlap the inbox toolbar.
+        // Use the accessible action, then wait for the new popup or dialog.
+        fun inboxAction(description: String, expected: String) {
+            compose.waitUntilExactlyOneExists(hasContentDescription(description), 5000)
+            compose.onNodeWithContentDescription(description).assertIsEnabled()
+                .performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntilExactlyOneExists(hasText(expected), 5000)
+        }
+        fun openMenu() = inboxAction("主菜单", "刷新会话")
+        fun profile() {
+            compose.onNode(hasText("我的") and hasClickAction()).performClick()
+            compose.waitUntilExactlyOneExists(hasContentDescription("返回会话"), 5000)
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("我的装扮"))
+        }
         icon("返回")
-        icon("主菜单")
+        openMenu()
         compose.onNodeWithText("管理中心").assertDoesNotExist()
-        click("我的")
+        profile()
         compose.onNodeWithText("管理中心").assertDoesNotExist()
         onMain { Native.command("logout") }
         waitFor("logout") { it.ready && !it.busy && it.account == null }
@@ -325,12 +340,13 @@ class VoiceTest {
             "password" to pass, "remember" to false) }
         waitFor("owner") { it.account?.has(19) == true && it.live && it.places != null }
         if (InstrumentationRegistry.getArguments().getString("ornaments") == "true") ornaments()
-        icon("主菜单")
+        openMenu()
         click("管理中心")
+        compose.waitUntilExactlyOneExists(hasText("成员管理"), 5000)
         compose.onNodeWithText("成员管理").assertIsDisplayed()
         icon("返回")
-        icon("主菜单")
-        click("我的")
+        openMenu()
+        profile()
         compose.onNodeWithText("管理中心").performScrollTo().performClick()
         compose.onNodeWithText("成员管理").performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("成员管理").fetchSemanticsNodes().isNotEmpty() }
@@ -487,8 +503,11 @@ class VoiceTest {
         waitFor("removed topic") { it.chat?.forum == true && it.chat.topics.isEmpty() && it.selection?.topic == null }
         check(!Calls.current.inCall)
         icon("返回")
-        icon("发起私聊")
-        waitFor("member candidates") { Recipients.items.any { it.member == user } }
+        inboxAction("发起私聊", "成员昵称或编号")
+        // The unfiltered list is capped. Look up the intended test member.
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput(user.toString())
+        waitFor("member candidates") { Recipients.items.firstOrNull()?.member == user && !Recipients.fetching }
+        settleKeyboard()
         val person = Recipients.items.first { it.member == user }
         compose.waitUntilExactlyOneExists(hasText(person.caption), 5000)
         click(person.caption)
@@ -798,6 +817,7 @@ class VoiceTest {
         }
         app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         waitFor("return to app") { it.phase == "connected" && it.room?.channel == other.id && !activity.isInPictureInPictureMode }
+        compose.waitUntil(5000) { activity.hasWindowFocus() && !activity.compact.isShown }
         if (!microphoneTest) {
             icon("打开声音")
             icon("打开麦克风")
