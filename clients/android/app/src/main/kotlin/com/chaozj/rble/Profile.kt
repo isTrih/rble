@@ -256,18 +256,18 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                                 val wearing = grant.id in state.worn
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     decoration(grant.art)?.let { skin ->
-                                        Box(Modifier.size(36.dp)) {
-                                            Art(skin.base, Modifier.matchParentSize())
-                                            skin.layers.forEach { Art(it, Modifier.matchParentSize()) }
+                                        Box(Modifier.size(if (grant.kind == "badge") 64.dp else 36.dp, 36.dp)) {
+                                            Art(skin.base, Modifier.matchParentSize(), contain = true)
+                                            skin.layers.forEach { Art(it, Modifier.matchParentSize(), contain = true) }
                                         }
                                         Spacer(Modifier.width(8.dp))
                                     }
                                     Text(grant.name, Modifier.weight(1f))
-                                    if (wearing && grant.kind == "badge") {
-                                        val badges = state.worn.filter { id -> state.grants.any { it.id == id && it.kind == "badge" } }
-                                        val index = badges.indexOf(grant.id)
+                                    if (wearing && grant.ordered) {
+                                        val peers = state.worn.filter { id -> state.grants.any { it.id == id && it.kind == grant.kind } }
+                                        val index = peers.indexOf(grant.id)
                                         for (change in listOf(-1, 1)) {
-                                            val target = badges.getOrNull(index + change) ?: continue
+                                            val target = peers.getOrNull(index + change) ?: continue
                                             TextButton(onClick = {
                                                 val updated = state.worn.map { id -> when (id) {
                                                     target -> grant.id
@@ -281,13 +281,9 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                                         }
                                     }
                                     TextButton(onClick = {
-                                        val same = state.grants.filter { it.kind == grant.kind }.map { it.id }.toSet()
-                                        val updated = when {
-                                            wearing -> state.worn - grant.id
-                                            grant.kind == "badge" -> state.worn + grant.id
-                                            else -> state.worn.filterNot { it in same } + grant.id
-                                        }
-                                        Native.command("wear", "grant_ids" to JSONArray(updated))
+                                        val updated = grant.toggle(state.grants, state.worn)
+                                        if (updated == null) Calls.notice("头衔和徽章各可佩戴 16 件。")
+                                        else Native.command("wear", "grant_ids" to JSONArray(updated))
                                     }) { Text(if (wearing) "取下" else "佩戴") }
                                 }
                             }

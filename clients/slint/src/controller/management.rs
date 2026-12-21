@@ -9,6 +9,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 mod access;
+mod members;
 mod operations;
 #[cfg(feature = "preview")]
 mod preview;
@@ -66,6 +67,8 @@ struct Page {
     items: Vec<Value>,
     selected: Option<Value>,
     roles: Vec<Value>,
+    batch: members::Batch,
+    voice: Value,
     allow: u64,
     deny: u64,
     query: String,
@@ -75,6 +78,8 @@ struct Page {
 enum Job {
     List(bool),
     Roles,
+    Batch,
+    Voice(u64),
     Save,
 }
 enum Proposal {
@@ -470,6 +475,7 @@ impl Manager {
         self.dismiss(form);
         self.page = Default::default();
         self.pending = None;
+        self.page.batch.members(form);
         form.set_summary("".into());
         form.set_query("".into());
         form.set_rows(ModelRc::default());
@@ -479,6 +485,11 @@ impl Manager {
     }
     fn clear_details(&mut self, ui: &State<'_>, form: &Console<'_>) {
         self.page.selected = None;
+        self.page.voice = Value::Null;
+        form.set_batch(false);
+        form.set_can_move(false);
+        form.set_moving(false);
+        form.set_voice_source("".into());
         self.page.allow = 0;
         self.page.deny = 0;
         self.page.history.clear();

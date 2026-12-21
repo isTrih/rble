@@ -1,12 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { State, StudioDesign, Skin } from "state.slint";
 import { Colors, Caption, Rich, Tool } from "controls.slint";
-import { ArtLayer } from "ornaments.slint";
+import { ArtLayer, BubbleCorner } from "ornaments.slint";
+import { LayerHandles, SliceGuide } from "studio-handles.slint";
 
 // The sample messages use exactly the same alpha, insets and padding as the
 // timeline. Raw mode shows source pixels before the nine-slice transform.
 component SampleMessage inherits Rectangle {
-    in property <Skin> skin;
+    in property <StudioDesign> design;
+    private property <Skin> skin:design.skin;
     in property <bool> decorated;
     in property <bool> frozen;
     in property <bool> long;
@@ -17,9 +19,6 @@ component SampleMessage inherits Rectangle {
     height:stack.preferred-height;
     background:white;border-radius:15px;border-bottom-left-radius:5px;
     if root.decorated: ArtLayer {art:root.skin.base;opacity:0.19;frozen:root.frozen;}
-    if root.decorated && root.skin.corner.still.width>0: ArtLayer {
-        art:root.skin.corner;x:parent.width - self.width;y:0px;width:18px;height:18px;frozen:root.frozen;
-    }
     stack:=VerticalLayout {
         padding-left:root.inset-left;padding-right:root.inset-right;
         padding-top:root.decorated?max(8px,root.skin.top*1px):10px;
@@ -31,42 +30,40 @@ component SampleMessage inherits Rectangle {
             color:root.decorated?root.skin.ink:Colors.ink;}
         if root.long: Caption {text:"查看活动详情";font-size:14px;color:root.decorated?root.skin.link:Colors.iris;}
     }
+    if root.decorated && State.catalog-slot==0: LayerHandles {design:root.design;}
+    if root.decorated && root.skin.corner.still.width>0: BubbleCorner {
+        art:root.skin.corner;x:parent.width - self.width + 7px;y:-7px;frozen:root.frozen;
+        if State.catalog-slot==5: LayerHandles {design:root.design;}
+    }
 }
 
 component SampleCard inherits Rectangle {
-    in property <Skin> skin;
+    in property <StudioDesign> design;
+    private property <Skin> skin:design.skin;
     in property <bool> frozen;
     in property <int> kind:State.catalog-kind;
-    height:124px;border-radius:18px;clip:true;
+    height:144px;border-radius:18px;
     background:@linear-gradient(118deg,#d7dfff,#ece9ff 55%,#d6f6f1);
     if root.kind==5: ArtLayer {art:root.skin.base;cover:true;frozen:root.frozen;opacity:0.28;}
+    if root.kind==5: LayerHandles {design:root.design;}
     Rectangle {
-        x:17px;width:72px;height:72px;border-radius:36px;
+        x:22px;width:72px;height:72px;border-radius:36px;
         background:white;
         Rectangle {
             width:66px;height:66px;border-radius:33px;clip:true;background:#f3f5ff;
             if root.kind==2 && root.skin.base.still.width>0: ArtLayer {art:root.skin.base;cover:true;frozen:root.frozen;}
             if root.kind!=2 || root.skin.base.still.width==0: Image {width:62px;height:62px;image-fit:contain;source:@image-url("../../assets/rble.svg");}
         }
+        if root.kind==2: LayerHandles {width:66px;height:66px;design:root.design;}
         if root.kind==3: Rectangle {
-            width:78px;height:78px;
-            ArtLayer {art:root.skin.base;frozen:root.frozen;}
-            for layer in root.skin.layers: ArtLayer {art:layer;frozen:root.frozen;}
+            width:99px;height:99px;
+            ArtLayer {art:root.skin.base;frozen:root.frozen;contain:true;overflow:true;}
+            for layer in root.skin.layers: ArtLayer {art:layer;frozen:root.frozen;contain:true;overflow:true;}
+            LayerHandles {design:root.design;}
         }
     }
     VerticalLayout {
-        x:105px;width:parent.width - 122px;alignment:center;spacing:6px;
-        HorizontalLayout {
-            height:26px;spacing:6px;
-            name:=Rich {value:State.nickname==""?"小羽":State.nickname;size:17px;weight:700;
-                width:min(self.content-width,parent.width - (root.kind==0?32px:0px));}
-            if root.kind==0: Rectangle {
-                width:23px;
-                if root.skin.base.still.width>0: ArtLayer {art:root.skin.base;width:22px;height:22px;frozen:root.frozen;}
-                if root.skin.base.still.width==0: Image {source:@image-url("../../assets/lucide/badge-check.svg");width:19px;height:19px;colorize:Colors.iris;}
-            }
-            Rectangle {horizontal-stretch:1;}
-        }
+        x:121px;width:parent.width - 136px;alignment:center;spacing:8px;
         if root.kind==1: Rectangle {
             height:25px;
             Rectangle {
@@ -79,7 +76,18 @@ component SampleCard inherits Rectangle {
                 title:=Rich {x:9px;width:max(0px,parent.width - 18px);height:parent.height;
                     value:State.catalog-title==""?"你的头衔":State.catalog-title;
                     size:13px;weight:620;ink:State.title-paint(State.catalog-color).ink;}
+                if State.catalog-illustrated: LayerHandles {design:root.design;}
             }
+        }
+        Rich {height:24px;value:State.nickname==""?"小羽":State.nickname;size:17px;weight:700;}
+        if root.kind==0: Rectangle {
+            height:27px;
+            if root.skin.base.still.width>0: Rectangle {
+                x:0px;width:min(parent.width,root.skin.base.still.width / max(1,root.skin.base.still.height) * 24px);height:24px;
+                ArtLayer {art:root.skin.base;frozen:root.frozen;contain:true;overflow:true;}
+                LayerHandles {design:root.design;}
+            }
+            if root.skin.base.still.width==0: Image {x:0px;source:@image-url("../../assets/lucide/badge-check.svg");width:19px;height:19px;colorize:Colors.iris;}
         }
         if root.kind!=1: Caption {height:19px;text:root.kind==0 && State.catalog-name!=""?State.catalog-name:"语音已连接";color:#4c5781;}
     }
@@ -89,11 +97,12 @@ component Original inherits Rectangle {
     in property <StudioDesign> design;
     private property <bool> sliced:State.catalog-kind==4 && State.catalog-slot==0;
     private property <float> scale:min((self.width - 24px)/1px/max(1,design.w),(self.height - 24px)/1px/max(1,design.h));
+    min-height:0px;preferred-height:200px;min-width:0px;preferred-width:260px;
     border-radius:16px;background:white;clip:true;
     Rectangle {
         width:root.design.w * 1px * root.scale;height:root.design.h * 1px * root.scale;
-        background:#e8edf4;clip:true;
-        Image {source:root.design.raw.still;image-fit:fill;}
+        background:#e8edf4;
+        if root.design.raw.still.width>0: Image {source:root.design.raw.still;width:100%;height:100%;image-fit:fill;}
         if root.sliced: Rectangle {
             x:root.design.insets[3]*root.scale*1px;y:root.design.insets[0]*root.scale*1px;
             width:max(0px,parent.width - self.x - root.design.insets[1]*root.scale*1px);
@@ -101,12 +110,8 @@ component Original inherits Rectangle {
             background:#5063d633;
         }
         if root.sliced: Rectangle {
-            for side[i] in root.design.insets: Rectangle {
-                width:mod(i,2)==0?parent.width:1px;height:mod(i,2)==0?1px:parent.height;
-                x:i==1?parent.width - side*root.scale*1px:i==3?side*root.scale*1px:0px;
-                y:i==0?side*root.scale*1px:i==2?parent.height - side*root.scale*1px:0px;
-                background:Colors.iris;drop-shadow-color:white;drop-shadow-blur:2px;
-            }
+            // Grips sit above all line targets, even if the center is a single pixel wide.
+            for i in 8: SliceGuide {side:mod(i,4);grip:i>=4;design:root.design;scale:root.scale;canvas-width:parent.width;canvas-height:parent.height;}
         }
     }
 }
@@ -117,6 +122,7 @@ export component StudioPreview inherits Rectangle {
     private property <bool> original;
     private property <bool> long:true;
     private property <bool> available:root.design.raw.still.width>0;
+    private property <bool> grid:State.catalog-kind==4 && State.catalog-slot==0 && root.available;
     private property <bool> showing-original:root.original && root.available;
     private property <bool> fallback:root.frozen || State.playing || !State.theme-animations;
     border-radius:20px;clip:true;
@@ -126,8 +132,8 @@ export component StudioPreview inherits Rectangle {
         padding:15px;spacing:12px;
         HorizontalLayout {
             height:34px;spacing:6px;
-            Caption {text:root.showing-original?"静态原图":"佩戴预览";color:Colors.ink;font-size:16px;font-weight:680;horizontal-stretch:1;}
-            if root.available: Tool {label:root.showing-original?"查看佩戴效果":"查看静态原图";selected:root.showing-original;
+            Caption {text:root.grid?"九宫格气泡":root.showing-original?"静态原图":"佩戴预览";color:Colors.ink;font-size:16px;font-weight:680;horizontal-stretch:1;}
+            if root.available: Tool {label:root.showing-original?"查看佩戴效果":root.grid?"放大九宫格":"查看静态原图";selected:root.showing-original;
                 icon:@image-url("../../assets/lucide/eye.svg");clicked=>{root.original=!root.original;}}
             if State.catalog-kind==4 && !root.showing-original: Tool {label:root.long?"预览短消息":"预览长消息";
                 icon:@image-url("../../assets/lucide/messages-square.svg");clicked=>{root.long=!root.long;}}
@@ -138,12 +144,18 @@ export component StudioPreview inherits Rectangle {
         if !root.showing-original: ScrollView {
             content-width:self.visible-width;
             VerticalLayout {
-                padding-top:4px;padding-right:3px;spacing:20px;alignment:start;
-                SampleCard {skin:root.design.skin;frozen:root.frozen;}
+                padding:12px;spacing:24px;alignment:start;
+                if root.grid: Rectangle {height:300px;Original {design:root.design;}}
+                if !root.grid: SampleCard {design:root.design;frozen:root.frozen;}
                 Rectangle {
                     height:message.height;
-                    message:=SampleMessage {x:0px;available:parent.width;skin:root.design.skin;decorated:State.catalog-kind==4;
+                    message:=SampleMessage {x:0px;available:parent.width;design:root.design;decorated:State.catalog-kind==4;
                         frozen:root.frozen;long:root.long;}
+                }
+                if State.catalog-kind==6: Rectangle {
+                    height:126px;
+                    ArtLayer {art:root.design.skin.base;cover:true;frozen:root.frozen;}
+                    LayerHandles {design:root.design;}
                 }
             }
         }
@@ -151,8 +163,8 @@ export component StudioPreview inherits Rectangle {
             text:root.design.issue;wrap:word-wrap;color:Colors.warning;font-size:13px;
         }
         if root.design.issue=="" && root.design.w>0: Caption {
-            text:!root.available?"这张素材还没有可用的预览":root.showing-original && State.catalog-kind==4 && State.catalog-slot==0?
-                "蓝色区域会随文字拉伸":root.design.w+" × "+root.design.h+"  ·  "+
+            text:!root.available?"这张素材还没有可用的预览":root.grid?
+                "拖动四条线调整拉伸范围，四角保持原样":root.design.w+" × "+root.design.h+"  ·  "+
                 (root.showing-original?"静态基图":root.design.animated?
                     (root.fallback || root.design.raw.frames.length<2?"静态基图":"动态 WebP"):"静态");
             horizontal-alignment:center;height:19px;

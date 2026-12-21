@@ -171,6 +171,7 @@ struct ArtworkView: View {
     @Environment(Model.self) private var model
     let art: Artwork
     var cover = false
+    var allowOverflow = false
     var insets: [Int]?
 
     var body: some View {
@@ -182,19 +183,36 @@ struct ArtworkView: View {
                 .offset(x: box.size.width * art.dx, y: box.size.height * art.dy)
                 .opacity(art.opacity)
         }
-        .clipped().allowsHitTesting(false).accessibilityHidden(true)
+        .modifier(ArtworkBounds(allowOverflow: allowOverflow))
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
+}
+
+private struct ArtworkBounds: ViewModifier {
+    let allowOverflow: Bool
+    func body(content: Content) -> some View {
+        if allowOverflow { content } else { content.clipped() }
+    }
+}
+
+extension Artwork {
+    var ratio: CGFloat { CGFloat(max(1, width)) / CGFloat(max(1, height)) }
 }
 
 struct Emblem: View {
     let key: DecorationKey?
     var size: CGFloat = 16
+    var maxWidth: CGFloat = 76
     var body: some View {
         DecorationReader(key: key) { skin in
-            if let skin { ArtworkView(art: skin.base) }
-            else { Image(systemName: "rosette").foregroundStyle(Color.leaf) }
+            if let art = skin?.base {
+                let width = min(maxWidth, size * art.ratio)
+                ArtworkView(art: art).frame(width: width, height: width / art.ratio)
+            } else {
+                Image(systemName: "rosette").foregroundStyle(Color.leaf).frame(width: size, height: size)
+            }
         }
-        .frame(width: size, height: size)
+        .frame(height: size)
         .accessibilityHidden(true)
     }
 }
@@ -263,7 +281,9 @@ struct ChatSkin: ViewModifier {
                 }
                 .overlay(alignment: .topTrailing) {
                     if let ornament = skin?.corner {
-                        ArtworkView(art: ornament).frame(width: 18, height: 18).offset(x: 5, y: -5)
+                        let width = min(82, 30 * ornament.ratio)
+                        ArtworkView(art: ornament, allowOverflow: true)
+                            .frame(width: width, height: width / ornament.ratio).offset(x: 6, y: -7)
                     }
                 }
         }

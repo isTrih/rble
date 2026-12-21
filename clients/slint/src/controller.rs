@@ -58,6 +58,8 @@ pub fn shutdown() {
 
 pub(crate) mod artwork;
 mod catalog;
+#[cfg(feature = "preview")]
+pub(crate) use catalog::tune_preview;
 mod cloud;
 mod community;
 mod delivery;
@@ -572,7 +574,7 @@ impl Controller {
         let Ok(id) = id.parse::<i64>() else { return };
         let current = self.fitting.as_ref().unwrap_or(&self.equipped);
         let Some(ids) = view::equipment(&self.inventory, current, id, direction) else {
-            self.update_error("请检查装扮顺序，最多可同时佩戴 16 枚徽章。");
+            self.update_error("请检查装扮顺序，头衔和徽章各可佩戴 16 件。");
             return;
         };
         if self.fitting.is_some() {

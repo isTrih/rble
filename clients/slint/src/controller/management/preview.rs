@@ -45,8 +45,8 @@ pub(crate) fn preview(window: &AdminWindow, page: i32, scenario: &str) {
             json!({"id":1,"priority":0,"name":"Member","protected":true,"can_edit_permissions":owner,"permissions":"3841","metadata":{}}),
         ],
         USERS => vec![
-            json!({"id":1,"username":"lark","nickname":"云雀 🐣","level":7,"xp":52,"voice_online":true,"ws_online":true,"bio":"周末一起打游戏","devices":[{"platform":"Windows","app_version":"0.1.0","icon_pack_version":2}],"lastLoginAt":1797595200,"metadata":{}}),
-            json!({"id":2,"username":"mocha","nickname":"摩卡","level":4,"xp":11,"ws_online":true}),
+            json!({"id":1,"username":"lark","nickname":"云雀 🐣","level":7,"xp":52,"voice_online":true,"can_assign_roles":true,"can_voice_mute":true,"ws_online":true,"bio":"周末一起打游戏","devices":[{"platform":"Windows","app_version":"0.1.0","icon_pack_version":2}],"lastLoginAt":1797595200,"metadata":{}}),
+            json!({"id":2,"username":"mocha","nickname":"摩卡","level":4,"xp":11,"can_assign_roles":true,"ws_online":true}),
             json!({"id":4,"username":"trih","nickname":"Trih","level":12,"xp":365,"ws_online":false}),
         ],
         RULES => vec![
@@ -82,6 +82,28 @@ pub(crate) fn preview(window: &AdminWindow, page: i32, scenario: &str) {
             .collect(),
     ));
     manager.select(&ui, &form, "1");
+    if scenario == "group-batch" {
+        for user in &manager.page.items[..2] {
+            manager.page.batch.toggle(user).unwrap();
+        }
+        manager.page.batch.members(&form);
+        let roles = [
+            json!({"id":3,"name":"联赛队员"}),
+            json!({"id":4,"name":"解说"}),
+            json!({"id":5,"name":"临时分组"}),
+        ];
+        manager.page.batch.begin(&form, &roles);
+        manager
+            .page
+            .batch
+            .change(&form, &roles, "join", "3")
+            .unwrap();
+        manager
+            .page
+            .batch
+            .change(&form, &roles, "leave", "5")
+            .unwrap();
+    }
     if scenario == "reset-confirm" {
         let (action, title, note) = manager.operation(USERS, &form, "reset", "").unwrap();
         manager.ask(&form, Proposal::Change(action), &title, note, true);

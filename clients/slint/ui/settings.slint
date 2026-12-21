@@ -1,18 +1,23 @@
 import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
 import { CheckBox } from "inputs.slint";
-import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool, Avatar, Nameplate } from "controls.slint";
-import { Ornament, ArtLayer } from "ornaments.slint";
+import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool, Avatar } from "controls.slint";
+import { Identity, ProfileTip } from "identity.slint";
+import { Ornament, BubbleCorner } from "ornaments.slint";
 import { State, ListRow } from "state.slint";
 
 component Profile inherits VerticalLayout {
+    horizontal-stretch: 1;
     alignment: start;
     spacing: 18px;
     HorizontalLayout {
-        height: 48px;
-        spacing: 12px;
-        Avatar {side:48px;letter:State.initial;mine:true;picture:State.avatar;worn:State.own-style;}
-        Rich { value: nick.value; weight: 750; size: 20px; horizontal-stretch: 1; }
-        Caption { text: "@" + State.username + "   " + State.level; }
+        height: 72px;
+        spacing: 16px;
+        Rectangle {width:70px;Avatar {side:52px;letter:State.initial;mine:true;picture:State.avatar;worn:State.own-style;}}
+        VerticalLayout {
+            horizontal-stretch:1;alignment:center;spacing:4px;
+            Rich {value:nick.value;weight:700;size:19px;height:27px;}
+            Caption {text:"@" + State.username + "   " + State.level;height:20px;}
+        }
     }
     if State.can-avatar: HorizontalLayout {
         height:36px;spacing:10px;alignment:start;
@@ -22,7 +27,7 @@ component Profile inherits VerticalLayout {
     }
     nick := Field { caption: "昵称"; value: State.nickname; }
     bio := Field { caption: "个人简介"; value: State.bio; placeholder: "写一句自我介绍"; }
-    Rich { value: bio.value; ink: Colors.subtle; height: 25px; }
+    if bio.value!="" : Rich { value: bio.value; ink: Colors.subtle; height: 25px; }
     Action {
         label: State.profile-saving ? "保存中…" : "保存资料"; width: 145px; primary: true;
         enabled: nick.value != "" && !State.profile-saving && !State.avatar-busy;
@@ -40,7 +45,7 @@ component Item inherits Rectangle {
         border-radius: 12px; background: Colors.base;
         HorizontalLayout {
             padding-left: 17px; padding-right: 17px; spacing: 9px;
-            if root.art!="": Rectangle {width:44px; Ornament {key:root.art;width:44px;height:44px;}}
+            if root.art!="": Rectangle {width:44px; Ornament {key:root.art;contain:true;width:44px;height:44px;}}
             VerticalLayout {
                 alignment: center; spacing: 5px; horizontal-stretch: 1;
                 Rich { value: root.data.title; weight: 600; size: 15px; }
@@ -74,20 +79,18 @@ component FittingRoom inherits Rectangle {
             width:272px;background:@linear-gradient(128deg,#dbe1ff,#eeeafd,#dcf4ef);
             clip:true;border-radius:15px;
             if State.outfit.profile!="": Ornament {key:State.outfit.profile;cover:true;opacity:0.28;}
-            Avatar {x:13px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;}
-            VerticalLayout {
-                x:85px;width:parent.width - 94px;alignment:center;spacing:6px;
-                Rich {value:State.nickname;size:16px;weight:680;height:23px;}
-                if State.outfit.title!="" || State.outfit.badges.length>0: Nameplate {labels:State.outfit;}
+            Avatar {x:13px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;
+                Tooltip {ProfileTip {labels:State.outfit;letter:State.initial;picture:State.avatar;name:State.nickname;detail:"@"+State.username+"  "+State.level;}}
             }
+            Identity {x:87px;width:parent.width - 94px;name:State.nickname;labels:State.outfit;}
         }
         Rectangle {
             horizontal-stretch:1;
             Rectangle {
                 height:min(parent.height,body.preferred-height);border-radius:15px;border-bottom-left-radius:5px;background:white;
                 bubble:=Ornament {key:State.outfit.bubble;opacity:0.19;}
-                if bubble.skin.corner.still.width>0: ArtLayer {
-                    x:parent.width - self.width;y:0px;width:18px;height:18px;art:bubble.skin.corner;
+                if bubble.skin.corner.still.width>0: BubbleCorner {
+                    x:parent.width - self.width + 7px;y:-7px;art:bubble.skin.corner;
                 }
                 body:=VerticalLayout {
                     padding-top:max(8px,bubble.skin.top*1px);padding-bottom:max(8px,bubble.skin.bottom*1px);
@@ -101,6 +104,8 @@ component FittingRoom inherits Rectangle {
 }
 
 component AudioSettings inherits ScrollView {
+    content-width:self.visible-width;
+    private property <bool> diagnostics;
     VerticalLayout {
         padding-right:12px;spacing:17px;alignment:start;
         HorizontalLayout {
@@ -142,21 +147,22 @@ component AudioSettings inherits ScrollView {
             Hint {help:"默认优先使用低延迟加密 UDP，仅在网络受限时开启。";}
         }
         if State.connected: HorizontalLayout {
-            height:26px;spacing:5px;alignment:start;
+            height:30px;spacing:6px;alignment:start;
+            Action {label:root.diagnostics?"收起连接详情":"连接详情";light:true;clicked=>{root.diagnostics=!root.diagnostics;}}
             Caption {text:State.quality == "" ? "测量中" : State.quality;}
             Hint {help:"点击右上角刷新。往返时间测到语音服务器，上行丢包以服务器本次会话收到的 UDP 数据和探测包为准。";}
         }
-        if State.connected && State.playback!="": HorizontalLayout {
+        if State.connected && root.diagnostics && State.playback!="": HorizontalLayout {
             height:26px;spacing:5px;alignment:start;
             Caption {text:State.playback;}
             Hint {help:"补帧为接收端通过解码器补偿的音频时长占比。已回收积压为本次连接所有说话人累计缩短的缓冲时长。";}
         }
-        if State.connected && State.local-drops!="": HorizontalLayout {
+        if State.connected && root.diagnostics && State.local-drops!="": HorizontalLayout {
             height:26px;spacing:5px;alignment:start;
             Caption {text:State.local-drops;}
             Hint {help:"仅统计本机语音队列已满或等待超时丢弃的包。切频道或闭麦主动清理的音频不计入。";}
         }
-        if State.connected && State.driver!="": HorizontalLayout {
+        if State.connected && root.diagnostics && State.driver!="": HorizontalLayout {
             height:26px;spacing:5px;alignment:start;
             Caption {text:State.driver;}
             Hint {help:"采集和播放延迟由音频驱动估算，不含网络和编解码。未使用或驱动没有报告时显示横线。缓冲异常为驱动报告的欠载或溢出次数。";}
@@ -188,11 +194,11 @@ component AudioSettings inherits ScrollView {
 
 export component Settings inherits Rectangle {
     VerticalLayout {
+        width:root.width;height:root.height;
         spacing: 16px;
         HorizontalLayout {
             height: 46px;
-            Rectangle {width:40px;Tool {label:"返回频道";icon:@image-url("../../assets/lucide/arrow-left.svg");clicked=>{State.open(0);}}}
-            H1 {text:State.panel==1?"个人资料":State.panel==2?"装扮":State.panel==3?"登录设备":State.panel==4?"连接记录":"音频与显示";}
+            H1 {text:State.panel==1?"个人资料":State.panel==2?"我的装扮":State.panel==3?"登录设备":State.panel==4?"连接记录":"音频与显示";}
             Rectangle { horizontal-stretch: 1; }
             if State.panel == 4: Action {
                 label: State.reveal ? "隐藏 IP" : "显示 IP";

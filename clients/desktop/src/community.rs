@@ -128,8 +128,12 @@ fn ordered(community: &Community) -> Vec<Place> {
             items.extend(visible);
         }
     }
-    if !items.is_empty() && !rest.is_empty() {
-        items.push(heading("其他频道"));
+    if !rest.is_empty() {
+        items.push(heading(if items.is_empty() {
+            "频道"
+        } else {
+            "其他频道"
+        }));
     }
     items.extend(
         community
@@ -176,7 +180,9 @@ fn grouped_channels_never_absorb_unassigned_or_hidden_rooms() {
         },
         direct: Vec::new(),
     };
-    assert!(ordered(&community).iter().all(|row| row.id.is_some()));
+    let ungrouped = ordered(&community);
+    assert_eq!(ungrouped[0].name, "频道");
+    assert!(ungrouped[0].id.is_none() && ungrouped[1..].iter().all(|row| row.id.is_some()));
     community.directory.layout.sections = vec![
         Section {
             title: "隐藏".into(),

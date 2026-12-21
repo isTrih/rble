@@ -27,6 +27,10 @@ impl Access {
                 })
                 .collect(),
         ));
+        form.on_contains_id(|ids, key| {
+            use slint::Model;
+            ids.iter().any(|item| item == key)
+        });
         form.set_can_list(self.has(1));
         form.set_can_users(self.has(2));
         form.set_can_roles(self.has(4));

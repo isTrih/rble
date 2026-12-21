@@ -1,10 +1,11 @@
 import { Editor } from "editor.slint";
 import { PhotoAlbum } from "album.slint";
-import { Ornament, ArtLayer } from "ornaments.slint";
+import { Identity, ProfileTip } from "identity.slint";
+import { Ornament, BubbleCorner } from "ornaments.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { LineEdit } from "inputs.slint";
 import { State, Post, Attachment, Discussion } from "state.slint";
-import { DeviceMark, Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate, Preview } from "controls.slint";
+import { DeviceMark, Action, Avatar, Caption, Colors, Hint, Rich, Tool, Preview } from "controls.slint";
 
 component Card inherits Rectangle {
     in property <Post> item;
@@ -93,6 +94,35 @@ component VideoSlot inherits Rectangle {
     }
 }
 
+// Preserve inline links and emoji while reading. Native read-only selection
+// exposes the original message (no markdown delimiters or soft URL breaks).
+component SelectableBody inherits Rectangle {
+    in property <Post> item;
+    in property <color> ink;
+    in property <color> link;
+    private property <bool> custom:!item.simple || item.emoji-line!="";
+    private property <bool> rich:custom && !input.has-focus;
+    out property <bool> selected:input.cursor-position-byte-offset!=input.anchor-position-byte-offset;
+    public function select-text() {input.focus();input.select-all();}
+    public function copy-selection() {input.copy();}
+    height:item.plain==""?0px:rich?(item.simple?23px:formatted.preferred-height):input.preferred-height;
+    input:=TextInput {
+        read-only:true;single-line:false;text-cursor-width:0px;
+        width:parent.width;height:parent.height;wrap:word-wrap;line-height-factor:1.14;
+        text:root.item.plain;color:root.rich?transparent:root.ink;font-size:15px;
+        selection-foreground-color:white;selection-background-color:Colors.iris;
+        changed text=>{self.clear-selection();self.clear-focus();}
+        key-pressed(e)=>{if e.text==Key.Escape {self.clear-focus();return accept;}return reject;}
+    }
+    if root.rich && root.item.emoji-line!="": Rich {value:root.item.emoji-line;size:15px;height:23px;}
+    formatted:=StyledText {
+        visible:root.rich && !root.item.simple;
+        width:root.width;
+        text:root.item.body;default-color:root.ink;default-font-size:15px;link-color:root.link;
+        link-clicked(target)=>{State.pending-link=target;}
+    }
+}
+
 component Message inherits Rectangle {
     in property <length> view-top;
     in property <length> view-bottom;
@@ -100,7 +130,7 @@ component Message inherits Rectangle {
     private property <bool> topic:item.floor>0;
     private property <bool> outgoing:item.mine && !topic;
     private property <bool> identity:!topic && !item.grouped && !item.removed;
-    private property <bool> decorated:item.labels.title!="" || item.labels.badges.length>0;
+    private property <bool> decorated:item.labels.badges.length>0;
     private property <bool> picture-only:!topic && item.files.length==1 && item.files[0].key!="" &&
         !item.files[0].video && item.plain=="" && item.quote=="" && item.card-title=="" && !item.removed;
     private property <int> photos:picture-only?item.files[0].photos.length:0;
@@ -108,40 +138,37 @@ component Message inherits Rectangle {
     private property <float> aspect:picture-only?clamp(item.files[0].aspect,0.18,6):1;
     private property <length> photo-width:photos>=2?min(root.limit,photos==2?310px:260px):
         picture-only?min(root.limit,330px,298px*aspect,max(52px,item.files[0].pixels*1px)):0px;
-    private property <length> inset:topic?0px:item.grouped?2px:7px;
-    private property <length> identity-height:identity?26px:0px;
+    private property <length> inset:topic?0px:item.grouped?1px:5px;
+    private property <length> identity-height:identity?(decorated?44px:24px):0px;
     private property <length> limit:min(620px,max(160px,root.width * 0.78 - 40px));
-    private property <length> gap:60px;
+    private property <length> gap:67px;
     private property <length> pad-left:picture-only?0px:skin.ready?max(10px,skin.skin.left*1px):topic?16px:12px;
     private property <length> pad-right:picture-only?0px:skin.ready?max(10px,skin.skin.right*1px):topic?16px:12px;
     private property <length> natural:max(item.players.length>0?438px:0px,item.files.length>0 || item.card-title!="" ? 330px:0px,
         root.item.quote!="" ? min(330px,quote-size.preferred-width + 27px) : 0px,
         root.item.removed ? 96px:0px,measure.preferred-width * 1.04 + 4px);
     private property <string> stamp:(item.edited?"已编辑  ":"")+item.at+(item.read!=""?"  "+item.read:"");
-    height:max(identity?36px:0px,surface.height + identity-height) + inset * 2;
+    height:max(identity?40px:0px,surface.height + identity-height) + inset + (topic?0px:2px);
     background:!State.pins-visible && !root.item.removed && root.item.key==State.find-key ? #ffefb5 :
         !State.pins-visible && root.item.key==State.highlight-key ? #badbef : transparent;
     measure:=Text {visible:false;text:root.item.plain;font-size:15px;}
     quote-size:=Text {visible:false;text:root.item.quote;font-size:13px;}
-    if root.identity: Avatar {
-        x:root.outgoing?root.width - self.width - 14px:14px;y:root.inset + 2px;picture:root.item.picture;worn:root.item.labels;side:36px;letter:root.item.initial;
-        Tooltip {text:@markdown("\{root.item.author}");}
-    }
-    if root.identity: HorizontalLayout {
-        x:root.outgoing?14px:root.gap;y:root.inset;
-        width:parent.width - root.gap - 14px;height:21px;spacing:7px;
-        alignment:root.outgoing?LayoutAlignment.end:LayoutAlignment.start;
-        Rich {
-            value:root.item.author;size:13px;weight:610;ink:#435678;
-            width:min(self.content-width,232px,max(62px,parent.width - status.preferred-width - (root.decorated?135px:28px) - (root.item.platform!=""?23px:0px)));
-            Tooltip {text:@markdown("\{root.item.author}");}
-        }
-        if root.item.platform!="": DeviceMark {platform:root.item.platform;}
-        if root.decorated: Nameplate {labels:root.item.labels;compact:true;inline:true;width:self.inline-width;}
-        if root.item.pinned: Image {width:12px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.subtle;}
-        status:=Caption {text:root.stamp;font-size:11px;color:#64758d;}
-    }
     hover:=TouchArea {
+        if root.identity: Avatar {
+            x:root.outgoing?root.width - self.width - 15px:15px;y:root.inset + 1px;
+            picture:root.item.picture;worn:root.item.labels;side:38px;letter:root.item.initial;mine:root.item.mine;
+            Tooltip { ProfileTip {
+                labels:root.item.labels;name:root.item.author;letter:root.item.initial;picture:root.item.picture;
+                detail:root.item.mine?"@"+State.username+"  "+State.level:State.profile-detail(root.item.author-id, State.members);
+                platform:root.item.platform;
+            } }
+        }
+        if root.identity: Identity {
+            name:root.item.author;labels:root.item.labels;platform:root.item.platform;
+            outgoing:root.outgoing;pinned:root.item.pinned;
+            x:root.outgoing?14px:root.gap;y:root.inset;
+            width:parent.width - root.gap - 14px;
+        }
         surface:=Rectangle {
             width:root.topic?root.width:root.picture-only?root.photo-width:min(root.limit,max(40px,root.natural + root.pad-left + root.pad-right));
             x:root.topic?0px:root.outgoing?root.width - self.width - root.gap:root.gap;
@@ -152,12 +179,11 @@ component Message inherits Rectangle {
             border-bottom-left-radius:root.topic?12px:root.outgoing?15px:5px;
             border-bottom-right-radius:root.topic?12px:root.outgoing?5px:15px;
             skin:=Ornament {key:root.topic || root.picture-only?"":root.item.labels.bubble;opacity:0.19;}
-            if skin.skin.corner.still.width>0: ArtLayer {
-                x:parent.width - self.width;y:0px;width:18px;height:18px;art:skin.skin.corner;
-            }
             ContextMenuArea {
                 Menu {
                     MenuItem {title:"回复";enabled:State.can-send && !root.item.removed;activated=>{State.post("reply",root.item.key);}}
+                    MenuItem {title:"复制选中内容";enabled:body.selected;activated=>{body.copy-selection();}}
+                    MenuItem {title:"选择文本";enabled:root.item.plain!="";activated=>{body.select-text();}}
                     MenuItem {title:"复制消息";enabled:root.item.plain!="";activated=>{State.post("copy",root.item.key);}}
                     MenuItem {title:"子话题";enabled:State.can-start && !root.item.removed && State.topic.key=="";activated=>{State.post("thread",root.item.key);}}
                     MenuItem {title:root.item.pinned?"取消置顶":"频道置顶";enabled:State.can-pin && !root.item.removed && State.topic.key=="";activated=>{State.post("pin",root.item.key);}}
@@ -169,18 +195,21 @@ component Message inherits Rectangle {
                     padding-top:root.picture-only?0px:skin.ready?max(8px,skin.skin.top*1px):root.topic?15px:8px;
                     padding-bottom:root.picture-only?0px:skin.ready?max(8px,skin.skin.bottom*1px):root.topic?14px:8px;
                     if root.topic: HorizontalLayout {
-                        height:32px;spacing:7px;
-                        Avatar {picture:root.item.picture;worn:root.item.labels;letter:root.item.initial;mine:root.item.mine;side:31px;}
-                        Rich {
-                            value:root.item.author;size:14px;weight:650;ink:Colors.iris;
-                            width:min(self.content-width,180px,max(55px,surface.width - (root.decorated?280px:205px)));
-                            Tooltip {text:@markdown("\{root.item.author}");}
+                        height:root.decorated?44px:34px;spacing:11px;
+                        Rectangle {
+                            width:38px;
+                            Avatar {
+                                picture:root.item.picture;worn:root.item.labels;letter:root.item.initial;mine:root.item.mine;side:32px;
+                                Tooltip { ProfileTip {
+                                    labels:root.item.labels;name:root.item.author;letter:root.item.initial;picture:root.item.picture;
+                                    detail:root.item.mine?"@"+State.username+"  "+State.level:State.profile-detail(root.item.author-id, State.members);platform:root.item.platform;
+                                } }
+                            }
                         }
-                        if root.item.platform!="": DeviceMark {platform:root.item.platform;}
-                        if root.decorated: Nameplate {labels:root.item.labels;horizontal-stretch:1;}
-                        if !root.decorated: Rectangle {horizontal-stretch:1;}
+                        Rectangle {horizontal-stretch:1;
+                            Identity {name:root.item.author;labels:root.item.labels;platform:root.item.platform;}}
                         if root.item.owner: Caption {text:"楼主";font-size:12px;color:Colors.iris;}
-                        Caption {text:root.stamp;font-size:12px;}
+                        if hover.has-hover: Caption {text:root.stamp;font-size:12px;}
                         Caption {text:root.item.floor+" 楼";font-weight:650;color:Colors.ink;}
                     }
                     if root.item.quote!="": Rectangle {
@@ -192,24 +221,11 @@ component Message inherits Rectangle {
                         quote:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("locate",root.item.key);}}
                     }
                     if root.item.removed: Caption {text:"消息已撤回";font-italic:true;height:22px;}
-                    if root.item.emoji-line!="": Rich {value:root.item.emoji-line;size:15px;height:23px;}
-                    // Measure against the actual bubble width, including custom insets.
-                    if root.item.plain!="" && root.item.simple && root.item.emoji-line=="": Rectangle {
-                        height:plain.preferred-height;
-                        plain:=Text {
-                            width:surface.width - root.pad-left - root.pad-right;
-                            text:root.item.plain;wrap:word-wrap;
-                            line-height-factor:1.28;color:skin.ready?skin.skin.ink:Colors.ink;font-size:15px;
-                        }
-                    }
-                    if root.item.plain!="" && !root.item.simple: Rectangle {
-                        height:rich-body.preferred-height;
-                        rich-body:=StyledText {
-                            width:surface.width - root.pad-left - root.pad-right;
-                            text:root.item.body;default-color:skin.ready?skin.skin.ink:Colors.ink;default-font-size:15px;
-                            link-color:skin.ready && skin.skin.link!=skin.skin.ink?skin.skin.link:#0057b8;
-                            link-clicked(target)=>{State.pending-link=target;}
-                        }
+                    body:=SelectableBody {
+                        visible:root.item.plain!="";item:root.item;
+                        width:surface.width - root.pad-left - root.pad-right;
+                        ink:skin.ready?skin.skin.ink:Colors.ink;
+                        link:skin.ready && skin.skin.link!=skin.skin.ink?skin.skin.link:#0057b8;
                     }
                     for player in root.item.players: VideoSlot {
                         source:player;key:root.item.key;span:surface.width - root.pad-left - root.pad-right;
@@ -237,13 +253,15 @@ component Message inherits Rectangle {
                     }
                 }
             }
+            if skin.skin.corner.still.width>0: BubbleCorner {
+                art:skin.skin.corner;x:parent.width - self.width + 7px;y:-7px;
+            }
         }
-        if root.item.grouped && !root.topic &&
-            (root.item.edited || root.item.read!="" || hover.has-hover): Caption {
+        if !root.topic && (root.item.edited || root.item.read!="" || hover.has-hover): Caption {
             x:root.outgoing?surface.x - self.width - (hover.has-hover?42px:9px):surface.x + surface.width + (hover.has-hover?42px:9px);
             width:min(self.preferred-width,max(0px,root.width - surface.width - root.gap - 52px));
             y:surface.y + surface.height - 20px;height:17px;
-            text:root.stamp;font-size:11px;color:#64758d;
+            text:hover.has-hover?root.stamp:(root.item.edited?"已编辑 ":"")+root.item.read;font-size:11px;color:#64758d;
         }
         if !root.item.removed && hover.has-hover && State.can-send && !root.topic: Tool {
             x:root.outgoing?surface.x - 38px:surface.x + surface.width + 6px;
@@ -641,6 +659,36 @@ component DiscussionTools inherits HorizontalLayout {
     }
 }
 
+// A normal click still opens the thread. Selection is explicit on the list
+// so text controls never swallow the click used for navigation.
+component DiscussionText inherits Rectangle {
+    in property <string> value;
+    in property <bool> title;
+    in property <string> topic;
+    private property <bool> selecting;
+    private property <length> size:title?16px:14px;
+    private property <color> ink:title?Colors.ink:Colors.subtle;
+    private property <int> weight:title?700:400;
+    min-height:22px;
+    ContextMenuArea {
+        Menu {
+            MenuItem {title:"选择文本";activated=>{root.selecting=true;field.focus();field.select-all();}}
+            MenuItem {title:root.title?"复制标题":"复制摘要";activated=>{field.select-all();field.copy();field.clear-selection();}}
+            MenuItem {title:"复制选中内容";enabled:root.selecting && field.cursor-position-byte-offset!=field.anchor-position-byte-offset;activated=>{field.copy();}}
+        }
+        Rich {visible:!root.selecting;value:root.value;ink:root.ink;weight:root.weight;size:root.size;}
+        field:=TextInput {
+            visible:root.selecting;read-only:true;single-line:true;text-cursor-width:0px;
+            text:root.value;font-size:root.size;font-weight:root.weight;color:root.ink;
+            vertical-alignment:center;selection-background-color:Colors.iris;selection-foreground-color:white;
+            changed has-focus=>{if !self.has-focus {root.selecting=false;}}
+            changed text=>{self.clear-selection();self.clear-focus();root.selecting=false;}
+            key-pressed(e)=>{if e.text==Key.Escape {self.clear-focus();return accept;}return reject;}
+        }
+        if !root.selecting && root.topic!="": TouchArea {mouse-cursor:pointer;clicked=>{State.browse(State.browsing,root.topic);}}
+    }
+}
+
 component DiscussionRow inherits Rectangle {
     in property <Discussion> item;
     height:118px;
@@ -654,10 +702,10 @@ component DiscussionRow inherits Rectangle {
                 spacing:6px;height:32px;
                 if root.item.pinned: Image {width:15px;source:@image-url("../../assets/lucide/pin.svg");image-fit:contain;colorize:Colors.iris;}
                 if root.item.draft: Caption {text:"草稿";color:Colors.iris;font-size:13px;font-weight:660;}
-                Rich {value:root.item.title;weight:700;size:16px;horizontal-stretch:1;}
+                DiscussionText {value:root.item.title;topic:root.item.key;title:true;horizontal-stretch:1;}
                 DiscussionTools {item:root.item;}
             }
-            Rich {value:root.item.summary;ink:Colors.subtle;size:14px;}
+            DiscussionText {value:root.item.summary;topic:root.item.key;}
             HorizontalLayout {spacing:12px;height:22px;
                 Caption {text:root.item.tags;color:Colors.iris;horizontal-stretch:1;}
                 Caption {text:root.item.detail;font-size:12px;}
@@ -687,7 +735,7 @@ export component Conversation inherits VerticalLayout {
         Tool {icon:@image-url("../../assets/lucide/arrow-left.svg");label:"返回";
             clicked=>{if State.topic.key!="" {State.browse(State.browsing,"");} else {State.show-topics=false;}}
         }
-        Rich {value:State.topic.key!=""?State.topic.title:"子话题";weight:670;horizontal-stretch:1;}
+        DiscussionText {value:State.topic.key!=""?State.topic.title:"子话题";title:true;horizontal-stretch:1;}
         if State.topic.key!="": DiscussionTools {item:State.topic;}
     }
     if (State.forum && State.topic.key=="") || State.show-topics: VerticalLayout {

@@ -5,13 +5,18 @@ use crate::{ListRow, WardrobeRow};
 use rble_desktop::{AdminList, Command, ImportedCosmetic, MediaAction, Operation};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::PathBuf;
 
 mod edit;
+mod groups;
 mod studio;
+
+#[cfg(feature = "preview")]
+pub(crate) fn tune_preview(ui: &State, op: &str, value: &str) {
+    if let Some(field) = op.strip_prefix("tune:") {
+        edit::tune(ui, field, value).unwrap()
+    }
+}
 
 pub(super) fn bind_editor(ui: &State) {
     ui.on_catalog_design(studio::design);
@@ -33,6 +38,7 @@ pub(super) struct Catalog {
     pub(super) upload: Option<String>,
     entries: Vec<Value>,
     member: Option<u64>,
+    groups: Option<groups::Groups>,
     cursor: u64,
     more: bool,
     editing: Option<u64>,
@@ -88,6 +94,8 @@ impl Catalog {
         *self = Self::default();
         ui.set_catalog_rows(ModelRc::default());
         ui.set_catalog_member("".into());
+        ui.set_catalog_group_name("".into());
+        ui.set_catalog_groups(ModelRc::default());
         ui.set_catalog_target("".into());
         ui.set_catalog_days("".into());
         ui.set_catalog_busy(false);
@@ -248,6 +256,7 @@ impl Catalog {
                     item: ListRow {
                         key: id(v).to_string().into(),
                         title: title.into(),
+                        badge: v["role_bound"] == true,
                         subtitle: format!("{slot} · {state} · #{}", id(v)).into(),
                         active,
                         ..Default::default()
@@ -314,6 +323,22 @@ impl Controller {
         ui.set_catalog_busy(false);
         let target = self.catalog.after_write.take();
         let Some(data) = data else { return };
+        if let Some(groups) = self.catalog.groups.as_mut() {
+            if target.is_some() {
+                let count = data["affected"].as_u64();
+                ui.set_message(
+                    count
+                        .map(|n| format!("已更新 {n} 位成员的装扮。"))
+                        .unwrap_or_else(|| "已解除用户组绑定。".into())
+                        .into(),
+                );
+                groups.open(&ui);
+                self.dispatch_catalog(Operation::RoleGrants);
+            } else {
+                groups.render(&ui, &data);
+            }
+            return;
+        }
         if let Some(member) = target {
             self.catalog.close_editor(&ui);
             self.list_catalog(member, false);
@@ -360,6 +385,10 @@ impl Controller {
             return self.admin_error("请先修正样式 JSON");
         };
         if index == 0 {
+            if ui.get_catalog_kind() == 4 {
+                studio::fit_guides(&asset, &mut style);
+                ui.set_catalog_style(pretty(&style));
+            }
             Catalog::picture(&ui, &asset);
             ui.set_catalog_illustrated(true);
             studio::remember(&ui, &asset, &style, &asset, layer);
@@ -437,6 +466,34 @@ impl Controller {
             }
             return;
         }
+        if let Some(groups) = self.catalog.groups.as_mut() {
+            if !ui.get_can_grant() {
+                return;
+            }
+            match action {
+                "back" | "load" => {
+                    self.catalog.groups = None;
+                    ui.set_catalog_group_name("".into());
+                    ui.set_catalog_groups(ModelRc::default());
+                    ui.set_catalog_days("".into());
+                }
+                "refresh" => {
+                    groups.open(&ui);
+                    self.dispatch_catalog(Operation::RoleGrants);
+                }
+                "bind" | "individual" | "unbind" => {
+                    match groups.review(action, value, &ui.get_catalog_days()) {
+                        Ok((operation, note)) => {
+                            ui.set_catalog_confirm(note.into());
+                            self.catalog.review = Some((operation, None));
+                        }
+                        Err(reason) => self.admin_error(reason),
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(field) = action.strip_prefix("tune:") {
             if ui.get_catalog_edit()
                 && ui.get_can_catalog()
@@ -483,7 +540,13 @@ impl Controller {
             "kind" if !ui.get_catalog_existing() => {
                 if let Some((kind, _)) = KINDS.get(ui.get_catalog_kind() as usize) {
                     ui.set_catalog_slot(0);
-                    ui.set_catalog_style(pretty(&style(kind)));
+                    let mut options = style(kind);
+                    if *kind == "chat_bubble"
+                        && let Some(asset) = json_object(&ui.get_catalog_asset())
+                    {
+                        studio::fit_guides(&asset, &mut options);
+                    }
+                    ui.set_catalog_style(pretty(&options));
                     ui.set_catalog_title("".into());
                     ui.set_catalog_color("#394CC2".into());
                     ui.set_catalog_illustrated(!ui.get_catalog_asset().is_empty());
@@ -507,6 +570,14 @@ impl Controller {
                     return self.dispatch_catalog(operation);
                 }
             }
+            "groups" if ui.get_can_grant() && self.catalog.member.is_none() => {
+                let Some(item) = item else { return };
+                let mut groups = groups::Groups::new(&item);
+                ui.set_catalog_days("".into());
+                groups.open(&ui);
+                self.catalog.groups = Some(groups);
+                return self.dispatch_catalog(Operation::RoleGrants);
+            }
             "grant" if ui.get_can_grant() && self.catalog.member.is_none() => {
                 let Some(member) = number(&ui.get_catalog_target()) else {
                     return self.admin_error("请填写成员 ID。");
@@ -514,17 +585,9 @@ impl Controller {
                 let Some(item) = item.filter(|it| it["active"] == true) else {
                     return;
                 };
-                let days = ui.get_catalog_days();
-                let (expiry, note) = if days.trim().is_empty() {
-                    (None, "长期".into())
-                } else {
-                    let Some(n) = number(&days).filter(|n| *n <= 36500) else {
-                        return self.admin_error("请填写 1 至 36500 天，或留空。");
-                    };
-                    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-                        return self.admin_error("请检查系统时间。");
-                    };
-                    (Some((now.as_secs() + n * 86400) as i64), format!("{n} 天"))
+                let (expiry, note) = match groups::expiry(&ui.get_catalog_days()) {
+                    Ok(v) => v,
+                    Err(reason) => return self.admin_error(reason),
                 };
                 (
                     Operation::Grant {
@@ -540,7 +603,9 @@ impl Controller {
                 )
             }
             "revoke" if ui.get_can_grant() && self.catalog.member.is_some() => {
-                let Some(item) = item else { return };
+                let Some(item) = item.filter(|v| v["role_bound"] != true) else {
+                    return;
+                };
                 let member = self.catalog.member.unwrap_or_default();
                 (
                     Operation::RevokeGrant { id: id(&item) },

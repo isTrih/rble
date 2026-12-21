@@ -160,6 +160,47 @@ impl Controller {
                 }
             }
             Job::Roles => self.manager.assignments(&form, &data),
+            Job::Batch => {
+                if page != USERS
+                    || !self.manager.access.has(4)
+                    || self.manager.page.batch.users.is_empty()
+                {
+                    return;
+                }
+                let roles = rows(&data, "roles")
+                    .filter(|v| id(v) > 2 && self.manager.access.edits_role(v))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if roles.is_empty() {
+                    return issue(&ui, "没有可管理的自建用户组。");
+                }
+                self.manager.page.batch.begin(&form, &roles);
+                self.manager.page.roles = roles;
+            }
+            Job::Voice(member) => {
+                if page != USERS
+                    || !self.manager.page.selected.as_ref().is_some_and(|v| {
+                        id(v) == member && members::movable(v, &self.manager.access)
+                    })
+                {
+                    return;
+                }
+                let choices = rows(&data, "destinations")
+                    .filter(|v| !text(v, "instance").is_empty())
+                    .map(|v| ListRow {
+                        key: text(v, "instance").into(),
+                        title: text(v, "name").into(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>();
+                if choices.is_empty() || text(&data, "visit").is_empty() {
+                    return issue(&ui, "没有可移入的语音频道。");
+                }
+                form.set_assignments(model(choices));
+                form.set_voice_source(text(&data, "name").into());
+                form.set_moving(true);
+                self.manager.page.voice = data;
+            }
             Job::Save => {
                 form.set_dirty(false);
                 let field = if page == INVITES { "code" } else { "resetCode" };
@@ -190,7 +231,22 @@ impl Controller {
                     return;
                 }
                 ui.set_error(false);
-                ui.set_message("操作已完成。".into());
+                let mut result = "操作已完成。".to_string();
+                if form.get_batch() {
+                    self.manager.page.batch = Default::default();
+                    self.manager.page.batch.members(&form);
+                    form.set_batch(false);
+                    result = format!(
+                        "已调整 {} 位成员，{} 位无需更改。",
+                        number(&data, "affected"),
+                        number(&data, "unchanged")
+                    );
+                } else if form.get_moving() {
+                    self.manager.page.voice = Value::Null;
+                    form.set_moving(false);
+                    result = "已移入所选语音频道。".into();
+                }
+                ui.set_message(result.into());
                 self.load_console(false);
             }
         }
@@ -276,6 +332,8 @@ impl Controller {
                     | "enable"
                     | "signout"
                     | "voice-mute"
+                    | "destinations"
+                    | "batch"
                     | "assignments"
                     | "assign"
                     | "unassign"
@@ -283,7 +341,101 @@ impl Controller {
         {
             return issue(&ui, "请先保存资料，或刷新以放弃修改。");
         }
+        if page == USERS && form.get_batch() {
+            let batch = &mut self.manager.page.batch;
+            match op {
+                "keep" | "join" | "leave" => {
+                    if let Err(note) = batch.change(&form, &self.manager.page.roles, op, key) {
+                        issue(&ui, note)
+                    }
+                }
+                "apply-batch" => match batch.review(&self.manager.page.roles, &self.manager.access)
+                {
+                    Ok((action, title)) => self.manager.ask(
+                        &form,
+                        Proposal::Change(action),
+                        &title,
+                        "仅分组发生变化的成员需要重新登录，正在进行的通话会断开。",
+                        true,
+                    ),
+                    Err(note) => issue(&ui, note),
+                },
+                "back" => self.manager.select(&ui, &form, &form.get_selected()),
+                _ => {}
+            }
+            return;
+        }
         match op {
+            "mark" | "clear-marks"
+                if page == USERS && self.manager.access.has(1) && self.manager.access.has(4) =>
+            {
+                if op == "clear-marks" {
+                    self.manager.page.batch = Default::default();
+                } else {
+                    let Some(user) =
+                        self.manager.page.items.iter().find(|r| {
+                            Some(id(r)) == positive(key) && id(r) != self.account_id as u64
+                        })
+                    else {
+                        return;
+                    };
+                    if let Err(note) = self.manager.page.batch.toggle(user) {
+                        return issue(&ui, note);
+                    }
+                }
+                self.manager.page.batch.members(&form);
+            }
+            "batch"
+                if page == USERS
+                    && self.manager.access.has(4)
+                    && self.manager.access.has(1)
+                    && !self.manager.page.batch.users.is_empty() =>
+            {
+                self.send_admin(
+                    Operation::List {
+                        resource: AdminList::Roles,
+                        cursor: 0,
+                        q: String::new(),
+                        user: None,
+                    },
+                    Job::Batch,
+                );
+            }
+            "destinations"
+                if page == USERS
+                    && self
+                        .manager
+                        .page
+                        .selected
+                        .as_ref()
+                        .is_some_and(|v| members::movable(v, &self.manager.access)) =>
+            {
+                self.send_admin(
+                    Operation::VoiceDestinations { id: member },
+                    Job::Voice(member),
+                );
+            }
+            "move"
+                if page == USERS
+                    && form.get_moving()
+                    && self
+                        .manager
+                        .page
+                        .selected
+                        .as_ref()
+                        .is_some_and(|v| members::movable(v, &self.manager.access)) =>
+            {
+                match members::destination(member, &self.manager.page.voice, key) {
+                    Ok((action, note)) => self.manager.ask(
+                        &form,
+                        Proposal::Change(action),
+                        &format!("移动「{}」的语音？", form.get_title()),
+                        &note,
+                        false,
+                    ),
+                    Err(reason) => issue(&ui, reason),
+                }
+            }
             "search" if matches!(page, USERS | MEDIA) => {
                 if form.get_dirty() {
                     return issue(&ui, "请先保存修改，或刷新以放弃修改。");
@@ -343,6 +495,8 @@ impl Controller {
                 );
             }
             "back" if page == USERS => {
+                form.set_moving(false);
+                self.manager.page.voice = Value::Null;
                 form.set_showing_roles(false);
                 form.set_showing_history(false);
                 self.manager.page.history.clear();

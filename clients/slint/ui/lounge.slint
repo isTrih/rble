@@ -1,7 +1,8 @@
-import { Rail } from "sidebar.slint";
+import { Rail, MenuRow } from "sidebar.slint";
 import { Ornament, BadgeIcon } from "ornaments.slint";
 import { ListView, Slider, ScrollView } from "std-widgets.slint";
-import { DeviceMark, Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint, Nameplate } from "controls.slint";
+import { Identity, ProfileTip } from "identity.slint";
+import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint } from "controls.slint";
 import { State, Member } from "state.slint";
 import { Library } from "library.slint";
 import { Settings } from "settings.slint";
@@ -32,24 +33,6 @@ component ConversationMark inherits Rectangle {
     }
 }
 
-component MenuRow inherits Rectangle {
-    in property <string> label;
-    in property <image> icon;
-    in property <bool> destructive;
-    callback clicked();
-    function activate(){State.account-menu=false;root.clicked();}
-    height:43px;
-    accessible-role:button;accessible-label:label;accessible-action-default=>{self.activate();}
-    background:tap.pressed?Colors.lilac:focus.has-focus || tap.has-hover?Colors.base:transparent;
-    HorizontalLayout {
-        padding-left:21px;spacing:18px;padding-right:15px;
-        Image {width:20px;image-fit:contain;source:root.icon;colorize:root.destructive?Colors.warning:Colors.subtle;}
-        Caption {text:root.label;color:root.destructive?Colors.warning:Colors.ink;font-weight:520;font-size:15px;horizontal-stretch:1;}
-    }
-    focus:=FocusScope {key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.activate();return accept;}return reject;}}
-    tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.activate();}}
-}
-
 component AccountMenu inherits Rectangle {
     background:white;
     TouchArea {}
@@ -66,12 +49,8 @@ component AccountMenu inherits Rectangle {
             content-width:self.visible-width;
             VerticalLayout {
                 alignment:start;padding-top:6px;
-                MenuRow {label:"个人资料";icon:@image-url("../../assets/lucide/user-round.svg");clicked=>{State.open(1);}}
-                MenuRow {label:"装扮";icon:@image-url("../../assets/lucide/palette.svg");clicked=>{State.open(2);}}
+                MenuRow {label:"设置";icon:@image-url("../../assets/lucide/settings.svg");clicked=>{if !State.settings-open {State.open(5);}}}
                 if State.media-ready: MenuRow {label:"服务器文件";icon:@image-url("../../assets/lucide/folder.svg");clicked=>{State.library("root","");}}
-                MenuRow {label:"登录设备";icon:@image-url("../../assets/lucide/monitor.svg");clicked=>{State.open(3);}}
-                MenuRow {label:"连接记录";icon:@image-url("../../assets/lucide/globe.svg");clicked=>{State.open(4);}}
-                MenuRow {label:"音频与显示";icon:@image-url("../../assets/lucide/settings-2.svg");clicked=>{State.open(5);}}
                 if State.can-admin: MenuRow {label:"管理中心";icon:@image-url("../../assets/lucide/shield-check.svg");clicked=>{State.open(20);}}
                 Rectangle {height:1px;background:Colors.rule;}
                 MenuRow {label:"关于与更新";icon:@image-url("../../assets/lucide/info.svg");clicked=>{State.about=true;}}
@@ -84,30 +63,34 @@ component AccountMenu inherits Rectangle {
 component Person inherits Rectangle {
     in property <Member> member;
     private property <bool> expanded:false;
-    private property <bool> decorated:member.labels.title!="" || member.labels.badges.length>0;
+    private property <bool> decorated:member.labels.badges.length>0;
     private property <length> header-height:decorated?85px:65px;
     private property <length> badge-height:member.labels.badges.length * 22px;
     height:root.header-height + (expanded?73px+badge-height:1px);
     background:member.talking?#e6f9f1:expanded||touch.has-hover?#f1f3fc:transparent;
     border-radius:12px;
     if root.expanded && member.labels.profile!="": Ornament {key:root.member.labels.profile;cover:true;opacity:0.12;}
+    touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:root.member.id>0?pointer:default;
+        clicked=>{if root.member.id>0 {root.expanded=!root.expanded;}}
+    }
     HorizontalLayout {
         y:0px;height:root.header-height;padding-left:10px;padding-right:10px;spacing:9px;
-        Rectangle {width:35px;Avatar {picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;}}
+        Rectangle {width:35px;
+            Avatar {picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;
+                Tooltip {ProfileTip {labels:root.member.labels;name:root.member.name;letter:root.member.letter;picture:root.member.picture;
+                    detail:"@"+root.member.username+root.member.level;platform:root.member.platform;}}
+            }
+        }
         VerticalLayout {
             horizontal-stretch:1;alignment:center;spacing:3px;
-            HorizontalLayout {height:22px;spacing:5px;
-                Rich {value:root.member.name;size:14px;weight:610;horizontal-stretch:1;}
-                if root.member.platform!="": DeviceMark {platform:root.member.platform;}
-                if root.member.mine: Caption {text:"我";font-size:11px;color:Colors.iris;}
-            }
-            if root.decorated: Nameplate {labels:root.member.labels;compact:true;}
+            Identity {name:root.member.name;labels:root.member.labels;platform:root.member.platform;}
             HorizontalLayout {height:18px;spacing:4px;
                 Rich {horizontal-stretch:1;value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;}
                 if State.member-quality && root.member.connection.grade>0: Text {
                     text:root.member.connection.delay;font-size:11px;font-weight:600;
                     color:root.member.connection.grade==1?#147354:root.member.connection.grade==2?#965607:#bb324a;
                     vertical-alignment:center;
+                    Tooltip {text:@markdown("\{root.member.connection.details}");}
                 }
             }
         }
@@ -117,15 +100,11 @@ component Person inherits Rectangle {
                 root.member.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
         }
     }
-    touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:root.member.id>0?pointer:default;
-        clicked=>{if root.member.id>0 {root.expanded=!root.expanded;}}
-        Tooltip {text:State.member-quality?@markdown("\{root.member.connection.details}"):@markdown("");}
-    }
     if root.expanded: VerticalLayout {
         y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;
         for name[index] in root.member.labels.badges: HorizontalLayout {
             height:22px;spacing:6px;
-            Rectangle {width:16px;BadgeIcon {key:root.member.labels.badge-art[index];}}
+            BadgeIcon {key:root.member.labels.badge-art[index];label:name;limit:82px;}
             Rich {
                 value:name;size:12px;ink:#176c59;horizontal-stretch:1;
                 Tooltip {text:@markdown("\{name}");}
@@ -305,9 +284,8 @@ export component Lounge inherits Rectangle {
                 }
             }
             if State.panel==7: Library {}
-            if State.panel!=0 && State.panel!=7: VerticalLayout {
-                padding:28px;
-                Settings {}
+            if State.settings-open: Rectangle {
+                Settings {x:28px;y:28px;width:parent.width - 56px;height:parent.height - 56px;}
             }
         }
     }

@@ -123,6 +123,7 @@ impl Access {
         };
         record.key = key.to_string().into();
         record.badge = match page {
+            USERS => v["can_assign_roles"] != true || key == self.account as u64,
             ROLES => !self.edits_role(v),
             RULES => !self.overrides(
                 i32::from(text(v, "subject") == "user"),
@@ -284,6 +285,7 @@ impl Manager {
                 form.set_disabled(v["disabled"] == true);
                 form.set_can_voice_mute(v["can_voice_mute"] == true && !me);
                 form.set_voice_muted(v["voice_muted"] == true);
+                form.set_can_move(members::movable(v, &self.access));
                 form.set_editable(self.access.has(2) && !me);
                 let mut details = vec![line("成员 ID", selected)];
                 if self.access.has(1) {

@@ -100,10 +100,12 @@ internal enum class Tool(val label: String, val bit: Int = -1, val resource: Str
     Releases("版本分发", 15), Plugins("插件", 16), Bots("机器人", 17),
     Config("客户端云控", 14), Status("运行状态", 22), Audit("操作审计", 7, "audit"), Member("成员详情"), Level("等级与经验"), Assign("分配角色", resource = "roles"),
     Grants("发放与回收", resource = "grants"), History("连接记录"), Invite("新建邀请"),
+    Batch("批量管理用户组", 4, "roles"), Move("移动语音频道", 2), GroupGifts("按组发放装扮", 6, "catalog"),
     Role("角色设置"), Rule("访问规则"), Asset("装扮设置"), Layout("频道排版"), Channel("频道设置")
 }
 
 internal class Panel(val tool: Tool, item: JSONObject = JSONObject()) {
+    val selected = mutableStateMapOf<Long, String>()
     var row by mutableStateOf(item)
     val page = AdminList(tool.resource, item.rowId.takeIf { tool == Tool.Grants })
 }
@@ -118,7 +120,9 @@ internal class AdminHub(val actor: Account, private val scope: CoroutineScope, v
     var secret by mutableStateOf<JSONObject?>(null)
     var foreground = false
     var busy by mutableStateOf(false)
-    fun open(tool: Tool, item: JSONObject = JSONObject()) { stack.add(Panel(tool, item)) }
+    fun open(tool: Tool, item: JSONObject = JSONObject()) {
+        if (!busy && (tool.bit < 0 || actor.has(tool.bit))) stack.add(Panel(tool, item))
+    }
     var interceptBack: (() -> Unit)? = null
     fun back() {
         if (busy) return
@@ -265,7 +269,7 @@ internal fun Management(state: CallState, account: Account, close: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = hub::back) { Glyph(R.drawable.ic_arrow_left, "返回") }
                     Text(tool.label, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    if (tool.resource.isNotEmpty() || tool == Tool.Status) TextButton(onClick = { page.revision++ }) { Text("刷新") }
+                    if (tool.resource.isNotEmpty() || tool == Tool.Status || tool == Tool.Move) TextButton(enabled = !hub.busy, onClick = { page.revision++ }) { Text("刷新") }
                 }
                 if (hub.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (state.notice.isNotEmpty()) Text(state.notice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -289,6 +293,9 @@ internal fun Management(state: CallState, account: Account, close: () -> Unit) {
                             Tool.Role -> EditRole(hub)
                             Tool.Rule -> EditRule(hub, state.places.orEmpty())
                             Tool.Grants -> MemberGrants(hub)
+                            Tool.GroupGifts -> GroupGifts(hub)
+                            Tool.Move -> VoiceDestination(hub)
+                            Tool.Batch -> BatchMemberships(hub)
                             Tool.Asset -> EditAsset(hub)
                             Tool.Channels, Tool.Channel, Tool.Layout -> ChannelTools(hub, state)
                             else -> AdminRows(hub)
@@ -356,7 +363,7 @@ private fun AdminHome(hub: AdminHub) {
     AdminForm {
         fun allowed(tool: Tool) = tool.bit >= 0 && user.has(tool.bit)
         val groups = listOf(listOf(Tool.Users, Tool.Invites, Tool.Roles, Tool.Rules),
-            listOf(Tool.Channels, Tool.Assets, Tool.Config, Tool.Releases, Tool.Media), listOf(Tool.Plugins, Tool.Bots), listOf(Tool.Status, Tool.Audit))
+            listOf(Tool.Channels, Tool.Assets, Tool.GroupGifts, Tool.Config, Tool.Releases, Tool.Media), listOf(Tool.Plugins, Tool.Bots), listOf(Tool.Status, Tool.Audit))
         groups.forEach { group ->
             if (group.any(::allowed)) Pane {
                 group.filter(::allowed).forEach { item -> AdminLine(item.label) { hub.open(item) } }

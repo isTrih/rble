@@ -124,7 +124,18 @@ internal data class Chat(
     }
 }
 internal data class Device(val id: String, val name: String, val current: Boolean, val expires: Long)
-internal data class Grant(val id: Long, val kind: String, val name: String, val art: DecorationKey? = null)
+internal data class Grant(val id: Long, val cosmetic: Long, val kind: String, val name: String, val art: DecorationKey? = null) {
+    val ordered get() = kind == "title" || kind == "badge"
+
+    fun toggle(grants: List<Grant>, worn: List<Long>): List<Long>? {
+        if (id in worn) return worn - id
+        // A group and an individual grant can refer to the same item.
+        val byId = grants.associateBy { it.id }
+        val kept = worn.filterNot { key -> byId[key]?.let { it.cosmetic == cosmetic || (!ordered && it.kind == kind) } == true }
+        if (ordered && kept.count { byId[it]?.kind == kind } >= 16) return null
+        return kept + id
+    }
+}
 internal data class Connection(val id: Long, val time: Long, val source: String, val ip: String, val region: String)
 
 internal data class ThemeMotion(val path: String, val width: Int, val height: Int, val columns: Int, val delays: List<Long>)
@@ -432,7 +443,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         change { it.copy(devices = devices) }
     }
     "inventory" -> {
-        val grants = event.rows("items") { Grant(it.getLong("grant_id"), it.text("kind"), it.text("name"), it.decorationKey()?.takeIf { k -> k.revision > 0 }) }
+        val grants = event.rows("items") { Grant(it.getLong("grant_id"), it.getLong("cosmetic_id"), it.text("kind"), it.text("name"), it.decorationKey()?.takeIf { k -> k.revision > 0 }) }
         change { it.copy(grants = grants, worn = event.ids("equipped")) }
     }
     "debug" -> {

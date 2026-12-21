@@ -36,7 +36,9 @@ internal fun MemberGrants(hub: AdminHub) {
         item { Small("已持有") }
         items(granted.rows, key = { "grant" + it.rowId }) { item ->
             Pane {
-                AdminLine(item.text("name"), if (item.isNull("expires_at")) "长期有效" else item.dateOf("expires_at")) {
+                val expiry = if (item.isNull("expires_at")) "长期有效" else item.dateOf("expires_at")
+                if (item.optBoolean("role_bound")) AdminLine(item.text("name"), "随组发放 · $expiry")
+                else AdminLine(item.text("name"), expiry) {
                     hub.ask("回收并立即卸下 " + item.text("name") + "？") {
                         hub.submit(obj("kind" to "revoke_grant", "id" to item.rowId), false)
                     }
@@ -90,6 +92,21 @@ internal fun EditAsset(hub: AdminHub) {
     var preview by remember { mutableStateOf(false) }
     var manual by remember { mutableStateOf(false) }
     var thumbnail by remember { mutableStateOf<String?>(null) }
+    var thumbnailKey by remember { mutableStateOf("") }
+    val edges = remember(style) {
+        style.asObject()?.optJSONArray("insets")?.takeIf { it.length() == 4 }?.let { values ->
+            List(4) { values.optInt(it, -1) }.takeIf { result -> result.all { it in 0..8191 } }
+        }
+    }
+    fun fitArtwork() {
+        if (kind != "chat_bubble") return
+        val metadata = style.asObject() ?: return
+        val values = metadata.optJSONArray("insets")?.takeIf { it.length() == 4 } ?: return
+        val old = List(4) { values.optInt(it, -1) }
+        if (old.any { it !in 0..8191 }) return
+        val fitted = old.fitGuides(width.toIntOrNull() ?: return, height.toIntOrNull() ?: return)
+        if (fitted != old) style = metadata.put("insets", JSONArray(fitted)).toString(2)
+    }
     val resolver = LocalContext.current.contentResolver
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null || Calls.current.account?.id != hub.actor.id) return@rememberLauncherForActivityResult
@@ -98,6 +115,7 @@ internal fun EditAsset(hub: AdminHub) {
             base = item.getString("static_key")
             width = item.getInt("width").toString()
             height = item.getInt("height").toString()
+            fitArtwork()
             format = item.getString("static_format")
             animation = item.text("animated_key")
             motion = item.text("animated_format").ifBlank { "animated_webp" }
@@ -105,6 +123,7 @@ internal fun EditAsset(hub: AdminHub) {
             props.put("looping", animation.isNotEmpty())
             props.put("duration_ms", item.getJSONObject("render").number("duration_ms"))
             render = props.toString(2)
+            thumbnailKey = base
             thumbnail = uploaded.text("preview").takeIf { it.startsWith('/') }
             preview = false
         }) { resolver.openInputStream(uri) }
@@ -116,6 +135,8 @@ internal fun EditAsset(hub: AdminHub) {
         val body = obj("name" to name, "kind" to kind, "active" to active, "description" to description,
             "sort_order" to (order.toIntOrNull() ?: return null), "style" to (style.asObject() ?: return null))
         if (!needsImage) return body
+        if (kind == "chat_bubble" && (edges == null || edges[1] + edges[3] >= (width.toIntOrNull() ?: 0) ||
+            edges[0] + edges[2] >= (height.toIntOrNull() ?: 0))) return null
         val still = obj("static_key" to base.trim(), "static_format" to format,
             "width" to (width.toIntOrNull() ?: return null), "height" to (height.toIntOrNull() ?: return null),
             "render" to (render.asObject() ?: return null))
@@ -126,6 +147,7 @@ internal fun EditAsset(hub: AdminHub) {
         Choices("类型", kind, categories, !original.has("id") && !MediaFiles.importingArt) {
             kind = it
             style = template(it)
+            fitArtwork()
             illustrated = base.isNotBlank()
         }
         AdminField("名称", name) { name = it }
@@ -150,19 +172,19 @@ internal fun EditAsset(hub: AdminHub) {
                         .clickable { setColor(hex) }.padding(9.dp).background(checkNotNull(hex.titleInk()), CircleShape))
                 }
             }
-            if (title.isNotBlank()) Nameplate(Worn(title = Emblem(null, title, color.titleInk())), all = true)
+            if (title.isNotBlank()) Nameplate(Worn(titles = listOf(Emblem(null, title, color.titleInk()))), all = true)
             Option("使用图片底板", illustrated) { if (!MediaFiles.importingArt) illustrated = it }
         }
         AdminField("说明", description, 4) { description = it }
         AdminField("排序", order) { order = it }
         Option("上架", active) { active = it }
         if (needsImage && Calls.current.media) {
+            val local = thumbnail.takeIf { base == thumbnailKey }
+            val existing = if (local == null && original.optBoolean("active") && base == asset.text("static_key"))
+                decoration(original.decorationKey())?.base?.path else null
+            val path = local ?: existing
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val local = thumbnail
-                if (local != null) ThemeArtwork(local, Modifier.size(46.dp), cover = false)
-                else if (original.optBoolean("active") && base == asset.text("static_key")) {
-                    decoration(original.decorationKey())?.let { Art(it.base, Modifier.size(46.dp)) }
-                }
+                if (path != null) ThemeArtwork(path, Modifier.size(46.dp), cover = false, contain = true)
                 if (MediaFiles.importingArt) {
                     CircularProgressIndicator(Modifier.size(20.dp))
                     TextButton(onClick = MediaFiles::cancel) { Text("取消上传") }
@@ -174,6 +196,14 @@ internal fun EditAsset(hub: AdminHub) {
                 if (base.isNotBlank()) Small("$width × $height · " + if (animation.isEmpty()) format.uppercase() else "动效")
             }
             if (base.isBlank()) Small("选取后直传素材，动态 WebP 自动生成静态首帧。")
+            val w = width.toIntOrNull() ?: 0
+            val h = height.toIntOrNull() ?: 0
+            if (kind == "chat_bubble" && path != null && edges != null && w in 1..4096 && h in 1..4096) {
+                SliceEditor(path, w, h, edges.fitGuides(w, h)) { values ->
+                    style.asObject()?.let { style = it.put("insets", JSONArray(values)).toString(2) }
+                }
+                if (edges[1] + edges[3] >= w || edges[0] + edges[2] >= h) Small("九宫格中心至少要保留一个像素。")
+            }
         }
         TextButton(onClick = { manual = !manual }) { Text(if (manual) "收起手动配置" else "手动配置") }
         if (manual && needsImage) {

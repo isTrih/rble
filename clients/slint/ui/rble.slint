@@ -10,7 +10,7 @@ export { LoginWindow } from "signin.slint";
 export { VoiceWindow } from "voice.slint";
 export { AdminWindow } from "management.slint";
 export { Console, PermissionRow, AdminSection } from "access.slint";
-export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, Post, Attachment, ArtworkLayer, Skin, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
+export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, WornTitle, Post, Attachment, ArtworkLayer, Skin, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
 
 export component MainWindow inherits Window {
     title:"Rble";
@@ -31,11 +31,18 @@ export component MainWindow inherits Window {
             init=>{self.focus();}
             // Closing a transient view destroys its focus item, including after
             // restoring the tray window. Keep the global shortcuts reachable.
-            private property <bool> covered:!State.painting || State.viewer || State.new-chat ||
+            private property <bool> overlay-open:!State.painting || State.viewer || State.new-chat ||
                 State.about || State.confirm-logout || State.removing!="" || State.discard!="" ||
-                State.pending-link!="" || State.panel!=0 || State.update-open;
+                State.pending-link!="" || State.update-open;
+            private property <bool> covered:self.overlay-open || State.panel!=0;
             changed covered=>{if !self.covered {self.focus();}}
             capture-key-pressed(e)=>{
+                if !self.covered && !State.account-menu && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="," {
+                    State.open(5);return accept;
+                }
+                if e.text==Key.Escape && State.settings-open && !State.account-menu && !self.overlay-open && !State.profile-saving && !State.applying {
+                    State.open(0);return accept;
+                }
                 if e.text==Key.Escape && State.account-menu {State.account-menu=false;return accept;}
                 if e.text==Key.Escape && State.details && !State.finding && State.panel==0 && !State.viewer && !State.new-chat && !State.about && !State.picker && State.pending-link=="" {
                     State.show-details(false);return accept;

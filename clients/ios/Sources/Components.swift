@@ -116,9 +116,10 @@ struct Nameplate: View {
             let badges = equipment.badges
             if equipment.nameplate != nil || !badges.isEmpty {
                 HStack(alignment: .center, spacing: 6) {
-                    if let title = equipment.title?.first, title.text != nil {
+                    ForEach(equipment.titles.prefix(2)) { title in
                         TitlePlate(item: title).lineLimit(1)
                     }
+                    if equipment.titles.count > 2 { Text("+\(equipment.titles.count - 2)").fixedSize() }
                     if let first = badges.first?.text {
                         HStack(spacing: 3) {
                             Emblem(key: badges.first?.art)
@@ -162,11 +163,11 @@ struct Avatar: View {
                     DecorationReader(key: key) { skin in
                         if let skin {
                             ZStack {
-                                ArtworkView(art: skin.base)
+                                ArtworkView(art: skin.base, allowOverflow: true).aspectRatio(skin.base.ratio, contentMode: .fit)
                                 ForEach(Array(skin.layers.enumerated()), id: \.offset) { _, image in
-                                    ArtworkView(art: image)
+                                    ArtworkView(art: image, allowOverflow: true).aspectRatio(image.ratio, contentMode: .fit)
                                 }
-                            }.frame(width: size * 1.16, height: size * 1.16)
+                            }.frame(width: size * 1.38, height: size * 1.38)
                         }
                     }
                 }

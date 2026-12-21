@@ -54,7 +54,7 @@ internal enum class InboxFilter(val label: String) {
         var heading: Place? = null
         for (place in places) {
             if (place.id == null) {
-                if (this == Channels) heading = place
+                if (this == Channels || this == All) heading = place
                 continue
             }
             val include = when (this) {
@@ -71,7 +71,7 @@ internal enum class InboxFilter(val label: String) {
             heading = null
             result.add(place)
         }
-        if (this != Channels) result.sortByDescending { it.latestId }
+        if (this != Channels && this != All) result.sortByDescending { it.latestId }
         return result
     }
 }

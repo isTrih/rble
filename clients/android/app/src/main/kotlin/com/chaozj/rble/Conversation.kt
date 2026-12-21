@@ -188,8 +188,36 @@ internal fun DeviceMark(platform: String?) {
 
 @Composable
 private fun MessagePortrait(item: Message, show: Boolean) {
-    if (show) Monogram(item.nickname, size = 32, asset = item.avatar, worn = item.worn)
-    else Spacer(Modifier.width(32.dp))
+    if (show) Monogram(item.nickname, size = 38, asset = item.avatar, worn = item.worn)
+    else Spacer(Modifier.width(38.dp))
+}
+
+@Composable
+private fun AuthorLines(item: Message, outgoing: Boolean, original: Boolean) {
+    var expanded by remember(item.author) { mutableStateOf(false) }
+    val titles = item.worn.titles
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val span = maxWidth
+        val limit = minOf(88.dp, span * 0.26f)
+        val count = minOf(if (span < 238.dp) 1 else 2, titles.size)
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (count > 0) Row(Modifier.clickable { expanded = true }, horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    titles.take(count).forEach { TitlePlate(it, limit) }
+                    if (titles.size > count) Text("+${titles.size - count}", style = MaterialTheme.typography.labelSmall)
+                }
+                Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurfaceVariant, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                DeviceMark(item.platform)
+                if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 14, colors.primary)
+                if (original) Text("楼主", color = colors.primary, style = MaterialTheme.typography.labelSmall)
+            }
+            BadgeLine(item.worn.badges, span) { expanded = true }
+        }
+    }
+    if (expanded) WardrobeDetails(item.worn) { expanded = false }
 }
 
 @Composable
@@ -204,17 +232,17 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
     val outgoing = mine && floor == null
     val identity = floor == null && active && !grouped
     val context = LocalContext.current
-    val stamp = remember(item.at, item.edited, page.peerRead, item.id, mine, page.mode) {
+    val receipt = remember(item.edited, page.peerRead, item.id, mine, page.mode) {
         val status = if (mine && page.mode == "direct") {
             if ((page.peerRead ?: 0) >= item.id) "  已读" else "  未读"
         } else ""
-        (if (item.edited) "已编辑  " else "") + clock(item.at * 1000) + status
+        (if (item.edited) "已编辑" else "") + status
     }
     val actions = if (active) Modifier.combinedClickable(
         onClickLabel = "消息操作", onLongClickLabel = "消息操作",
         onClick = { menu = true }, onLongClick = { menu = true }) else Modifier
     Row(Modifier.fillMaxWidth().padding(horizontal = if (floor != null) 15.dp else 10.dp,
-        vertical = if (floor != null) 12.dp else if (grouped) 2.dp else 5.dp),
+        vertical = if (floor != null) 12.dp else if (grouped) 1.dp else 4.dp),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start) {
         if (floor == null) {
             if (outgoing) Spacer(Modifier.width(24.dp))
@@ -229,24 +257,15 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                 item.card == null && photos.isNotEmpty() && photos.size == item.files.size
             Column(horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (floor != null || identity) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (floor != null) Monogram(item.nickname, size = 30, asset = item.avatar, worn = item.worn)
-                        Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurfaceVariant, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                        DeviceMark(item.platform)
-                        if (floor != null) {
-                            if (page.messages.firstOrNull()?.let { it.floor == 1 && it.author == item.author } == true) {
-                                Text("楼主", color = colors.primary, style = MaterialTheme.typography.labelSmall)
-                            }
-                            Small("$floor 楼", maxLines = 1)
-                        } else Nameplate(item.worn, compact = true)
-                        if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 14, colors.primary)
-                        if (floor == null) Text(stamp, color = colors.onSurfaceVariant, maxLines = 1,
-                            style = MaterialTheme.typography.labelSmall)
+                if (floor != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Monogram(item.nickname, size = 36, asset = item.avatar, worn = item.worn)
+                        Box(Modifier.weight(1f)) {
+                            AuthorLines(item, false, page.messages.firstOrNull()?.let { it.floor == 1 && it.author == item.author } == true)
+                        }
+                        Small("$floor 楼", maxLines = 1)
                     }
-                    if (floor != null) Nameplate(item.worn)
-                }
+                } else if (identity) AuthorLines(item, outgoing, false)
                 Bubble(item.worn.bubble.takeIf { floor == null }, mine, floor != null, bare = photo) { style ->
                     Column(actions.testTag("message-${item.id}"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (active) {
@@ -269,8 +288,8 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                         } else Small(if (floor != null) "本楼内容已撤回" else "消息已撤回")
                     }
                 }
-                if (grouped && floor == null && (item.edited || (mine && page.mode == "direct"))) {
-                    Text(stamp, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                if (floor == null && receipt.isNotBlank()) {
+                    Text(receipt, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 }
                 if (pinnedView) TextButton(onClick = {
                     Calls.chat(page, obj("kind" to "locate", "id" to item.id))
@@ -285,6 +304,8 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
             }
             if (active) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    Small(android.text.format.DateFormat.format("MM月dd日 HH:mm", item.at * 1000).toString(),
+                        Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                     if (page.send) DropdownMenuItem(text = { Text("引用") }, onClick = { menu = false; reply(item) })
                     if (item.runs.isNotEmpty()) DropdownMenuItem(text = { Text("复制消息") }, onClick = {
                         menu = false

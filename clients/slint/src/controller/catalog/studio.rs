@@ -98,6 +98,22 @@ fn dimension(asset: &Value, name: &str) -> u32 {
         .filter(|n| (1..=8192).contains(n))
         .unwrap_or_default() as u32
 }
+// A replacement image can be smaller than the old caps. Keep the valid
+// axis and all unrelated metadata (including the independent text padding).
+pub(super) fn fit_guides(asset: &Value, style: &mut Value) {
+    let Some(mut caps) = edges(&style["insets"]) else {
+        return;
+    };
+    for (i, axis) in ["height", "width"].iter().enumerate() {
+        let span = dimension(asset, axis);
+        if span != 0 && u32::from(caps[i]) + u32::from(caps[i + 2]) >= span {
+            caps[i] = (span / 4) as u16;
+            caps[i + 2] = caps[i];
+        }
+    }
+    style["insets"] = serde_json::json!(caps);
+}
+
 pub(super) fn validate(asset: &Value, style: &Value, kind: i32) -> Result<(), &'static str> {
     if !asset.is_null()
         && (key(asset).is_empty()

@@ -152,6 +152,10 @@ component ArtworkInputs inherits VerticalLayout {
     }
     if root.design.w>0: VerticalLayout {
         spacing:3px;
+        HorizontalLayout {height:26px;spacing:5px;alignment:start;
+            Caption {text:"在预览中拖动图层和蓝色圆点";font-size:13px;}
+            Hint {help:"拖动图层调整位置，拖动右下角圆点缩放。双击恢复默认变换。下方可微调数值。";}
+        }
         Tuner {label:"缩放";field:"scale";current:root.design.scale;low:5;high:200;enabled:root.ready;}
         Tuner {label:"不透明度";field:"opacity";current:root.design.opacity;enabled:root.ready;}
         Tuner {label:"水平偏移";field:"offset_x";unit:" px";current:root.design.dx;low:-self.high;high:max(1,floor(root.design.w/2));enabled:root.ready;}
@@ -218,7 +222,7 @@ export component AssetForm inherits VerticalLayout {
                 if root.image-required: ArtworkInputs {design:root.design;ready:root.ready;}
                 if State.catalog-kind==4: VerticalLayout {
                     spacing:15px;
-                    Margins {label:"九宫格边距";field:"insets";values:root.design.insets;enabled:root.ready;help:"按原图像素指定边框厚度。切到原图可查看拉伸分界线。";}
+                    Margins {label:"九宫格边距";field:"insets";values:root.design.insets;enabled:root.ready;help:"拖动原图上的两条横线和两条竖线。四角固定，边缘沿单方向伸缩，中间随消息大小变化。";}
                     Margins {label:"文字内边距";field:"padding";values:root.design.padding;enabled:root.ready;help:"桌面端按 0 到 32 像素显示。文字四周会保留基本阅读空间。";}
                     Swatches {enabled:root.ready;label:"文字色";field:"text_color";code:root.design.ink;}
                     Swatches {enabled:root.ready;label:"链接色";field:"link_color";code:root.design.link;}

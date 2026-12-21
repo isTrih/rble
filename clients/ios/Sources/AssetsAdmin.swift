@@ -29,7 +29,8 @@ struct MemberGrants: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("回收", role: .destructive) { removing = row }.buttonStyle(.borderless)
+                        if row.flag("role_bound") { Text("随组发放").font(.caption).foregroundStyle(.secondary) }
+                        else { Button("回收", role: .destructive) { removing = row }.buttonStyle(.borderless) }
                     }
                 }
                 AdminFooter(page: granted)
@@ -125,13 +126,26 @@ private struct AssetEditor: View {
     @State private var importing = false
     @State private var chooserUser: Int64?
     @State private var thumbnail: String?
+    @State private var thumbnailKey = ""
     @State private var help = false
+
+    private func fitArtwork() {
+        guard kind == "chat_bubble", let w = Int(width), let h = Int(height),
+              w > 0, h > 0, var options = Entry.parse(style),
+              let edges = options["insets"] as? [Int] else { return }
+        let fitted = SliceEditor.fitted(edges, width: w, height: h)
+        if fitted != edges {
+            options["insets"] = fitted
+            style = Entry(raw: ["style": options]).json("style")
+        }
+    }
 
     private func imported(_ art: ImportedCosmetic) {
         key = art.asset.staticKey
         format = art.asset.staticFormat
         width = String(art.asset.width)
         height = String(art.asset.height)
+        fitArtwork()
         animation = art.asset.animatedKey ?? ""
         animationFormat = art.asset.animatedFormat ?? "animated_webp"
         var params = Entry.parse(render) ?? [:]
@@ -140,6 +154,7 @@ private struct AssetEditor: View {
         render = Entry(raw: ["render": params]).json("render")
         preview = ""
         thumbnail = art.preview
+        thumbnailKey = key
     }
 
     private var titleText: Binding<String> {
@@ -171,6 +186,14 @@ private struct AssetEditor: View {
         guard needsImage else { return body }
         guard let w = Int(width), let h = Int(height), let render = Entry.parse(render) else {
             model.error("请检查图片尺寸和渲染参数。"); return nil
+        }
+        if kind == "chat_bubble" {
+            guard let edges = style["insets"] as? [Int], edges.count == 4,
+                  edges.allSatisfy({ (0...8191).contains($0) }),
+                  edges[0] + edges[2] < h, edges[1] + edges[3] < w else {
+                model.error("九宫格中心至少要保留一个像素。")
+                return nil
+            }
         }
         var asset: Fields = ["width": w, "height": h, "render": render, "static_key": key, "static_format": format]
         if !animation.isEmpty { asset["animated_key"] = animation; asset["animated_format"] = animationFormat }
@@ -231,7 +254,7 @@ private struct AssetEditor: View {
                 Section("装扮素材") {
                     if model.files.enabled {
                         HStack {
-                            if let thumbnail {
+                            if let thumbnail, key == thumbnailKey {
                                 ThemeArtwork(path: thumbnail, cover: false).frame(width: 46, height: 46)
                             } else if let original, original.flag("active"), !key.isEmpty, key == Entry(raw: original.object("asset")).text("static_key") {
                                 Emblem(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision")), size: 46)
@@ -257,6 +280,16 @@ private struct AssetEditor: View {
                     if !key.isEmpty {
                         Text("\(width) × \(height) · \(animation.isEmpty ? format.uppercased() : animationFormat)")
                             .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if kind == "chat_bubble", !key.isEmpty, let w = Int(width), let h = Int(height),
+                       (1...4096).contains(w), (1...4096).contains(h) {
+                        if let thumbnail, thumbnailKey == key {
+                            SliceEditor(path: thumbnail, width: w, height: h, style: $style)
+                        } else if let original, original.flag("active"), key == Entry(raw: original.object("asset")).text("static_key") {
+                            DecorationReader(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision"))) { skin in
+                                if let skin { SliceEditor(path: skin.base.path, width: w, height: h, style: $style) }
+                            }
+                        }
                     }
                     DisclosureGroup("手动配置") {
                         TextField("对象路径", text: $key).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -296,6 +329,7 @@ private struct AssetEditor: View {
             guard case .success(let url) = result, chooserUser == model.account?.id else { return }
             model.files.importArt(url, apply: imported)
         }
+        .onChange(of: style) { preview = "" }
         .onChange(of: kind) { _, next in
             guard original == nil else { return }
             if next == "title" {
@@ -304,6 +338,7 @@ private struct AssetEditor: View {
             }
             else if next == "chat_bubble" {
                 style = ##"{"text_color":"#1E2233","link_color":"#394CC2","insets":[12,12,12,12],"padding":[8,12,8,12]}"##
+                fitArtwork()
             } else { style = "{}" }
         }
         .toolbar {

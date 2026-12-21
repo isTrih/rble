@@ -277,18 +277,18 @@ private struct Wardrobe: View {
                 ContentUnavailableView("还没有装扮", systemImage: "sparkles")
             } else {
                 let selected = model.equipped.compactMap { id in model.inventory.first { $0.id == id } }
-                let badges = selected.filter { $0.kind == "badge" }
                 if !selected.isEmpty {
                     Section("佩戴中") {
                         ForEach(selected) { item in
                             HStack {
                                 summary(item)
                                 Spacer()
-                                if item.kind == "badge" {
+                                if item.ordered {
+                                    let peers = selected.filter { $0.kind == item.kind }
                                     Button("前移", systemImage: "arrow.up") { model.wear(item, move: -1) }
-                                        .disabled(item.id == badges.first?.id)
+                                        .disabled(item.id == peers.first?.id)
                                     Button("后移", systemImage: "arrow.down") { model.wear(item, move: 1) }
-                                        .disabled(item.id == badges.last?.id)
+                                        .disabled(item.id == peers.last?.id)
                                 }
                                 Button("取下", systemImage: "minus.circle") { model.wear(item) }
                             }.labelStyle(.iconOnly).buttonStyle(.borderless)

@@ -27,7 +27,8 @@ private val mediaStates = mapOf("pending" to "待上传", "publishing" to "确�
 
 @Composable
 internal fun AdminRows(hub: AdminHub) {
-    val tool = hub.view.tool
+    val panel = hub.view
+    val tool = panel.tool
     val page = hub.page
     val context = LocalContext.current
     fun size(bytes: Long) = Formatter.formatShortFileSize(context, bytes)
@@ -43,6 +44,14 @@ internal fun AdminRows(hub: AdminHub) {
         if (tool == Tool.Users || tool == Tool.Media) item {
             AdminField(if (tool == Tool.Users) "账号、昵称或 ID" else "按成员 ID 筛选", page.query) {
                 if (tool != Tool.Media || it.all(Char::isDigit)) page.query = it
+            }
+        }
+        if (tool == Tool.Users && hub.actor.has(4)) item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(enabled = panel.selected.isNotEmpty(), onClick = { hub.open(Tool.Batch) }) {
+                    Text("批量管理用户组 · ${panel.selected.size} 人")
+                }
+                if (panel.selected.isNotEmpty()) TextButton(onClick = { panel.selected.clear() }) { Text("清空") }
             }
         }
         if (create != null) item {
@@ -79,8 +88,16 @@ internal fun AdminRows(hub: AdminHub) {
                             item.optBoolean("ws_online") -> "在线"
                             else -> "离线"
                         }
-                        AdminLine(item.text("nickname"), "@" + item.text("username") + " · Lv." +
-                            item.optLong("level") + " · " + status) { hub.open(Tool.Member, item) }
+                        val nickname = item.text("nickname")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (hub.actor.has(4) && id != hub.actor.id && item.optBoolean("can_assign_roles")) {
+                                Checkbox(id in panel.selected, { checked ->
+                                    if (checked) panel.selected[id] = nickname else panel.selected.remove(id)
+                                }, enabled = id in panel.selected || panel.selected.size < 100)
+                            }
+                            AdminLine(nickname, "@" + item.text("username") + " · Lv." +
+                                item.optLong("level") + " · " + status) { hub.open(Tool.Member, item) }
+                        }
                     }
                     Tool.Roles -> AdminLine(if (id == 1L) "默认成员" else item.text("name"),
                         "#$id · 优先级 " + item.optLong("priority") +
@@ -188,6 +205,7 @@ internal fun MemberTools(hub: AdminHub) {
             if (!mine && user.has(2)) {
                 AdminLine("等级、经验与扩展资料") { hub.open(Tool.Level, item) }
                 if (item.optBoolean("can_voice_mute")) {
+                    if (item.optBoolean("voice_online")) AdminLine("移动语音频道") { hub.open(Tool.Move, item) }
                     val mute = !item.optBoolean("voice_muted")
                     val label = if (mute) "全服禁麦" else "解除禁麦"
                     AdminLine(label) {

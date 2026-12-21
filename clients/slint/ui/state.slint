@@ -32,11 +32,11 @@ export struct StudioDesign {
     ink: string, link: string, issue: string,
 }
 export struct TitlePaint { ink: color, surface: color }
+export struct WornTitle { caption: string, art: string, paint: TitlePaint }
 export struct Labels {
-    title-paint: TitlePaint,
-    title-art: string, badge-art: [string], frame: string, bubble: string,
+    titles: [WornTitle], all-titles: string,
+    badge-art: [string], frame: string, bubble: string,
     avatar: string, profile: string, backdrop: string,
-    title: string,
     badges: [string],
     all-badges: string,
 }
@@ -115,6 +115,7 @@ export struct Post {
     labels: Labels,
     key: string,
     author: string,
+    author-id: string,
     initial: string,
     at: string,
     floor: int,
@@ -152,6 +153,7 @@ export global State {
     in-out property <string> message;
     in-out property <bool> error;
     in-out property <int> panel: 0;
+    out property <bool> settings-open:panel>=1 && panel<=5;
     callback library(string,string);
     in-out property <[ListRow]> library-rows;
     in-out property <string> folder-name;
@@ -331,6 +333,9 @@ export global State {
     in-out property <int> catalog-kind;
     in-out property <[WardrobeRow]> catalog-rows;
     in-out property <string> catalog-member;
+    in-out property <string> catalog-group-name;
+    in-out property <bool> catalog-group-active;
+    in-out property <[ListRow]> catalog-groups;
     in-out property <string> catalog-target;
     in-out property <string> catalog-days;
     in-out property <string> catalog-confirm;
@@ -457,6 +462,7 @@ export global State {
     in-out property <string> find-key;
     in-out property <int> login-mode;
     pure callback pieces(string) -> [Piece];
+    pure callback profile-detail(string, [Member]) -> string;
     pure callback picture(string) -> image;
     callback fetch(string);
     callback choose(string);

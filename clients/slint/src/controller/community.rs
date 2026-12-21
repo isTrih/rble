@@ -61,7 +61,7 @@ fn filtered<'a>(places: &'a [Place], filter: i32, query: &str) -> Vec<&'a Place>
     let mut heading = None;
     for place in places {
         if place.id.is_none() {
-            heading = (filter == 2).then_some(place);
+            heading = matches!(filter, 0 | 2).then_some(place);
             continue;
         }
         let view = &place.preview;
@@ -88,7 +88,7 @@ fn filtered<'a>(places: &'a [Place], filter: i32, query: &str) -> Vec<&'a Place>
         rows.extend(heading.take());
         rows.push(place);
     }
-    if filter != 2 {
+    if !matches!(filter, 0 | 2) {
         rows.sort_by_key(|p| std::cmp::Reverse(p.preview.latest_id));
     }
     rows
@@ -127,7 +127,11 @@ fn inbox_order_preserves_the_directory_and_keeps_empty_sections_out_of_search() 
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(0, ""), ["日程", "云雀", "训练", "Root"]);
+    assert_eq!(
+        names(0, ""),
+        ["游戏", "Root", "训练", "其他", "日程", "私聊", "云雀"]
+    );
+    assert_eq!(names(0, "赛"), ["其他", "日程"]);
     assert_eq!(names(1, ""), ["日程", "训练"]);
     assert_eq!(names(2, ""), ["游戏", "Root", "训练", "其他", "日程"]);
     assert_eq!(names(2, " 比赛 "), ["其他", "日程"]);

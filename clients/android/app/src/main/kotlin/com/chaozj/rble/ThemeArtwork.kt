@@ -68,7 +68,7 @@ internal fun sliceAxis(start: Int, end: Int, scale: Float, length: Int): IntArra
 @Composable
 internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMotion? = null, alpha: Float = 1f,
     looping: Boolean = true, cover: Boolean = true, insets: List<Int> = emptyList(),
-    sourceWidth: Int = 1, sourceHeight: Int = 1) {
+    sourceWidth: Int = 1, sourceHeight: Int = 1, contain: Boolean = false) {
     val active by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (active < Lifecycle.State.STARTED) return
     val still = key(path) { localImage(path) }
@@ -119,8 +119,9 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
                 }
             }
         } else {
-            val scale = maxOf(size.width / w, size.height / h)
-            val dest = if (cover) IntSize((w * scale).roundToInt(), (h * scale).roundToInt()) else IntSize(width, height)
+            val scale = if (contain) minOf(size.width / w, size.height / h) else maxOf(size.width / w, size.height / h)
+            val dest = if (cover || contain) IntSize(maxOf(1, (w * scale).roundToInt()), maxOf(1, (h * scale).roundToInt()))
+                else IntSize(width, height)
             val offset = IntOffset((width - dest.width) / 2, (height - dest.height) / 2)
             onDrawBehind {
                 clipRect {

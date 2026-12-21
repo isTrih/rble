@@ -30,7 +30,7 @@ struct CommunityList: View {
         var heading: (String, Place)?
         for (index, place) in items.enumerated() {
             if place.id == nil {
-                heading = filter == .channels ? ("section-\(index)", place) : nil
+                heading = filter == .channels || filter == .all ? ("section-\(index)", place) : nil
                 continue
             }
             guard filter.includes(place) else { continue }
@@ -42,7 +42,7 @@ struct CommunityList: View {
             if let section = heading { results.append(section); heading = nil }
             results.append((place.instance, place))
         }
-        if filter != .channels { results.sort { ($0.place.latestId ?? 0) > ($1.place.latestId ?? 0) } }
+        if filter != .channels && filter != .all { results.sort { ($0.place.latestId ?? 0) > ($1.place.latestId ?? 0) } }
         return results
     }
 

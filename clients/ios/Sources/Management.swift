@@ -193,6 +193,7 @@ struct ManagementHome: View {
                     if user.canManageChannels {
                         NavigationLink { ChannelAdmin() } label: { Label("频道与论坛", systemImage: "square.stack.3d.up") }
                     }
+                    if user.has(6) { NavigationLink { GroupGifts() } label: { Label("按组发放装扮", systemImage: "gift") } }
                     if user.has(5) { NavigationLink { CosmeticsAdmin() } label: { Label("装扮库", systemImage: "sparkles") } }
                     if user.has(14) { NavigationLink { RemoteConfigAdmin() } label: { Label("客户端云控", systemImage: "paintpalette") } }
                     if user.has(15) { NavigationLink { ReleaseAdmin() } label: { Label("版本分发", systemImage: "shippingbox") } }
@@ -277,22 +278,47 @@ private struct TargetMember: View {
 private struct People: View {
     @Environment(Model.self) private var model
     @State private var page = AdminPage("users")
+    @State private var choosing = false
+    @State private var selected = [Int64: Entry]()
+
+    private func toggle(_ row: Entry) {
+        if selected.removeValue(forKey: row.id) != nil { return }
+        guard selected.count < 100 else { return model.error("一次最多选择 100 人。") }
+        selected[row.id] = row
+    }
+
     var body: some View {
         List {
+            if choosing {
+                NavigationLink("批量管理用户组 · \(selected.count) 人") {
+                    BatchMemberships(users: selected.values.sorted { $0.id < $1.id }) {
+                        selected.removeAll()
+                        choosing = false
+                        page.load(model)
+                    }
+                }.disabled(selected.isEmpty || page.busy)
+            }
             ForEach(page.rows) { row in
-                NavigationLink { MemberControl(page: page, original: row) } label: {
-                    HStack {
-                        Avatar(name: row.text("nickname"), size: 38)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Glyphs.label(row.text("nickname")).font(.headline)
-                            Text("@\(row.text("username"))  ·  Lv.\(row.number("level"))")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if row.flag("disabled") { Text("停用").foregroundStyle(.red) }
-                        else {
-                            if row.flag("voice_online") { Image(systemName: "headphones").foregroundStyle(Color.leaf) }
-                            if row.flag("ws_online") { Image(systemName: "bubble.left.fill").foregroundStyle(Color.iris) }
+                if choosing {
+                    Button { toggle(row) } label: {
+                        Label(row.text("nickname") + " · @" + row.text("username"),
+                              systemImage: selected[row.id] == nil ? "circle" : "checkmark.circle.fill")
+                    }.disabled(!row.flag("can_assign_roles") || row.id == model.account?.id)
+                } else {
+                    NavigationLink { MemberControl(page: page, original: row) } label: {
+                        HStack {
+                            Avatar(name: row.text("nickname"), size: 38)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Glyphs.label(row.text("nickname")).font(.headline)
+                                Text("@\(row.text("username"))  ·  Lv.\(row.number("level"))")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if row.flag("disabled") { Text("停用").foregroundStyle(.red) }
+                            else {
+                                if row.flag("voice_online") { Image(systemName: "headphones").foregroundStyle(Color.leaf) }
+                                if row.flag("ws_online") { Image(systemName: "bubble.left.fill").foregroundStyle(Color.iris) }
+                            }
                         }
                     }
                 }
@@ -300,6 +326,14 @@ private struct People: View {
             AdminFooter(page: page)
         }
         .navigationTitle("成员管理")
+        .toolbar {
+            if model.account?.has(4) == true {
+                Button(choosing ? "取消" : "多选") {
+                    selected.removeAll()
+                    choosing.toggle()
+                }
+            }
+        }
         .searchable(text: $page.search, prompt: "账号、昵称或 ID")
         .task(id: page.search) {
             if !page.search.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
@@ -363,6 +397,9 @@ private struct MemberControl: View {
                         if actor.has(2) {
                             Button("等级、经验与扩展资料") { edit = true }
                             if member.flag("can_voice_mute") {
+                                if member.flag("voice_online") {
+                                    NavigationLink("移动语音频道") { VoiceDestination(member: member, page: page) }
+                                }
                                 let muted = member.flag("voice_muted")
                                 Button(muted ? "解除禁麦" : "全服禁麦", systemImage: muted ? "mic" : "mic.slash") {
                                     ask(muted ? "unmute" : "mute")

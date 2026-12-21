@@ -115,11 +115,14 @@ fn capture_when_ready(
         }
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let ui = app.global::<State>();
+            if std::env::var_os("RBLE_PREVIEW_STUDIO_ONLY").is_some() {
+                return studio_examples(&admin, &directory);
+            }
             snapshot(&overlay, &directory.join("windows-overlay.png"))?;
             snapshot(&login, &directory.join("windows-login.png"))?;
             let prompt = login.global::<State>();
             prompt.set_update_open(true);
-            prompt.set_update_version("0.2.0 · 预览版 15".into());
+            prompt.set_update_version("0.2.0 · 预览版 16".into());
             prompt.set_update_note("正在下载更新 · 65%".into());
             prompt.set_updating(true);
             prompt.set_update_progress(65);
@@ -296,12 +299,17 @@ fn capture_when_ready(
             overlay.set_chat_available(true);
             overlay.set_expanded(true);
             crate::presentation::size_overlay(&overlay);
+            sample_badges(&ui)?;
+            ui.set_painting(true);
             ui.set_media_ready(true);
             ui.set_upload_avatar(true);
             ui.set_initial("云".into());
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
-            ui.set_update_version("0.2.0 · 预览版 15".into());
+            if std::env::var_os("RBLE_PREVIEW_SETTINGS").is_some() {
+                settings_navigation(&app, &directory)?;
+            }
+            ui.set_update_version("0.2.0 · 预览版 16".into());
             ui.set_update_remembered(true);
             ui.set_update_note("下载和校验已完成。".into());
             ui.set_update_ready(true);
@@ -330,7 +338,7 @@ fn capture_when_ready(
             // This stops at the preview dialog and never calls an OS URL handler.
             if std::env::var_os("RBLE_PREVIEW_POINTER").is_some() {
                 use slint::platform::{PointerEventButton, WindowEvent};
-                let position = slint::LogicalPosition::new(472., 176.);
+                let position = slint::LogicalPosition::new(472., 193.);
                 let button = PointerEventButton::Left;
                 app.window()
                     .dispatch_event(WindowEvent::PointerMoved { position });
@@ -440,6 +448,7 @@ fn capture_when_ready(
             studio_examples(&admin, &directory)?;
             for (page, name) in [
                 (12, "members"),
+                (12, "group-batch"),
                 (12, "reset-confirm"),
                 (13, "roles"),
                 (14, "rules"),
@@ -500,6 +509,9 @@ fn capture_when_ready(
             ui.set_audio_devices_loaded(true);
             ui.set_panel(5);
             snapshot(&app, &directory.join("windows-emoji.png"))?;
+            ui.set_panel(1);
+            snapshot(&app, &directory.join("windows-settings.png"))?;
+            ui.set_panel(5);
             ui.set_about(true);
             snapshot(&app, &directory.join("windows-about.png"))?;
             Ok(())
@@ -507,6 +519,10 @@ fn capture_when_ready(
         if let Err(error) = result {
             eprintln!("Preview failed: {error}");
             std::process::exit(1);
+        }
+        if std::env::var_os("RBLE_PREVIEW_STUDIO_ONLY").is_some() {
+            let _ = slint::quit_event_loop();
+            return;
         }
         Timer::single_shot(Duration::from_millis(350), move || {
             let window = overlay.window();
@@ -558,6 +574,90 @@ fn capture_when_ready(
             let _ = slint::quit_event_loop();
         });
     });
+}
+
+fn settings_navigation(
+    app: &MainWindow,
+    directory: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let window = app.window();
+    let size = window.size().to_logical(window.scale_factor());
+    let rail = (size.width * 0.285).clamp(308., 362.);
+    let ui = app.global::<State>();
+    let weak = app.as_weak();
+    ui.on_open(move |panel| {
+        if let Some(app) = weak.upgrade() {
+            app.global::<State>().set_panel(panel);
+        }
+    });
+    let click = |x, y| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        window.take_snapshot().unwrap();
+    };
+    let key = |text: slint::SharedString| {
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    let old = ui.get_draft();
+    ui.set_draft("没发完的消息".into());
+    let before = (
+        ui.get_current(),
+        ui.get_browsing(),
+        ui.get_muted(),
+        ui.get_deaf(),
+    );
+    for connected in [false, true] {
+        ui.set_connected(connected);
+        window.take_snapshot()?;
+        click(rail - 32., size.height - 36.);
+        assert_eq!(ui.get_panel(), 5, "settings gear");
+        for (y, panel) in [(116., 1), (162., 2), (269., 3), (315., 4), (207., 5)] {
+            click(148., y);
+            assert_eq!(ui.get_panel(), panel, "settings tab");
+        }
+        click(92., 65.);
+        assert_eq!(ui.get_panel(), 0, "return arrow");
+        click(100., size.height - 36.);
+        assert!(ui.get_account_menu());
+        click(80., 190.);
+        assert!(!ui.get_account_menu());
+        assert_eq!(ui.get_panel(), 5, "account menu");
+        click(rail - 32., size.height - 36.);
+        assert_eq!(ui.get_panel(), 0);
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        key(",".into());
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+        assert_eq!(ui.get_panel(), 5, "settings shortcut");
+        window.take_snapshot()?;
+        click(148., 116.);
+        snapshot(app, &directory.join("settings-profile.png"))?;
+        key(Key::Escape.into());
+        assert_eq!(ui.get_panel(), 0, "escape");
+        assert_eq!(ui.get_connected(), connected);
+        assert_eq!(
+            before,
+            (
+                ui.get_current(),
+                ui.get_browsing(),
+                ui.get_muted(),
+                ui.get_deaf()
+            )
+        );
+        assert_eq!(ui.get_draft(), "没发完的消息");
+    }
+    ui.set_draft(old);
+    window.dispatch_event(WindowEvent::PointerExited);
+    println!("PASS settings gear, menu, shortcuts and tabs with and without voice");
+    Ok(())
 }
 
 fn studio_examples(
@@ -618,6 +718,86 @@ fn studio_examples(
         },
     }])));
     snapshot(admin, &directory.join("windows-studio-bubble.png"))?;
+    if std::env::var_os("RBLE_PREVIEW_STUDIO").is_some() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let weak = admin.as_weak();
+        ui.on_catalog_action(move |op, value| {
+            if let Some(window) = weak.upgrade() {
+                crate::controller::tune_preview(&window.global::<State>(), &op, &value);
+            }
+        });
+        let drag = |x, y, a, b| {
+            let window = admin.window();
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            let position = slint::LogicalPosition::new(a, b);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            let _ = window.take_snapshot();
+        };
+        let asset = || serde_json::from_str::<serde_json::Value>(&ui.get_catalog_asset()).unwrap();
+        drag(1109., 662., 1074., 651.);
+        assert!(
+            asset()["render"]["scale"]
+                .as_f64()
+                .is_some_and(|s| s < 0.99),
+            "corner handle must shrink the layer"
+        );
+        drag(862., 610., 887., 624.);
+        let changed = asset();
+        assert!(changed["render"]["offset_x"].as_i64().unwrap_or(0) > 0);
+        assert!(changed["render"]["offset_y"].as_i64().unwrap_or(0) > 0);
+        assert_eq!(changed["render"]["opacity"], 0.85);
+        snapshot(admin, &directory.join("windows-studio-dragged.png"))?;
+        drag(1064., 205., 1064., 205.);
+        snapshot(admin, &directory.join("windows-studio-guides.png"))?;
+        let style = || serde_json::from_str::<serde_json::Value>(&ui.get_catalog_style()).unwrap();
+        // Full-size view: source is 128×96, insets T/R/B/L start at 16.
+        for (i, (x, y, a, b)) in [
+            (902., 372., 902., 398.),
+            (1063., 453., 1043., 453.),
+            (945., 555., 945., 541.),
+            (789., 467., 800., 467.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = style();
+            drag(x, y, a, b);
+            let after = style();
+            assert!(
+                after["insets"][i].as_u64().unwrap() > 16,
+                "guide {i} was not draggable"
+            );
+            for edge in 0..4 {
+                if edge != i {
+                    assert_eq!(after["insets"][edge], before["insets"][edge]);
+                }
+            }
+            assert_eq!(after["padding"], before["padding"]);
+        }
+        snapshot(admin, &directory.join("windows-studio-guides-edited.png"))?;
+        drag(1104., 205., 1104., 205.);
+        snapshot(admin, &directory.join("windows-studio-live.png"))?;
+        drag(850., 336., 850., 510.);
+        let limited = style();
+        assert_eq!(
+            limited["insets"][0].as_u64().unwrap() + limited["insets"][2].as_u64().unwrap(),
+            95
+        );
+        assert_eq!(limited["padding"], json!([14, 16, 14, 16]));
+        // At a one-pixel gap the lines overlap each other's hit areas.
+        // Re-grab the top grip to expand the center without moving the bottom.
+        drag(878., 466., 878., 400.);
+        let separated = style();
+        assert!(separated["insets"][0].as_u64() < limited["insets"][0].as_u64());
+        assert_eq!(separated["insets"][2], limited["insets"][2]);
+        println!(
+            "PASS studio move, proportional resize and independent four-edge nine-slice editing"
+        );
+    }
     ui.set_catalog_edit(false);
     ui.set_catalog_local(ModelRc::default());
     Ok(())
@@ -815,7 +995,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 );
                 if check_config {
                     let labels=ui.get_own_style();
-                    assert_eq!(labels.title,"领航员");
+                    assert_eq!(labels.titles.row_data(0).unwrap().caption,"领航员");
                     assert_eq!(labels.badges.row_data(0).as_deref(),Some("星火"));
                     assert!(!labels.frame.is_empty() && !labels.bubble.is_empty() && !labels.avatar.is_empty());
                     assert!(!labels.backdrop.is_empty() && !labels.profile.is_empty());
@@ -1085,7 +1265,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(frame.playable && !frame.loaded_motion && frame.layers.row_count()==1);
                 assert!(bubble.playable && !bubble.loaded_motion && bubble.left==12 && bubble.right==20);
                 assert!(bubble.corner.still.size().width>0);
-                assert_eq!(labels.title,"领航员");
+                assert_eq!(labels.titles.row_data(0).unwrap().caption,"领航员");
                 capture("frozen");
                 ui.set_game(false);
                 step=109;
@@ -1093,7 +1273,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             110 if ui.get_connected() && ui.get_udp() && !ui.get_playing()=>{
                 let labels=ui.get_own_style();
                 let skin=|id|ui.invoke_skin(id,ui.get_skin_revision());
-                if [labels.frame,labels.bubble,labels.title_art,labels.backdrop].iter().any(|id| {
+                if [labels.frame,labels.bubble,labels.titles.row_data(0).unwrap().art,labels.backdrop].iter().any(|id| {
                     let art=skin(id.clone());
                     !art.loaded_motion || art.base.frames.row_count()!=2
                 }) {return}
@@ -1640,6 +1820,43 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     Ok(Some(timer))
 }
 
+// Synthetic assets make it obvious when a row stretches wide badges into squares.
+fn sample_badges(ui: &State) -> Result<(), Box<dyn std::error::Error>> {
+    use slint::Model;
+    let wide = slint::Image::load_from_svg_data(br##"<svg xmlns="http://www.w3.org/2000/svg" width="94" height="32">
+        <rect x="1" y="2" width="92" height="28" rx="14" fill="#fbe3a0"/>
+        <path fill="#d88e20" d="M22 4l4 8h9l-7 6 2 9-8-5-8 5 2-9-7-6h9zM43 10h39v4H43zm0 8h26v4H43z"/>
+        </svg>"##)?;
+    let images = ["🏆", "🌟", "🎧", "💎", "🪐"].map(|emoji| {
+        crate::view::pieces(emoji.into())
+            .row_data(0)
+            .unwrap()
+            .picture
+    });
+    ui.on_skin(move |key, _| {
+        let still = match key.as_str() {
+            "1/1" => wide.clone(),
+            "3/1" => images[0].clone(),
+            "6/1" => images[1].clone(),
+            "7/1" => images[2].clone(),
+            "8/1" => images[3].clone(),
+            "9/1" => images[4].clone(),
+            _ => return Default::default(),
+        };
+        crate::Skin {
+            base: crate::ArtworkLayer {
+                still,
+                zoom: 1.,
+                alpha: 1.,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    });
+    ui.on_load_skin(|_, _| {});
+    Ok(())
+}
+
 fn sample_equipment(author: i64) -> rble_desktop::Equipment {
     let item = |id, label: &str| rble_desktop::CosmeticRef {
         id,
@@ -1663,8 +1880,28 @@ fn sample_equipment(author: i64) -> rble_desktop::Equipment {
         ])
     } else {
         rble_desktop::Equipment::from([
-            ("title".into(), vec![item(2, "队长")]),
-            ("badge".into(), vec![item(3, "周冠军"), item(1, "早期成员")]),
+            (
+                "title".into(),
+                vec![
+                    item(2, "队长"),
+                    rble_desktop::CosmeticRef {
+                        color: Some("#9b5922".into()),
+                        text_only: true,
+                        ..item(5, "战术指导")
+                    },
+                ],
+            ),
+            (
+                "badge".into(),
+                vec![
+                    item(3, "周冠军"),
+                    item(1, "早期成员"),
+                    item(6, "明星"),
+                    item(7, "音乐达人"),
+                    item(8, "大师"),
+                    item(9, "探索者"),
+                ],
+            ),
         ])
     }
 }

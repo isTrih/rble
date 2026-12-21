@@ -177,7 +177,8 @@ struct Equipment: Decodable, Equatable {
         }
     }
     let title, badge, avatar, avatarFrame, chatBubble, profileBackground, uiBackground: [Item]?
-    var nameplate: String? { title?.first?.text }
+    var titles: [Item] { Array((title ?? []).prefix(16).filter { $0.text != nil }) }
+    var nameplate: String? { titles.first?.text }
     var badges: [Item] { Array((badge ?? []).prefix(16).filter { $0.text != nil }) }
 }
 
@@ -253,6 +254,7 @@ struct Grant: Decodable, Identifiable {
     let kind, name: String
     let expiresAt: Int64?
     var id: Int64 { grantId }
+    var ordered: Bool { kind == "badge" || kind == "title" }
     var category: String {
         ["badge": "徽章", "avatar": "头像", "avatar_frame": "头像框", "title": "头衔",
          "chat_bubble": "气泡", "profile_background": "资料卡背景", "ui_background": "界面背景"][kind] ?? kind

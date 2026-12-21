@@ -46,7 +46,7 @@ Packaging rejects unexpected files and links. On Windows compare `Get-FileHash -
 
 On Apple Silicon, run `bun clients/slint/macos-installer.ts --check build/slint/macos-arm64/Rble.app build/slint` for a disposable test. For distribution supply the notarized app and a new output folder without `--check`. The tool requires a matching Developer ID Installer identity and validates the expanded payload. Notarize and staple the PKG, verify it with `spctl --assess --type install`, then calculate the final SHA-256. The built-in updater checks an Ed25519-signed, expiring manifest and verifies the downloaded installer again before opening it. Downloads continue during calls. Automatic installation waits until voice and reconnects have ended. Both manual and automatic installation recheck pending drafts and transfers after verification.
 
-登录后，左栏按社区分组列出频道。左侧图标切换私聊和提及，点搜索框展开筛选。左右两边的成员名单都能记住开合状态。单击频道浏览文字，点标题查看公告、文件、置顶和语音成员。双击频道进入语音。切到其他会话时，左下角仍显示正在说话的成员。左下角可以打开个人设置、管理中心和装扮工作台。展开语音悬浮窗可以滚动名单、查看最近的频道消息。
+登录后，左栏按社区分组列出频道。左侧图标切换私聊和提及，点搜索框展开筛选。左右两边的成员名单都能记住开合状态。单击频道浏览文字，点标题查看公告、文件、置顶和语音成员。双击频道进入语音。切到其他会话时，左下角仍显示正在说话的成员。左下角齿轮和头像菜单里的「设置」打开同一个设置栏。Windows 按 `Ctrl+,`，Mac 按 `⌘,`，按 Esc 返回聊天。管理中心仍从盾牌独立打开，调色板直达「我的装扮」。展开语音悬浮窗可以滚动名单、查看最近的频道消息。
 
 语音只保留一个频道，切换时保留闭麦和关闭扬声器状态。按键说话默认选择 F8。启用前先检查麦克风状态和系统权限。独立扬声器静音只关闭本机播放。关闭主窗可能保留托盘语音，使用离开语音或完全退出结束连接。丢失设备时从其他设备撤销会话。
 
@@ -64,7 +64,7 @@ Each sign-in retains up to 32 reading positions keyed by channel, instance and t
 
 Windows and Mac open Management in its own native window. The server checks each operation. Only an account with the built-in Owner role may change the default Member permissions, and the Owner mask stays locked. Desktop and mobile check `can_edit_permissions` before offering the editor. Permission changes never grant file upload implicitly through the media upload setting.
 
-Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height navigation and measure the restored offset. In the isolated voice sandbox, run the desktop preview smoke test, the iOS simulator with `--navigation` and Android's VoiceTest to exercise nested replies, message search, draft isolation and reading restoration while connected over UDP. Keep the loopback test account and its storage separate from public screenshots.
+Developer builds with the `preview` feature can render synthetic examples by setting `RBLE_PREVIEW_DIR`. Add `RBLE_PREVIEW_SETTINGS=1` to exercise the gear, avatar menu, shortcuts, navigation and draft retention in both call states. At the default window size, `RBLE_PREVIEW_STUDIO=1` drags all four guides, checks the one-pixel limit and separates overlapping handles. Add `RBLE_PREVIEW_COMPACT=1` and `SLINT_SCALE_FACTOR=1.25` to check short names, emoji and badges at the minimum width. Run again with `RBLE_PREVIEW_NAVIGATION=1` to test variable-height navigation and measure the restored offset. In the isolated voice sandbox, run the desktop preview smoke test, the iOS simulator with `--navigation` and Android's VoiceTest to exercise nested replies, message search, draft isolation and reading restoration while connected over UDP. Keep the loopback test account and its storage separate from public screenshots.
 
 ## Installer updates
 
@@ -130,7 +130,11 @@ The optional VoiceActivity WidgetKit extension requires a separate signing ident
 
 ## 装扮与资源更新
 
-在桌面「装扮 → 管理装扮」或手机管理中心维护七类装扮。目录编辑与发放分别需要第 5、6 位权限。选择 PNG、JPEG 或 WebP 后，客户端去除源文件元数据，生成静态 WebP 和可选的动画变体，通过 `media/prepare` 直传或复用。动态 WebP 的静态首帧、图层与角标按需下载，气泡按上右下左的顺序解释边距。游戏态使用静态基图。当前动效限每边 1024 像素、2 至 36 帧、累计 2400 万像素，最长边降采样至 320，帧间隔至少 100 ms。其他声明格式使用兼容的静态基图。
+多头衔与徽章分别记忆顺序，各最多 16 件。头像、头像框、气泡框、资料卡背景和界面背景每类一件。发放给用户组时，绑定会随成员进出而生效或收回，批量授予个人则按当时的有效成员发放。同一件装扮可有多条授权，只能佩戴一次。
+
+编辑聊天气泡时，拖动原图上的两横两竖来标记拉伸区。分割线和白色手柄都可拖动。四角固定，中心至少保留一个原图像素，调整时不修改文字内边距。桌面预览还能拖动图层、等比缩放和双击重置。
+
+在桌面「管理中心 → 装扮管理」或手机管理中心维护七类装扮。目录编辑与发放分别需要第 5、6 位权限。选择 PNG、JPEG 或 WebP 后，客户端去除源文件元数据，生成静态 WebP 和可选的动画变体，通过 `media/prepare` 直传或复用。动态 WebP 的静态首帧、图层与角标按需下载，气泡按上右下左的顺序解释边距。游戏态使用静态基图。当前动效限每边 1024 像素、2 至 36 帧、累计 2400 万像素，最长边降采样至 320，帧间隔至少 100 ms。其他声明格式使用兼容的静态基图。
 
 登录默认服务器后，共享内核独立检查同通道的 `resources-<channel>-v1.json`。四端内置相同的 Ed25519 公钥，验证原始载荷、`rble.resources.v1` 类型、通道、修订、有效期和各图像 SHA-256。仅提供配色、内置字体选项、欢迎文字、静态欢迎图、静态与动态背景。社区配置优先，成员已佩戴的背景优先。素材文件名来自摘要，所有文件解码成功后才原子替换签名清单。旧清单过期后仍用于阻止降级。不会加载代码。管理员可继续通过社区云控分发自己的素材。选择其他服务器不会触发这份官方主题请求。
 

@@ -112,6 +112,7 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
         labels: view::labels(&item.equipment),
         key: item.id.to_string().into(),
         author: item.nickname.as_str().into(),
+        author_id: item.author.to_string().into(),
         initial: emoji::initial(&item.nickname).into(),
         at: at.into(),
         edited: item.edited_at.is_some(),

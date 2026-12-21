@@ -68,6 +68,7 @@ private struct RoleEditor: View {
     @State private var mask: Int64 = 0
     @State private var metadata = "{}"
     @State private var confirmDefault = false
+    @State private var deleting = false
     private var member: Bool { original?.id == 1 }
 
     private var readOnly: Bool {
@@ -114,6 +115,19 @@ private struct RoleEditor: View {
             if !member {
                 Section("扩展资料 · JSON") {
                     TextEditor(text: $metadata).font(.body.monospaced()).frame(minHeight: 100)
+                }
+            }
+            if let original, original.id > 2, !readOnly, original.flag("can_edit_permissions") {
+                Section {
+                    Button("删除用户组", role: .destructive) { deleting = true }
+                        .confirmationDialog("删除「\(original.text("name"))」？涉及 \(original.number("member_count")) 位成员。",
+                                            isPresented: $deleting, titleVisibility: .visible) {
+                            Button("删除用户组", role: .destructive) {
+                                page.mutate(model, ["kind": "delete_role", "id": original.id]) { dismiss() }
+                            }
+                        } message: {
+                            Text("同时移除该组的权限覆写和装扮绑定，保留个人发放。受影响的成员需要重新登录。")
+                        }
                 }
             }
         }

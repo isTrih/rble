@@ -134,21 +134,29 @@ pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
             .filter_map(|entry| {
                 let v = entry.label.as_deref()?.trim();
                 (!v.is_empty() && v.chars().count() <= 64 && !v.chars().any(char::is_control))
-                    .then(|| (v, key(entry)))
+                    .then_some((v, entry))
             })
     };
-    let (badges, images): (Vec<_>, Vec<_>) = named("badge").take(16).unzip();
-    let (title, title_art) = named("title").next().unwrap_or_default();
+    let (badges, images): (Vec<_>, Vec<_>) = named("badge")
+        .take(16)
+        .map(|(name, item)| (name, key(item)))
+        .unzip();
+    let titles = named("title")
+        .take(16)
+        .map(|(name, item)| crate::WornTitle {
+            caption: name.into(),
+            art: key(item),
+            paint: title_paint(item.color.as_deref().unwrap_or_default()),
+        })
+        .collect::<Vec<_>>();
     Labels {
-        title_paint: title_paint(
-            equipment
-                .get("title")
-                .and_then(|v| v.first())
-                .and_then(|t| t.color.as_deref())
-                .unwrap_or_default(),
-        ),
-        title: title.into(),
-        title_art,
+        all_titles: titles
+            .iter()
+            .map(|v| v.caption.as_str())
+            .collect::<Vec<_>>()
+            .join("  ·  ")
+            .into(),
+        titles: ModelRc::new(VecModel::from(titles)),
         frame: first("avatar_frame"),
         avatar: first("avatar"),
         bubble: first("chat_bubble"),
@@ -246,6 +254,27 @@ pub fn room(ui: &State, room: &Room, active: &[u32], occupants: &[rble_desktop::
         .collect::<Vec<_>>();
     ui.set_members(update_rows(ui.get_members(), members));
 }
+// The tooltip can reuse the visible roster. Hover never fetches another
+// member's private account information or reads connection history.
+pub fn profile_detail(author: SharedString, members: ModelRc<Member>) -> SharedString {
+    let id = author.parse::<i32>().unwrap_or_default();
+    let mut detail = format!("成员 #{author}");
+    if id > 0
+        && let Some(person) = members.iter().find(|person| person.user_id == id)
+    {
+        if !person.username.is_empty() {
+            detail = format!("@{}", person.username);
+        }
+        for field in [person.level.trim(), person.location.trim()] {
+            if !field.is_empty() {
+                detail.push_str("  ·  ");
+                detail.push_str(field);
+            }
+        }
+    }
+    detail.into()
+}
+
 pub fn speakers(ui: &State, active: &[u32]) {
     speaking_rows(ui.get_members(), active);
 }
@@ -333,6 +362,7 @@ pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
             let rank = equipped.iter().position(|id| *id == grant.grant_id);
             (
                 rank.unwrap_or(usize::MAX),
+                grant.kind.as_str(),
                 crate::WardrobeRow {
                     earlier: false,
                     later: false,
@@ -352,51 +382,54 @@ pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
             )
         })
         .collect::<Vec<_>>();
-    rows.sort_by_key(|(k, _)| *k);
-    let mut previous: Option<&mut crate::WardrobeRow> = None;
-    for (_, row) in &mut rows {
-        if row.item.active && row.item.badge {
-            row.earlier = previous.is_some();
-            if let Some(last) = previous.replace(row) {
-                last.later = true;
+    rows.sort_by_key(|(k, _, _)| *k);
+    for kind in ["title", "badge"] {
+        let mut previous: Option<&mut crate::WardrobeRow> = None;
+        for (_, slot, row) in &mut rows {
+            if row.item.active && *slot == kind {
+                row.earlier = previous.is_some();
+                if let Some(last) = previous.replace(row) {
+                    last.later = true;
+                }
             }
         }
     }
     ui.set_wardrobe(ModelRc::new(VecModel::from(
-        rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+        rows.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
     )));
 }
 pub fn equipment(items: &[Grant], equipped: &[i64], id: i64, direction: i32) -> Option<Vec<i64>> {
     let item = items.iter().find(|g| g.grant_id == id)?;
+    let ordered = matches!(item.kind.as_str(), "badge" | "title");
+    let same_slot = |n: i64| items.iter().any(|g| g.grant_id == n && g.kind == item.kind);
     let mut selected = equipped.to_vec();
     if let Some(i) = selected.iter().position(|&n| n == id) {
         if direction == 0 {
             selected.remove(i);
-        } else if item.kind == "badge" {
-            let badges = selected
+        } else if ordered {
+            let positions = selected
                 .iter()
                 .enumerate()
-                .filter(|(_, n)| items.iter().any(|g| g.grant_id == **n && g.kind == "badge"))
+                .filter(|(_, n)| same_slot(**n))
                 .map(|(pos, _)| pos)
                 .collect::<Vec<_>>();
-            let at = badges.iter().position(|&pos| pos == i)?;
-            selected.swap(i, *badges.get(at.checked_add_signed(direction as isize)?)?);
+            let at = positions.iter().position(|&pos| pos == i)?;
+            selected.swap(
+                i,
+                *positions.get(at.checked_add_signed(direction as isize)?)?,
+            );
+        } else {
+            return None;
         }
     } else if direction == 0 {
         selected.retain(|&other| {
             !items.iter().any(|g| {
                 g.grant_id == other
-                    && (g.cosmetic_id == item.cosmetic_id
-                        || g.kind == item.kind && g.kind != "badge")
+                    && (g.cosmetic_id == item.cosmetic_id || g.kind == item.kind && !ordered)
             })
         });
-        if selected.len() >= 22
-            || item.kind == "badge"
-                && selected
-                    .iter()
-                    .filter(|&&n| items.iter().any(|g| g.grant_id == n && g.kind == "badge"))
-                    .count()
-                    >= 16
+        if selected.len() >= 37
+            || ordered && selected.iter().filter(|&&n| same_slot(n)).count() >= 16
         {
             return None;
         }
@@ -451,7 +484,10 @@ mod tests {
             color: None,
         };
         let data = rble_desktop::Equipment::from([
-            ("title".into(), vec![item(3, Some("领航员"))]),
+            (
+                "title".into(),
+                vec![item(3, Some("领航员")), item(5, Some("主持人"))],
+            ),
             (
                 "badge".into(),
                 vec![
@@ -462,20 +498,34 @@ mod tests {
             ),
         ]);
         let shown = labels(&data);
-        assert_eq!(shown.title, "领航员");
+        assert_eq!(shown.titles.row_data(0).unwrap().caption, "领航员");
+        assert_eq!(shown.titles.row_data(1).unwrap().caption, "主持人");
         assert_eq!(shown.badges.row_data(0).unwrap(), "周冠军");
         assert_eq!(shown.all_badges, "周冠军  ·  先锋");
         assert_eq!(labels(&Default::default()).badges.row_count(), 0);
     }
     #[test]
-    fn toggle_singles_and_move_only_badges() {
+    fn reorder_titles_and_badges_independently_and_replace_single_slots() {
         let items = [
             grant(1, "badge"),
             grant(2, "title"),
             grant(3, "badge"),
             grant(4, "title"),
+            grant(5, "avatar"),
+            grant(6, "avatar"),
         ];
-        assert_eq!(equipment(&items, &[1, 2, 3], 4, 0), Some(vec![1, 3, 4]));
+        assert_eq!(equipment(&items, &[1, 2, 3], 4, 0), Some(vec![1, 2, 3, 4]));
+        assert_eq!(
+            equipment(&items, &[1, 2, 3, 4], 4, -1),
+            Some(vec![1, 4, 3, 2])
+        );
+        assert_eq!(equipment(&items, &[5, 2, 4], 6, 0), Some(vec![2, 4, 6]));
+        let titles = outfit(&items, &[4, 2]);
+        assert_eq!(
+            titles.titles.row_count(),
+            0,
+            "empty labels are never rendered"
+        );
         assert_eq!(equipment(&items, &[1, 2, 3], 1, 1), Some(vec![3, 2, 1]));
         assert_eq!(equipment(&items, &[1, 2, 3], 1, -1), None);
         assert_eq!(equipment(&items, &[1, 2, 3], 2, 0), Some(vec![1, 3]));
@@ -496,8 +546,9 @@ mod tests {
         let labels = outfit(&items, &fitting);
         assert_eq!(equipped, vec![1, 2, 17]);
         assert_eq!(labels.all_badges, "第二  ·  第一");
-        assert_eq!(labels.title, "🏆 队长");
-        assert!(labels.title_art.is_empty());
+        let title = labels.titles.row_data(0).unwrap();
+        assert_eq!(title.caption, "🏆 队长");
+        assert!(title.art.is_empty());
         assert!(equipment(&items, &(1..=17).collect::<Vec<_>>(), 18, 0).is_none());
     }
     #[test]

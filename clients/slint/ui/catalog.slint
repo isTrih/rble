@@ -7,20 +7,29 @@ import { AssetForm } from "studio.slint";
 
 export component CatalogAdmin inherits VerticalLayout {
     spacing:12px;
+    private property <bool> grouped:State.catalog-group-name!="";
     private property <bool> ready:!State.catalog-busy && State.catalog-confirm=="";
-    if !State.catalog-edit: HorizontalLayout {
+    if !root.grouped && !State.catalog-edit: HorizontalLayout {
         height:36px;spacing:8px;
         if State.catalog-member!="": Action {label:"返回装扮库";light:true;enabled:root.ready;clicked=>{State.catalog-action("load","");}}
         Caption {text:State.catalog-member!=""?"成员 #"+State.catalog-member+" 持有":State.catalog-busy?"正在读取…":"全部装扮";horizontal-stretch:1;color:Colors.ink;}
         if State.can-catalog && State.catalog-member=="": Action {label:"新增装扮";primary:true;enabled:root.ready;clicked=>{State.catalog-action("new","");}}
     }
-    if !State.catalog-edit && State.can-grant && State.catalog-member=="": HorizontalLayout {
+    if !root.grouped && !State.catalog-edit && State.can-grant && State.catalog-member=="": HorizontalLayout {
         spacing:8px;height:36px;
         LineEdit {enabled:root.ready;text<=>State.catalog-target;placeholder-text:"成员 ID";accessible-label:"成员 ID";min-width:60px;horizontal-stretch:1;}
         Action {label:"我";light:true;enabled:root.ready;clicked=>{State.catalog-action("self","");}}
         LineEdit {enabled:root.ready;text<=>State.catalog-days;placeholder-text:"天数";accessible-label:"有效天数";width:72px;}
         Hint {help:"发放天数留空表示长期有效。可先查看成员已持有的装扮，再决定是否发放。";}
         Action {label:"查看持有";enabled:root.ready && State.catalog-target!="";clicked=>{State.catalog-action("holdings","");}}
+    }
+    if root.grouped: HorizontalLayout {
+        height:36px;spacing:10px;
+        Action {label:"返回装扮库";light:true;enabled:root.ready;clicked=>{State.catalog-action("back","");}}
+        Caption {text:State.catalog-group-name+" · 按组发放";horizontal-stretch:1;color:Colors.ink;font-weight:630;}
+        LineEdit {text<=>State.catalog-days;enabled:root.ready;placeholder-text:"长期";accessible-label:"有效天数";width:86px;}
+        Caption {text:"天";}
+        Hint {help:"绑定用户组后，入组自动获得，离组自动收回。批量发给个人仅发给当前成员，离组后保留。";}
     }
     if State.catalog-confirm!="": VerticalLayout {
         spacing:8px;
@@ -30,15 +39,31 @@ export component CatalogAdmin inherits VerticalLayout {
             Action {label:"确认";primary:true;clicked=>{State.catalog-action("confirm","");}}
         }
     }
+    if root.grouped: ListView {
+        for role in State.catalog-groups: Rectangle {
+            height:77px;
+            Rectangle {height:69px;border-radius:13px;background:Colors.base;
+                HorizontalLayout {padding:12px;spacing:8px;
+                    VerticalLayout {horizontal-stretch:1;alignment:center;spacing:4px;
+                        Rich {value:role.title;size:15px;weight:620;}
+                        Caption {text:role.subtitle;color:role.active?Colors.leaf:Colors.subtle;}
+                    }
+                    if role.active: Action {label:"解除绑定";danger:true;enabled:root.ready;clicked=>{State.catalog-action("unbind",role.key);}}
+                    if !role.active && State.catalog-group-active: Action {label:"绑定用户组";enabled:root.ready;clicked=>{State.catalog-action("bind",role.key);}}
+                    if State.catalog-group-active: Action {label:"批量发给个人";enabled:root.ready;clicked=>{State.catalog-action("individual",role.key);}}
+                }
+            }
+        }
+    }
     if State.catalog-edit: AssetForm {}
-    if !State.catalog-edit && State.catalog-rows.length==0 && !State.catalog-busy: Caption {text:"暂无装扮";}
-    if !State.catalog-edit: ListView {
+    if !root.grouped && !State.catalog-edit && State.catalog-rows.length==0 && !State.catalog-busy: Caption {text:"暂无装扮";}
+    if !root.grouped && !State.catalog-edit: ListView {
         for row in State.catalog-rows: Rectangle {
             height:79px;
             Rectangle {height:71px;background:Colors.base;border-radius:12px;
                 HorizontalLayout {padding-left:12px;padding-right:12px;spacing:12px;
                     Rectangle {width:46px;
-                        if row.art!="": Ornament {key:row.art;width:46px;height:46px;}
+                        if row.art!="": Ornament {key:row.art;contain:true;width:46px;height:46px;}
                         if row.art=="": Image {width:22px;height:22px;image-fit:contain;
                             source:@image-url("../../assets/lucide/badge-check.svg");colorize:Colors.subtle;}
                     }
@@ -50,11 +75,13 @@ export component CatalogAdmin inherits VerticalLayout {
                         clicked=>{State.catalog-action("edit",row.item.key);}}
                     if State.can-grant && row.item.active && State.catalog-member=="": Action {label:"发放";enabled:root.ready && State.catalog-target!="";
                         clicked=>{State.catalog-action("grant",row.item.key);}}
-                    if State.can-grant && State.catalog-member!="": Action {label:"回收";danger:true;enabled:root.ready;
+                    if State.can-grant && State.catalog-member=="": Action {label:"按组发放";enabled:root.ready;clicked=>{State.catalog-action("groups",row.item.key);}}
+                    if State.catalog-member!="" && row.item.badge: Caption {text:"随组发放";color:Colors.leaf;}
+                    if State.can-grant && State.catalog-member!="" && !row.item.badge: Action {label:"回收";danger:true;enabled:root.ready;
                         clicked=>{State.catalog-action("revoke",row.item.key);}}
                 }
             }
         }
     }
-    if State.catalog-more && !State.catalog-edit: Action {label:"加载更多";light:true;enabled:root.ready;clicked=>{State.catalog-action("more","");}}
+    if !root.grouped && State.catalog-more && !State.catalog-edit: Action {label:"加载更多";light:true;enabled:root.ready;clicked=>{State.catalog-action("more","");}}
 }

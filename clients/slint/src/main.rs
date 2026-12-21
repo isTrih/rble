@@ -106,6 +106,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     let ui = app.global::<State>();
     ui.set_apple(cfg!(target_os = "macos"));
     ui.on_pieces(view::pieces);
+    ui.on_profile_detail(view::profile_detail);
     ui.on_open(|panel| with_app(|c| c.open(panel, None)));
     ui.on_browse(|id, key| with_app(|c| c.browse(id, key.parse().ok())));
     ui.on_filter_inbox(|| with_app(|c| c.render_lanes()));

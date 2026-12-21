@@ -180,9 +180,9 @@ internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, as
             Art(it.base, Modifier.size((size - 4).dp).clip(CircleShape), cover = true)
         }
         decoration(worn.frame)?.let { frame ->
-            val layout = Modifier.requiredSize((size * 1.16f).dp)
-            Art(frame.base, layout)
-            frame.layers.forEach { Art(it, layout) }
+            val layout = Modifier.requiredSize((size * 1.38f).dp)
+            Art(frame.base, layout, contain = true)
+            frame.layers.forEach { Art(it, layout, contain = true) }
         }
     }
 }

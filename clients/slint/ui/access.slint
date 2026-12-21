@@ -41,31 +41,46 @@ export global Console {
     in-out property <int> subject;
     in-out property <string> resource;
     in-out property <string> target;
+    in-out property <bool> batch;
+    in-out property <[string]> marked;
+    in-out property <[string]> recipients;
+    in-out property <bool> can-move;
+    in-out property <bool> moving;
+    in-out property <string> voice-source;
     in-out property <bool> showing-roles;
     in-out property <bool> showing-history;
     in-out property <bool> dirty;
+    pure callback contains-id([string],string) -> bool;
     callback act(string,string);
 }
 
 component ListEntry inherits Rectangle {
     in property <ListRow> item;
+    private property <bool> can-mark:State.panel==12 && Console.can-roles && Console.can-list && !item.badge;
+    private property <bool> marked:Console.contains-id(Console.marked,item.key);
     height:66px;
     accessible-role:button;accessible-label:item.title+" "+item.subtitle;
     accessible-action-default=>{Console.act("select",root.item.key);}
     Rectangle {
         height:61px;border-radius:10px;
         background:root.item.key==Console.selected ? Colors.lilac : tap.has-hover || focus.has-focus ? Colors.base : transparent;
+        tap:=TouchArea {mouse-cursor:pointer;clicked=>{Console.act("select",root.item.key);}}
         HorizontalLayout {
             padding-left:12px;padding-right:10px;spacing:8px;
+            if root.can-mark: Rectangle {width:29px;
+                Tool {width:29px;height:29px;size:16px;solid:root.marked;enabled:!Console.busy;
+                    label:(root.marked?"取消选择":"选择")+root.item.title;
+                    icon:root.marked?@image-url("../../assets/lucide/check.svg"):@image-url("../../assets/lucide/square.svg");
+                    clicked=>{Console.act("mark",root.item.key);}}
+            }
             VerticalLayout {horizontal-stretch:1;alignment:center;spacing:2px;
                 Rich {height:22px;value:root.item.title;weight:620;ink:root.item.key==Console.selected?Colors.iris:Colors.ink;}
                 Caption {height:18px;font-size:12px;text:root.item.subtitle;}
             }
-            if root.item.badge: Image {width:15px;image-fit:contain;colorize:Colors.subtle;source:@image-url("../../assets/lucide/lock-keyhole.svg");}
+            if root.item.badge && State.panel!=12: Image {width:15px;image-fit:contain;colorize:Colors.subtle;source:@image-url("../../assets/lucide/lock-keyhole.svg");}
             if root.item.active: Rectangle {width:9px;Rectangle {width:8px;height:8px;border-radius:4px;background:Colors.leaf;}}
         }
         focus:=FocusScope {key-pressed(e)=>{if e.text==Key.Return || e.text==" " {Console.act("select",root.item.key);return accept;}return reject;}}
-        tap:=TouchArea {mouse-cursor:pointer;clicked=>{Console.act("select",root.item.key);}}
     }
 }
 
@@ -79,6 +94,11 @@ component RecordList inherits VerticalLayout {
             text<=>Console.query;accepted=>{Console.act("search","");}
         }
         Action {label:"查找";size:13px;enabled:!Console.busy;clicked=>{Console.act("search","");}}
+    }
+    if State.panel==12 && Console.marked.length>0: HorizontalLayout {
+        spacing:6px;height:36px;
+        Action {label:"批量改组 · "+Console.marked.length;primary:true;enabled:!Console.dirty && !Console.busy;clicked=>{Console.act("batch","");}}
+        Action {label:"清空";light:true;enabled:!Console.busy;clicked=>{Console.act("clear-marks","");}}
     }
     if State.panel>=13 && State.panel<=15: Action {
         label:State.panel==13?"创建角色":State.panel==14?"新建覆写":"生成邀请码";
@@ -182,13 +202,25 @@ component Invitation inherits VerticalLayout {
 
 component UserForm inherits VerticalLayout {
     vertical-stretch:0;spacing:12px;
-    if !Console.showing-roles && !Console.showing-history: HorizontalLayout {
+    if !Console.showing-roles && !Console.showing-history && !Console.moving: HorizontalLayout {
         height:36px;alignment:start;spacing:7px;
         if Console.can-roles && !Console.is-me: Action {label:"分配角色";size:13px;enabled:!Console.busy && !Console.dirty;clicked=>{Console.act("assignments","");}}
         if State.can-grant: Action {label:"装扮";size:13px;enabled:!Console.busy && !Console.dirty;clicked=>{Console.act("grants","");}}
         if State.can-view-ip || Console.is-me: Action {label:"连接记录";size:13px;clicked=>{Console.act("history","");}}
     }
-    if !Console.showing-roles && !Console.showing-history: Details {}
+    if !Console.showing-roles && !Console.showing-history && !Console.moving: Details {}
+    if Console.moving: VerticalLayout {
+        spacing:8px;
+        HorizontalLayout {spacing:8px;height:36px;
+            Action {label:"返回成员资料";light:true;clicked=>{Console.act("back","");}}
+            Caption {text:"当前频道 · "+Console.voice-source;horizontal-stretch:1;}
+        }
+        for target in Console.assignments: HorizontalLayout {
+            spacing:8px;height:38px;
+            Rich {value:target.title;horizontal-stretch:1;weight:560;}
+            Action {label:"移入";enabled:!Console.busy;clicked=>{Console.act("move",target.key);}}
+        }
+    }
     if Console.showing-roles: VerticalLayout {
         spacing:7px;
         Action {label:"返回成员资料";light:true;clicked=>{Console.act("back","");}}
@@ -213,11 +245,12 @@ component UserForm inherits VerticalLayout {
         }
         if State.more-history: Action {label:"更早记录";clicked=>{Console.act("history-more","");}}
     }
-    if Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history: VerticalLayout {
+    if Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history && !Console.moving: VerticalLayout {
         spacing:11px;
         if Console.can-voice-mute: HorizontalLayout {
             spacing:8px;height:36px;
             Caption {text:Console.voice-muted?"已禁麦 · 所有频道":"语音发言";vertical-alignment:center;}
+            if Console.can-move: Action {label:"移动频道";enabled:!Console.dirty && !Console.busy;clicked=>{Console.act("destinations","");}}
             Action {label:Console.voice-muted?"解除禁麦":"全服禁麦";enabled:!Console.dirty && !Console.busy;
                 clicked=>{Console.act("voice-mute","");}}
         }
@@ -250,7 +283,7 @@ component Inspector inherits VerticalLayout {
             Rich {value:Console.title;size:18px;weight:660;height:28px;}
             if Console.subtitle!="": Caption {text:Console.subtitle;height:20px;}
         }
-        if State.panel==12 && Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history: AccountActions {}
+        if State.panel==12 && Console.can-users && !Console.is-me && !Console.showing-roles && !Console.showing-history && !Console.moving: AccountActions {}
         ScrollView {
             VerticalLayout {
                 padding-right:12px;alignment:start;spacing:10px;
@@ -263,6 +296,9 @@ component Inspector inherits VerticalLayout {
         }
         if State.panel!=12 && Console.editable: HorizontalLayout {
             height:38px;spacing:10px;alignment:end;
+            if State.panel==13 && !Console.creating && Console.selected!="1" && Console.selected!="2": Action {
+                label:"删除用户组";danger:true;enabled:!Console.busy && !Console.dirty;clicked=>{Console.act("remove","");}
+            }
             if State.panel==14 && !Console.creating: Action {
                 label:"移除覆写";danger:true;enabled:!Console.busy;clicked=>{Console.act("remove","");}
             }
@@ -272,6 +308,28 @@ component Inspector inherits VerticalLayout {
             }
             if (State.panel==15 || State.panel==16) && !Console.creating: Action {
                 label:State.panel==15?"撤销邀请":"移除媒体";danger:true;enabled:!Console.busy;clicked=>{Console.act("remove","");}
+            }
+        }
+    }
+}
+
+component BatchEditor inherits VerticalLayout {
+    spacing:14px;
+    HorizontalLayout {spacing:10px;height:36px;
+        Action {label:"返回选择";light:true;enabled:!Console.busy;clicked=>{Console.act("back","");}}
+        Caption {text:"批量管理用户组 · "+Console.marked.length+" 人";font-weight:650;font-size:16px;color:Colors.ink;horizontal-stretch:1;}
+        Action {label:"应用更改";primary:true;enabled:Console.dirty && !Console.busy;clicked=>{Console.act("apply-batch","");}}
+    }
+    HorizontalLayout {spacing:20px;
+        ListView {width:245px;for name in Console.recipients: Rich {value:name;height:34px;size:13px;}}
+        Rectangle {width:1px;background:Colors.rule;}
+        ListView {
+            for role in Console.assignments: HorizontalLayout {
+                height:49px;spacing:6px;padding-top:6px;padding-bottom:6px;padding-right:12px;
+                Rich {value:role.title;weight:580;horizontal-stretch:1;}
+                Action {size:13px;label:"不变";primary:!role.active && !role.badge;clicked=>{Console.act("keep",role.key);}}
+                Action {size:13px;label:"加入";primary:role.active;clicked=>{Console.act("join",role.key);}}
+                Action {size:13px;label:"移出";primary:role.badge;danger:true;clicked=>{Console.act("leave",role.key);}}
             }
         }
     }
@@ -294,7 +352,8 @@ export component AccessPage inherits VerticalLayout {
             Details {}
         }
     }
-    if State.panel!=18: HorizontalLayout {
+    if Console.batch: BatchEditor {}
+    if !Console.batch && State.panel!=18: HorizontalLayout {
         spacing:20px;
         RecordList {}
         Rectangle {width:1px;background:#e7ebf4;}

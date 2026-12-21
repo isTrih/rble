@@ -272,7 +272,7 @@ class VoiceTest {
     }
 
     private fun ornaments() {
-        waitFor("worn art") { it.media && it.account?.worn?.title?.label == "领航员" }
+        waitFor("worn art") { it.media && it.account?.worn?.titles?.firstOrNull()?.label == "领航员" }
         var imported: JSONObject? = null
         onMain {
             MediaFiles.select(false, false, cosmetic = { imported = it }) {
@@ -287,7 +287,7 @@ class VoiceTest {
         check(File(item.getString("preview")).isFile && MediaFiles.editor.parts.isEmpty())
         val worn = checkNotNull(Calls.current.account?.worn)
         check(worn.badges.single().label == "星火")
-        val refs = listOfNotNull(worn.avatar, worn.frame, worn.title?.key, worn.badges.single().key,
+        val refs = listOfNotNull(worn.avatar, worn.frame, worn.titles.single().key, worn.badges.single().key,
             worn.bubble, worn.profile, worn.background)
         check(refs.size == 7)
         runBlocking {

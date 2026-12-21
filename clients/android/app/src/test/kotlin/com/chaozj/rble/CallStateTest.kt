@@ -5,6 +5,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CallStateTest {
+    @Test fun nineSliceGuidesMoveIndividuallyAndCannotCross() {
+        val edges = listOf(16, 16, 16, 16)
+        assertEquals(listOf(5, 16, 5, 16), edges.fitGuides(96, 21))
+        assertEquals(listOf(0, 0, 0, 0), edges.fitGuides(1, 1))
+        for ((index, max) in listOf(79, 111, 79, 111).withIndex()) {
+            val next = edges.withGuide(index, 999, 128, 96)
+            assertEquals(max, next[index])
+            assertEquals(0, next.withGuide(index, -1, 128, 96)[index])
+            for (i in edges.indices) if (i != index) assertEquals(edges[i], next[i])
+        }
+    }
+
+    @Test fun titlesAndBadgesAreIndependentlyOrderedWithoutRepeatingTheSameCosmetic() {
+        val titles = (1L..17L).map { Grant(it, it, "title", "称号") }
+        val badge = Grant(18, 18, "badge", "徽章")
+        val bound = Grant(19, 1, "title", "相同称号")
+        val grants = titles + badge + bound
+        val full = (1L..16L).toList()
+        assertNull(titles.last().toggle(grants, full))
+        assertEquals(full + 18L, badge.toggle(grants, full))
+        assertEquals(full.drop(1) + 19L, bound.toggle(grants, full))
+        assertEquals(full.dropLast(1), titles[15].toggle(grants, full))
+    }
+
     @Test fun compactRunsBreakForQuotesPinsWithdrawalAndTimeGaps() {
         val start = Message(10, 1, "测试", 30, false, false, "消息", emptyList(), null, null)
         val next = start.copy(id = 11, at = 329)

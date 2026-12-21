@@ -111,6 +111,14 @@ internal fun EditRole(hub: AdminHub) {
         }, enabled = !hub.busy && name.isNotBlank() && if (member) {
             priority == "0" && mask != original.optLong("permissions")
         } else (priority.toIntOrNull() ?: 0) in 1..999999) { Text(if (member) "保存默认权限" else "保存角色") }
+        if (!readonly && original.rowId > 2 && original.optBoolean("can_edit_permissions") && !original.optBoolean("protected")) {
+            TextButton(enabled = !hub.busy, onClick = {
+                hub.ask("删除「${original.text("name")}」？涉及 ${original.optLong("member_count")} 位成员。" +
+                    "将移除该组的权限覆写和装扮绑定，保留个人发放。受影响的成员需要重新登录。") {
+                    hub.submit(obj("kind" to "delete_role", "id" to original.rowId))
+                }
+            }) { Text("删除用户组", color = colors.error) }
+        }
     }
 }
 

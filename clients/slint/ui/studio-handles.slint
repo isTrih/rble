@@ -1,0 +1,128 @@
+import { State, StudioDesign, ArtworkLayer } from "state.slint";
+import { Colors } from "controls.slint";
+
+// Work in window coordinates. A layer being dragged moves under the cursor,
+// so the local mouse position alone would feed the movement back into itself.
+export component LayerHandles inherits Rectangle {
+    in property <StudioDesign> design;
+    private property <int> slot:State.catalog-slot;
+    private property <ArtworkLayer> layer:slot==5?design.skin.corner:
+        slot>0 && slot<=design.skin.layers.length?design.skin.layers[slot - 1]:design.skin.base;
+    private property <bool> ready:design.raw.still.width>0 && design.w>0 && design.h>0 &&
+        !State.catalog-uploading && !State.catalog-busy && State.catalog-confirm=="";
+    if root.ready: Rectangle {
+        width:max(9px,root.width * root.layer.zoom);
+        height:max(9px,root.height * root.layer.zoom);
+        x:(root.width - self.width)/2 + root.width * root.layer.dx;
+        y:(root.height - self.height)/2 + root.height * root.layer.dy;
+        border-width:1px;border-color:drag.has-hover || resize.has-hover || drag.pressed || resize.pressed?Colors.iris:#5968dd65;
+        border-radius:4px;
+        drag:=TouchArea {
+            private property <length> start-x;
+            private property <length> start-y;
+            private property <int> initial-x;
+            private property <int> initial-y;
+            mouse-cursor:self.pressed?MouseCursor.grabbing:MouseCursor.grab;
+            pointer-event(e)=>{
+                if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                    self.start-x=self.absolute-position.x + self.mouse-x;
+                    self.start-y=self.absolute-position.y + self.mouse-y;
+                    self.initial-x=root.design.dx;self.initial-y=root.design.dy;
+                }
+            }
+            moved=>{
+                if self.pressed {
+                    let dx=round(self.initial-x + (self.absolute-position.x + self.mouse-x - self.start-x) / max(1px,root.width) * root.design.w);
+                    let dy=round(self.initial-y + (self.absolute-position.y + self.mouse-y - self.start-y) / max(1px,root.height) * root.design.h);
+                    let x-limit=floor(root.design.w/2);
+                    let y-limit=floor(root.design.h/2);
+                    if dx!=root.design.dx {State.catalog-action("tune:offset_x",clamp(dx,-x-limit,x-limit)+"");}
+                    if dy!=root.design.dy {State.catalog-action("tune:offset_y",clamp(dy,-y-limit,y-limit)+"");}
+                }
+            }
+            double-clicked=>{State.catalog-action("tune:reset","");}
+        }
+        Rectangle {
+            width:18px;height:18px;x:parent.width - 9px;y:parent.height - 9px;
+            Rectangle {
+                width:resize.has-hover?13px:11px;height:self.width;border-radius:6px;
+                background:Colors.iris;border-color:white;border-width:2px;
+            }
+            resize:=TouchArea {
+                private property <length> start-x;
+                private property <length> start-y;
+                private property <int> initial;
+                mouse-cursor:MouseCursor.nwse-resize;
+                pointer-event(e)=>{
+                    if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                        self.start-x=self.absolute-position.x + self.mouse-x;
+                        self.start-y=self.absolute-position.y + self.mouse-y;
+                        self.initial=root.design.scale;
+                    }
+                }
+                moved=>{
+                    if self.pressed {
+                        let dx=(self.absolute-position.x + self.mouse-x - self.start-x)/1px;
+                        let dy=(self.absolute-position.y + self.mouse-y - self.start-y)/1px;
+                        let w=root.width/1px;
+                        let h=root.height/1px;
+                        let value=clamp(round(self.initial + 200 * (dx * w + dy * h) / max(1,w*w+h*h)),5,200);
+                        if value!=root.design.scale {State.catalog-action("tune:scale",value+"");}
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Insets are measured in original pixels. Each edge reserves at least one
+// pixel for the middle region, even when dragged past the opposite guide.
+export component SliceGuide inherits Rectangle {
+    in property <StudioDesign> design;
+    in property <int> side;
+    in property <bool> grip;
+    in property <float> scale;
+    in property <length> canvas-width;
+    in property <length> canvas-height;
+    private property <bool> horizontal:mod(side,2)==0;
+    private property <int> edge:design.insets[side];
+    private property <length> position:edge*scale*1px;
+    private property <int> limit:max(0,(horizontal?design.h:design.w) - design.insets[mod(side+2,4)] - 1);
+    width:horizontal?(grip?30px:canvas-width):16px;height:horizontal?16px:(grip?30px:canvas-height);
+    x:horizontal?(grip?canvas-width*(side==0?0.36:0.64) - 15px:0px):(side==1?canvas-width - position:position) - 8px;
+    y:!horizontal?(grip?canvas-height*(side==1?0.64:0.36) - 15px:0px):(side==2?canvas-height - position:position) - 8px;
+    if !grip: Rectangle {
+        width:root.horizontal?parent.width:2px;height:root.horizontal?2px:parent.height;
+        background:hit.has-hover || hit.pressed?#302d96:Colors.iris;drop-shadow-color:white;drop-shadow-blur:2px;
+    }
+    if grip: Rectangle {
+        width:root.horizontal?24px:9px;height:root.horizontal?9px:24px;
+        border-radius:5px;border-color:hit.has-hover || hit.pressed?#302d96:Colors.iris;border-width:2px;background:white;}
+    if hit.pressed || hit.has-hover: Rectangle {
+        width:60px;height:23px;border-radius:7px;background:#23334a;
+        x:root.horizontal?parent.width/2 - 30px:root.side==1?-61px:17px;
+        y:root.horizontal?(root.side==0?16px:-23px):parent.height/2 - 12px;
+        Text {text:root.edge+" px";color:white;font-size:12px;horizontal-alignment:center;vertical-alignment:center;}
+    }
+    hit:=TouchArea {
+        enabled:!State.catalog-uploading && !State.catalog-busy && State.catalog-confirm=="";
+        mouse-cursor:root.horizontal?MouseCursor.ns-resize:MouseCursor.ew-resize;
+        private property <int> initial;
+        private property <length> start;
+        pure function point()->length {
+            return root.horizontal?self.mouse-y + self.absolute-position.y:self.mouse-x + self.absolute-position.x;
+        }
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                self.start=self.point();self.initial=root.edge;
+            }
+        }
+        moved=>{
+            if self.pressed && root.scale>0 {
+                let delta=(self.point() - self.start) / (root.scale * 1px);
+                let next=clamp(round(self.initial + (root.side==1 || root.side==2?-delta:delta)),0,root.limit);
+                if next!=root.edge {State.catalog-action("tune:insets."+root.side,next+"");}
+            }
+        }
+    }
+}

@@ -6,6 +6,8 @@ export component ArtLayer inherits Rectangle {
     in property <ArtworkLayer> art;
     in property <bool> frozen;
     in property <bool> cover;
+    in property <bool> contain;
+    in property <bool> overflow;
     private property <int> step:0;
     private property <bool> moving: !root.frozen && State.painting && State.theme-animations && !State.playing
         && !State.viewer && art.frames.length>1 && art.delays.length==art.frames.length;
@@ -13,13 +15,13 @@ export component ArtLayer inherits Rectangle {
     // A refresh of a different row must not restart a non-looping animation.
     private property <image> still: art.still;
     changed still => { root.step=0; }
-    clip:true;
+    clip:!overflow;
     if art.still.width>0: Image {
         width:root.width*root.art.zoom; height:root.height*root.art.zoom;
         x:(root.width - self.width)/2 + root.width*root.art.dx;
         y:(root.height - self.height)/2 + root.height*root.art.dy;
         source:root.moving && root.step<root.art.frames.length ? root.art.frames[root.step] : root.art.still;
-        image-fit:root.cover?ImageFit.cover:ImageFit.fill;
+        image-fit:root.contain?ImageFit.contain:root.cover?ImageFit.cover:ImageFit.fill;
         opacity:root.art.alpha;
     }
     Timer {
@@ -44,15 +46,43 @@ export component SkinSource inherits Rectangle {
 
 export component Ornament inherits SkinSource {
     in property <bool> cover;
-    ArtLayer {art:root.skin.base;cover:root.cover;frozen:root.frozen;}
-    for item in root.skin.layers: ArtLayer {art:item;cover:root.cover;frozen:root.frozen;}
+    in property <bool> contain;
+    in property <bool> overflow;
+    out property <float> ratio:self.skin.base.still.width / max(1,self.skin.base.still.height);
+    ArtLayer {art:root.skin.base;cover:root.cover;contain:root.contain;overflow:root.overflow;frozen:root.frozen;}
+    for item in root.skin.layers: ArtLayer {art:item;cover:root.cover;contain:root.contain;overflow:root.overflow;frozen:root.frozen;}
 }
+
+export component BubbleCorner inherits ArtLayer {
+    // Anchor on the cap, not on top of the last glyph. Preserve the original
+    // proportions and allow artwork to extend beyond its nominal box.
+    height:31px;
+    width:min(88px,self.height * self.art.still.width / max(1,self.art.still.height));
+    contain:true;overflow:true;
+}
+
 export component BadgeIcon inherits Rectangle {
     in property <string> key;
-    width:16px; height:16px;
-    badge:=Ornament {key:root.key;width:100%;height:100%;}
+    in property <string> label;
+    in property <length> limit:80px;
+    height:17px;
+    width:min(root.limit,root.height * (badge.ready?badge.ratio:1));
+    accessible-role:image;accessible-label:root.label;
+    badge:=Ornament {key:root.key;contain:true;}
     if !badge.ready: Image {
         width:100%;height:100%;image-fit:contain;
         source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;
+    }
+    Tooltip {
+        Rectangle {
+            width:max(110px,min(268px,max(name.preferred-width + 24px,big.ratio * 82px + 24px)));
+            height:118px + name.preferred-height;
+            border-radius:14px;background:white;border-width:1px;border-color:#d8dfed;
+            big:=Ornament {key:root.key;contain:true;y:12px;height:82px;width:parent.width - 24px;}
+            if !big.ready: Image {width:54px;height:54px;y:25px;image-fit:contain;
+                source:@image-url("../../assets/lucide/badge-check.svg");colorize:#15785e;}
+            name:=Text {text:root.label;width:parent.width - 16px;y:104px;horizontal-alignment:center;
+                font-weight:620;font-size:14px;color:#25425d;wrap:word-wrap;}
+        }
     }
 }

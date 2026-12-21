@@ -612,15 +612,24 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         if let i = selected.firstIndex(of: item.id) {
             if move == 0 { selected.remove(at: i) }
             else {
-                let ids = Set(inventory.filter { $0.kind == "badge" }.map(\.id))
-                let badges = selected.indices.filter { ids.contains(selected[$0]) }
-                guard let position = badges.firstIndex(of: i), badges.indices.contains(position + move) else { return }
-                selected.swapAt(i, badges[position + move])
+                guard item.ordered else { return }
+                let ids = Set(inventory.filter { $0.kind == item.kind }.map(\.id))
+                let positions = selected.indices.filter { ids.contains(selected[$0]) }
+                guard let position = positions.firstIndex(of: i), positions.indices.contains(position + move) else { return }
+                selected.swapAt(i, positions[position + move])
             }
         } else {
-            if item.kind != "badge" {
-                let old = Set(inventory.filter { $0.kind == item.kind }.map(\.id))
-                selected.removeAll { old.contains($0) }
+            // The same item may have both a personal and a role grant.
+            let replacing = Set(inventory.filter {
+                $0.cosmeticId == item.cosmeticId || (!item.ordered && $0.kind == item.kind)
+            }.map(\.id))
+            selected.removeAll { replacing.contains($0) }
+            if item.ordered {
+                let slot = Set(inventory.filter { $0.kind == item.kind }.map(\.id))
+                guard selected.filter(slot.contains).count < 16 else {
+                    error("头衔和徽章各可佩戴 16 件。")
+                    return
+                }
             }
             selected.append(item.id)
         }

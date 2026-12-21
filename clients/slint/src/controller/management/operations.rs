@@ -31,6 +31,19 @@ impl Manager {
         let xp = form.get_xp().trim().parse::<u64>().ok();
         let editable = target > 0 && target != self.access.account as u64;
         match (page, op) {
+            (ROLES, "remove")
+                if target > 2 && self.access.edits_role(v) && !creating && !form.get_dirty() =>
+            {
+                Ok((
+                    Operation::DeleteRole { id: target },
+                    format!(
+                        "删除用户组「{}」？涉及 {} 位成员",
+                        role_name(v),
+                        number(v, "member_count")
+                    ),
+                    "同时移除该组的权限覆写和装扮绑定。受影响成员需要重新登录，个人授权保留。",
+                ))
+            }
             (ROLES, "save") if creating || self.access.edits_role(v) => {
                 let member = target == 1;
                 if label.is_empty()

@@ -14,6 +14,8 @@
 		290CD272C375DB89D133C671 /* AssetsAdmin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 193698546FEC3EA0852279AC /* AssetsAdmin.swift */; };
 		616D812CB1BF99F392F3F28A /* AccessEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D39027D1B9C307724A654BE /* AccessEditor.swift */; };
 		9B0A51DDBAA762CFA735D830 /* Management.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FECC2E000397A66B2AC68CB /* Management.swift */; };
+		AA7218AF7B60B890FAFE1021 /* SliceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7218AF7B60B890FAFE1020 /* SliceEditor.swift */; };
+		AA7218AF7B60B890FAFE1011 /* GroupManagement.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7218AF7B60B890FAFE1010 /* GroupManagement.swift */; };
 		CB0A51DDBAA762CFA735D831 /* RemoteConfigAdmin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFECC2E000397A66B2AC68CC /* RemoteConfigAdmin.swift */; };
 		A64FA16CE60F6F72DA9A771A /* ExtensionsAdmin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A64FA16CE60F6F72DA9A771B /* ExtensionsAdmin.swift */; };
 		FCE48913A807FEDD04BFA70A /* ReleaseAdmin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCE48913A807FEDD04BFA70B /* ReleaseAdmin.swift */; };
@@ -113,6 +115,8 @@
 		193698546FEC3EA0852279AC /* AssetsAdmin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AssetsAdmin.swift; sourceTree = "<group>"; };
 		1D39027D1B9C307724A654BE /* AccessEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AccessEditor.swift; sourceTree = "<group>"; };
 		9FECC2E000397A66B2AC68CB /* Management.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Management.swift; sourceTree = "<group>"; };
+		AA7218AF7B60B890FAFE1020 /* SliceEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SliceEditor.swift; sourceTree = "<group>"; };
+		AA7218AF7B60B890FAFE1010 /* GroupManagement.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GroupManagement.swift; sourceTree = "<group>"; };
 		CFECC2E000397A66B2AC68CC /* RemoteConfigAdmin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RemoteConfigAdmin.swift; sourceTree = "<group>"; };
 		A64FA16CE60F6F72DA9A771B /* ExtensionsAdmin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExtensionsAdmin.swift; sourceTree = "<group>"; };
 		FCE48913A807FEDD04BFA70B /* ReleaseAdmin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReleaseAdmin.swift; sourceTree = "<group>"; };
@@ -268,6 +272,8 @@
 				193698546FEC3EA0852279AC /* AssetsAdmin.swift */,
 				1D39027D1B9C307724A654BE /* AccessEditor.swift */,
 				9FECC2E000397A66B2AC68CB /* Management.swift */,
+				AA7218AF7B60B890FAFE1020 /* SliceEditor.swift */,
+				AA7218AF7B60B890FAFE1010 /* GroupManagement.swift */,
 				CFECC2E000397A66B2AC68CC /* RemoteConfigAdmin.swift */,
 				A64FA16CE60F6F72DA9A771B /* ExtensionsAdmin.swift */,
 				FCE48913A807FEDD04BFA70B /* ReleaseAdmin.swift */,
@@ -522,6 +528,8 @@
 				290CD272C375DB89D133C671 /* AssetsAdmin.swift in Sources */,
 				616D812CB1BF99F392F3F28A /* AccessEditor.swift in Sources */,
 				9B0A51DDBAA762CFA735D830 /* Management.swift in Sources */,
+				AA7218AF7B60B890FAFE1021 /* SliceEditor.swift in Sources */,
+				AA7218AF7B60B890FAFE1011 /* GroupManagement.swift in Sources */,
 				CB0A51DDBAA762CFA735D831 /* RemoteConfigAdmin.swift in Sources */,
 				A64FA16CE60F6F72DA9A771A /* ExtensionsAdmin.swift in Sources */,
 				FCE48913A807FEDD04BFA70A /* ReleaseAdmin.swift in Sources */,
@@ -578,7 +586,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ../watch/Info.plist;
@@ -612,7 +620,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -729,7 +737,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ../watch/Info.plist;
@@ -820,7 +828,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -874,7 +882,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;
@@ -901,7 +909,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;

@@ -87,7 +87,7 @@ struct Conversation: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: topic ? 12 : 3) {
+            LazyVStack(alignment: .leading, spacing: topic ? 12 : 2) {
                 if let first = page.messages.first, topic && first.floor == 1 {
                     row(first, previous: nil)
                     HStack {
@@ -352,6 +352,69 @@ private struct SwipeReply: ViewModifier {
     }
 }
 
+// The same two lines are used for received and sent posts. Constrain
+// ornaments before compressing the member's name or wrapping the row.
+private struct AuthorLine: View {
+    let post: Post
+    let trailing: Bool
+    @State private var badge: Equipment.Item?
+    @State private var expanded = false
+
+    var body: some View {
+        let titles = post.equipment?.titles ?? []
+        let badges = post.equipment?.badges ?? []
+        VStack(alignment: trailing ? .trailing : .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                if !titles.isEmpty {
+                    Button { expanded = true } label: {
+                        HStack(spacing: 3) {
+                            ForEach(titles.prefix(2)) { item in
+                                TitlePlate(item: item).frame(maxWidth: 88).fixedSize(horizontal: false, vertical: true)
+                            }
+                            if titles.count > 2 { Text("+\(titles.count - 2)").fixedSize() }
+                        }
+                    }.buttonStyle(.plain).font(.caption2)
+                }
+                Glyphs.label(post.nickname).font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary).layoutPriority(1)
+                DeviceMark(post.platform)
+                if post.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
+            }.lineLimit(1)
+            if !badges.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(badges.prefix(6)) { item in
+                        Button { badge = item } label: {
+                            Emblem(key: item.art, size: 17, maxWidth: min(78, 214 / CGFloat(min(6, badges.count))))
+                                .frame(minWidth: 20, minHeight: 20).contentShape(.rect)
+                        }.accessibilityLabel(item.text ?? "徽章")
+                    }
+                    if badges.count > 6 {
+                        Button("+\(badges.count - 6)") { expanded = true }.font(.caption2)
+                    }
+                }.buttonStyle(.plain)
+            }
+        }
+        .popover(item: $badge) { item in
+            VStack(spacing: 10) {
+                Emblem(key: item.art, size: 78, maxWidth: 232)
+                Glyphs.label(item.text ?? "").font(.callout.weight(.medium))
+            }.padding().presentationCompactAdaptation(.popover)
+        }
+        .sheet(isPresented: $expanded) {
+            List {
+                if !titles.isEmpty { Section("头衔") { ForEach(titles) { TitlePlate(item: $0) } } }
+                if !badges.isEmpty {
+                    Section("徽章") {
+                        ForEach(badges) { item in
+                            HStack { Emblem(key: item.art, size: 29, maxWidth: 118); Glyphs.label(item.text ?? "") }
+                        }
+                    }
+                }
+            }.presentationDetents([.medium, .large])
+        }
+    }
+}
+
 struct MessageRow: View {
     @Environment(Model.self) private var model
     @Environment(\.openURL) private var openURL
@@ -364,11 +427,10 @@ struct MessageRow: View {
     @State private var threadTitle = ""
     @State private var external: URL?
 
-    private var stamp: Text {
-        let time = Date(timeIntervalSince1970: Double(post.createdAt)).formatted(date: .omitted, time: .shortened)
+    private var status: Text {
         let receipt = post.author == model.account?.id && model.selected?.direct == true
             ? ((model.timeline?.peerRead ?? 0) >= post.id ? " 已读" : " 未读") : ""
-        return Text(verbatim: (post.editedAt != nil ? "已编辑 " : "") + time + receipt)
+        return Text(verbatim: (post.editedAt != nil ? "已编辑 " : "") + receipt)
             .font(.caption2).foregroundStyle(.secondary)
     }
 
@@ -403,14 +465,13 @@ struct MessageRow: View {
     var body: some View {
         let own = post.author == model.account?.id
         let thread = post.floor != nil
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .top, spacing: 10) {
             if !thread && !own { portrait }
             VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 3) {
                 if let floor = post.floor {
                     HStack(spacing: 5) {
                         Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId, equipment: post.equipment)
-                        Glyphs.label(post.nickname).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                        DeviceMark(post.platform)
+                        AuthorLine(post: post, trailing: false)
                         if post.author == model.timeline?.topic?.author {
                             Text("楼主").foregroundStyle(Color.iris).fontWeight(.semibold)
                         }
@@ -418,7 +479,6 @@ struct MessageRow: View {
                         Text("\(floor) 楼").monospacedDigit().fontWeight(.medium)
                         if post.editedAt != nil { Text("已编辑") }
                     }.font(.caption).foregroundStyle(.secondary)
-                    Nameplate(equipment: post.equipment)
                 }
                 if let content = post.content {
                     let files = content.attachments ?? []
@@ -426,14 +486,7 @@ struct MessageRow: View {
                     let photo = !thread && !files.isEmpty && photos.count == files.count &&
                         content.runs.isEmpty && post.quote == nil && content.card == nil
                     if !thread && !grouped {
-                        HStack(spacing: 5) {
-                            Glyphs.label(post.nickname).font(.footnote.weight(.semibold))
-                                .foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
-                            DeviceMark(post.platform)
-                            Nameplate(equipment: post.equipment)
-                            if post.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
-                            stamp.fixedSize()
-                        }.lineLimit(1)
+                        AuthorLine(post: post, trailing: own)
                     }
                     VStack(alignment: .leading, spacing: thread ? 9 : 4) {
                         if let quote = post.quote {
@@ -479,8 +532,8 @@ struct MessageRow: View {
                     .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own, bare: photo))
                     .contextMenu { actions(content, own: own) }
                     .accessibilityActions { actions(content, own: own) }
-                    if grouped && !thread && (post.editedAt != nil || (own && model.selected?.direct == true)) {
-                        stamp
+                    if !thread && (post.editedAt != nil || (own && model.selected?.direct == true)) {
+                        status
                     }
                     if thread {
                         HStack {
@@ -544,6 +597,7 @@ struct MessageRow: View {
     }
 
     @ViewBuilder private func actions(_ content: Post.Content, own: Bool) -> some View {
+        Text(Date(timeIntervalSince1970: Double(post.createdAt)), format: .dateTime.month().day().hour().minute())
         if access.send && model.draft.pending == nil {
             Button("引用", systemImage: "arrowshape.turn.up.left") {
                 reply()

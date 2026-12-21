@@ -205,6 +205,16 @@ mod tests {
     }
 
     #[test]
+    fn replacing_small_art_only_refits_the_invalid_axis() {
+        let mut style = json!({"insets":[12,5,12,4],"padding":[8,12,8,12],"color":"#394CC2"});
+        super::super::studio::fit_guides(&json!({"width":96,"height":21}), &mut style);
+        assert_eq!(
+            style,
+            json!({"insets":[5,5,5,4],"padding":[8,12,8,12],"color":"#394CC2"})
+        );
+    }
+
+    #[test]
     fn nine_slice_requires_a_nonempty_center_and_both_colors() {
         let mut style = super::super::style("chat_bubble");
         let art = json!({"static_key":"asset","width":64,"height":32,"render":{}});
