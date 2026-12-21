@@ -58,11 +58,9 @@ private struct LocationProbe: ViewModifier {
     let active: Bool
     @State private var visible = false
     func body(content: Content) -> some View {
-        content.onGeometryChange(for: Bool.self) { geo in
-            guard let viewport = geo.bounds(of: .scrollView) else { return false }
-            let height = min(geo.size.height, viewport.maxY) - max(0, viewport.minY)
-            return height > min(viewport.height, geo.size.height) * 0.5
-        } action: { visible = $0 }
+        // A recycled lazy row can keep its old geometry on iOS 18. Require
+        // visibility for this jump, independent of the previous probe.
+        content.onScrollVisibilityChange(threshold: 0.5) { visible = $0 }
         .task(id: visible && active) {
             guard visible, active else { return }
             try? await Task.sleep(for: .milliseconds(250))
@@ -308,6 +306,9 @@ struct Conversation: View {
     private func locate(_ id: Int64) {
         guard page.messages.contains(where: { $0.id == id }) else { return }
         following = id == page.messages.last?.id
+        #if DEBUG && targetEnvironment(simulator)
+        DebugChecks.located = nil
+        #endif
         highlighted = id
         seek(id, offset: following ? 1000 : 500)
     }

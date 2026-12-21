@@ -193,6 +193,14 @@ private struct ChannelScreen: View {
             }.withNotices()
         }
         .onChange(of: model.timeline?.pins.isEmpty) { _, empty in if empty != false { pins = false } }
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear {
+            if let topic = destination.topic { DebugChecks.visibleTopic = topic }
+        }
+        .onDisappear {
+            if DebugChecks.visibleTopic == destination.topic { DebugChecks.visibleTopic = nil }
+        }
+        #endif
     }
 
     private func subtitle(_ place: Place) -> String? {

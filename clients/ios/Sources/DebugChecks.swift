@@ -10,6 +10,7 @@ import UIKit
 enum DebugChecks {
     private static var started = false
     static var adminVisible = false
+    static var visibleTopic: Int64?
     static var latestVisible: Int64?
     static var located: Int64?
     static var remembered: Int64?
@@ -591,7 +592,9 @@ enum DebugChecks {
         try await wait("topic") { model.timeline?.topics.first?.title == "训练时间" && model.draft.pending == nil }
         guard let topic = model.timeline?.topics.first else { throw Failure(step: "topic detail") }
         model.browse(forum, topic: topic.id)
-        try await wait("topic detail") { model.timeline?.topic?.id == topic.id && model.timeline?.access.send == true }
+        try await wait("topic detail") {
+            visibleTopic == topic.id && model.timeline?.topic?.id == topic.id && model.timeline?.access.send == true
+        }
         model.draft = Draft(text: "晚上八点！")
         model.submit()
         try await wait("reply") { model.timeline?.topic?.replies == 1 && model.draft.pending == nil }
@@ -603,14 +606,16 @@ enum DebugChecks {
         _ = model.messageAction(["kind": "topic_settings", "id": topic.id, "settings": ["pinned": true, "locked": true]])
         try await wait("lock topic") { model.timeline?.topic?.locked == true && model.timeline?.access.send == false }
         model.browse(forum)
-        try await wait("pin topic") { model.timeline?.topics.first?.pinned == true }
+        // The list can load while iOS is still popping the previous detail.
+        // Wait for that screen to leave before opening the same topic again.
+        try await wait("pin topic") { visibleTopic == nil && model.timeline?.topics.first?.pinned == true }
         guard model.room?.session == call, model.timeline?.messages.isEmpty == true else { throw Failure(step: "forum voice") }
         if screenshot {
             try "ready".write(to: base.appending(path: "forum"), atomically: true, encoding: .utf8)
             try await Task.sleep(for: .seconds(2))
         }
         model.browse(forum, topic: topic.id)
-        try await wait("open pinned topic") { model.timeline?.topic?.id == topic.id }
+        try await wait("open pinned topic") { visibleTopic == topic.id && model.timeline?.topic?.id == topic.id }
         _ = model.messageAction(["kind": "topic_settings", "id": topic.id, "settings": ["archived": true]])
         try await wait("archive topic") { model.timeline?.topic?.archived == true }
         _ = model.messageAction(["kind": "withdraw", "id": topic.id])
