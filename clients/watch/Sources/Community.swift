@@ -168,6 +168,27 @@ struct WatchMessage: Decodable, Identifiable, Sendable {
         let text: String
         let runs: [Run]?
         let card: Card?
+        struct Attachment: Decodable, Sendable, Equatable {
+            let kind: String
+            let uploadId: Int64?
+        }
+        struct PhotoSize: Decodable, Sendable, Equatable {
+            let uploadId: Int64
+            let width, height: Int
+
+            var aspect: CGFloat? {
+                guard (1...8192).contains(width), (1...8192).contains(height) else { return nil }
+                return min(4, max(0.65, CGFloat(width) / CGFloat(height)))
+            }
+        }
+        let attachments: [Attachment]?
+        let imageSizes: [PhotoSize]?
+        var photos: [Int64] {
+            (attachments ?? []).prefix(4).compactMap { item in
+                guard item.kind == "image", let id = item.uploadId, id > 0 else { return nil }
+                return id
+            }
+        }
     }
     let id, author, createdAt: Int64
     let platform: String?
@@ -180,7 +201,8 @@ struct WatchMessage: Decodable, Identifiable, Sendable {
         guard let content else { return "已撤回" }
         if let title = content.card?.title { return title }
         if let runs = content.runs, !runs.isEmpty { return runs.map(\.text).joined() }
-        return content.text.isEmpty ? "媒体附件 · 请在手机上查看" : content.text
+        if !content.text.isEmpty { return content.text }
+        return content.photos.isEmpty ? "媒体附件 · 请在手机上查看" : ""
     }
 }
 struct WatchTopic: Decodable, Identifiable, Sendable {
@@ -292,7 +314,7 @@ struct WatchAPI: Sendable {
     private struct Ticket: Decodable { let ticket: String }
     private struct Sent: Decodable { let id: Int64 }
 
-    func portraitBase(_ token: String) async throws -> URL {
+    func imageBase(_ token: String) async throws -> URL {
         struct Media: Decodable { let enabled: Bool; let publicBaseUrl: String? }
         let media: Media = try await request("media", token: token)
         guard media.enabled, let base = media.publicBaseUrl, base.utf8.count <= 2048,
@@ -302,27 +324,81 @@ struct WatchAPI: Sendable {
         return url
     }
 
-    func portrait(_ key: PortraitKey, base: URL, token: String) async throws -> CGImage {
-        let record: PortraitAsset = try await request("assets/\(key.id)", token: token)
-        let url = try record.validatedURL(for: key, base: base)
-        try Task.checkCancellation()
-        // Object storage gets no account header. Redirects and cookies are disabled.
-        var download = URLRequest(url: url)
-        download.networkServiceType = .background
-        let (stream, response) = try await Self.network.bytes(for: download)
-        let file = record.staticFile
-        guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 200,
-              http.mimeType == file.mime,
-              http.expectedContentLength == -1 || http.expectedContentLength == file.bytes else {
-            throw WatchFailure.invalid
+    func preview(_ key: WatchPreview, base: URL, token: String) async throws -> CGImage {
+        let file: WatchImageFile
+        let objectKey: String
+        let edge: Int
+        switch key {
+        case .portrait(let id):
+            struct Portrait: Decodable {
+                struct Asset: Decodable { let staticKey: String }
+                let id, revision: Int64
+                let asset: Asset
+                let staticFile: WatchImageFile
+            }
+            let record: Portrait = try await request("assets/\(id.id)", token: token)
+            guard record.id == id.id, record.id > 0, record.revision > 0,
+                  id.revision == 0 || id.revision == record.revision else { throw WatchFailure.invalid }
+            objectKey = record.asset.staticKey
+            file = record.staticFile
+            try file.validate(key: objectKey, kind: "primary", maxMiB: 4)
+            edge = 48
+        case .photo(let id):
+            struct Media: Decodable {
+                struct Object: Decodable { let kind, key: String; let metadata: WatchImageFile }
+                let id: Int64
+                let publicBaseUrl, purpose: String
+                let objects: [Object]
+            }
+            let media: Media = try await request("media/\(id)", token: token)
+            guard media.id == id, id > 0, media.purpose == "image", media.publicBaseUrl == base.absoluteString,
+                  let object = media.objects.first(where: { $0.kind == "thumbnail" }) else { throw WatchFailure.invalid }
+            objectKey = object.key
+            file = object.metadata
+            try file.validate(key: objectKey, kind: "thumbnail", maxMiB: 2)
+            edge = 288
         }
+
         var data = Data(capacity: file.bytes)
-        for try await byte in stream {
-            guard data.count < file.bytes else { throw WatchFailure.invalid }
-            data.append(byte)
+        while data.count < file.bytes {
+            try Task.checkCancellation()
+            let interval: Range<Int>
+            var download: URLRequest
+            if objectKey.hasPrefix("private/") {
+                guard case .photo(let id) = key else { throw WatchFailure.invalid }
+                interval = data.count..<min(data.count + 1_048_576, file.bytes)
+                let route = "media/\(id)/parts/thumbnail?offset=\(interval.lowerBound)"
+                let grant: PhotoGrant = try await request(route, token: token)
+                download = URLRequest(url: try grant.validatedURL(for: file, key: objectKey, interval: interval))
+                download.setValue(grant.range, forHTTPHeaderField: "Range")
+            } else {
+                interval = 0..<file.bytes
+                download = URLRequest(url: base.appending(path: objectKey))
+            }
+            // A fresh request to storage never carries an account bearer token.
+            download.networkServiceType = .background
+            download.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            let (stream, response) = try await Self.network.bytes(for: download)
+            guard let http = response as? HTTPURLResponse, http.url == download.url,
+                  http.value(forHTTPHeaderField: "Content-Encoding") == nil else { throw WatchFailure.invalid }
+            if objectKey.hasPrefix("private/") {
+                let range = "bytes \(interval.lowerBound)-\(interval.upperBound - 1)/\(file.bytes)"
+                guard http.statusCode == 206, http.expectedContentLength == interval.count,
+                      http.value(forHTTPHeaderField: "Content-Range") == range else { throw WatchFailure.invalid }
+            } else {
+                guard http.statusCode == 200, http.mimeType == file.mime,
+                      http.expectedContentLength == -1 || http.expectedContentLength == file.bytes else {
+                    throw WatchFailure.invalid
+                }
+            }
+            for try await byte in stream {
+                guard data.count < interval.upperBound else { throw WatchFailure.invalid }
+                data.append(byte)
+            }
+            guard data.count == interval.upperBound else { throw WatchFailure.invalid }
         }
         try Task.checkCancellation()
-        return try record.thumbnail(data)
+        return try file.thumbnail(data, edge: edge)
     }
 
     func logout(_ token: String) async throws {

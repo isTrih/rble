@@ -39,72 +39,105 @@ extension WatchMessage {
     }
 }
 
-// The watch only consumes the static fallback. Validate the same public object
-// format as rble-core before any fetch and verify the bytes before decoding.
-struct PortraitAsset: Decodable, Sendable {
-    struct Descriptor: Decodable { let staticKey: String }
-    struct File: Decodable {
-        let mime, sha256: String
-        let width, height, bytes: Int
-        let durationMs: Int?
-    }
-    let id, revision: Int64
-    let asset: Descriptor
-    let staticFile: File
+// The watch consumes only the validated static portrait or small message preview.
+// Reuse the same bounded decoder for public objects and authorized private parts.
+struct WatchImageFile: Decodable, Sendable {
+    let mime, sha256: String
+    let width, height, bytes: Int
+    let durationMs: Int?
 
-    func validatedURL(for key: PortraitKey, base: URL) throws -> URL {
-        let parts = asset.staticKey.split(separator: "/", omittingEmptySubsequences: false)
-        let file = staticFile
-        guard id == key.id, id > 0, revision > 0, key.revision == 0 || key.revision == revision,
-              parts.count == 3, parts[0] == "media", parts[2] == "primary",
+    func validate(key: String, kind: String, maxMiB: Int) throws {
+        let parts = key.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[2] == kind,
+              parts[0] == "media" || (kind == "thumbnail" && parts[0] == "private"),
               (24...128).contains(parts[1].utf8.count),
               parts[1].utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                   (97...122).contains($0) || $0 == 45 || $0 == 95 }),
-              (1...4 * 1024 * 1024).contains(file.bytes), (1...2048).contains(file.width),
-              (1...2048).contains(file.height), file.durationMs ?? 0 == 0, file.sha256.utf8.count == 64,
-              ["image/png", "image/jpeg", "image/webp"].contains(file.mime) else { throw WatchFailure.invalid }
-        return base.appending(path: asset.staticKey)
+              (1...maxMiB * 1024 * 1024).contains(bytes), (1...2048).contains(width),
+              (1...2048).contains(height), durationMs ?? 0 == 0, sha256.utf8.count == 64,
+              sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              ["image/png", "image/jpeg", "image/webp"].contains(mime) else { throw WatchFailure.invalid }
     }
 
-    func thumbnail(_ data: Data) throws -> CGImage {
-        let file = staticFile
-        guard data.count == file.bytes, SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == file.sha256,
+    func thumbnail(_ data: Data, edge: Int) throws -> CGImage {
+        guard data.count == bytes, SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) == 1,
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              info[kCGImagePropertyPixelWidth] as? Int == file.width,
-              info[kCGImagePropertyPixelHeight] as? Int == file.height,
+              info[kCGImagePropertyPixelWidth] as? Int == width,
+              info[kCGImagePropertyPixelHeight] as? Int == height,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceThumbnailMaxPixelSize: 48, kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: edge, kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { throw WatchFailure.invalid }
         return image
     }
 }
 
-/// One per signed-in account. Coalesce visible rows for the same author.
+enum WatchPreview: Hashable, Sendable {
+    case portrait(PortraitKey)
+    case photo(Int64)
+
+    var cacheKey: NSString {
+        switch self {
+        case .portrait(let key): "avatar:\(key.id):\(key.revision)" as NSString
+        case .photo(let id): "photo:\(id)" as NSString
+        }
+    }
+}
+
+struct PhotoGrant: Decodable {
+    let url, range, sha256: String
+    let bytes: Int
+
+    func validatedURL(for file: WatchImageFile, key: String, interval: Range<Int>) throws -> URL {
+        guard bytes == file.bytes, sha256 == file.sha256,
+              range == "bytes=\(interval.lowerBound)-\(interval.upperBound - 1)",
+              url.utf8.count <= 8192, let target = URL(string: url, encodingInvalidCharacters: false),
+              target.scheme == "https", target.host != nil, target.user == nil, target.password == nil,
+              target.fragment == nil, target.path(percentEncoded: true).hasSuffix("/" + key),
+              let query = URLComponents(url: target, resolvingAgainstBaseURL: false)?.queryItems else {
+            throw WatchFailure.invalid
+        }
+        func value(_ name: String) -> String? {
+            let matches = query.filter { $0.name == name }
+            return matches.count == 1 ? matches.first?.value : nil
+        }
+        guard value("X-Amz-SignedHeaders") == "host;range",
+              let seconds = value("X-Amz-Expires").flatMap(Int.init), (1...60).contains(seconds),
+              let signature = value("X-Amz-Signature"), signature.utf8.count == 64,
+              signature.allSatisfy(\.isHexDigit) else { throw WatchFailure.invalid }
+        return target
+    }
+}
+
+/// One per signed-in account. Coalesce visible rows for the same object.
 @MainActor
-final class Portraits {
+final class WatchImages {
     private let cache = NSCache<NSString, CGImage>()
     private var base: Task<URL, Error>?
-    private var pending: [PortraitKey: Task<CGImage?, Never>] = [:]
+    private var pending: [WatchPreview: Task<CGImage?, Never>] = [:]
 
-    init() { cache.countLimit = 64; cache.totalCostLimit = 768 * 1024 }
+    init() { cache.countLimit = 64; cache.totalCostLimit = 3 * 1024 * 1024 }
 
     deinit {
         base?.cancel()
         for task in pending.values { task.cancel() }
     }
 
-    func image(_ key: PortraitKey, api: WatchAPI, token: String, cachedOnly: Bool) async -> CGImage? {
-        let name = "\(key.id):\(key.revision)" as NSString
+    func pause() {
+        for task in pending.values { task.cancel() }
+    }
+
+    func image(_ key: WatchPreview, api: WatchAPI, token: String, cachedOnly: Bool) async -> CGImage? {
+        let name = key.cacheKey
         if let image = cache.object(forKey: name) { return image }
         guard !cachedOnly, !Task.isCancelled else { return nil }
         if let task = pending[key] { return await task.value }
-        let location = base ?? Task(priority: .background) { try await api.portraitBase(token) }
+        let location = base ?? Task(priority: .background) { try await api.imageBase(token) }
         base = location
         let task = Task(priority: .background) {
-            try? await api.portrait(key, base: location.value, token: token)
+            try? await api.preview(key, base: location.value, token: token)
         }
         pending[key] = task
         defer { pending[key] = nil }
@@ -137,7 +170,7 @@ struct MessageIdentity: View {
         .task(id: Request(key: item.portrait, calling: store.call.room != nil), priority: .background) {
             if loaded?.0 == item.portrait { return }
             loaded = nil
-            if let key = item.portrait, let image = await store.portrait(key), !Task.isCancelled {
+            if let key = item.portrait, let image = await store.preview(.portrait(key)), !Task.isCancelled {
                 loaded = (key, image)
             }
         }

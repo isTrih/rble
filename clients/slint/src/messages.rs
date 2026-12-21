@@ -127,7 +127,7 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
     let Some(content) = &item.content else {
         return post;
     };
-    post.files = crate::media::tiles(&content.attachments);
+    post.files = crate::media::message_tiles(&content.attachments, &content.image_sizes);
     if let Some(q) = &item.quote {
         post.quote_key = q.id.to_string().into();
         post.quote = format!(

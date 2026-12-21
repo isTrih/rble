@@ -41,6 +41,9 @@ export struct Labels {
     all-badges: string,
 }
 export struct Attachment {
+    photos: [string],
+    aspect: float,
+    pixels: int,
     key: string,
     url: string,
     video: bool,
@@ -278,7 +281,6 @@ export global State {
     in-out property <bool> uploading;
     in-out property <bool> avatar-busy;
     in-out property <[Attachment]> files;
-    in-out property <int> preview-revision;
     in-out property <bool> painting;
     in-out property <int> skin-revision;
     in-out property <Labels> own-style;
@@ -288,6 +290,14 @@ export global State {
     in-out property <bool> video;
     in-out property <bool> viewing;
     in-out property <image> full-image;
+    in-out property <[string]> album;
+    in-out property <int> photo-index;
+    public function view-photo(keys:[string], index:int) {
+        if !forwarding && !choosing && index>=0 && index<keys.length {
+            file("open",keys[index]);
+            if viewer { album=keys; photo-index=index; }
+        }
+    }
     in-out property <int> progress;
     in-out property <bool> forwarding;
     in-out property <bool> choosing;
@@ -447,7 +457,7 @@ export global State {
     in-out property <string> find-key;
     in-out property <int> login-mode;
     pure callback pieces(string) -> [Piece];
-    pure callback picture(string,int) -> image;
+    pure callback picture(string) -> image;
     callback fetch(string);
     callback choose(string);
     callback file(string,string);

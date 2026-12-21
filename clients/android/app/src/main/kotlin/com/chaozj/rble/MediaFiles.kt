@@ -1,6 +1,7 @@
 package com.chaozj.rble
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.runtime.*
 import java.io.File
 import java.io.InputStream
@@ -104,6 +105,8 @@ internal object MediaFiles {
     private lateinit var home: File
     private val ornaments = mutableMapOf<DecorationKey, CompletableDeferred<Decoration?>>()
     private val previews = mutableMapOf<PictureKey, CompletableDeferred<String?>>()
+    var album by mutableStateOf<List<Attachment>>(emptyList())
+        private set
     var opening by mutableStateOf<Long?>(null)
         private set
     var localPath by mutableStateOf<String?>(null)
@@ -115,6 +118,7 @@ internal object MediaFiles {
     var forwarding by mutableStateOf<Int?>(null)
         private set
     private var task: Job? = null
+    private var remaining: List<Uri> = emptyList()
     private var directory: File? = null
     private var request: String? = null
     var editor by mutableStateOf(ChatEditor())
@@ -137,6 +141,7 @@ internal object MediaFiles {
     private fun action(data: JSONObject) = Native.command("media", "action" to data)
 
     private fun finish() {
+        remaining = emptyList()
         request = null
         busy = false
         avatar = false
@@ -217,6 +222,20 @@ internal object MediaFiles {
             avatar = true
         }
     }
+    // Keep only URI grants while queued. Each transfer rechecks the channel,
+    // and finish() drops the queue on cancellation, draft change or failure.
+    fun pick(uris: List<Uri>, face: Boolean = false) {
+        if (busy || uris.isEmpty() || uris.any { it.scheme != "content" }) return
+        if (uris.size > (if (face) 1 else 4 - editor.parts.size)) {
+            Calls.notice("每条消息最多 4 个附件。")
+            return
+        }
+        val uri = uris.first()
+        val resolver = appContext.contentResolver
+        val movie = runCatching { resolver.getType(uri)?.startsWith("video/") == true }.getOrDefault(false)
+        select(face, movie) { resolver.openInputStream(uri) }
+        if (busy) remaining = uris.drop(1)
+    }
     fun select(face: Boolean, movie: Boolean, cosmetic: ((JSONObject) -> Unit)? = null, read: () -> InputStream?) {
         val current = Calls.current
         val page = current.chat
@@ -278,12 +297,14 @@ internal object MediaFiles {
         }
         return withTimeoutOrNull(30000) { reply.await() }
     }
-    fun open(part: Attachment) {
+    fun open(part: Attachment, photos: List<Attachment> = emptyList()) {
+        if (forwarding != null) return
         if (part.url != null) {
             if (safeLink(part.url)) link = part.url
         } else if (part.id != null) {
             close()
             if (action(obj("kind" to "open", "upload_id" to part.id))) {
+                album = photos
                 opening = part.id
                 video = part.video
             }
@@ -293,6 +314,7 @@ internal object MediaFiles {
     fun close(notify: Boolean = true) {
         if (notify) opening?.let { action(obj("kind" to "close", "upload_id" to it)) }
         opening = null
+        album = emptyList()
         localPath = null
         progress = null
         forwarding = null
@@ -322,7 +344,13 @@ internal object MediaFiles {
                 if (importingArt && update.optBoolean("success") && Calls.current.account?.has(5) == true) {
                     update.optJSONObject("cosmetic")?.let { imported?.invoke(it) }
                 } else if (update.optBoolean("success") && !avatar && !importingArt) {
-                    update.optJSONObject("attachment")?.let { editor.add(Attachment.parse(it)) }
+                    update.optJSONObject("attachment")?.let {
+                        editor.add(Attachment.parse(it))
+                        val next = remaining
+                        finish()
+                        pick(next)
+                        return
+                    }
                 }
                 finish()
             }

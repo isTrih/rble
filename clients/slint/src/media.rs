@@ -6,7 +6,7 @@ use rble_desktop::{
     chat::{self, Attachment},
     render::TexturePool,
 };
-use slint::{Image, ModelRc, SharedString, VecModel};
+use slint::{Image, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 #[cfg(any(windows, target_os = "macos"))]
 mod clipboard;
 #[cfg(any(windows, target_os = "macos"))]
@@ -19,15 +19,73 @@ use std::{cell::RefCell, collections::HashSet, path::PathBuf};
 
 pub mod ornaments;
 
+// A binding observes only its own cache entry. Replacement and LRU eviction
+// invalidate just the tiles sharing that key, even across several windows.
+#[derive(Default)]
+struct Surface {
+    image: Image,
+    changed: ModelNotify,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        self.changed.reset();
+    }
+}
+
 thread_local! {
-    static SURFACES:RefCell<TexturePool<Preview, Image>>=RefCell::new(TexturePool::new(16*1024*1024));
+    static SURFACES:RefCell<TexturePool<Preview, Surface>>=RefCell::new(TexturePool::new(16*1024*1024));
+}
+
+pub(super) fn publish(target: Preview, image: Image) {
+    let size = image.size();
+    let cost = size.width as usize * size.height as usize * 4;
+    let surface = Surface {
+        image,
+        changed: ModelNotify::default(),
+    };
+    SURFACES.with_borrow_mut(|pool| pool.put(target, cost, surface));
+}
+
+pub(super) fn clear_previews() {
+    SURFACES.with_borrow_mut(TexturePool::clear);
 }
 
 pub fn avatar(id: Option<i64>) -> SharedString {
     id.map_or_else(SharedString::new, |id| format!("avatar/{id}").into())
 }
 pub fn tiles(items: &[Attachment]) -> ModelRc<Tile> {
-    let items = items
+    ModelRc::new(VecModel::from(attachment_tiles(items, &[])))
+}
+
+// Only group checked local image references. Upload drafts keep separate
+// removal controls. Videos and external links stay in their own rows.
+pub fn message_tiles(items: &[Attachment], sizes: &[chat::ImageSize]) -> ModelRc<Tile> {
+    let mut tiles = attachment_tiles(items, sizes);
+    let local = |t: &Tile| !t.video && !t.key.is_empty();
+    let photos: Vec<_> = tiles
+        .iter()
+        .filter(|t| local(t))
+        .map(|t| t.key.clone())
+        .collect();
+    if photos.len() >= 3 || photos.len() == 2 && tiles.len() == 2 {
+        let mut group = Some(ModelRc::new(VecModel::from(photos)));
+        tiles.retain_mut(|tile| {
+            if !local(tile) {
+                return true;
+            }
+            let Some(keys) = group.take() else {
+                return false;
+            };
+            tile.photos = keys;
+            true
+        });
+    }
+    ModelRc::new(VecModel::from(tiles))
+}
+
+fn attachment_tiles(items: &[Attachment], sizes: &[chat::ImageSize]) -> Vec<Tile> {
+    items
         .iter()
         .filter_map(|part| {
             let mut tile = Tile {
@@ -35,7 +93,19 @@ pub fn tiles(items: &[Attachment]) -> ModelRc<Tile> {
                 ..Tile::default()
             };
             match part {
-                Attachment::Image { upload_id } => tile.key = format!("image/{upload_id}").into(),
+                Attachment::Image { upload_id } => {
+                    tile.key = format!("image/{upload_id}").into();
+                    let (w, h) = sizes
+                        .iter()
+                        .find(|s| {
+                            s.upload_id == *upload_id
+                                && (1..=8192).contains(&s.width)
+                                && (1..=8192).contains(&s.height)
+                        })
+                        .map_or((204, 136), |s| (s.width, s.height));
+                    tile.aspect = w as f32 / h as f32;
+                    tile.pixels = w as i32;
+                }
                 Attachment::Video { upload_id } => tile.key = format!("video/{upload_id}").into(),
                 Attachment::ExternalImage { url } | Attachment::ExternalVideo { url } => {
                     tile.url = crate::platform::web_target(url)?.into()
@@ -43,8 +113,7 @@ pub fn tiles(items: &[Attachment]) -> ModelRc<Tile> {
             }
             Some(tile)
         })
-        .collect::<Vec<_>>();
-    ModelRc::new(VecModel::from(items))
+        .collect()
 }
 
 fn parse(key: &str) -> Option<Preview> {
@@ -57,10 +126,21 @@ fn parse(key: &str) -> Option<Preview> {
         _ => None,
     }
 }
-pub fn picture(key: SharedString, _revision: i32) -> Image {
-    parse(&key)
-        .and_then(|target| SURFACES.with_borrow_mut(|pool| pool.get(&target).cloned()))
-        .unwrap_or_default()
+pub fn picture(key: SharedString) -> Image {
+    let Some(target) = parse(&key) else {
+        return Image::default();
+    };
+    SURFACES.with_borrow_mut(|pool| {
+        // Bound not-yet-loaded entries with the same 4096-key LRU.
+        if pool.get(&target).is_none() {
+            pool.put(target, 1, Surface::default());
+        }
+        let entry = pool
+            .get(&target)
+            .expect("a placeholder fits in the preview pool");
+        entry.changed.track_row_count_changes();
+        entry.image.clone()
+    })
 }
 pub fn fetch(key: SharedString) {
     if let Some(target) = parse(&key) {
@@ -81,9 +161,12 @@ pub fn choose(kind: SharedString) {
             }
             "video" => dialog.add_filter("视频", &["mp4", "mov", "m4v", "webm", "mkv"]),
             _ => return,
-        }
-        .pick_file();
-        if let Some(path) = selected {
+        };
+        if kind == "image" {
+            if let Some(paths) = selected.pick_files() {
+                with_app(|app| app.selected_images(context, paths));
+            }
+        } else if let Some(path) = selected.pick_file() {
             with_app(|app| app.selected(&kind, context, path));
         }
     }
@@ -136,6 +219,7 @@ pub struct Files {
     pub generation: u64,
     waiting: HashSet<Preview>,
     pending: Option<String>,
+    photos: std::vec::IntoIter<PathBuf>,
     opening: Option<i64>,
     movie: Option<crate::movie::Movie>,
     ticket: u32,
@@ -147,7 +231,10 @@ pub struct Files {
 }
 impl Files {
     pub fn preview(&mut self, desktop: &Desktop, target: Preview) {
-        if SURFACES.with_borrow_mut(|pool| pool.get(&target).is_some()) {
+        if SURFACES.with_borrow_mut(|pool| {
+            pool.get(&target)
+                .is_some_and(|entry| entry.image.size().width > 0)
+        }) {
             return;
         }
         if self.waiting.insert(target) && !send(desktop, MediaAction::Preview { target }) {
@@ -158,8 +245,7 @@ impl Files {
         self.close(desktop, ui);
         self.generation = self.generation.wrapping_add(1);
         self.waiting.clear();
-        SURFACES.with_borrow_mut(TexturePool::clear);
-        ui.set_preview_revision(ui.get_preview_revision().wrapping_add(1));
+        clear_previews();
     }
     pub fn close(&mut self, desktop: &Desktop, ui: &State) {
         self.movie = None;
@@ -173,6 +259,8 @@ impl Files {
         ui.set_choosing(false);
         ui.set_forwarding(false);
         ui.set_full_image(Image::default());
+        ui.set_album(ModelRc::default());
+        ui.set_photo_index(0);
         ui.set_destinations(ModelRc::default());
         ui.set_progress(0);
     }
@@ -228,6 +316,7 @@ impl Files {
         window: &slint::Window,
         ui: &State,
         event: MediaEvent,
+        channel: Option<&chat::Channel>,
     ) {
         match event {
             MediaEvent::Decoration { key, artwork } => ornaments::accept(key, artwork),
@@ -248,11 +337,7 @@ impl Files {
                 let Some(image) = path.and_then(|p| Image::load_from_path(&p).ok()) else {
                     return;
                 };
-                let size = image.size();
-                let cost = size.width as usize * size.height as usize * 4;
-                if SURFACES.with_borrow_mut(|pool| pool.put(target, cost, image)) {
-                    ui.set_preview_revision(ui.get_preview_revision().wrapping_add(1));
-                }
+                publish(target, image);
             }
             MediaEvent::Loading { upload_id, state } => {
                 if self.opening == Some(upload_id) && state.total > 0 {
@@ -307,8 +392,37 @@ impl Files {
                 ui.set_uploading(false);
                 ui.set_avatar_busy(false);
                 if success && let Some(file) = attachment {
-                    self.add(ui, file)
+                    self.add(ui, file);
+                    self.next_photo(desktop, ui, channel);
+                } else {
+                    self.photos = Default::default();
                 }
+            }
+        }
+    }
+    // One transfer at a time keeps selection order, bounds decoder memory,
+    // and rechecks upload access for every photo in the batch.
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn select_images(
+        &mut self,
+        desktop: &Desktop,
+        ui: &State,
+        paths: Vec<PathBuf>,
+        channel: Option<&chat::Channel>,
+    ) {
+        let slots = 4usize.saturating_sub(self.draft.len());
+        if paths.len() > slots {
+            fail(ui, &format!("本条消息还可以选 {slots} 张图片。"));
+            return;
+        }
+        self.photos = paths.into_iter();
+        self.next_photo(desktop, ui, channel);
+    }
+    fn next_photo(&mut self, desktop: &Desktop, ui: &State, channel: Option<&chat::Channel>) {
+        if let Some(path) = self.photos.next() {
+            self.start(desktop, ui, "image", Some(path), channel);
+            if self.pending.is_none() {
+                self.photos = Default::default();
             }
         }
     }
@@ -346,6 +460,7 @@ impl Files {
         self.changed.then(|| self.draft.clone())
     }
     fn cancel(&mut self, desktop: &Desktop, ui: &State) {
+        self.photos = Default::default();
         if let Some(request) = self.pending.take() {
             send(desktop, MediaAction::Cancel { request });
         }
@@ -453,6 +568,63 @@ impl Files {
 mod tests {
     use super::*;
     use slint::Model;
+    #[test]
+    fn photos_group_once_in_message_order_and_stay_independent_in_drafts() {
+        let image = |upload_id| Attachment::Image { upload_id };
+        for count in 1..=4 {
+            let files: Vec<_> = (1..=count).map(image).collect();
+            assert_eq!(tiles(&files).row_count(), count as usize);
+            let rows = message_tiles(&files, &[]);
+            assert_eq!(rows.row_count(), 1);
+            let tile = rows.row_data(0).unwrap();
+            assert_eq!(tile.key, "image/1");
+            assert_eq!(
+                tile.photos.row_count(),
+                if count > 1 { count as usize } else { 0 }
+            );
+        }
+        let files = vec![
+            image(33),
+            Attachment::Video { upload_id: 42 },
+            image(5),
+            image(9),
+        ];
+        let rows = message_tiles(&files, &[]);
+        assert_eq!(rows.row_count(), 2);
+        assert_eq!(
+            rows.row_data(0).unwrap().photos.iter().collect::<Vec<_>>(),
+            ["image/33", "image/5", "image/9"]
+        );
+        assert_eq!(rows.row_data(1).unwrap().key, "video/42");
+        let external = Attachment::ExternalImage {
+            url: "https://example.org/img.webp".into(),
+        };
+        assert_eq!(
+            message_tiles(&[image(3), external, image(4)], &[]).row_count(),
+            3
+        );
+    }
+    #[test]
+    fn image_geometry_uses_the_id_and_never_depends_on_decoding() {
+        let files = [Attachment::Image { upload_id: 2 }];
+        let mut hints = [
+            chat::ImageSize {
+                upload_id: 1,
+                width: 240,
+                height: 480,
+            },
+            chat::ImageSize {
+                upload_id: 2,
+                width: 480,
+                height: 360,
+            },
+        ];
+        let tile = message_tiles(&files, &hints).row_data(0).unwrap();
+        assert_eq!((tile.pixels, tile.aspect), (480, 4.0 / 3.0));
+        hints[1].height = 0;
+        let fallback = message_tiles(&files, &hints).row_data(0).unwrap();
+        assert_eq!((fallback.pixels, fallback.aspect), (204, 1.5));
+    }
     #[test]
     fn only_local_ids_can_trigger_fetches() {
         for key in [

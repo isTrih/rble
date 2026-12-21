@@ -139,9 +139,17 @@ internal fun MediaViewer(state: CallState) {
                 val progress = MediaFiles.progress
                 when {
                     path != null && video -> key(path) { Clip(path, state.inCall || share) }
-                    path != null -> ZoomPicture(path, close)
+                    path != null -> key(id) { ZoomPicture(path, close) }
                     progress != null -> CircularProgressIndicator(progress = { progress })
                     else -> CircularProgressIndicator()
+                }
+            }
+            val album = MediaFiles.album
+            val position = album.indexOfFirst { it.id == id }
+            if (position >= 0) {
+                PhotoControls(position, album.size, Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp),
+                    enabled = !share && MediaFiles.forwarding == null) { next ->
+                    MediaFiles.open(album[next], album)
                 }
             }
         }

@@ -15,7 +15,7 @@ final class WatchStore {
     @ObservationIgnored private var restoring = true
     @ObservationIgnored private var session: AccountSession?
     @ObservationIgnored private var api: WatchAPI?
-    @ObservationIgnored private var portraits = Portraits()
+    @ObservationIgnored private var images = WatchImages()
     @ObservationIgnored private var renewal: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var refreshing = false
@@ -56,7 +56,7 @@ final class WatchStore {
         }
         restoring = false
         if profile?.id != session.user.id || api?.host != client.host {
-            portraits = Portraits()
+            images = WatchImages()
         }
         self.profile = session.user
         self.session = session
@@ -113,7 +113,7 @@ final class WatchStore {
         renewal = nil
         handoff = nil
         profile = nil
-        portraits = Portraits()
+        images = WatchImages()
         session = nil
         api = nil
         directory = nil
@@ -142,10 +142,10 @@ final class WatchStore {
         }
     }
 
-    func portrait(_ key: PortraitKey) async -> CGImage? {
+    func preview(_ key: WatchPreview) async -> CGImage? {
         guard let api, let session else { return nil }
         let current = generation
-        let image = await portraits.image(key, api: api, token: session.token, cachedOnly: call.room != nil)
+        let image = await images.image(key, api: api, token: session.token, cachedOnly: loading || call.room != nil)
         return current == generation && !Task.isCancelled ? image : nil
     }
 
@@ -176,6 +176,7 @@ final class WatchStore {
         guard !loading, let api, let session, call.room == nil, room.isVoice else { return }
         let current = generation
         loading = true
+        images.pause()
         defer { loading = false }
         do {
             let microphone = await AVAudioApplication.requestRecordPermission()

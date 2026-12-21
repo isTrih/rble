@@ -224,8 +224,9 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
             }
         }
         Box(if (floor != null) Modifier.fillMaxWidth() else Modifier.weight(1f, fill = false)) {
+            val photos = remember(item.files) { item.files.filter { it.picture?.kind == "image" } }
             val photo = active && floor == null && item.runs.isEmpty() && item.quote == null &&
-                item.card == null && item.files.singleOrNull()?.picture?.kind == "image"
+                item.card == null && photos.isNotEmpty() && photos.size == item.files.size
             Column(horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (floor != null || identity) {
@@ -257,7 +258,14 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                                     }.padding(horizontal = 7.dp, vertical = 5.dp))
                             }
                             RichText(item, style)
-                            item.files.forEach { AttachmentTile(it, thumbnailOnly = photo) }
+                            val group = photos.size >= 3 || photos.size == 2 && item.files.size == 2
+                            item.files.forEach { file ->
+                                if (group && file in photos) {
+                                    if (file == photos.first()) PhotoAlbum(photos)
+                                } else key(file) {
+                                    AttachmentTile(file, thumbnailOnly = photo, size = item.imageSizes[file.id])
+                                }
+                            }
                         } else Small(if (floor != null) "本楼内容已撤回" else "消息已撤回")
                     }
                 }

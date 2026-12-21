@@ -421,8 +421,9 @@ struct MessageRow: View {
                     Nameplate(equipment: post.equipment)
                 }
                 if let content = post.content {
-                    let photo = !thread && content.attachments?.count == 1 &&
-                        content.attachments?.first?.target?.kind == "image" &&
+                    let files = content.attachments ?? []
+                    let photos = files.filter { $0.target?.kind == "image" }
+                    let photo = !thread && !files.isEmpty && photos.count == files.count &&
                         content.runs.isEmpty && post.quote == nil && content.card == nil
                     if !thread && !grouped {
                         HStack(spacing: 5) {
@@ -462,8 +463,14 @@ struct MessageRow: View {
                         ForEach(content.runs.compactMap(\.player), id: \.src) { video in
                             InlinePlayer(video: video)
                         }
-                        ForEach(content.attachments ?? [], id: \.self) { file in
-                            MessageAttachment(file: file, thumbnailOnly: photo) { external = $0 }
+                        ForEach(files, id: \.self) { file in
+                            if (photos.count >= 3 || photos.count == 2 && files.count == 2),
+                               file.target?.kind == "image" {
+                                if file == photos.first { PhotoAlbum(photos: photos).id(photos) }
+                            } else {
+                                MessageAttachment(file: file, thumbnailOnly: photo,
+                                    size: content.imageSizes?.first { $0.uploadId == file.uploadId }) { external = $0 }
+                            }
                         }
                         if let card = content.card {
                             CardView(card: card) { raw in external = webLink(raw) }

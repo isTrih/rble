@@ -331,6 +331,7 @@ struct Post: Decodable, Identifiable {
         let runs: [Run]
         let card: Card?
         let attachments: [Attachment]?
+        let imageSizes: [PhotoSize]?
     }
     let avatarAssetId: Int64?
     let id, author, createdAt: Int64

@@ -1,4 +1,5 @@
 import { Editor } from "editor.slint";
+import { PhotoAlbum } from "album.slint";
 import { Ornament, ArtLayer } from "ornaments.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { LineEdit } from "inputs.slint";
@@ -32,7 +33,6 @@ component AttachmentTile inherits Rectangle {
     in property <Attachment> part;
     private property <bool> remote: part.url!="";
     in property <length> photo-height;
-    height:photo-height>0px?photo-height:remote?36px:154px;
     border-radius:12px;background:photo-height>0px && preview.source.width>0?transparent:Colors.base;clip:true;
     accessible-role:button;
     accessible-label: (remote?"打开外部":"查看")+(part.video?"视频":"图片");
@@ -42,7 +42,10 @@ component AttachmentTile inherits Rectangle {
     }
     accessible-action-default=>{root.open();}
     preview:=Preview {key:root.part.key;image-fit:contain;width:parent.width;height:parent.height;}
-    if preview.source.width==0: HorizontalLayout {
+    if preview.source.width==0 && root.photo-height>0px: Image {
+        source:@image-url("../../assets/lucide/image.svg");height:min(22px,parent.height);width:22px;colorize:Colors.iris;
+    }
+    if preview.source.width==0 && root.photo-height==0px: HorizontalLayout {
         padding-left:12px;padding-right:12px;spacing:9px;alignment:center;
         Image {source:root.part.video?@image-url("../../assets/lucide/film.svg"):@image-url("../../assets/lucide/image.svg");height:18px;width:18px;colorize:Colors.iris;}
         Caption {text:root.accessible-label; color:Colors.iris;}
@@ -94,9 +97,11 @@ component Message inherits Rectangle {
     private property <bool> decorated:item.labels.title!="" || item.labels.badges.length>0;
     private property <bool> picture-only:!topic && item.files.length==1 && item.files[0].key!="" &&
         !item.files[0].video && item.plain=="" && item.quote=="" && item.card-title=="" && !item.removed;
-    private property <image> thumb:State.picture(picture-only && State.media-ready?item.files[0].key:"",State.preview-revision);
-    private property <float> aspect:thumb.width>0?thumb.width/max(1,thumb.height):1.5;
-    private property <length> photo-width:min(root.limit,330px,298px*aspect,thumb.width>0?thumb.width*1px:204px);
+    private property <int> photos:picture-only?item.files[0].photos.length:0;
+    // Compute geometry from the message. Decode only repaints the tile.
+    private property <float> aspect:picture-only?clamp(item.files[0].aspect,0.18,6):1;
+    private property <length> photo-width:photos>=2?min(root.limit,photos==2?310px:260px):
+        picture-only?min(root.limit,330px,298px*aspect,max(52px,item.files[0].pixels*1px)):0px;
     private property <length> inset:topic?0px:item.grouped?2px:7px;
     private property <length> identity-height:identity?26px:0px;
     private property <length> limit:min(620px,max(160px,root.width * 0.78 - 40px));
@@ -205,8 +210,16 @@ component Message inherits Rectangle {
                         view-top:root.view-top;view-bottom:root.view-bottom;
                     }
                     if root.item.card-title!="": Card {item:root.item;}
-                    for part in root.item.files: AttachmentTile {
-                        part:part;photo-height:root.picture-only?max(1px,root.photo-width/root.aspect):0px;
+                    for part in root.item.files: Rectangle {
+                        private property <length> span:surface.width - root.pad-left - root.pad-right;
+                        private property <length> photo:root.picture-only?max(1px,root.photo-width/root.aspect):0px;
+                        height:part.photos.length>=2?min(self.span,part.photos.length==2?310px:260px) *
+                            (part.photos.length==2?0.48:0.82):self.photo>0px?self.photo:part.url!=""?36px:154px;
+                        if part.photos.length>=2: PhotoAlbum {
+                            keys:part.photos; width:min(parent.span,part.photos.length==2?310px:260px);height:parent.height;
+                            x:root.outgoing?max(0px,parent.span - self.width):0px;
+                        }
+                        if part.photos.length==0: AttachmentTile {part:part;photo-height:parent.photo;height:parent.height;}
                     }
                     if State.pins-visible: HorizontalLayout {
                         alignment:start;height:30px;

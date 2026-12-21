@@ -290,7 +290,7 @@ export component Nameplate inherits Rectangle {
 export component Preview inherits Image {
     in property <string> key;
     private property <string> wanted: State.media-ready ? root.key : "";
-    source: State.picture(root.wanted,State.preview-revision);
+    source: State.picture(root.wanted);
     init => { if self.wanted!="" { State.fetch(self.wanted); } }
     changed wanted => { if self.wanted!="" { State.fetch(self.wanted); } }
 }

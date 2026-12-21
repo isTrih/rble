@@ -3,6 +3,7 @@ package com.chaozj.rble
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -27,26 +27,31 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun MediaPicker(avatar: Boolean, enabled: Boolean = true) {
-    val resolver = LocalContext.current.contentResolver
+    val slots = if (avatar) 1 else 4 - MediaFiles.editor.parts.size
     var editor by remember { mutableStateOf<ChatEditor?>(null) }
     var user by remember { mutableStateOf<Long?>(null) }
-    val launcher = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-        if (uri != null && uri.scheme == "content" && Calls.current.account?.id == user &&
-            (avatar || editor === MediaFiles.editor)) {
-            val movie = runCatching { resolver.getType(uri)?.startsWith("video/") == true }.getOrDefault(false)
-            MediaFiles.select(avatar, movie) { resolver.openInputStream(uri) }
+    fun receive(uris: List<android.net.Uri>) {
+        if (user != null && Calls.current.account?.id == user && (avatar || editor === MediaFiles.editor)) {
+            MediaFiles.pick(uris, avatar)
         }
         editor = null
         user = null
     }
+    val single = rememberLauncherForActivityResult(PickVisualMedia()) { receive(listOfNotNull(it)) }
+    val multiple = rememberLauncherForActivityResult(PickMultipleVisualMedia(maxOf(2, slots))) { receive(it) }
     val pick: () -> Unit = {
         editor = MediaFiles.editor
         user = Calls.current.account?.id
-        launcher.launch(PickVisualMediaRequest(if (avatar) PickVisualMedia.ImageOnly else PickVisualMedia.ImageAndVideo))
+        if (slots > 1) {
+            multiple.launch(PickVisualMediaRequest.Builder().setMediaType(PickVisualMedia.ImageAndVideo)
+                .setMaxItems(slots).setOrderedSelection(true).build())
+        } else {
+            single.launch(PickVisualMediaRequest(if (avatar) PickVisualMedia.ImageOnly else PickVisualMedia.ImageAndVideo))
+        }
     }
     if (avatar) TextButton(onClick = pick, enabled = enabled && !MediaFiles.busy) {
         Text(if (MediaFiles.avatar) "处理中…" else "更换头像")
-    } else IconButton(onClick = pick, enabled = enabled && !MediaFiles.busy) { Glyph(R.drawable.ic_image, "照片或视频") }
+    } else IconButton(onClick = pick, enabled = enabled && slots > 0 && !MediaFiles.busy) { Glyph(R.drawable.ic_image, "照片或视频") }
 }
 
 @Composable
@@ -67,7 +72,7 @@ internal fun LocalPicture(key: PictureKey, modifier: Modifier, fill: Boolean = f
 }
 
 @Composable
-internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false) {
+internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false, size: PhotoSize? = null) {
     val key = file.picture
     if (key == null) {
         TextButton(onClick = { MediaFiles.open(file) }) {
@@ -75,16 +80,13 @@ internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false) {
             Text(if (file.video) " 外部视频" else " 外部图片")
         }
     } else if (thumbnailOnly) {
-        val image = previewBitmap(key)
-        val shape = RoundedCornerShape(12.dp)
-        if (image != null) {
-            Image(image.asImageBitmap(), "图片", modifier = Modifier
-                .sizeIn(maxWidth = minOf(300, image.width).dp, maxHeight = minOf(272, image.height).dp)
-                .aspectRatio(image.width.toFloat() / image.height)
-                .clip(shape).clickable(onClickLabel = "打开图片") { MediaFiles.open(file) })
-        } else Box(Modifier.size(150.dp, 104.dp).clip(shape).background(colors.surfaceContainerLow)
+        val layout = size ?: PhotoSize.fallback
+        Box(Modifier.widthIn(max = layout.displayWidth.dp).aspectRatio(layout.aspect)
+            .clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerLow)
             .clickable(onClickLabel = "打开图片") { MediaFiles.open(file) }, contentAlignment = Alignment.Center) {
-            Glyph(R.drawable.ic_image, size = 26, color = colors.primary)
+            val image = previewBitmap(key)
+            if (image == null) Glyph(R.drawable.ic_image, "图片", 26, colors.primary)
+            else Image(image.asImageBitmap(), "图片", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }
     } else {
         Box(Modifier.fillMaxWidth().height(154.dp).clip(RoundedCornerShape(12.dp))

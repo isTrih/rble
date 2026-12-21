@@ -76,11 +76,23 @@ internal data class Run(
     val player: VideoLink? = null,
 )
 internal data class Card(val title: String, val icon: String, val fields: List<Pair<String, String>>, val url: String)
+/** Pixel dimensions come from confirmed uploads. A missing hint must be stable too. */
+internal data class PhotoSize(val width: Int, val height: Int) {
+    val aspect get() = (width.toFloat() / height).coerceIn(0.2f, 6f)
+    val displayWidth get() = minOf(300f, maxOf(52f, width.toFloat()), 272f * aspect)
+    companion object {
+        val fallback = PhotoSize(204, 136)
+        fun checked(width: Int, height: Int) =
+            if (width in 1..8192 && height in 1..8192) PhotoSize(width, height) else null
+    }
+}
+
 internal data class Message(
     val id: Long, val author: Long, val nickname: String, val at: Long, val edited: Boolean,
     val pinned: Boolean, val text: String?, val runs: List<Run>, val quote: String?, val card: Card?,
     val avatar: Long? = null, val files: List<Attachment> = emptyList(), val floor: Int? = null, val worn: Worn = Worn(),
     val quoteId: Long? = null, val platform: String = "",
+    val imageSizes: Map<Long, PhotoSize> = emptyMap(),
 ) {
     fun groupsAfter(previous: Message): Boolean = author == previous.author && nickname == previous.nickname &&
         platform == previous.platform && avatar == previous.avatar && worn == previous.worn &&
@@ -206,7 +218,11 @@ private fun message(item: JSONObject): Message {
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
         !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
         item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt(), item.equipment(),
-        item.optJSONObject("quote")?.number("id"), item.text("platform"))
+        item.optJSONObject("quote")?.number("id"), item.text("platform"),
+        content?.rows("image_sizes") { size ->
+            val id = size.optLong("upload_id")
+            PhotoSize.checked(size.optInt("width"), size.optInt("height"))?.takeIf { id > 0 }?.let { id to it }
+        }.orEmpty().filterNotNull().toMap())
 }
 
 private fun chat(s: JSONObject): Chat {

@@ -21,12 +21,21 @@ export component MediaViewer inherits Rectangle {
         root.zoom=max(1,min(6,amount));
         root.pan-x=0px;root.pan-y=0px;
     }
+    private property <int> count:State.album.length;
+    function turn(by:int) {
+        if count>1 && !State.choosing && !State.forwarding {
+            root.scale(1);
+            State.view-photo(State.album,mod(State.photo-index+count+by,count));
+        }
+    }
     init=>{keys.focus();}
     TouchArea {}
     keys:=FocusScope {
         key-pressed(e)=>{
             if e.text==Key.Escape {State.file(State.choosing?"back":"close","");return accept;}
             if !State.choosing && State.video && e.text==" " {State.file("play","");return accept;}
+            if root.count>1 && e.text==Key.LeftArrow {root.turn(-1);return accept;}
+            if root.count>1 && e.text==Key.RightArrow {root.turn(1);return accept;}
             if e.text=="+" {root.scale(root.zoom*1.25);return accept;}
             if e.text=="-" {root.scale(root.zoom/1.25);return accept;}
             return reject;
@@ -36,6 +45,12 @@ export component MediaViewer inherits Rectangle {
         y:0px;height:58px;padding-left:14px;padding-right:16px;padding-top:11px;padding-bottom:11px;spacing:12px;
         Tool {label:"关闭预览";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.file("close","");}}
         Caption {text:!State.viewing?"正在打开附件":State.video?"视频":"图片";font-size:15px;font-weight:650;color:Colors.ink;}
+        if root.count>1: HorizontalLayout {
+            spacing:4px;
+            Tool {label:"上一张";icon:@image-url("../../assets/lucide/chevron-left.svg");enabled:!State.forwarding;clicked=>{root.turn(-1);}}
+            Caption {text:(State.photo-index+1)+" / "+root.count;horizontal-alignment:center;font-weight:650;}
+            Tool {label:"下一张";icon:@image-url("../../assets/lucide/chevron-right.svg");enabled:!State.forwarding;clicked=>{root.turn(1);}}
+        }
         if State.video && State.phase!="offline": Caption {text:"通话期间视频静音";}
         if State.error: Caption {text:State.message;color:Colors.warning;min-width:0px;}
         Rectangle {horizontal-stretch:1;}

@@ -616,8 +616,13 @@ impl Controller {
                 }
             }
             Update::Media { event } => {
-                self.files
-                    .update(&self.desktop, self.window.window(), &ui, event);
+                self.files.update(
+                    &self.desktop,
+                    self.window.window(),
+                    &ui,
+                    event,
+                    self.snapshot.as_ref().map(|s| &s.channel),
+                );
                 self.sync_admin_media();
             }
             Update::Ready { host, resumable } => {
@@ -1230,6 +1235,17 @@ impl Controller {
                 self.files.generation
             },
         ))
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn selected_images(&mut self, context: (i64, u64), paths: Vec<std::path::PathBuf>) {
+        if self.selection("image") == Some(context) {
+            self.files.select_images(
+                &self.desktop,
+                &self.window.global::<State>(),
+                paths,
+                self.snapshot.as_ref().map(|s| &s.channel),
+            );
+        }
     }
     #[cfg(any(target_os = "macos", windows))]
     pub fn selected(&mut self, kind: &str, context: (i64, u64), path: std::path::PathBuf) {

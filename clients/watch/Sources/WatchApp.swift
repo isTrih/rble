@@ -254,6 +254,96 @@ private struct VoiceControls: View {
     }
 }
 
+// Keep the row's frame independent of both the network and the current page.
+// A watch in a call only displays thumbnails already held by this account.
+private struct WatchPhoto: View {
+    @Environment(WatchStore.self) private var store
+    @Environment(\.scenePhase) private var phase
+    let id: Int64
+    var fill = false
+    private struct Request: Equatable { let id: Int64; let cachedOnly: Bool; let active: Bool }
+    @State private var loaded: (Int64, CGImage)?
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 9).fill(Color.gray.opacity(0.22))
+            .overlay {
+                if let (key, image) = loaded, key == id {
+                    Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+                } else {
+                    Image(systemName: "photo").foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 9))
+            .task(id: Request(id: id, cachedOnly: store.loading || store.call.room != nil, active: phase == .active),
+                  priority: .background) {
+                guard phase == .active, loaded?.0 != id else { return }
+                loaded = nil
+                if let image = await store.preview(.photo(id)), !Task.isCancelled { loaded = (id, image) }
+            }
+    }
+}
+
+private struct WatchAlbum: View {
+    let ids: [Int64]
+    let aspect: CGFloat
+    @State private var index = 0
+    @State private var showing = false
+
+    private func open(_ page: Int) { index = page; showing = true }
+    private func turn(_ by: Int) { index = (index + ids.count + by) % ids.count }
+
+    private var controls: some View {
+        HStack(spacing: 0) {
+            Button { turn(-1) } label: {
+                Image(systemName: "chevron.left").frame(width: 36, height: 34).contentShape(.rect)
+            }.accessibilityLabel("上一张")
+            Text("\(index + 1)/\(ids.count)").monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
+            Button { turn(1) } label: {
+                Image(systemName: "chevron.right").frame(width: 36, height: 34).contentShape(.rect)
+            }.accessibilityLabel("下一张")
+        }
+        .font(.caption2.weight(.semibold)).foregroundStyle(.white).buttonStyle(.plain)
+        .background { Capsule().fill(.black.opacity(0.68)).padding(.vertical, 4) }
+    }
+
+    var body: some View {
+        Color.clear.aspectRatio(ids.count == 1 ? aspect : ids.count == 2 ? 2.04 : 1.18, contentMode: .fit)
+            .frame(maxWidth: 144)
+            .overlay {
+                if ids.count < 3 {
+                    HStack(spacing: 3) {
+                        ForEach(ids.indices, id: \.self) { i in
+                            Button { open(i) } label: {
+                                WatchPhoto(id: ids[i], fill: ids.count == 2)
+                            }.accessibilityLabel("查看图片 \(i + 1)").buttonStyle(.plain)
+                        }
+                    }
+                } else {
+                    ZStack(alignment: .bottom) {
+                        Button { open(index) } label: {
+                            ZStack {
+                                ForEach([1, -1], id: \.self) { sign in
+                                    RoundedRectangle(cornerRadius: 9).fill(.gray.gradient)
+                                        .rotationEffect(.degrees(6 * Double(sign)))
+                                        .offset(x: 6 * CGFloat(sign), y: -5)
+                                }
+                                WatchPhoto(id: ids[index], fill: true)
+                                    .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.white, lineWidth: 1) }
+                            }.padding(.horizontal, 12).padding(.top, 12)
+                        }.accessibilityLabel("查看第 \(index + 1) 张图片").buttonStyle(.plain)
+                        controls
+                    }
+                }
+            }
+            .sheet(isPresented: $showing) {
+                VStack(spacing: 2) {
+                    WatchPhoto(id: ids[index])
+                    if ids.count > 1 { controls }
+                }.navigationTitle("图片")
+            }
+    }
+}
+
 /// watchOS fetches history with URLSession, so ask the same Rust scanner
 /// used by the other clients for byte ranges as each visible message changes.
 private struct MessageBody: View {
@@ -318,18 +408,30 @@ private struct MessageBody: View {
     }
 
     var body: some View {
-        Text(rendered)
-            .onChange(of: item.content, initial: true) { rendered = format() }
-            .environment(\.openURL, OpenURLAction { url in
-                guard rendered.runs.contains(where: { $0.link == url }) else { return .discarded }
-                pending = url
-                return .handled
-            })
-            .confirmationDialog("打开此链接？", isPresented: Binding(get: { pending != nil },
-                set: { if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { url in
-                Button("打开") { openURL(url) }
-                Button("取消", role: .cancel) {}
-            } message: { url in Text(verbatim: url.absoluteString) }
+        VStack(alignment: .leading, spacing: 4) {
+            if !item.summary.isEmpty {
+                Text(rendered)
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard rendered.runs.contains(where: { $0.link == url }) else { return .discarded }
+                        pending = url
+                        return .handled
+                    })
+                    .confirmationDialog("打开此链接？", isPresented: Binding(get: { pending != nil },
+                        set: { if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { url in
+                        Button("打开") { openURL(url) }
+                        Button("取消", role: .cancel) {}
+                    } message: { url in Text(verbatim: url.absoluteString) }
+            }
+            if let content = item.content, let first = content.photos.first {
+                let photos = content.photos
+                let aspect = content.imageSizes?.first { $0.uploadId == first }?.aspect ?? 1.5
+                WatchAlbum(ids: photos, aspect: aspect).id(photos)
+                if photos.count < (content.attachments?.count ?? 0) {
+                    Text("其他附件 · 请在手机上查看").font(.caption2)
+                }
+            }
+        }
+        .onChange(of: item.content, initial: true) { rendered = format() }
     }
 }
 

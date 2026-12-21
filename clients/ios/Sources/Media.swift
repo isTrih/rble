@@ -15,6 +15,19 @@ struct Attachment: Codable, Hashable {
     }
 }
 
+/// Read-only layout metadata. The upload reference sent when editing stays unchanged.
+struct PhotoSize: Decodable {
+    let uploadId: Int64
+    let width, height: Int
+
+    var layout: CGSize? {
+        guard (1...8192).contains(width), (1...8192).contains(height) else { return nil }
+        let aspect = min(6, max(0.2, CGFloat(width) / CGFloat(height)))
+        let w = min(300, max(52, CGFloat(width)), 272 * aspect)
+        return CGSize(width: w, height: w / aspect)
+    }
+}
+
 struct PictureKey: Codable, Hashable {
     let kind: String
     let id: Int64
@@ -125,6 +138,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     private(set) var importingArt = false
     var busy: Bool { uploading || changingAvatar || importingArt }
     @ObservationIgnored private var item: PickedMedia?
+    @ObservationIgnored private var remaining: [PhotosPickerItem] = []
     @ObservationIgnored private var preparation: Task<Void, Never>?
     @ObservationIgnored private var request: String?
     @ObservationIgnored private var ornaments = [DecorationKey: [CheckedContinuation<Decoration?, Never>]]()
@@ -155,8 +169,10 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             }
             if uploading, event.success == true, let attachment = event.attachment {
                 append(attachment)
-            }
-            finish()
+                let next = remaining
+                finish()
+                if !next.isEmpty { pick(next, avatar: false) }
+            } else { finish() }
         case "decoration":
             guard let key = event.key else { return }
             ornaments.removeValue(forKey: key)?.forEach { $0.resume(returning: event.artwork) }
@@ -253,6 +269,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         preparation?.cancel()
         preparation = nil
         item = nil
+        remaining = []
         request = nil
         changingAvatar = false
         uploading = false
@@ -302,6 +319,18 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         model.draft.changedFiles = true
     }
 
+    // Load only one asset from Photos at a time. Changing draft, cancelling
+    // or signing out discards the rest of the selection along with this item.
+    func pick(_ items: [PhotosPickerItem], avatar: Bool) {
+        guard enabled, !busy, let first = items.first, avatar ? canAvatar : allowFile else { return }
+        guard items.count <= (avatar ? 1 : 4 - model.draft.attachments.count) else {
+            model.error("每条消息最多 4 个附件。")
+            return
+        }
+        remaining = Array(items.dropFirst())
+        pick(avatar: avatar) { try await first.loadTransferable(type: PickedMedia.self) }
+    }
+
     func pick(avatar: Bool, load: @escaping @MainActor () async throws -> PickedMedia?) {
         guard enabled, !busy, avatar ? canAvatar : allowFile else { return }
         model.clearMessage()
@@ -343,7 +372,7 @@ struct MediaPicker: View {
     @Environment(Model.self) private var model
     let avatar: Bool
     @State private var showing = false
-    @State private var selection: PhotosPickerItem?
+    @State private var selection = [PhotosPickerItem]()
     @State private var draft: UUID?
     @State private var user: Int64?
     var body: some View {
@@ -352,14 +381,16 @@ struct MediaPicker: View {
             user = model.account?.id
             showing = true
         }
-        .disabled(model.files.busy || (!avatar && !model.files.allowFile))
-        .photosPicker(isPresented: $showing, selection: $selection, matching: avatar ? .images : .any(of: [.images, .videos]),
-                      preferredItemEncoding: .current)
+        .disabled(model.files.busy || (!avatar && (!model.files.allowFile || model.draft.attachments.count >= 4)))
+        .photosPicker(isPresented: $showing, selection: $selection,
+                      maxSelectionCount: avatar ? 1 : max(1, 4 - model.draft.attachments.count),
+                      selectionBehavior: avatar ? .default : .ordered,
+                      matching: avatar ? .images : .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: selection) { _, chosen in
-            guard let chosen else { return }
-            selection = nil
+            guard !chosen.isEmpty else { return }
+            selection = []
             guard user == model.account?.id, avatar || draft == model.draft.id else { return }
-            model.files.pick(avatar: avatar) { try await chosen.loadTransferable(type: PickedMedia.self) }
+            model.files.pick(chosen, avatar: avatar)
         }
     }
 }
@@ -369,21 +400,23 @@ struct LocalPicture: View {
     @Environment(Model.self) private var model
     let key: PictureKey
     var fill = false
-    var thumbnailOnly = false
+    var box: CGSize?
     @State private var image: UIImage?
     var body: some View {
         Group {
-            if let image, thumbnailOnly {
-                let size = image.size
-                let width = min(size.width, 300, 272 * size.width / max(1, size.height))
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: width)
-                    .clipShape(.rect(cornerRadius: 12))
+            if let box {
+                Color.clear.aspectRatio(box.width / box.height, contentMode: .fit)
+                    .frame(maxWidth: box.width)
+                    .overlay {
+                        if let image {
+                            Image(uiImage: image).resizable().scaledToFit()
+                        } else {
+                            RoundedRectangle(cornerRadius: 12).fill(.quaternary)
+                                .overlay { Image(systemName: "photo").foregroundStyle(.secondary) }
+                        }
+                    }.clipShape(.rect(cornerRadius: 12))
             } else if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
-            } else if thumbnailOnly {
-                RoundedRectangle(cornerRadius: 12).fill(.quaternary)
-                    .frame(width: 150, height: 104).overlay { Image(systemName: "photo").foregroundStyle(.secondary) }
             } else { Color.clear }
         }
         .task(id: !model.background && model.files.enabled ? key : nil) {
@@ -397,10 +430,138 @@ struct LocalPicture: View {
     }
 }
 
+struct PhotoStep: View {
+    var previous = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: previous ? "chevron.left" : "chevron.right")
+                .frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .accessibilityLabel(previous ? "上一张" : "下一张")
+    }
+}
+
+struct PhotoAlbum: View {
+    @Environment(Model.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let photos: [Attachment]
+    @State private var index = 0
+    @State private var requested = false
+    @GestureState private var drag: CGFloat = 0
+
+    private func show(_ position: Int) {
+        guard let id = photos[position].target?.id else { return }
+        index = position
+        model.files.open(id)
+        requested = model.files.opening == id
+    }
+
+    private func turn(_ step: Int) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.19)) {
+            index = (index + photos.count + step) % photos.count
+        }
+    }
+
+    private func printView(_ position: Int) -> some View {
+        RoundedRectangle(cornerRadius: 14).fill(Color(uiColor: .secondarySystemBackground))
+            .overlay {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+                if let key = photos[position].target {
+                    LocalPicture(key: key, fill: true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.white, lineWidth: 1.5) }
+            .contentShape(.rect(cornerRadius: 14))
+    }
+
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .updating($drag) { value, offset, _ in
+                let delta = value.translation
+                if abs(delta.width) > abs(delta.height) && !reduceMotion {
+                    offset = min(20, max(-20, delta.width * 0.45))
+                }
+            }
+            .onEnded { value in
+                let delta = value.translation
+                if abs(delta.width) > max(26, abs(delta.height)) { turn(delta.width < 0 ? 1 : -1) }
+            }
+    }
+
+    private var stack: some View {
+        Color.clear.aspectRatio(1.22, contentMode: .fit).frame(maxWidth: 246)
+            .overlay {
+                GeometryReader { proxy in
+                    let size = proxy.size
+                    ZStack {
+                        ForEach(photos.indices, id: \.self) { position in
+                            let layer = (position + photos.count - index) % photos.count
+                            if layer < 3 {
+                                printView(position)
+                                    .frame(width: size.width * 0.80, height: size.height * 0.85)
+                                    .shadow(color: .black.opacity(0.13), radius: 3, y: 1)
+                                    .rotationEffect(.degrees(layer == 1 ? -6 : layer == 2 ? 6 : Double(drag / 12)))
+                                    .offset(x: layer == 0 ? drag : size.width * (layer == 1 ? -0.055 : 0.055),
+                                            y: size.height * (layer == 0 ? 0.048 : -0.015))
+                                    .zIndex(-Double(layer))
+                            }
+                        }
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .contentShape(.rect)
+                    .onTapGesture { show(index) }
+                    .simultaneousGesture(swipe)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("查看照片")
+                    .accessibilityValue("第 \(index + 1) 张，共 \(photos.count) 张")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { show(index) }
+                    .accessibilityAdjustableAction { turn($0 == .increment ? 1 : -1) }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 0) {
+                    PhotoStep(previous: true) { turn(-1) }
+                    Text("\(index + 1) / \(photos.count)").monospacedDigit().onTapGesture { show(index) }
+                    PhotoStep { turn(1) }
+                }
+                .labelStyle(.iconOnly).buttonStyle(.plain)
+                .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                .background { Capsule().fill(.black.opacity(0.58)).padding(.vertical, 6) }
+                .padding(.bottom, 9)
+            }
+    }
+
+    var body: some View {
+        Group {
+            if photos.count == 2 {
+                Color.clear.aspectRatio(2.04, contentMode: .fit).frame(maxWidth: 290)
+                    .overlay {
+                        HStack(spacing: 4) {
+                            ForEach(photos.indices, id: \.self) { i in
+                                Button { show(i) } label: { printView(i) }
+                                    .buttonStyle(.plain).accessibilityLabel("打开图片 \(i + 1) / 2")
+                            }
+                        }
+                    }
+            } else { stack }
+        }
+        .fullScreenCover(isPresented: $requested, onDismiss: {
+            if photos.contains(where: { $0.uploadId == model.files.opening }) { model.files.close() }
+        }) {
+            MediaViewer(file: photos[index], album: photos).withNotices()
+        }
+    }
+}
+
 struct MessageAttachment: View {
     @Environment(Model.self) private var model
     let file: Attachment
     var thumbnailOnly = false
+    var size: PhotoSize?
     var open: (URL) -> Void
     @State private var requested = false
     var body: some View {
@@ -411,7 +572,7 @@ struct MessageAttachment: View {
             } else if let raw = file.url, let url = webLink(raw) { open(url) }
         } label: {
             if thumbnailOnly, let target = file.target {
-                LocalPicture(key: target, thumbnailOnly: true)
+                LocalPicture(key: target, box: size?.layout ?? CGSize(width: 204, height: 136))
             } else if let target = file.target {
                 ZStack {
                     Color(uiColor: .tertiarySystemBackground)

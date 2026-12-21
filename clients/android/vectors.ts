@@ -17,7 +17,7 @@ export function vectors(destination: string) {
   const icons = [
     "file","folder","folder-open","download","upload","refresh-cw","bold","italic","strikethrough","code","quote","at-sign","forward","message-circle-plus",
     "mic","mic-off","volume-2","volume-x","phone-off","radio","messages-square",
-    "send-horizontal","chevron-right","headphones","plus","pin","user-round","smartphone",
+    "send-horizontal","chevron-left","chevron-right","headphones","plus","pin","user-round","smartphone",
     "menu","megaphone","shield-check","check","ellipsis","square-pen","info","globe","headset","x","palette",
     "hash","arrow-left","arrow-up","arrow-down","message-square-text","settings-2","search",
     "trash-2","audio-lines","lock-keyhole","image","film","play","link-2","badge-check",

@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PictureBoundsTest {
+    @Test fun photoGeometryIsAvailableBeforeLoadingAndStaysBounded() {
+        assertNull(PhotoSize.checked(0, 10))
+        assertNull(PhotoSize.checked(10, 8193))
+        assertEquals(1.5f, PhotoSize.fallback.aspect, .001f)
+        val wide = requireNotNull(PhotoSize.checked(1920, 1080))
+        assertEquals(300f, wide.displayWidth, .01f)
+        assertEquals(168.75f, wide.displayWidth / wide.aspect, .01f)
+        val tall = requireNotNull(PhotoSize.checked(1, 8192))
+        assertTrue(tall.displayWidth / tall.aspect <= 272f)
+        assertEquals(128f, PhotoSize(128, 128).displayWidth, .01f)
+    }
+
     @Test fun widePhotoInPortraitKeepsOnlyThePhotoInteractive() {
         val rect = pictureBounds(IntSize(360, 720), IntSize(1080, 540), 1f, Offset.Zero)
         assertTrue(Offset(30f, 280f) in rect)

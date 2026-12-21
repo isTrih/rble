@@ -690,7 +690,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 _ => "timeout",
             };
             eprintln!("Slint test files={} previewed={} uploading={} visible={} roster={}",ui.get_files().row_count(),
-                ui.get_files().iter().filter(|part|ui.invoke_picture(part.key.clone(),ui.get_preview_revision()).size().width>0).count(),
+                ui.get_files().iter().filter(|part|ui.invoke_picture(part.key.clone()).size().width>0).count(),
                 ui.get_uploading(),ui.get_painting(),ui.get_members().row_count());
             eprintln!("Slint test did not complete step {step}, cause={cause} pending={} posts={} topic={} seconds={}",
                 ui.get_pending(),ui.get_posts().row_count(),!ui.get_topic().key.is_empty(),start.elapsed().as_secs());
@@ -838,7 +838,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                     c.selected("video",stamp,dir.parent().unwrap().join("sample.mp4"));
                 });
             }
-            32 if !ui.get_uploading() && ui.get_files().row_count()==2 && ui.get_files().iter().all(|part|ui.invoke_picture(part.key,ui.get_preview_revision()).size().width>0)=>{
+            32 if !ui.get_uploading() && ui.get_files().row_count()==2 && ui.get_files().iter().all(|part|ui.invoke_picture(part.key).size().width>0)=>{
                 let range=ui.invoke_mark("bold".into(),"".into(),0,0);
                 assert_eq!((range.anchor,range.cursor),(2,2));
                 assert_eq!(ui.get_draft(),"****");
@@ -1663,7 +1663,15 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
         row.quote = None;
         row.pinned = false;
         row.content = Some(Content {
-            image_sizes: vec![],
+            image_sizes: if text.is_empty() {
+                vec![rble_desktop::chat::ImageSize {
+                    upload_id: i as i64,
+                    width: if i == 1 { 280 } else { 128 },
+                    height: if i == 1 { 144 } else { 128 },
+                }]
+            } else {
+                vec![]
+            },
             text: text.into(),
             runs: if text.is_empty() {
                 vec![]
@@ -1696,24 +1704,82 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
         ))
     };
     let square = convert(&mint);
+    let sunset = convert(&sunset);
+    let logo = slint::Image::load_from_svg_data(include_bytes!("../../assets/rble.svg"))?;
     let pair = convert(&pair);
     let full = square.clone();
-    ui.on_picture(move |key, _| match key.as_str() {
-        "image/1" => pair.clone(),
-        "image/3" => square.clone(),
-        _ => slint::Image::default(),
+    let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = reads.clone();
+    ui.on_picture(move |key| {
+        observed.borrow_mut().push(key.clone());
+        crate::media::picture(key)
     });
+    let capture = |name: &str| -> Result<(), Box<dyn std::error::Error>> {
+        crate::media::clear_previews();
+        snapshot(app, &directory.join(format!("windows-{name}-loading.png")))?;
+        for (id, image) in [(1, &pair), (3, &square), (4, &sunset), (5, &logo)] {
+            reads.borrow_mut().clear();
+            crate::media::publish(rble_desktop::Preview::Image(id), image.clone());
+            app.window().take_snapshot()?;
+            let expected = format!("image/{id}");
+            let actual = reads.borrow();
+            assert!(
+                actual.iter().all(|key| key.as_str() == expected),
+                "unrelated thumbnail queried: {actual:?}"
+            );
+            if id == 3 {
+                assert!(!actual.is_empty(), "visible photo did not refresh");
+            }
+        }
+        snapshot(app, &directory.join(format!("windows-{name}.png")))?;
+        // The sample has outgoing photos and an incoming text reply between
+        // them. Decode must only repaint the right-hand part of the timeline.
+        let before =
+            image::open(directory.join(format!("windows-{name}-loading.png")))?.into_rgba8();
+        let after = image::open(directory.join(format!("windows-{name}.png")))?.into_rgba8();
+        assert_eq!(before.dimensions(), after.dimensions());
+        let mut changes = 0;
+        for (x, y, pixel) in before.enumerate_pixels() {
+            if pixel != after.get_pixel(x, y) {
+                assert!(x > before.width() / 2, "{name}: reply moved at {x}, {y}");
+                changes += 1;
+            }
+        }
+        assert!(changes > 1000, "missing photo preview");
+        Ok(())
+    };
     crate::messages::display(&ui, &page, 1, &[]);
-    snapshot(app, &directory.join("windows-images.png"))?;
+    capture("images")?;
+    let photos = |ids: &[i64]| {
+        ids.iter()
+            .map(|&upload_id| Attachment::Image { upload_id })
+            .collect()
+    };
+    page.messages[1].content.as_mut().unwrap().attachments = photos(&[3, 4]);
+    page.messages[3].content.as_mut().unwrap().attachments = photos(&[4, 5, 3, 1]);
+    page.messages.remove(0);
+    crate::messages::display(&ui, &page, 1, &[]);
+    capture("stack")?;
     ui.set_viewing(true);
     ui.set_full_image(full);
     ui.set_viewer(true);
     snapshot(app, &directory.join("windows-viewer.png"))?;
     let window = app.window();
     let weak = app.as_weak();
-    ui.on_file(move |action, _| {
-        if action == "close" {
-            weak.unwrap().global::<State>().set_viewer(false);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(slint::SharedString::new()));
+    let selected = opened.clone();
+    ui.on_file(move |action, value| {
+        let app = weak.unwrap();
+        let ui = app.global::<State>();
+        // Opening also resets the previous viewer before starting the request.
+        if action == "close" || action == "open" {
+            ui.set_album(ModelRc::default());
+            ui.set_photo_index(0);
+            ui.set_viewer(false);
+        }
+        if action == "open" {
+            selected.replace(value);
+            ui.set_viewer(true);
         }
     });
     let size = window.size().to_logical(window.scale_factor());
@@ -1743,9 +1809,39 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
         !ui.get_viewer(),
         "a tap beyond the scaled picture dismisses it"
     );
+    if std::env::var_os("RBLE_PREVIEW_POINTER").is_some() && size.width >= 1100. {
+        use slint::Model;
+        window.take_snapshot()?;
+        let pair = slint::LogicalPosition::new(size.width - 130., 242.);
+        press(pair, pair);
+        assert_eq!(opened.borrow().as_str(), "image/4");
+        assert_eq!(ui.get_album().row_count(), 2);
+        ui.invoke_file("close".into(), "".into());
+        window.take_snapshot()?;
+        let top = slint::LogicalPosition::new(size.width - 180., 510.);
+        let left = slint::LogicalPosition::new(top.x - 52., top.y);
+        press(top, left);
+        assert!(!ui.get_viewer(), "dragging must not open the viewer");
+        window.take_snapshot()?;
+        press(top, top);
+        assert_eq!(opened.borrow().as_str(), "image/5");
+        assert_eq!(ui.get_photo_index(), 1);
+        assert_eq!(ui.get_album().row_count(), 4);
+        window.take_snapshot()?;
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: slint::platform::Key::LeftArrow.into(),
+        });
+        assert_eq!(opened.borrow().as_str(), "image/4");
+        assert_eq!(ui.get_photo_index(), 0);
+        assert_eq!(ui.get_album().row_count(), 4);
+        ui.invoke_file("close".into(), "".into());
+        println!("PASS photo pair, swipe, tap and viewer keyboard navigation");
+    }
     ui.set_viewing(false);
     ui.set_full_image(slint::Image::default());
     ui.on_picture(crate::media::picture);
+    crate::media::clear_previews();
+    println!("PASS per-image refresh and stable reply during incremental loads");
     window.dispatch_event(WindowEvent::PointerExited);
     println!("PASS square and wide thumbnails, picture hit testing, zoom, pan and outside click");
     Ok(())

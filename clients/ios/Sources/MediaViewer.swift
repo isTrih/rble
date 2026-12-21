@@ -5,16 +5,26 @@ struct MediaViewer: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
     let file: Attachment
+    var album: [Attachment] = []
     @State private var destinations = false
+    private var current: Attachment {
+        album.first { $0.uploadId == model.files.opening } ?? file
+    }
+
+    private func move(_ step: Int) {
+        guard model.files.forwarding == nil, let position = album.firstIndex(of: current),
+              let id = album[(position + step + album.count) % album.count].uploadId else { return }
+        model.files.open(id)
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let item = model.files.opened, item.id == file.uploadId {
+            if let item = model.files.opened, item.id == current.uploadId {
                 if item.video {
                     Movie(url: item.url, inCall: model.inCall)
                 } else {
-                    ZoomPicture(url: item.url) { dismiss() }
+                    ZoomPicture(url: item.url) { dismiss() }.id(item.id)
                 }
             } else {
                 VStack(spacing: 16) {
@@ -36,8 +46,18 @@ struct MediaViewer: View {
                     .disabled(model.files.opened == nil || model.files.forwarding != nil)
             }.padding(.horizontal).tint(.white).foregroundStyle(.white).background(.black)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let position = album.firstIndex(of: current) {
+                HStack(spacing: 16) {
+                    PhotoStep(previous: true) { move(-1) }
+                    Text("\(position + 1) / \(album.count)").monospacedDigit()
+                    PhotoStep { move(1) }
+                }.labelStyle(.iconOnly).tint(.white).foregroundStyle(.white).background(.black)
+                    .disabled(model.files.forwarding != nil || destinations)
+            }
+        }
         .onChange(of: model.files.opening, initial: true) { _, id in
-            if id != file.uploadId { destinations = false; dismiss() }
+            if id == nil || id != current.uploadId { destinations = false; dismiss() }
         }
         .sheet(isPresented: $destinations) {
             ForwardDestinations().withNotices()
