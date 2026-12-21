@@ -259,7 +259,6 @@ impl Catalog {
                         badge: v["role_bound"] == true,
                         subtitle: format!("{slot} · {state} · #{}", id(v)).into(),
                         active,
-                        ..Default::default()
                     },
                 }
             })
