@@ -617,6 +617,19 @@ async fn voice_attachments() {
     assert!(fs::read(&other).unwrap() == bytes);
     let owner = owner.with_upload_cache(&root);
     let sender_cache = PreviewStore::new(&root, &owner, &base).unwrap();
+    // Older local fixtures can exercise fallback. A pinned release must
+    // expose primary geometry to readers before they request a thumbnail.
+    let check_dimensions = |body: &chat::Content, upload_id| {
+        assert_eq!(
+            body.image_sizes,
+            [chat::ImageSize {
+                upload_id,
+                width: 800,
+                height: 450
+            }]
+        );
+    };
+    let verify_sizes = std::env::var_os("RBLE_VERIFY_IMAGE_SIZES").is_some();
     let transfer = async {
         let avatar = owner
             .upload_picture(root.join("photo.png"), None)
@@ -722,7 +735,11 @@ async fn voice_attachments() {
         assert!(cache.cache(false).await.unwrap() > 0);
         let view = reader.channel(0, None, None).await.unwrap();
         let post = view.messages.iter().find(|m| m.id == id).unwrap();
-        assert!(post.content.as_ref().unwrap().attachments == attachments);
+        let content = post.content.as_ref().unwrap();
+        assert!(content.attachments == attachments);
+        if verify_sizes {
+            check_dimensions(content, photo.id);
+        }
         // Concurrent cold reads from different views must share a single
         // download. Both callers still need independent authorization.
         let (one, two) = tokio::join!(
@@ -906,6 +923,12 @@ async fn voice_attachments() {
     };
     let msg = owner.send_message(private.clone(), &draft).await.unwrap();
     assert!(spectator.media(photo.id).await.is_err());
+    if verify_sizes {
+        let page = reader.channel(private.clone(), None, None).await.unwrap();
+        let post = page.messages.iter().find(|m| m.id == msg).unwrap();
+        check_dimensions(post.content.as_ref().unwrap(), photo.id);
+        println!("PASS image dimensions before channel and private previews");
+    }
     let thumb = cache
         .preview(&reader, Preview::Image(photo.id))
         .await
