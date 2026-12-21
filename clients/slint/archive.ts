@@ -20,6 +20,15 @@ export function checkBundle(root: string, files: string[], complete = true) {
   if (complete && missing.size) throw new Error("Incomplete desktop bundle.");
 }
 
+// webview2-com-sys 0.39.1 statically links the loader on MSVC. MinGW
+// imports the x64 DLL. Never load or package one from the build machine PATH.
+export const webViewLoader = "WebView2Loader.dll";
+export function verifyLoader(file:string) {
+  if (createHash("sha256").update(readFileSync(file)).digest("hex") !==
+      "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5")
+    throw Error("Unexpected WebView2 loader. Review the locked SDK before packaging.");
+}
+
 export const macExecutables = ["Contents/MacOS/Rble", "Contents/MacOS/RbleMedia"];
 
 // The signing workspace stays private even when a restrictive umask is in

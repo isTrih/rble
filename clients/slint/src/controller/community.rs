@@ -2,12 +2,13 @@ use super::{Controller, State, chat, messages, view};
 use crate::{Lane, Member};
 use rble_desktop::{ChatAction, Command, MessageMatch, Place, emoji};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use time::OffsetDateTime;
 
 #[derive(Default)]
 pub(super) struct Inbox {
     pub(super) places: Vec<Place>,
+    pub(super) folded: BTreeSet<String>,
     current: Option<chat::Destination>,
     drafts: VecDeque<Saved>,
     last_seen: Option<i64>,
@@ -149,7 +150,20 @@ fn activity(timestamp: i64, now: OffsetDateTime) -> SharedString {
     }
 }
 
-fn lane(p: &Place, draft: bool, now: OffsetDateTime) -> Lane {
+fn preview_member(m: &chat::Occupant, account: i64) -> Member {
+    Member {
+        name: m.nickname.as_str().into(),
+        platform: view::platform(m.platform.as_deref()),
+        connection: view::connection(m.quality),
+        user_id: i32::try_from(m.id).unwrap_or_default(),
+        letter: emoji::initial(&m.nickname).into(),
+        mine: m.id == account,
+        location: "语音中".into(),
+        ..Default::default()
+    }
+}
+
+fn lane(p: &Place, draft: bool, now: OffsetDateTime, account: i64, folded: bool) -> Lane {
     let view = &p.preview;
     let hint = if !view.can_browse {
         "仅限频道内成员".into()
@@ -179,6 +193,23 @@ fn lane(p: &Place, draft: bool, now: OffsetDateTime) -> Lane {
     };
     Lane {
         id: p.id.map_or(-1, |v| v as i32),
+        instance: p.instance.as_str().into(),
+        initial: emoji::initial(&p.name).into(),
+        folded,
+        people: if !folded
+            && matches!(p.mode, chat::Mode::Mixed | chat::Mode::VoiceOnly)
+            && !view.members.is_empty()
+        {
+            ModelRc::new(VecModel::from(
+                view.members
+                    .iter()
+                    .take(8)
+                    .map(|m| preview_member(m, account))
+                    .collect::<Vec<_>>(),
+            ))
+        } else {
+            ModelRc::default()
+        },
         label: p.name.as_str().into(),
         activity: activity(view.latest_at, now),
         draft,
@@ -198,6 +229,11 @@ fn lane(p: &Place, draft: bool, now: OffsetDateTime) -> Lane {
             .unwrap_or_default(),
         count: view.members.len() as i32,
         hint: hint.into(),
+        announcement: if view.can_browse && !view.latest.is_empty() {
+            view.announcement.as_str().into()
+        } else {
+            SharedString::default()
+        },
     }
 }
 
@@ -271,17 +307,37 @@ impl Controller {
             .preview
             .members
             .iter()
-            .map(|m| Member {
-                name: m.nickname.as_str().into(),
-                connection: view::connection(m.quality),
-                user_id: i32::try_from(m.id).unwrap_or_default(),
-                letter: emoji::initial(&m.nickname).into(),
-                mine: m.id == self.account_id,
-                location: "语音中".into(),
-                ..Default::default()
-            })
+            .map(|m| preview_member(m, self.account_id))
             .collect::<Vec<_>>();
-        ui.set_members(ModelRc::new(VecModel::from(peers)));
+        ui.set_members(view::update_rows(ui.get_members(), peers));
+    }
+
+    pub fn member_list(&mut self, instance: &str, expanded: bool) {
+        if self.account_id <= 0 {
+            return;
+        }
+        let channel = (!instance.is_empty()).then(|| instance.to_owned());
+        if let Some(instance) = &channel {
+            if !self.inbox.places.iter().any(|p| {
+                p.id.is_some()
+                    && p.instance == *instance
+                    && matches!(p.mode, chat::Mode::Mixed | chat::Mode::VoiceOnly)
+            }) {
+                return;
+            }
+            if expanded {
+                self.inbox.folded.remove(instance);
+            } else {
+                self.inbox.folded.insert(instance.clone());
+            }
+            self.render_lanes();
+        }
+        if !self
+            .desktop
+            .dispatch(Command::MemberList { channel, expanded })
+        {
+            self.update_error("暂时无法保存成员列表设置。");
+        }
     }
 
     pub(crate) fn render_lanes(&self) {
@@ -289,23 +345,33 @@ impl Controller {
             return;
         }
         let ui = self.window.global::<State>();
+        let mut unread = [0_u32; 2];
+        for p in &self.inbox.places {
+            let n = &mut unread[usize::from(p.mode == chat::Mode::Direct)];
+            *n = n.saturating_add(p.preview.unread.max(p.preview.mentions).min(100));
+        }
+        ui.set_unread_channels(unread[0].min(100) as i32);
+        ui.set_unread_direct(unread[1].min(100) as i32);
         let rows = filtered(
             &self.inbox.places,
             ui.get_inbox_filter(),
             &ui.get_inbox_query(),
         );
         let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
-        ui.set_lanes(ModelRc::new(VecModel::from(
+        ui.set_lanes(view::update_rows(
+            ui.get_lanes(),
             rows.into_iter()
                 .map(|p| {
                     lane(
                         p,
                         self.inbox.drafts.iter().any(|d| matches(p, &d.target)),
                         now,
+                        self.account_id,
+                        self.inbox.folded.contains(&p.instance),
                     )
                 })
                 .collect::<Vec<_>>(),
-        )));
+        ));
     }
 
     pub(super) fn render_community(&self) {
@@ -338,6 +404,9 @@ impl Controller {
         self.inbox.drafts.retain(|v| allowed(&v.target));
         let previous = self.selected_place().map(|p| p.preview.can_browse);
         self.inbox.places = items;
+        if self.room.is_some() {
+            self.refresh_overlay();
+        }
         match self.selected_place() {
             Some(p) if Some(p.preview.can_browse) == previous => self.render_community(),
             Some(p) => {
@@ -380,6 +449,13 @@ impl Controller {
             topic,
         };
         let allowed = p.preview.can_browse;
+        let scope = if p.mode == chat::Mode::Direct { 3 } else { 2 };
+        let ui = self.window.global::<State>();
+        if matches!(ui.get_inbox_filter(), 2 | 3) && ui.get_inbox_filter() != scope {
+            ui.set_inbox_filter(scope);
+            ui.set_inbox_query("".into());
+            self.render_lanes();
+        }
         if self.inbox.current.as_ref() == Some(&dest) {
             return;
         }
@@ -447,6 +523,7 @@ impl Controller {
         }
         self.inbox.current = Some(dest);
         self.inbox.last_seen = None;
+        self.refresh_excerpt();
         self.render_community();
     }
 
@@ -494,6 +571,7 @@ impl Controller {
     ) {
         let Some(page) = snapshot else {
             if self.snapshot.take().is_some() {
+                self.refresh_excerpt();
                 let ui = self.window.global::<State>();
                 self.inbox.trail.clear();
                 self.inbox.reading = None;
@@ -501,6 +579,7 @@ impl Controller {
                 ui.set_loaded(false);
                 ui.set_can_send(false);
                 ui.set_can_upload(false);
+                ui.invoke_clear_players();
                 ui.set_posts(ModelRc::default());
                 ui.set_pins(ModelRc::default());
                 ui.set_topics(ModelRc::default());
@@ -557,6 +636,7 @@ impl Controller {
             }
         }
         self.snapshot = Some(page);
+        self.refresh_excerpt();
         if let Some(id) = self.inbox.mentioned.take() {
             self.chat(ChatAction::Locate { id, origin: None });
         }

@@ -546,7 +546,7 @@ impl Speaker {
         self.excess_samples = self.excess_samples.saturating_sub(removed);
         self.draining &= self.excess_samples >= TICK / 2;
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "audio"))]
     fn mix(&mut self, into: &mut [f32; TICK], level: u16) -> bool {
         self.mix_into(
             into,
@@ -720,9 +720,11 @@ impl Mixer {
     /// No other speaker may be delayed. A just-late 10 ms packet may
     /// still arrive before the next hardware deadline.
     pub fn pending_packet(&self) -> bool {
-        if self.speakers.len() != 1 {
-            return false;
-        }
+        self.speakers.len() == 1 && self.waiting_for_audio()
+    }
+    // A watch can pull several ticks at once. All speakers share that
+    // hardware deadline, even if just one has a packet in flight.
+    pub(super) fn waiting_for_audio(&self) -> bool {
         self.speakers.values().any(|s| {
             s.prebuffer == 0
                 && s.lost == 0

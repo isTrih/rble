@@ -141,9 +141,13 @@ impl Surface {
     }
 }
 
-fn slices(edges: [u16; 4], source: [u32; 2], target: [u32; 2]) -> [u16; 4] {
+pub(crate) fn slices(edges: [u16; 4], source: [u32; 2], target: [u32; 2]) -> [u16; 4] {
     let axis = |a: u16, b: u16, src: u32, dst: u32| {
-        let scale = |v| (u32::from(v) * dst + src / 2) / src;
+        if src == 0 || dst == 0 {
+            return [0, 0];
+        }
+        let scale =
+            |v| ((u64::from(v) * u64::from(dst) + u64::from(src / 2)) / u64::from(src)) as u32;
         let left = scale(a).min(dst - 1);
         [left as u16, scale(b).min(dst - 1 - left) as u16]
     };
@@ -198,7 +202,8 @@ impl Prepared {
                 self.layers
                     .into_iter()
                     .zip(&d.layers)
-                    .filter_map(|(p, i)| Some(p?.layer(i, None)))
+                    // Preserve source indexes for reordering partially cached frame layers.
+                    .map(|(p, i)| p.map(|part| part.layer(i, None)).unwrap_or_default())
                     .collect(),
             ),
             corner: self
@@ -219,7 +224,25 @@ impl Prepared {
         }
     }
 }
-type Job = (u64, DecorationKey, Box<Decoration>);
+enum Job {
+    Cached(u64, DecorationKey, Box<Decoration>),
+    Draft(String, Box<rble_desktop::ImportedCosmetic>),
+}
+
+pub(crate) fn preview(request: String, draft: Box<rble_desktop::ImportedCosmetic>) -> bool {
+    worker().is_some_and(|tx| tx.try_send(Job::Draft(request, draft)).is_ok())
+}
+
+fn read_preview(request: String, draft: rble_desktop::ImportedCosmetic) {
+    let layer = draft
+        .artwork()
+        .and_then(|art| Surface::read(&art, &mut 0).map(|surface| (surface, art)));
+    let _ = slint::invoke_from_event_loop(move || {
+        let layer = layer.map(|(surface, art)| surface.layer(&art, None));
+        with_app(|app| app.catalog_preview(&request, draft.asset, layer));
+    });
+}
+
 fn worker() -> Option<&'static SyncSender<Job>> {
     static TX: OnceLock<Option<SyncSender<Job>>> = OnceLock::new();
     TX.get_or_init(|| {
@@ -227,7 +250,14 @@ fn worker() -> Option<&'static SyncSender<Job>> {
         std::thread::Builder::new()
             .name("rble-artwork".into())
             .spawn(move || {
-                for (epoch, key, data) in rx {
+                for job in rx {
+                    let (epoch, key, data) = match job {
+                        Job::Draft(request, draft) => {
+                            read_preview(request, *draft);
+                            continue;
+                        }
+                        Job::Cached(epoch, key, data) => (epoch, key, data),
+                    };
                     let ready = Prepared::read(data);
                     let _ = slint::invoke_from_event_loop(move || {
                         let changed = CACHE.with_borrow_mut(|c| {
@@ -262,7 +292,7 @@ pub fn accept(key: DecorationKey, data: Option<Box<Decoration>>) {
         }
         if let Some(data) = data
             && let Some(tx) = worker()
-            && tx.try_send((c.epoch, key, data)).is_ok()
+            && tx.try_send(Job::Cached(c.epoch, key, data)).is_ok()
         {
             return;
         }

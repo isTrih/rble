@@ -16,7 +16,9 @@ void rble_watch_links(uintptr_t, const uint8_t *, size_t, bool, RbleWatchLink);
 RbleWatchCall *rble_watch_start(uintptr_t, const uint8_t *, size_t,
     const uint8_t *, size_t, uint32_t, RbleWatchSend, RbleWatchChanged);
 bool rble_watch_receive(const RbleWatchCall *, bool, const uint8_t *, size_t);
-void rble_watch_configure(const RbleWatchCall *, uint32_t, bool, bool);
+void rble_watch_configure(const RbleWatchCall *, uint32_t, bool, bool, size_t);
+uint64_t rble_watch_short_reads(const RbleWatchCall *);
+size_t rble_watch_output_frames(const RbleWatchCall *);
 void rble_watch_capture(const RbleWatchCall *, const float *, size_t, size_t);
 void rble_watch_render(const RbleWatchCall *, float *, size_t);
 void rble_watch_close(RbleWatchCall *);

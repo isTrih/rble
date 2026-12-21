@@ -145,6 +145,7 @@ struct Login {
     device: Device,
     proof: Option<Renewal>,
     saved: bool,
+    restored: bool,
 }
 pub(super) fn now() -> i64 {
     SystemTime::now()
@@ -159,6 +160,7 @@ async fn authenticate(
     cache: &mut Cache,
     emit: &Emit,
 ) -> Result<Option<Login>> {
+    let restored = matches!(command, Command::Resume { .. });
     let (session, device, proof) = match command {
         Command::Login {
             host,
@@ -243,6 +245,7 @@ async fn authenticate(
         device,
         proof,
         saved,
+        restored,
     }))
 }
 
@@ -312,6 +315,9 @@ async fn signed_in(
     });
     emit(Update::Preferences {
         options: last_saved.clone(),
+        resumable: login.saved,
+        restored: login.restored,
+        member_lists: cache.member_lists(host, listener).unwrap_or_default(),
     });
     let (tx, requests) = mpsc::channel(16);
     let (active, in_voice) = watch::channel(None);
@@ -393,6 +399,13 @@ async fn signed_in(
                         scan.spawn_blocking(audio::devices);
                     }
                 }
+                Command::MemberList { channel, expanded } => {
+                    if let Err(e) =
+                        cache.set_member_list(host, listener, channel.as_deref(), expanded)
+                    {
+                        emit(Update::failure(&e));
+                    }
+                }
                 Command::Level { member, percent } => {
                     match cache.set_level(host, listener, member, percent) {
                         Ok(()) => voice.send_modify(|v| {
@@ -416,6 +429,11 @@ async fn signed_in(
                             true
                         });
                     }
+                }
+                Command::VoicePreview { destination } => {
+                    selected
+                        .preview
+                        .send_replace(destination.filter(|d| d.topic.is_none() && d.valid()));
                 }
                 Command::Direct { request, member } => {
                     if open_direct.try_send((request, member)).is_err() {
@@ -476,7 +494,8 @@ async fn signed_in(
         result=driver.join_next()=>result.and_then(|r|r.ok()).unwrap_or(Err(Error::Disconnected)),
         result=stream(session,emit,&tx,&notify,voice,&selected,&theme)=>result,
         result=super::appearance::follow(session,&login.device,cache,directory,emit,appearance)=>result,
-        result=super::community::run(session,emit,voice,in_voice,&selected,notifications.clone(),direct)=>result,
+        result=super::community::run(session,emit,voice,in_voice.clone(),&selected,notifications.clone(),direct)=>result,
+        result=super::community::voice_preview(session,emit,in_voice,selected.preview.subscribe())=>result,
         result=super::community::search(session,emit,search)=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
         result=super::files::run(session,file_actions,emit)=>result,
@@ -548,6 +567,8 @@ async fn stream(
                         v.online = true;
                         v.full = v.full.wrapping_add(1);
                     });
+                    // One wake-up on reconnect. The panel never polls.
+                    selected.preview.send_if_modified(|d| d.is_some());
                     online = Some(true);
                     emit(Update::Events { online: true });
                 }
@@ -591,6 +612,7 @@ async fn stream(
                     || kind.starts_with("permission.")
                 {
                     changes.send_modify(|v| v.full = v.full.wrapping_add(1));
+                    selected.preview.send_if_modified(|d| d.is_some());
                     if event["payload"]["access"] == true {
                         tx.send(Command::Refresh)
                             .await
@@ -605,6 +627,13 @@ async fn stream(
                         .borrow()
                         .as_ref()
                         .is_some_and(|d| event["payload"]["channel"] == d.channel);
+                    if kind.starts_with("message.") && payload["topic"].is_null() {
+                        selected.preview.send_if_modified(|target| {
+                            target.as_ref().is_some_and(|d| {
+                                payload["channel"] == d.channel && payload["instance"] == d.instance
+                            })
+                        });
+                    }
                     changes.send_modify(|v| {
                         if visible {
                             v.active = v.active.wrapping_add(1)
@@ -657,6 +686,9 @@ async fn stream(
 }
 
 async fn inventory(session: &Session, emit: &Emit) -> Result<()> {
+    #[cfg(any(target_os = "macos", windows))]
+    let inventory = session.wardrobe().await?;
+    #[cfg(not(any(target_os = "macos", windows)))]
     let inventory = session.inventory().await?;
     let equipped = inventory
         .equipment

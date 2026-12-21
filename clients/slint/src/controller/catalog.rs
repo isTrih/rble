@@ -4,11 +4,18 @@ use super::{Controller, State};
 use crate::{ListRow, WardrobeRow};
 use rble_desktop::{AdminList, Command, ImportedCosmetic, MediaAction, Operation};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Image, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+mod edit;
+mod studio;
+
+pub(super) fn bind_editor(ui: &State) {
+    ui.on_catalog_design(studio::design);
+}
 
 const KINDS: [(&str, &str); 7] = [
     ("badge", "徽章"),
@@ -103,7 +110,9 @@ impl Catalog {
         ui.set_catalog_color("".into());
         ui.set_catalog_illustrated(false);
         ui.set_catalog_summary("".into());
-        ui.set_catalog_preview(Image::default());
+        ui.set_catalog_originals(ModelRc::default());
+        ui.set_catalog_local(ModelRc::default());
+        ui.set_catalog_slot(0);
     }
     fn picture(ui: &State<'_>, asset: &Value) {
         ui.set_catalog_asset(pretty(asset));
@@ -122,20 +131,17 @@ impl Catalog {
         );
     }
     pub(super) fn uploaded(&mut self, ui: &State<'_>, art: Option<Box<ImportedCosmetic>>) {
-        self.upload = None;
-        ui.set_catalog_uploading(false);
-        if let Some(art) = art
+        if let (Some(request), Some(art)) = (&self.upload, art)
             && ui.get_catalog_edit()
             && ui.get_can_catalog()
+            && crate::media::ornaments::preview(request.clone(), art)
         {
-            Self::picture(ui, &art.asset);
-            ui.set_catalog_edit_key("".into());
-            ui.set_catalog_preview(
-                art.preview
-                    .and_then(|path| Image::load_from_path(&path).ok())
-                    .unwrap_or_default(),
-            );
+            return;
         }
+        self.upload = None;
+        ui.set_catalog_uploading(false);
+        ui.set_error(true);
+        ui.set_message("素材处理失败，请检查图片后重试。".into());
     }
     fn edit(&mut self, ui: &State<'_>, item: Option<Value>) {
         self.close_editor(ui);
@@ -148,6 +154,7 @@ impl Catalog {
         ui.set_catalog_existing(existing);
         ui.set_catalog_kind(i as i32);
         ui.set_catalog_edit_key(key(&item));
+        ui.set_catalog_originals(studio::keys(&item["asset"], &item["style"]));
         ui.set_catalog_name(text(&item, "name").into());
         ui.set_catalog_detail(text(&item, "description").into());
         ui.set_catalog_order(
@@ -174,32 +181,41 @@ impl Catalog {
         }
         ui.set_catalog_edit(true);
     }
-    fn operation(&self, ui: &State<'_>) -> Option<Operation> {
-        let kind = KINDS.get(ui.get_catalog_kind() as usize)?.0;
+    fn operation(&self, ui: &State<'_>) -> edit::Checked<Operation> {
+        let kind = KINDS
+            .get(ui.get_catalog_kind() as usize)
+            .ok_or("请选择装扮类型")?
+            .0;
         let asset = if kind == "title" && !ui.get_catalog_illustrated() {
             Value::Null
         } else {
-            json_object(&ui.get_catalog_asset())?
+            json_object(&ui.get_catalog_asset()).ok_or("请先选择图片或修正素材 JSON")?
         };
-        let mut style = json_object(&ui.get_catalog_style())?;
+        let mut style = json_object(&ui.get_catalog_style()).ok_or("请先修正样式 JSON")?;
         if kind == "title" {
-            style["text"] = json!(ui.get_catalog_title().trim());
-            let hex = ui.get_catalog_color();
-            let hex = hex.trim();
-            if !hex.is_empty()
-                && !(matches!(hex.len(), 7 | 9)
-                    && hex.starts_with('#')
-                    && hex.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit))
-            {
-                return None;
+            let label = ui.get_catalog_title();
+            if label.trim().is_empty() || label.trim().chars().count() > 64 {
+                return Err("头衔文字需要 1 至 64 个字符");
             }
-            style["color"] = json!((!hex.is_empty()).then_some(hex));
-            style["text_color"] = Value::Null;
+            let color = ui.get_catalog_color();
+            if !color.trim().is_empty() && !studio::hex(color.trim()) {
+                return Err("主题色请使用 #RRGGBB 或 #RRGGBBAA");
+            }
+            edit::title(&mut style, &label, &color);
         }
-        let sort = ui.get_catalog_order().trim().parse::<i32>().ok()?;
-        let body = json!({"kind":kind,"name":ui.get_catalog_name().trim(),"description":ui.get_catalog_detail().trim(),
+        studio::validate(&asset, &style, ui.get_catalog_kind())?;
+        let name = ui.get_catalog_name();
+        if !(1..=64).contains(&name.trim().chars().count()) {
+            return Err("名称需要 1 至 64 个字符");
+        }
+        let sort = ui
+            .get_catalog_order()
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| "排序需要填写整数")?;
+        let body = json!({"kind":kind,"name":name.trim(),"description":ui.get_catalog_detail().trim(),
             "sort_order":sort,"active":ui.get_catalog_active(),"asset":asset,"style":style});
-        Some(Operation::Cosmetic {
+        Ok(Operation::Cosmetic {
             id: self.editing,
             body,
         })
@@ -320,6 +336,43 @@ impl Controller {
         }
         self.catalog.render(&ui);
     }
+    pub(crate) fn catalog_preview(
+        &mut self,
+        request: &str,
+        asset: Value,
+        layer: Option<crate::ArtworkLayer>,
+    ) {
+        if self.catalog.upload.as_deref() != Some(request) {
+            return;
+        }
+        self.catalog.upload = None;
+        let Some(window) = &self.admin else { return };
+        let ui = window.global::<State>();
+        ui.set_catalog_uploading(false);
+        if !ui.get_catalog_edit() || !ui.get_can_catalog() || ui.get_panel() != 11 {
+            return;
+        }
+        let Some(layer) = layer else {
+            return self.admin_error("无法读取本机预览，请重新选择图片。");
+        };
+        let index = ui.get_catalog_slot();
+        let Some(mut style) = json_object(&ui.get_catalog_style()) else {
+            return self.admin_error("请先修正样式 JSON");
+        };
+        if index == 0 {
+            Catalog::picture(&ui, &asset);
+            ui.set_catalog_illustrated(true);
+            studio::remember(&ui, &asset, &style, &asset, layer);
+        } else {
+            if let Err(reason) = edit::insert(&mut style, index, asset.clone()) {
+                return self.admin_error(reason);
+            }
+            let base = json_object(&ui.get_catalog_asset()).unwrap_or_default();
+            ui.set_catalog_style(pretty(&style));
+            studio::remember(&ui, &base, &style, &asset, layer);
+        }
+    }
+
     pub(super) fn upload_art(&mut self, path: PathBuf) {
         let Some(window) = &self.admin else { return };
         let ui = window.global::<State>();
@@ -384,6 +437,15 @@ impl Controller {
             }
             return;
         }
+        if let Some(field) = action.strip_prefix("tune:") {
+            if ui.get_catalog_edit()
+                && ui.get_can_catalog()
+                && let Err(reason) = edit::tune(&ui, field, value)
+            {
+                self.admin_error(reason);
+            }
+            return;
+        }
         if ui.get_catalog_edit() && !matches!(action, "save" | "kind" | "back") {
             return;
         }
@@ -420,6 +482,7 @@ impl Controller {
             }
             "kind" if !ui.get_catalog_existing() => {
                 if let Some((kind, _)) = KINDS.get(ui.get_catalog_kind() as usize) {
+                    ui.set_catalog_slot(0);
                     ui.set_catalog_style(pretty(&style(kind)));
                     ui.set_catalog_title("".into());
                     ui.set_catalog_color("#394CC2".into());
@@ -429,8 +492,9 @@ impl Controller {
             }
             "back" => return self.catalog.close_editor(&ui),
             "save" if ui.get_can_catalog() && ui.get_catalog_edit() => {
-                let Some(operation) = self.catalog.operation(&ui) else {
-                    return self.admin_error("请检查素材、排序和样式参数。");
+                let operation = match self.catalog.operation(&ui) {
+                    Ok(op) => op,
+                    Err(reason) => return self.admin_error(reason),
                 };
                 if !ui.get_catalog_active() && self.catalog.editing.is_some() {
                     (

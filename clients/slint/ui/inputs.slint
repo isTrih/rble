@@ -1,0 +1,109 @@
+import { State } from "state.slint";
+
+// TextInput owns input methods, shaping, selection and platform shortcuts.
+// The surface, focus ring and password reveal are shared across windows.
+export component LineEdit inherits Rectangle {
+    in-out property <string> text <=> field.text;
+    in property <bool> enabled: true;
+    in property <string> placeholder-text;
+    in property <length> font-size:14px;
+    in property <InputType> input-type:InputType.text;
+    out property <bool> has-focus: field.has-focus;
+    callback accepted(string);
+    callback edited(string);
+    callback key-pressed(KeyEvent) -> EventResult;
+    public function select-all() { field.select-all(); }
+    forward-focus:field;
+    min-height:32px;preferred-height:36px;
+    min-width:40px;preferred-width:160px;horizontal-stretch:1;vertical-stretch:0;
+    border-radius:11px;
+    border-width:1px;
+    background:field.has-focus?white:#f5f7fc;
+    border-color:field.has-focus?State.accent:#e1e6f0;
+    opacity:root.enabled?1:0.55;
+    private property <bool> secret:input-type==InputType.password;
+    private property <bool> revealing:root.secret && reveal.pressed && root.enabled;
+    accessible-role:text-input;accessible-enabled:enabled;
+    accessible-placeholder-text:placeholder-text;
+    accessible-value:root.secret?"":root.text;
+    accessible-action-set-value(value)=>{if root.enabled {root.text=value;root.edited(value);}}
+    accessible-action-set-selection-offsets(anchor,cursor)=>{field.set-selection-offsets(anchor,cursor);}
+    Rectangle {
+        x:11px;width:max(1px,root.width - (root.secret?46px:22px));clip:true;
+        if root.text=="" && field.preedit-text=="": Text {
+            text:root.placeholder-text;width:parent.width;horizontal-alignment:left;vertical-alignment:center;color:#73809a;
+            font-size:root.font-size;overflow:elide;accessible-role:none;
+        }
+        ContextMenuArea {
+            enabled:root.enabled;
+            Menu {
+                MenuItem {title:"撤销";activated=>{field.undo();}}
+                MenuItem {title:"重做";activated=>{field.redo();}}
+                MenuSeparator {}
+                if !root.secret: MenuItem {title:"剪切";activated=>{field.cut();}}
+                if !root.secret: MenuItem {title:"复制";activated=>{field.copy();}}
+                MenuItem {title:"粘贴";activated=>{field.paste();}}
+                MenuItem {title:"全选";activated=>{field.select-all();}}
+            }
+            field:=TextInput {
+                x:clamp(offset,min(0px,parent.width - self.width - 2px),0px);
+                width:max(parent.width - 2px,self.preferred-width);height:parent.height;
+                enabled:root.enabled;single-line:true;vertical-alignment:center;
+                input-type:root.revealing?InputType.text:root.input-type;
+                font-size:root.font-size;color:#202943;
+                selection-foreground-color:white;selection-background-color:State.accent;
+                accessible-role:none;
+                private property <length> offset:0px;
+                cursor-position-changed(point)=>{
+                    if point.x+self.x<0px {self.offset=-point.x;}
+                    else if point.x+self.x>parent.width - 2px {self.offset=parent.width - 2px - point.x;}
+                }
+                key-pressed(e)=>{return root.key-pressed(e);}
+                accepted=>{root.accepted(self.text);}
+                edited=>{root.edited(self.text);}
+            }
+        }
+    }
+    reveal:=TouchArea {
+        visible:root.secret && root.text!="";
+        enabled:self.visible && root.enabled;mouse-cursor:pointer;
+        width:31px;x:root.width - self.width - 3px;
+        accessible-role:button;accessible-label:"按住查看密码";
+        Image {width:17px;height:17px;colorize:root.revealing?State.accent:#66728d;
+            source:root.revealing?@image-url("../../assets/lucide/eye-off.svg"):@image-url("../../assets/lucide/eye.svg");}
+    }
+}
+
+export component CheckBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled:true;
+    in-out property <bool> checked;
+    callback toggled;
+    function switch-value(){if root.enabled {root.checked=!root.checked;root.toggled();}}
+    min-width:28px;preferred-width:label.preferred-width + 44px;
+    min-height:26px;preferred-height:30px;
+    horizontal-stretch:0;vertical-stretch:0;
+    opacity:root.enabled?1:0.5;
+    accessible-role:checkbox;accessible-enabled:root.enabled;accessible-label:root.text;
+    accessible-checkable:true;accessible-checked<=>root.checked;
+    accessible-action-default=>{root.switch-value();}
+    forward-focus:key;
+    Rectangle {
+        x:0px;width:31px;height:18px;border-radius:9px;
+        background:root.checked?State.accent:hit.has-hover?#a5b1cb:#c1cadd;
+        border-width:1px;border-color:key.has-focus?#213477:transparent;
+        Rectangle {
+            width:14px;height:14px;border-radius:7px;
+            x:root.checked?parent.width - self.width - 2px:2px;background:white;
+        }
+    }
+    label:=Text {
+        x:39px;width:max(0px,root.width - self.x);font-size:14px;
+        vertical-alignment:center;text:root.text;color:#232e45;overflow:elide;
+    }
+    key:=FocusScope {
+        enabled:root.enabled;
+        key-pressed(e)=>{if e.text==" " || e.text==Key.Return {root.switch-value();return accept;} return reject;}
+    }
+    hit:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.switch-value();}}
+}

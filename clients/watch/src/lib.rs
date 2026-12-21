@@ -100,6 +100,12 @@ pub unsafe extern "C" fn rble_watch_start(
         .name("rble.watch".into())
         .stack_size(1024 * 1024)
         .spawn(move || {
+            // Match the Network.framework queue while an actual call is
+            // running. The system manages the audio render thread separately.
+            // SAFETY: this only assigns a documented QoS to the current thread.
+            unsafe {
+                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+            }
             let Ok(runtime) = runtime::Builder::new_current_thread().enable_time().build() else {
                 changed(context, 2, 0, false, false);
                 return;
@@ -163,8 +169,24 @@ pub unsafe extern "C" fn rble_watch_receive(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rble_watch_configure(call: &Call, rate: u32, muted: bool, deaf: bool) {
-    call.audio.configure(rate, muted, deaf);
+pub extern "C" fn rble_watch_configure(
+    call: &Call,
+    rate: u32,
+    muted: bool,
+    deaf: bool,
+    frames: usize,
+) {
+    call.audio.configure(rate, muted, deaf, frames);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rble_watch_short_reads(call: &Call) -> u64 {
+    call.audio.diagnostics().1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rble_watch_output_frames(call: &Call) -> usize {
+    call.audio.diagnostics().0
 }
 
 /// # Safety

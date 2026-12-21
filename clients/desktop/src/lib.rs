@@ -9,7 +9,7 @@ mod checks;
 mod community;
 mod diagnostics;
 pub use checks::CheckLine;
-pub use community::{Choice, Place};
+pub use community::{Choice, Place, excerpts};
 pub use diagnostics::{DebugAction, Memory, memory};
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
@@ -27,8 +27,12 @@ pub use rble_core::pictures::{
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
 mod find;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod return_call;
 mod room;
 mod security;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use return_call::ReturnCall;
 mod session;
 mod timeline;
 pub use find::MessageMatch;
@@ -143,11 +147,20 @@ pub enum Command {
     Tunnel {
         enabled: bool,
     },
+    #[serde(skip)]
+    MemberList {
+        channel: Option<String>,
+        expanded: bool,
+    },
     Level {
         member: u32,
         percent: u16,
     },
     Browse {
+        destination: Option<chat::Destination>,
+    },
+    /// Independent, read-only preview for an expanded desktop call panel.
+    VoicePreview {
         destination: Option<chat::Destination>,
     },
     RefreshCommunity,
@@ -267,9 +280,19 @@ pub enum Update {
     },
     Preferences {
         options: Options,
+        #[serde(skip)]
+        resumable: bool,
+        #[serde(skip)]
+        restored: bool,
+        #[serde(skip)]
+        member_lists: rble_core::cache::MemberLists,
     },
     Community {
         items: Vec<Place>,
+    },
+    VoicePreview {
+        destination: chat::Destination,
+        items: Vec<(String, String)>,
     },
     Targets {
         request: u32,

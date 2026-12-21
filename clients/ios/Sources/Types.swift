@@ -104,6 +104,7 @@ struct Place: Decodable {
         let id: Int64
         let nickname: String
         let quality: VoiceLink?
+        let platform: String?
     }
     let id: UInt32?
     let instance, name, avatar, mode, announcement, description, latest: String
@@ -155,8 +156,8 @@ struct Lane: Decodable {
 
 /// Public references have no inventory or expiration fields. A missing
 /// label is valid for assets prepared before text fallbacks were supported.
-struct Equipment: Decodable {
-    struct Item: Decodable, Identifiable {
+struct Equipment: Decodable, Equatable {
+    struct Item: Decodable, Identifiable, Equatable {
         let id: Int64
         let label: String?
         let color: String?
@@ -323,6 +324,7 @@ struct Post: Decodable, Identifiable {
         let text: String
         let bold, italic, strike, quote, code: Bool?
         let url: String?
+        let player: VideoLink?
     }
     struct Content: Decodable {
         let text: String
@@ -332,6 +334,7 @@ struct Post: Decodable, Identifiable {
     }
     let avatarAssetId: Int64?
     let id, author, createdAt: Int64
+    let platform: String?
     let floor: Int?
     let equipment: Equipment?
     let nickname: String
@@ -340,7 +343,9 @@ struct Post: Decodable, Identifiable {
     let quote: Quote?
     let pinned: Bool
     func groups(after previous: Self) -> Bool {
-        author == previous.author && nickname == previous.nickname && previous.createdAt >= 0 &&
+        author == previous.author && platform == previous.platform &&
+        nickname == previous.nickname && previous.createdAt >= 0 &&
+        avatarAssetId == previous.avatarAssetId && equipment == previous.equipment &&
         createdAt >= previous.createdAt && createdAt - previous.createdAt < 300 && !pinned && !previous.pinned &&
         quote == nil && previous.quote == nil && content != nil && previous.content != nil &&
         content?.card == nil && previous.content?.card == nil

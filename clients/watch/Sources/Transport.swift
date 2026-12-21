@@ -141,7 +141,14 @@ final class NativeCall: Sendable {
     func begin() { relay.begin(self) }
 
     func configure(rate: UInt32, muted: Bool, deaf: Bool) {
-        rble_watch_configure(handle, rate, muted, deaf)
+        // The source node produces 48 kHz mono even on a 24 kHz route.
+        let duration = AVAudioSession.sharedInstance().ioBufferDuration
+        let frames = duration.isFinite && duration > 0 ? Int((min(duration, 0.1) * 48_000).rounded()) : 480
+        rble_watch_configure(handle, rate, muted, deaf, frames)
+    }
+
+    var playback: (frames: Int, shortages: UInt64) {
+        (rble_watch_output_frames(handle), rble_watch_short_reads(handle))
     }
 
     func stop() {

@@ -81,6 +81,17 @@ pub struct Place {
     pub preview: Preview,
 }
 
+fn heading(name: &str) -> Place {
+    Place {
+        id: None,
+        instance: String::new(),
+        name: name.into(),
+        avatar: String::new(),
+        mode: Mode::Mixed,
+        preview: Preview::default(),
+    }
+}
+
 fn ordered(community: &Community) -> Vec<Place> {
     let mut items = Vec::new();
     let mut rest: BTreeMap<_, _> = community
@@ -107,15 +118,18 @@ fn ordered(community: &Community) -> Vec<Place> {
         })
         .collect();
     for group in &community.directory.layout.sections {
-        items.push(Place {
-            id: None,
-            instance: String::new(),
-            name: group.title.clone(),
-            avatar: String::new(),
-            mode: Mode::Mixed,
-            preview: Preview::default(),
-        });
-        items.extend(group.channels.iter().filter_map(|key| rest.remove(key)));
+        let mut visible = group
+            .channels
+            .iter()
+            .filter_map(|key| rest.remove(key))
+            .peekable();
+        if visible.peek().is_some() {
+            items.push(heading(&group.title));
+            items.extend(visible);
+        }
+    }
+    if !items.is_empty() && !rest.is_empty() {
+        items.push(heading("其他频道"));
     }
     items.extend(
         community
@@ -125,14 +139,7 @@ fn ordered(community: &Community) -> Vec<Place> {
             .filter_map(|c| rest.remove(&c.instance)),
     );
     if !community.direct.is_empty() {
-        items.push(Place {
-            id: None,
-            name: "私聊".into(),
-            avatar: String::new(),
-            instance: String::new(),
-            mode: Mode::Mixed,
-            preview: Preview::default(),
-        });
+        items.push(heading("私聊"));
         items.extend(community.direct.iter().map(|d| Place {
             id: Some(d.room.id),
             instance: d.room.instance.clone(),
@@ -143,6 +150,58 @@ fn ordered(community: &Community) -> Vec<Place> {
         }));
     }
     items
+}
+
+#[test]
+fn grouped_channels_never_absorb_unassigned_or_hidden_rooms() {
+    use rble_core::chat::{Directory, Layout, Listing, Section};
+
+    let listing = |id, name: &str| Listing {
+        id,
+        name: name.into(),
+        instance: name.into(),
+        nickname: String::new(),
+        avatar: String::new(),
+        mode: Mode::Mixed,
+    };
+    let channels = vec![listing(0, "默认"), listing(1, "语音"), listing(2, "大厅")];
+    let mut community = Community {
+        previews: channels
+            .iter()
+            .map(|ch| (ch.instance.clone(), Preview::default()))
+            .collect(),
+        directory: Directory {
+            layout: Layout::default(),
+            channels,
+        },
+        direct: Vec::new(),
+    };
+    assert!(ordered(&community).iter().all(|row| row.id.is_some()));
+    community.directory.layout.sections = vec![
+        Section {
+            title: "隐藏".into(),
+            channels: vec!["不可见".into()],
+        },
+        Section {
+            title: "社区".into(),
+            channels: vec!["大厅".into(), "语音".into()],
+        },
+    ];
+    let list = ordered(&community);
+    let names = list
+        .iter()
+        .map(|row| (row.name.as_str(), row.id))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            ("社区", None),
+            ("大厅", Some(2)),
+            ("语音", Some(1)),
+            ("其他频道", None),
+            ("默认", Some(0))
+        ]
+    );
 }
 
 async fn load(session: &Session, active: Option<u32>) -> Result<Option<Community>> {
@@ -174,6 +233,90 @@ async fn load(session: &Session, active: Option<u32>) -> Result<Option<Community
         }
         Err(e) => Err(e),
     }
+}
+
+// Independent of Selection::current, read receipts and drafts. The caller
+// uses the visible timeline directly while browsing the voice channel.
+pub(super) async fn voice_preview(
+    session: &Session,
+    emit: &Emit,
+    mut voice: watch::Receiver<Option<u32>>,
+    mut preview: watch::Receiver<Option<Destination>>,
+) -> Result<()> {
+    let mut live = *voice.borrow_and_update();
+    loop {
+        tokio::select! {
+            // The voice task also publishes unchanged IDs for roster events.
+            changed = voice.wait_for(|v| *v != live) => live = *changed.map_err(|_| Error::Disconnected)?,
+            r = preview.changed() => r.map_err(|_| Error::Disconnected)?,
+        }
+        if preview.borrow().as_ref().map(|d| d.channel) != live || live.is_none() {
+            continue;
+        }
+        // Coalesce edits, then check the latest channel before requesting data.
+        sleep(Duration::from_millis(90)).await;
+        live = *voice.borrow_and_update();
+        let Some(destination) = preview.borrow_and_update().clone() else {
+            continue;
+        };
+        if Some(destination.channel) != live {
+            continue;
+        }
+        let result = tokio::select! {
+            changed = voice.wait_for(|v| *v != live) => {
+                live = *changed.map_err(|_| Error::Disconnected)?;
+                preview.mark_changed();
+                continue;
+            },
+            result = session.channel(destination.clone(), None, None) => result,
+        };
+        let items = match result {
+            Ok(page) => excerpts(&page),
+            Err(Error::Revoked) => return Err(Error::Revoked),
+            Err(_) => Vec::new(),
+        };
+        if *voice.borrow() == live && preview.borrow().as_ref() == Some(&destination) {
+            emit(Update::VoicePreview { destination, items });
+        }
+    }
+}
+
+/// Only plain, bounded text crosses into the call panel. Never include
+/// attachment URLs, private conversations, forum posts or withdrawn bodies.
+pub fn excerpts(page: &rble_core::chat::Snapshot) -> Vec<(String, String)> {
+    if page.channel.profile.mode != Mode::Mixed || page.topic.is_some() {
+        return Vec::new();
+    }
+    let mut items = page
+        .messages
+        .iter()
+        .rev()
+        .filter_map(|m| {
+            let body = m.content.as_ref()?;
+            let text: String = body
+                .runs
+                .iter()
+                .flat_map(|r| r.text.chars())
+                .take(96)
+                .collect();
+            let line = if !text.trim().is_empty() {
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            } else if let Some(media) = body.attachments.first() {
+                if media.is_video() {
+                    "[视频]"
+                } else {
+                    "[图片]"
+                }
+                .to_owned()
+            } else {
+                body.card.as_ref()?.title.chars().take(96).collect()
+            };
+            Some((m.nickname.clone(), line))
+        })
+        .take(3)
+        .collect::<Vec<_>>();
+    items.reverse();
+    items
 }
 
 pub(super) async fn run(

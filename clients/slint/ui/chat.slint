@@ -1,8 +1,9 @@
 import { Editor } from "editor.slint";
 import { Ornament, ArtLayer } from "ornaments.slint";
-import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { LineEdit } from "inputs.slint";
 import { State, Post, Attachment, Discussion } from "state.slint";
-import { Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate, Preview } from "controls.slint";
+import { DeviceMark, Action, Avatar, Caption, Colors, Hint, Rich, Tool, Nameplate, Preview } from "controls.slint";
 
 component Card inherits Rectangle {
     in property <Post> item;
@@ -30,8 +31,9 @@ component Card inherits Rectangle {
 component AttachmentTile inherits Rectangle {
     in property <Attachment> part;
     private property <bool> remote: part.url!="";
-    height:remote?36px:154px;
-    border-radius:10px;background:Colors.base;clip:true;
+    in property <length> photo-height;
+    height:photo-height>0px?photo-height:remote?36px:154px;
+    border-radius:12px;background:photo-height>0px && preview.source.width>0?transparent:Colors.base;clip:true;
     accessible-role:button;
     accessible-label: (remote?"打开外部":"查看")+(part.video?"视频":"图片");
     function open() {
@@ -54,46 +56,91 @@ component AttachmentTile inherits Rectangle {
     TouchArea {mouse-cursor:pointer;clicked=>{root.open();}}
 }
 
+component VideoSlot inherits Rectangle {
+    in property <string> source;
+    in property <string> key;
+    in property <length> view-top;
+    in property <length> view-bottom;
+    in property <length> span;
+    height:max(1px,span * 9 / 16);
+    background:#eff3ff;border-radius:12px;
+    accessible-role:image;accessible-label:"哔哩哔哩视频";
+    Caption {
+        horizontal-alignment:center;
+        text:State.playing?"游戏模式已暂停播放器":State.player-unavailable?"播放器不可用，可打开上方链接":"哔哩哔哩  ·  视频";
+    }
+    private property <int> sample:State.player-sample;
+    private property <length> top:self.absolute-position.y;
+    private property <length> left:self.absolute-position.x;
+    init=>{State.arrange-players();}
+    changed top=>{State.arrange-players();}
+    changed left=>{State.arrange-players();}
+    changed span=>{State.arrange-players();}
+    changed source=>{State.arrange-players();}
+    changed sample=>{
+        if State.players-enabled && self.top<self.view-bottom && self.top + self.height>self.view-top {
+            State.player-frame(self.key,self.source,self.left,self.top,self.width,self.height,self.view-top,self.view-bottom);
+        }
+    }
+}
+
 component Message inherits Rectangle {
+    in property <length> view-top;
+    in property <length> view-bottom;
     in property <Post> item;
     private property <bool> topic:item.floor>0;
     private property <bool> outgoing:item.mine && !topic;
-    private property <bool> identity:!topic && !item.mine && !State.direct;
-    private property <bool> header:topic || (identity && !item.grouped && !item.removed);
+    private property <bool> identity:!topic && !item.grouped && !item.removed;
     private property <bool> decorated:item.labels.title!="" || item.labels.badges.length>0;
-    private property <length> inset:topic?0px:item.grouped?2px:5px;
-    private property <length> limit:min(620px,max(160px,root.width * 0.74 - (identity?40px:0px)));
-    private property <length> gap:identity?60px:18px;
-    private property <length> pad-left:skin.ready?max(10px,skin.skin.left*1px):topic?16px:12px;
-    private property <length> pad-right:skin.ready?max(10px,skin.skin.right*1px):topic?16px:12px;
-    private property <length> stamp-space:topic?0px:time.preferred-width + (root.item.pinned?17px:0px) + 12px;
-    private property <bool> wrap-stamp:!topic && (item.files.length>0 || item.card-title!="" ||
-        measure.preferred-width + pad-left + pad-right + stamp-space > limit || item.removed);
-    private property <length> natural:max(item.files.length>0 || item.card-title!="" ? 330px:0px,
-        root.header ? min(180px,byline.preferred-width + 4px) + (root.decorated?107px:0px) : 0px,
+    private property <bool> picture-only:!topic && item.files.length==1 && item.files[0].key!="" &&
+        !item.files[0].video && item.plain=="" && item.quote=="" && item.card-title=="" && !item.removed;
+    private property <image> thumb:State.picture(picture-only && State.media-ready?item.files[0].key:"",State.preview-revision);
+    private property <float> aspect:thumb.width>0?thumb.width/max(1,thumb.height):1.5;
+    private property <length> photo-width:min(root.limit,330px,298px*aspect,thumb.width>0?thumb.width*1px:204px);
+    private property <length> inset:topic?0px:item.grouped?2px:7px;
+    private property <length> identity-height:identity?26px:0px;
+    private property <length> limit:min(620px,max(160px,root.width * 0.78 - 40px));
+    private property <length> gap:60px;
+    private property <length> pad-left:picture-only?0px:skin.ready?max(10px,skin.skin.left*1px):topic?16px:12px;
+    private property <length> pad-right:picture-only?0px:skin.ready?max(10px,skin.skin.right*1px):topic?16px:12px;
+    private property <length> natural:max(item.players.length>0?438px:0px,item.files.length>0 || item.card-title!="" ? 330px:0px,
         root.item.quote!="" ? min(330px,quote-size.preferred-width + 27px) : 0px,
-        root.item.removed ? 116px:0px,measure.preferred-width * 1.04 + 4px + stamp-space);
-    height:surface.height + inset * 2;
+        root.item.removed ? 96px:0px,measure.preferred-width * 1.04 + 4px);
+    private property <string> stamp:(item.edited?"已编辑  ":"")+item.at+(item.read!=""?"  "+item.read:"");
+    height:max(identity?36px:0px,surface.height + identity-height) + inset * 2;
     background:!State.pins-visible && !root.item.removed && root.item.key==State.find-key ? #ffefb5 :
         !State.pins-visible && root.item.key==State.highlight-key ? #badbef : transparent;
     measure:=Text {visible:false;text:root.item.plain;font-size:15px;}
-    byline:=Text {visible:false;text:root.item.author;font-size:14px;font-weight:650;}
     quote-size:=Text {visible:false;text:root.item.quote;font-size:13px;}
-    if root.identity && !root.item.grouped: Avatar {
-        x:14px;y:root.inset + 2px;picture:root.item.picture;worn:root.item.labels;side:36px;letter:root.item.initial;
+    if root.identity: Avatar {
+        x:root.outgoing?root.width - self.width - 14px:14px;y:root.inset + 2px;picture:root.item.picture;worn:root.item.labels;side:36px;letter:root.item.initial;
         Tooltip {text:@markdown("\{root.item.author}");}
+    }
+    if root.identity: HorizontalLayout {
+        x:root.outgoing?14px:root.gap;y:root.inset;
+        width:parent.width - root.gap - 14px;height:21px;spacing:7px;
+        alignment:root.outgoing?LayoutAlignment.end:LayoutAlignment.start;
+        Rich {
+            value:root.item.author;size:13px;weight:610;ink:#435678;
+            width:min(self.content-width,232px,max(62px,parent.width - status.preferred-width - (root.decorated?135px:28px) - (root.item.platform!=""?23px:0px)));
+            Tooltip {text:@markdown("\{root.item.author}");}
+        }
+        if root.item.platform!="": DeviceMark {platform:root.item.platform;}
+        if root.decorated: Nameplate {labels:root.item.labels;compact:true;inline:true;width:self.inline-width;}
+        if root.item.pinned: Image {width:12px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.subtle;}
+        status:=Caption {text:root.stamp;font-size:11px;color:#64758d;}
     }
     hover:=TouchArea {
         surface:=Rectangle {
-            width:root.topic?root.width:min(root.limit,max(80px,root.natural + root.pad-left + root.pad-right));
-            x:root.topic?0px:root.outgoing?root.width - self.width - 20px:root.gap;
-            y:root.inset;height:stack.preferred-height;
-            background:root.topic || skin.ready?white:root.outgoing?Colors.outgoing:white;
-            border-top-left-radius:root.topic?12px:root.identity && root.item.grouped?6px:15px;
+            width:root.topic?root.width:root.picture-only?root.photo-width:min(root.limit,max(40px,root.natural + root.pad-left + root.pad-right));
+            x:root.topic?0px:root.outgoing?root.width - self.width - root.gap:root.gap;
+            y:root.inset + root.identity-height;height:stack.preferred-height;
+            background:root.picture-only?transparent:white;
+            border-top-left-radius:root.topic?12px:!root.outgoing && root.item.grouped?6px:15px;
             border-top-right-radius:root.topic?12px:root.outgoing && root.item.grouped?6px:15px;
             border-bottom-left-radius:root.topic?12px:root.outgoing?15px:5px;
             border-bottom-right-radius:root.topic?12px:root.outgoing?5px:15px;
-            skin:=Ornament {key:root.topic?"":root.item.labels.bubble;opacity:0.19;}
+            skin:=Ornament {key:root.topic || root.picture-only?"":root.item.labels.bubble;opacity:0.19;}
             if skin.skin.corner.still.width>0: ArtLayer {
                 x:parent.width - self.width;y:0px;width:18px;height:18px;art:skin.skin.corner;
             }
@@ -108,46 +155,59 @@ component Message inherits Rectangle {
                 }
                 stack:=VerticalLayout {
                     padding-left:root.pad-left;padding-right:root.pad-right;spacing:root.topic?9px:4px;
-                    padding-top:skin.ready?max(8px,skin.skin.top*1px):root.topic?15px:8px;
-                    padding-bottom:(skin.ready?max(8px,skin.skin.bottom*1px):root.topic?14px:9px) + (root.wrap-stamp?16px:0px);
-                    if root.header: HorizontalLayout {
-                        height:root.topic?32px:21px;spacing:7px;
-                        if root.topic: Avatar {picture:root.item.picture;worn:root.item.labels;letter:root.item.initial;mine:root.item.mine;side:31px;}
+                    padding-top:root.picture-only?0px:skin.ready?max(8px,skin.skin.top*1px):root.topic?15px:8px;
+                    padding-bottom:root.picture-only?0px:skin.ready?max(8px,skin.skin.bottom*1px):root.topic?14px:8px;
+                    if root.topic: HorizontalLayout {
+                        height:32px;spacing:7px;
+                        Avatar {picture:root.item.picture;worn:root.item.labels;letter:root.item.initial;mine:root.item.mine;side:31px;}
                         Rich {
                             value:root.item.author;size:14px;weight:650;ink:Colors.iris;
-                            width:min(self.content-width, 180px,max(75px,surface.width * (root.decorated?0.50:0.86)));
+                            width:min(self.content-width,180px,max(55px,surface.width - (root.decorated?280px:205px)));
                             Tooltip {text:@markdown("\{root.item.author}");}
                         }
-                        if root.decorated: Nameplate {labels:root.item.labels;horizontal-stretch:1;compact:!root.topic;inline:!root.topic;}
+                        if root.item.platform!="": DeviceMark {platform:root.item.platform;}
+                        if root.decorated: Nameplate {labels:root.item.labels;horizontal-stretch:1;}
                         if !root.decorated: Rectangle {horizontal-stretch:1;}
                         if root.item.owner: Caption {text:"楼主";font-size:12px;color:Colors.iris;}
-                        if root.topic: Caption {text:root.item.at+(root.item.edited?"  ·  已编辑":"");font-size:12px;}
-                        if root.topic: Caption {text:root.item.floor+" 楼";font-weight:650;color:Colors.ink;}
+                        Caption {text:root.stamp;font-size:12px;}
+                        Caption {text:root.item.floor+" 楼";font-weight:650;color:Colors.ink;}
                     }
                     if root.item.quote!="": Rectangle {
-                        height:29px;background:quote.has-hover?#c1defa:root.outgoing?#bce9cd:#eaf3fb;
+                        height:29px;background:quote.has-hover?#b2c3f4:#eaf0ff;
                         border-radius:7px;clip:true;
                         accessible-role:button;accessible-label:"定位原消息 · "+root.item.quote;
                         accessible-action-default=>{State.post("locate",root.item.key);}
-                        Caption {x:9px;width:parent.width - 18px;text:root.item.quote;color:root.outgoing?#215f49:#2b5a86;}
+                        Caption {x:9px;width:parent.width - 18px;text:root.item.quote;color:#2b5a86;}
                         quote:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("locate",root.item.key);}}
                     }
                     if root.item.removed: Caption {text:"消息已撤回";font-italic:true;height:22px;}
-                    if root.item.plain!="": HorizontalLayout {
-                        if root.item.emoji-line!="": Rich {value:root.item.emoji-line;size:15px;height:23px;horizontal-stretch:1;}
-                        if root.item.simple && root.item.emoji-line=="": Text {
-                            text:root.item.plain;wrap:word-wrap;min-width:0px;horizontal-stretch:1;
+                    if root.item.emoji-line!="": Rich {value:root.item.emoji-line;size:15px;height:23px;}
+                    // Measure against the actual bubble width, including custom insets.
+                    if root.item.plain!="" && root.item.simple && root.item.emoji-line=="": Rectangle {
+                        height:plain.preferred-height;
+                        plain:=Text {
+                            width:surface.width - root.pad-left - root.pad-right;
+                            text:root.item.plain;wrap:word-wrap;
                             line-height-factor:1.28;color:skin.ready?skin.skin.ink:Colors.ink;font-size:15px;
                         }
-                        if !root.item.simple: StyledText {
+                    }
+                    if root.item.plain!="" && !root.item.simple: Rectangle {
+                        height:rich-body.preferred-height;
+                        rich-body:=StyledText {
+                            width:surface.width - root.pad-left - root.pad-right;
                             text:root.item.body;default-color:skin.ready?skin.skin.ink:Colors.ink;default-font-size:15px;
-                            link-color:skin.ready?skin.skin.link:Colors.iris;min-width:0px;horizontal-stretch:1;
+                            link-color:skin.ready && skin.skin.link!=skin.skin.ink?skin.skin.link:#0057b8;
                             link-clicked(target)=>{State.pending-link=target;}
                         }
-                        if !root.wrap-stamp && !root.topic: Rectangle {width:root.stamp-space;}
+                    }
+                    for player in root.item.players: VideoSlot {
+                        source:player;key:root.item.key;span:surface.width - root.pad-left - root.pad-right;
+                        view-top:root.view-top;view-bottom:root.view-bottom;
                     }
                     if root.item.card-title!="": Card {item:root.item;}
-                    for part in root.item.files: AttachmentTile {part:part;}
+                    for part in root.item.files: AttachmentTile {
+                        part:part;photo-height:root.picture-only?max(1px,root.photo-width/root.aspect):0px;
+                    }
                     if State.pins-visible: HorizontalLayout {
                         alignment:start;height:30px;
                         Action {label:"查看原消息";light:true;size:13px;height:30px;clicked=>{State.post("original",root.item.key);}}
@@ -158,20 +218,17 @@ component Message inherits Rectangle {
                     }
                 }
             }
-            time:=Caption {
-                visible:!root.topic;x:parent.width - self.width - root.pad-right;y:parent.height - 23px;
-                width:self.preferred-width;height:18px;font-size:11px;
-                text:(root.item.edited?"已编辑  ":"")+root.item.at+(root.item.read!=""?"  "+root.item.read:"");
-                color:root.outgoing?#356b53:Colors.subtle;
-            }
-            if !root.topic && root.item.pinned: Image {
-                x:time.x - 16px;y:time.y + 3px;width:12px;height:12px;image-fit:contain;
-                source:@image-url("../../assets/lucide/pin.svg");colorize:time.color;
-            }
+        }
+        if root.item.grouped && !root.topic &&
+            (root.item.edited || root.item.read!="" || hover.has-hover): Caption {
+            x:root.outgoing?surface.x - self.width - (hover.has-hover?42px:9px):surface.x + surface.width + (hover.has-hover?42px:9px);
+            width:min(self.preferred-width,max(0px,root.width - surface.width - root.gap - 52px));
+            y:surface.y + surface.height - 20px;height:17px;
+            text:root.stamp;font-size:11px;color:#64758d;
         }
         if !root.item.removed && hover.has-hover && State.can-send && !root.topic: Tool {
             x:root.outgoing?surface.x - 38px:surface.x + surface.width + 6px;
-            y:(parent.height - 30px)/2;width:30px;height:30px;border-radius:15px;
+            y:surface.y + (surface.height - 30px)/2;width:30px;height:30px;border-radius:15px;
             background:#ffffffce;label:"引用回复";icon:@image-url("../../assets/lucide/reply.svg");size:16px;
             clicked=>{State.post("reply",root.item.key);}
         }
@@ -217,11 +274,13 @@ component PendingFiles inherits HorizontalLayout {
 component Composer inherits Rectangle {
     private property <bool> formatting:false;
     private property <bool> reference:State.reply!="" || State.editing!="";
-    height:input.editor-height + 16px + (State.files.length>0 || State.uploading?36px:0px) + (reference?36px:0px);
-    background:white;
-    Rectangle {y:0px;height:1px;background:Colors.rule;}
+    height:input.editor-height + 31px + (State.files.length>0 || State.uploading?36px:0px) + (reference?36px:0px);
+    Rectangle {
+        y:4px;height:parent.height - 16px;width:parent.width - 28px;
+        background:white;border-radius:20px;border-width:1px;border-color:#dae1f2;
+    }
     VerticalLayout {
-        padding-left:12px;padding-right:14px;padding-top:8px;padding-bottom:8px;
+        padding-left:23px;padding-right:21px;padding-top:11px;padding-bottom:20px;
         if root.reference: HorizontalLayout {
             spacing:10px;height:36px;padding-left:12px;padding-top:3px;padding-bottom:3px;
             Image {width:17px;image-fit:contain;source:@image-url("../../assets/lucide/reply.svg");colorize:Colors.iris;}
@@ -271,6 +330,7 @@ component History inherits Rectangle {
     private property <int> count:State.posts.length;
     private property <int> seek:0;
     private property <bool> materialized;
+    private property <length> last-correction;
     private property <int> sample;
     private property <length> scroll-y:list.content-y;
     private property <length> saved-y;
@@ -285,6 +345,7 @@ component History inherits Rectangle {
     }
     function jump() {
         if root.pinned { return; }
+        settled.stop();
         State.highlight-key=State.restoring?"":State.target-key;
         root.materialized=false;
         root.seek=5;
@@ -292,18 +353,18 @@ component History inherits Rectangle {
         if State.highlight-key!="" { fade.start(); fade.restart(); } else { fade.stop(); }
         if State.target-index<0 {
             list.content-y=min(0px,list.visible-height - list.content-height);
-        } else {
-            // ListView caches the average height of the current rows. A seek
-            // materializes the requested index, then the row refines its offset.
-            list.content-y=-(State.target-index + 0.01) * (list.content-height / max(root.count,1));
         }
+        // First let a visible row align itself. Only use an estimated jump
+        // from the timer when the target isn't in the viewport.
     }
     init=>{if !self.pinned && (State.topic.key=="" || State.target-index>=0) {self.jump();}}
     changed request=>{self.jump();}
-    changed scroll-y=>{settled.start();settled.restart();}
+    changed scroll-y=>{settled.start();settled.restart();if State.has-players {State.arrange-players();}}
+    changed height=>{if State.has-players {State.arrange-players();}}
     changed count=>{self.publish();}
     changed bottom=>{self.publish();}
     changed pinned=>{
+        if State.has-players {State.arrange-players();}
         if self.pinned {
             self.saved-y=list.content-y;
             list.content-y=0px;
@@ -320,7 +381,7 @@ component History inherits Rectangle {
         running:false;interval:160ms;
         triggered=>{
             self.stop();
-            if root.pinned || root.seek>0 || !State.painting || !State.loaded || root.count==0 {return;}
+            if root.pinned || root.seek>0 || State.restoring || State.target-index>=0 || !State.painting || !State.loaded || root.count==0 {return;}
             if root.bottom {
                 if State.reading-key!="" {
                     State.reading-key="";
@@ -357,10 +418,14 @@ component History inherits Rectangle {
         for item[i] in (State.pins-visible?State.pins:State.posts): Rectangle {
             private property <bool> topic:item.floor>0;
             private property <bool> start:topic && i==0 && item.floor==1;
+            // Virtual rows are anchored in the list's content coordinate space.
+            // Absolute window geometry can lag the scroll transform by a frame.
+            private property <length> viewport-top:self.y + list.content-y;
             private property <int> sample-id:root.sample;
             changed sample-id=>{
-                let top=self.absolute-position.y - list.absolute-position.y;
-                if !root.pinned && !root.bottom && root.seek==0 && top<=0px && top + self.height>0px {
+                let top=self.viewport-top;
+                if !root.pinned && !root.bottom && root.seek==0 && !State.restoring && State.target-index<0 &&
+                    top<=0px && top + self.height>0px {
                     let offset=round(-top / 1px);
                     if item.key!=State.reading-key || offset!=State.reading-offset {
                         State.reading-key=item.key;
@@ -372,15 +437,21 @@ component History inherits Rectangle {
             private property <int> locating:root.seek>0 && !root.pinned && item.key==State.target-key?root.seek:0;
             changed locating=>{
                 if self.locating>0 && State.target-key==item.key {
-                    let offset=self.absolute-position.y - list.absolute-position.y;
-                    let center=State.restoring?-min(State.reading-offset*1px,max(0px,self.height - 1px)):
+                    let offset=self.viewport-top;
+                    let center=State.restoring?-min(State.target-offset*1px,max(0px,self.height - 1px)):
                         max(0px,(list.visible-height - self.height)/2);
                     // Materialising a very tall row changes the average height.
                     // Correct from measured coordinates during this bounded seek.
-                    root.materialized=true;
-                    if abs(center - offset)>0.5px {
-                        list.content-y=min(0px,max(list.visible-height - list.content-height,
-                            list.content-y + center - offset));
+                    // Several timer ticks may occur before the compositor supplies
+                    // a new layout. Never accumulate the same correction twice.
+                    let delta=center - offset;
+                    if !root.materialized || abs(delta - root.last-correction)>0.5px {
+                        root.materialized=true;
+                        root.last-correction=delta;
+                        if abs(delta)>0.5px {
+                            list.content-y=min(0px,max(list.visible-height - list.content-height,
+                                list.content-y + delta));
+                        }
                     }
                 }
             }
@@ -394,7 +465,10 @@ component History inherits Rectangle {
                     day:=Caption {text:item.day;horizontal-alignment:center;font-size:12px;font-weight:550;}
                 }
             }
-            body:=Message {item:item;x:parent.topic?14px:0px;y:parent.day-height + (parent.topic?6px:0px);width:parent.width - self.x * 2;}
+            body:=Message {
+                item:item;x:parent.topic?14px:0px;y:parent.day-height + (parent.topic?6px:0px);width:parent.width - self.x * 2;
+                view-top:list.absolute-position.y;view-bottom:self.view-top + list.visible-height;
+            }
             if start: HorizontalLayout {
                 y:parent.height - 41px;height:36px;padding-left:18px;padding-right:16px;
                 Caption {text:"全部回复";font-weight:670;color:Colors.ink;horizontal-stretch:1;}
@@ -493,7 +567,7 @@ component PinnedPreview inherits Rectangle {
             click:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("original",root.pin.key);}}
         }
         if State.announcement!="": Tool {
-            label:"查看公告";height:40px;size:16px;icon:@image-url("../../assets/lucide/megaphone.svg");clicked=>{State.details=true;}
+            label:"查看公告";height:40px;size:16px;icon:@image-url("../../assets/lucide/megaphone.svg");clicked=>{State.show-details(true);}
         }
         if State.pins.length>1: HorizontalLayout {
             padding-top:3px;padding-bottom:3px;

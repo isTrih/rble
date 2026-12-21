@@ -1,0 +1,100 @@
+#[cfg(any(windows, target_os = "macos"))]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::winit_030::winit::window::Window;
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn rble_voice_panel(view: *mut std::ffi::c_void);
+    fn rble_desktop_visible(visible: bool);
+}
+
+pub(crate) fn desktop_visible(visible: bool) {
+    #[cfg(target_os = "macos")]
+    // SAFETY: calls originate from the Slint event loop on the AppKit thread.
+    unsafe {
+        rble_desktop_visible(visible)
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = visible;
+}
+
+pub(super) fn panel(w: &Window) {
+    use slint::winit_030::winit::window::WindowLevel;
+    w.set_resizable(false);
+    w.set_window_level(WindowLevel::AlwaysOnTop);
+    #[cfg(target_os = "macos")]
+    if let Ok(handle) = w.window_handle()
+        && let RawWindowHandle::AppKit(view) = handle.as_raw()
+    {
+        // SAFETY: AppKit only borrows this live view for this synchronous call.
+        unsafe { rble_voice_panel(view.ns_view.as_ptr()) }
+    }
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::platform::windows::WindowExtWindows;
+        w.set_skip_taskbar(true);
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn alpha(w: &Window, foreground: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongW,
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    };
+    let Ok(handle) = w.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(native) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = native.hwnd.get() as _;
+    // The standard DX12 HWND surface advertises opaque compositing only.
+    // Apply alpha to the panel in DWM so an inactive panel never darkens
+    // against a black swapchain. Keep the main window's style untouched.
+    // SAFETY: only the current, live panel is modified on the UI thread.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let target = (style | WS_EX_TOOLWINDOW | WS_EX_LAYERED) & !WS_EX_APPWINDOW;
+        if style != target {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, target as i32);
+        }
+        SetLayeredWindowAttributes(hwnd, 0, if foreground { 255 } else { 209 }, LWA_ALPHA);
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn shape(w: &Window, floating: bool) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+    let Ok(handle) = w.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(native) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = native.hwnd.get() as _;
+    let size = w.inner_size();
+    if size.width == 0 || size.height == 0 || w.is_minimized() == Some(true) {
+        return;
+    }
+    let diameter = (w.scale_factor() * if floating { 44. } else { 36. }).round() as i32;
+    // SAFETY: a successful SetWindowRgn transfers ownership to Windows.
+    // No handle survives this call. Maximized windows fill the work area.
+    unsafe {
+        if w.is_maximized() {
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+        } else {
+            let region = CreateRoundRectRgn(
+                0,
+                0,
+                size.width as i32 + 1,
+                size.height as i32 + 1,
+                diameter,
+                diameter,
+            );
+            if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
+                DeleteObject(region);
+            }
+        }
+    }
+}

@@ -40,7 +40,20 @@ fn styled(runs: &[Run], plain: &str) -> StyledText {
             out.push(' ');
             out.push_str(&fence);
         } else {
-            for c in run.text.chars() {
+            // Give even a single very long, unbroken URL safe break points.
+            // Never alter the link destination, copy text, search text or drafts.
+            let text = run.player.as_ref().map_or(&run.text, |v| &v.label);
+            let mut unbroken = 0;
+            for c in text.chars() {
+                if run.url.is_some() && c.is_ascii_alphanumeric() {
+                    if unbroken == 10 {
+                        out.push('\u{200b}');
+                        unbroken = 0;
+                    }
+                    unbroken += 1;
+                } else {
+                    unbroken = 0;
+                }
                 if c == '\n' {
                     out.push_str("  ");
                 }
@@ -76,7 +89,11 @@ fn styled(runs: &[Run], plain: &str) -> StyledText {
 // after an edit or withdrawal. Topic floors and pins always keep their author.
 fn groups(previous: &Message, item: &Message) -> bool {
     previous.author == item.author
+        && previous.platform == item.platform
         && previous.nickname == item.nickname
+        && previous.avatar_asset_id == item.avatar_asset_id
+        && previous.profile_revision == item.profile_revision
+        && previous.equipment == item.equipment
         && previous.created_at >= 0
         && item.created_at >= previous.created_at
         && item.created_at - previous.created_at < 300
@@ -90,6 +107,7 @@ fn groups(previous: &Message, item: &Message) -> bool {
 
 fn project(item: &Message, me: i64, at: &str) -> Post {
     let mut post = Post {
+        platform: view::platform(item.platform.as_deref()),
         picture: crate::media::avatar(item.avatar_asset_id),
         labels: view::labels(&item.equipment),
         key: item.id.to_string().into(),
@@ -131,6 +149,18 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
         } else {
             "图片".into()
         };
+    }
+    let mut videos = content
+        .runs
+        .iter()
+        .filter_map(|r| r.player.as_ref())
+        .peekable();
+    if videos.peek().is_some() {
+        post.players = ModelRc::new(VecModel::from(
+            videos
+                .map(|v| v.src.as_str().into())
+                .collect::<Vec<SharedString>>(),
+        ));
     }
     post.simple = content.runs.iter().all(|r| {
         !r.bold
@@ -318,6 +348,15 @@ pub fn display(ui: &State, view: &Snapshot, me: i64, drafts: &[i64]) {
             .map(|v| project(v, me, &view::stamp(v.created_at)))
             .collect::<Vec<_>>(),
     )));
+    let videos = ui
+        .get_posts()
+        .iter()
+        .chain(ui.get_pins().iter())
+        .any(|post| post.players.row_count() > 0);
+    if videos || ui.get_has_players() {
+        ui.set_has_players(videos);
+        ui.invoke_arrange_players();
+    }
     if view.pins.is_empty() {
         ui.set_pins_visible(false)
     }
@@ -353,6 +392,8 @@ pub fn restore(ui: &State, view: &Snapshot, mark: rble_desktop::ReadingPosition)
     position(ui, view, Some(mark.id), None);
     ui.set_reading_key(mark.id.to_string().into());
     ui.set_reading_offset(mark.offset);
+    // A sample scheduled by the previous viewport must not move the seek.
+    ui.set_target_offset(mark.offset);
     ui.set_restoring(true);
     ui.set_at_bottom(false);
     ui.set_new_count(
@@ -387,6 +428,8 @@ pub fn clear_position(ui: &State) {
     ui.set_highlight_key("".into());
 }
 pub fn clear(ui: &State) {
+    ui.set_has_players(false);
+    ui.invoke_clear_players();
     ui.set_posts(ModelRc::default());
     ui.set_pins(ModelRc::default());
     ui.set_announcement("".into());
@@ -403,7 +446,6 @@ pub fn clear(ui: &State) {
     ui.set_can_pin(false);
     ui.set_can_moderate(false);
     ui.set_pins_visible(false);
-    ui.set_details(false);
     ui.set_discard("".into());
     ui.set_pending_link("".into());
     ui.set_older(false);
@@ -449,8 +491,8 @@ mod tests {
         Message {
             id: 1,
             author: 1,
-            nickname: "Trih".into(),
             platform: None,
+            nickname: "Trih".into(),
             profile_revision: 1,
             equipment: Default::default(),
             avatar_asset_id: None,
@@ -501,6 +543,10 @@ mod tests {
         next.created_at = 400;
         assert!(!groups(&first, &next));
         for separate in [
+            Message {
+                platform: Some("watchos".into()),
+                ..plain()
+            },
             Message {
                 author: 2,
                 ..plain()

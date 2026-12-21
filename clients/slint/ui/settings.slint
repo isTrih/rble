@@ -1,6 +1,7 @@
-import { ComboBox, CheckBox, ListView, ScrollView } from "std-widgets.slint";
-import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool, Avatar } from "controls.slint";
-import { Ornament } from "ornaments.slint";
+import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { CheckBox } from "inputs.slint";
+import { Colors, Caption, Action, Field, H1, Rich, Hint, Tool, Avatar, Nameplate } from "controls.slint";
+import { Ornament, ArtLayer } from "ornaments.slint";
 import { State, ListRow } from "state.slint";
 
 component Profile inherits VerticalLayout {
@@ -46,18 +47,54 @@ component Item inherits Rectangle {
                 Caption { text: root.data.subtitle; }
             }
             if State.panel == 2 && root.earlier: Action {
-                label: "上移"; light: true; clicked => { State.wear(root.data.key,-1); }
+                label: "上移";enabled:!State.applying; light: true; clicked => { State.wear(root.data.key,-1); }
             }
             if State.panel == 2 && root.later: Action {
-                label: "下移"; light: true; clicked => { State.wear(root.data.key,1); }
+                label: "下移";enabled:!State.applying; light: true; clicked => { State.wear(root.data.key,1); }
             }
             if State.panel == 2: Action {
-                label: root.data.active ? "取下" : "佩戴";
+                label: root.data.active ? "取下" : State.fitting ? "试穿" : "佩戴";
+                enabled:!State.applying;
                 primary: !root.data.active; clicked => { State.wear(root.data.key,0); }
             }
             if State.panel == 3 && root.data.active: Caption { text: "当前设备"; color: Colors.leaf; }
             if State.panel == 3 && !root.data.active: Action {
                 label: "移除"; danger: true; clicked => { State.removing = root.data.key; }
+            }
+        }
+    }
+}
+
+component FittingRoom inherits Rectangle {
+    height:130px;border-radius:18px;clip:true;background:Colors.chat;
+    if State.outfit.backdrop!="": Ornament {key:State.outfit.backdrop;cover:true;opacity:0.13;}
+    HorizontalLayout {
+        padding:15px;spacing:16px;
+        Rectangle {
+            width:272px;background:@linear-gradient(128deg,#dbe1ff,#eeeafd,#dcf4ef);
+            clip:true;border-radius:15px;
+            if State.outfit.profile!="": Ornament {key:State.outfit.profile;cover:true;opacity:0.28;}
+            Avatar {x:13px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;}
+            VerticalLayout {
+                x:85px;width:parent.width - 94px;alignment:center;spacing:6px;
+                Rich {value:State.nickname;size:16px;weight:680;height:23px;}
+                if State.outfit.title!="" || State.outfit.badges.length>0: Nameplate {labels:State.outfit;}
+            }
+        }
+        Rectangle {
+            horizontal-stretch:1;
+            Rectangle {
+                height:min(parent.height,body.preferred-height);border-radius:15px;border-bottom-left-radius:5px;background:white;
+                bubble:=Ornament {key:State.outfit.bubble;opacity:0.19;}
+                if bubble.skin.corner.still.width>0: ArtLayer {
+                    x:parent.width - self.width;y:0px;width:18px;height:18px;art:bubble.skin.corner;
+                }
+                body:=VerticalLayout {
+                    padding-top:max(8px,bubble.skin.top*1px);padding-bottom:max(8px,bubble.skin.bottom*1px);
+                    padding-left:max(10px,bubble.skin.left*1px);padding-right:max(10px,bubble.skin.right*1px);
+                    Caption {text:"今晚八点，主频道见！";font-size:15px;color:bubble.ready?bubble.skin.ink:Colors.ink;height:24px;}
+                    Caption {text:"查看活动详情";font-size:13px;color:bubble.ready?bubble.skin.link:Colors.iris;height:20px;}
+                }
             }
         }
     }
@@ -161,10 +198,21 @@ export component Settings inherits Rectangle {
                 label: State.reveal ? "隐藏 IP" : "显示 IP";
                 clicked => { State.action("reveal"); }
             }
-            Action {label:"刷新";light:true;clicked=>{State.action("reload");}}
+            if State.panel==2 && State.wardrobe.length>0 && !State.fitting: Action {
+                label:"组合试穿";enabled:!State.applying;clicked=>{State.action("fit");}
+            }
+            if State.panel==2 && State.fitting: Action {
+                label:"取消试穿";light:true;enabled:!State.applying;clicked=>{State.action("cancel-fit");}
+            }
+            if State.panel==2 && State.fitting: Action {
+                label:State.applying?"保存中…":"佩戴这套";primary:true;enabled:!State.applying && State.fitting-dirty;
+                clicked=>{State.action("apply-fit");}
+            }
+            if State.panel!=2 || !State.fitting: Action {label:"刷新";light:true;enabled:State.panel!=2 || !State.applying;clicked=>{State.action("reload");}}
         }
         if State.panel == 1: Profile {}
         if State.panel == 2 && State.wardrobe.length == 0: Caption { text: "暂时没有装扮，管理员发放的装扮会出现在这里。"; }
+        if State.panel==2 && State.wardrobe.length>0: FittingRoom {}
         if State.panel == 2: ListView { for row in State.wardrobe: Item { data: row.item; art:row.art; earlier:row.earlier; later:row.later; } }
         if State.panel == 3: Caption { text: "移除设备会撤销其会话并断开对应的语音连接。"; }
         if State.panel == 3: ListView { for row in State.devices: Item { data: row; } }

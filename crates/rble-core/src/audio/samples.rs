@@ -94,7 +94,10 @@ impl Reader {
             self.epoch = epoch;
         }
         let n = self.ring.slots();
-        if n > self.period * 5 {
+        // AVAudioSinkNode can deliver 85 ms of fresh samples at once. In
+        // that host rely on the per-callback age check below, not the size
+        // of a burst, to decide whether to discard delayed input.
+        if cfg!(feature = "audio") && n > self.period * 5 {
             // Drop latency after a stalled device callback. Keep the newest
             // two ticks and never carry old resampler state through the gap.
             if let Ok(block) = self.ring.read_chunk(n - self.period * 2) {

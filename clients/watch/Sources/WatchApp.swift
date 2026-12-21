@@ -15,6 +15,12 @@ struct RbleWatchApp: App {
                 }
             }
             .environment(store)
+            .sheet(isPresented: Binding(get: { store.call.showingControls && store.call.room != nil },
+                                        set: { store.call.showingControls = $0 })) {
+                if let room = store.call.room {
+                    CallPanel(room: room).environment(store)
+                }
+            }
             .task(id: phase) {
                 guard phase == .active else { return }
                 await store.restore()
@@ -25,9 +31,9 @@ struct RbleWatchApp: App {
             .alert("Rble", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
                 Button("好") { store.notice = nil }
             } message: { Text(store.notice ?? "") }
-            .confirmationDialog("在手表上接听？", isPresented: Binding(get: { store.handoff != nil },
+            .confirmationDialog("切换到手表语音？", isPresented: Binding(get: { store.handoff != nil },
                 set: { if !$0 { store.handoff = nil } }), titleVisibility: .visible, presenting: store.handoff) { room in
-                Button("接手通话") { Task { await store.join(room, takeover: true) } }
+                Button("切换到手表") { Task { await store.join(room, takeover: true) } }
                 Button("取消", role: .cancel) { }
             } message: { _ in Text("进入后会结束另一台设备上的语音。") }
         }
@@ -88,7 +94,7 @@ private struct Inbox: View {
         NavigationStack {
             List {
                 if let room = store.call.room {
-                    NavigationLink { Conversation(room: room) } label: {
+                    Button { store.call.showingControls = true } label: {
                         Label(room.title, systemImage: "waveform.circle.fill").foregroundStyle(.mint)
                     }
                 }
@@ -173,33 +179,69 @@ private struct Inbox: View {
     }
 }
 
+private struct CallPanel: View {
+    @Environment(WatchStore.self) private var store
+    let room: Room
+    @State private var diagnostics: String?
+
+    var body: some View {
+        let call = store.call
+        ScrollView {
+            VStack(spacing: 7) {
+                Text(room.title).font(.headline).lineLimit(2).multilineTextAlignment(.center)
+                HStack(spacing: 6) {
+                    if let started = call.started {
+                        Image(systemName: "waveform").foregroundStyle(.mint)
+                        Text("\(call.people) 人")
+                        Text(started, style: .timer).monospacedDigit().fixedSize()
+                    } else {
+                        ProgressView().controlSize(.mini)
+                        Text(call.transport)
+                    }
+                }.font(.caption)
+                HStack(spacing: 7) {
+                    Button { call.setMuted(!call.muted) } label: {
+                        Image(systemName: call.muted || call.blocked || call.deaf ? "mic.slash.fill" : "mic.fill")
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                    }.disabled(call.blocked || call.deaf || !call.recordingAllowed || call.started == nil)
+                        .tint(call.muted ? .gray : .mint)
+                        .accessibilityLabel(call.muted ? "打开麦克风" : "闭麦")
+                    Button { call.toggleOutput() } label: {
+                        Image(systemName: call.deaf ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                    }.tint(call.deaf ? .gray : .mint)
+                        .accessibilityLabel(call.deaf ? "恢复收听" : "关闭声音")
+                    Button(role: .destructive) { call.leave() } label: {
+                        Image(systemName: "rectangle.portrait.and.arrow.right").frame(maxWidth: .infinity, minHeight: 42)
+                    }.tint(.red).accessibilityLabel("离开语音")
+                }.buttonBorderShape(.circle).buttonStyle(.borderedProminent)
+                if call.blocked { Text("管理员已禁麦").font(.caption2).foregroundStyle(.orange) }
+                if !call.recordingAllowed { Text("麦克风未授权 · 仅收听").font(.caption2) }
+                if call.started != nil {
+                    Button {
+                        if let info = call.playback {
+                            diagnostics = "输出 \(info.frames) 帧 · 缺帧 \(info.shortages) 次"
+                        }
+                    } label: {
+                        Label(call.transport, systemImage: "antenna.radiowaves.left.and.right")
+                    }.font(.caption2).buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("查看语音诊断")
+                }
+                if let diagnostics { Text(diagnostics).font(.caption2).foregroundStyle(.secondary) }
+            }
+        }
+    }
+}
+
 private struct VoiceControls: View {
     @Environment(WatchStore.self) private var store
     let room: Room
     var body: some View {
         let voice = store.call
         if voice.room?.instance == room.instance {
-            VStack(spacing: 8) {
-                HStack {
-                    Text("\(voice.people) 人")
-                    if let started = voice.started { Text(started, style: .timer).monospacedDigit() }
-                    Text(voice.transport).foregroundStyle(.mint)
-                }.font(.caption2)
-                if voice.blocked { Text("管理员已禁麦").font(.caption2).foregroundStyle(.orange) }
-                if !voice.recordingAllowed { Text("麦克风未授权 · 仅收听").font(.caption2) }
-                HStack(spacing: 6) {
-                    Button { voice.setMuted(!voice.muted) } label: {
-                        Image(systemName: voice.muted || voice.blocked || voice.deaf ? "mic.slash.fill" : "mic.fill")
-                    }.disabled(voice.blocked || voice.deaf || !voice.recordingAllowed || voice.started == nil)
-                        .accessibilityLabel(voice.muted ? "打开麦克风" : "闭麦")
-                    Button { voice.toggleOutput() } label: {
-                        Image(systemName: voice.deaf ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    }.accessibilityLabel(voice.deaf ? "恢复收听" : "关闭声音")
-                    Button(role: .destructive) { voice.leave() } label: {
-                        Image(systemName: "phone.down.fill")
-                    }.accessibilityLabel("离开语音").tint(.red)
-                }
-            }.padding(.vertical, 4)
+            Button { voice.showingControls = true } label: {
+                Label(voice.started == nil ? voice.transport : "语音控制 · \(voice.people) 人",
+                      systemImage: voice.muted ? "mic.slash.fill" : "waveform")
+            }.tint(.mint)
         } else if let current = voice.room {
             NavigationLink { Conversation(room: current) } label: {
                 Label(current.title, systemImage: "waveform").foregroundStyle(.mint)
@@ -252,6 +294,8 @@ private struct MessageBody: View {
                 var label = AttributedString(String(decoding: bytes[hit.start..<end], as: UTF8.self))
                 label.link = hit.target
                 label.underlineStyle = .single
+                label.foregroundColor = .cyan
+                label.font = .body.weight(.semibold)
                 result += label
                 cursor = end
                 remaining -= 1
@@ -300,6 +344,7 @@ private struct Conversation: View {
     @State private var pending: (text: String, nonce: String)?
     @State private var serial = 0
     @State private var latestVisible = false
+    @State private var showMembers = false
     @State private var unread = 0
     @State private var readThrough: Int64 = 0
     @State private var scroll = 0
@@ -362,7 +407,20 @@ private struct Conversation: View {
                         Label(preview.announcement, systemImage: "megaphone").font(.caption)
                     }
                     if !preview.members.isEmpty {
-                        Text(preview.members.map(\.nickname).joined(separator: "、")).font(.caption).foregroundStyle(.mint)
+                        if preview.members.count > 2 {
+                            Button {
+                                showMembers.toggle()
+                            } label: {
+                                Label("语音成员 · \(preview.members.count) 人",
+                                      systemImage: showMembers ? "chevron.up" : "chevron.down")
+                            }.font(.caption)
+                        }
+                        ForEach(preview.members.prefix(showMembers ? preview.members.count : 2)) { member in
+                            HStack {
+                                DeviceMark(member.platform)
+                                Text(verbatim: member.nickname).lineLimit(1)
+                            }.font(.caption).foregroundStyle(.mint)
+                        }
                     }
                 }
                 if let page = history, canBrowse {
@@ -383,17 +441,17 @@ private struct Conversation: View {
                     }
                     if !forum {
                         ForEach(rows) { item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(item.nickname).fontWeight(.semibold).lineLimit(1)
-                                    Spacer()
-                                    if let floor = item.floor { Text("\(floor) 楼") }
-                                    else { Text(Date(timeIntervalSince1970: TimeInterval(item.createdAt)), style: .time) }
-                                }.font(.caption2).foregroundStyle(.secondary)
+                            let trailing = topic == nil && item.author == store.profile?.id
+                            VStack(alignment: trailing ? .trailing : .leading, spacing: 4) {
+                                MessageIdentity(item: item, trailing: trailing)
                                 MessageBody(item: item).font(.body)
-                            }.padding(.vertical, 2)
-                            .listRowBackground(RoundedRectangle(cornerRadius: 14).fill(
-                                item.author == store.profile?.id ? Color.indigo.opacity(0.46) : Color.gray.opacity(0.20)))
+                                    .multilineTextAlignment(.leading)
+                                    .padding(.horizontal, 9).padding(.vertical, 6)
+                                    .background(Color.gray.opacity(0.23), in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
+                            .padding(.vertical, 2)
+                            .listRowBackground(Color.clear)
                         }
                     }
                     if rows.isEmpty && page.topics.isEmpty { Text(forum ? "还没有话题" : "还没有消息").font(.footnote) }
@@ -436,7 +494,10 @@ private struct Conversation: View {
             .toolbar {
                 if room.isVoice {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { proxy.scrollTo("voice", anchor: .top) } label: {
+                        Button {
+                            if voiceHere { store.call.showingControls = true }
+                            else { proxy.scrollTo("voice", anchor: .top) }
+                        } label: {
                             Image(systemName: voiceHere ? "waveform" : "phone").foregroundStyle(.mint)
                         }.accessibilityLabel("语音控制")
                     }

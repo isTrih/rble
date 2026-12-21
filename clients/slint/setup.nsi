@@ -13,6 +13,7 @@ ManifestDPIAware true
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 Var AutoUpdate
+Var ReturnCall
 Var Retries
 
 Name "Rble"
@@ -66,6 +67,7 @@ Function .onInit
   ${EndIf}
   ; A CI or unattended /S installation alone must never start the client.
   StrCpy $AutoUpdate 0
+  StrCpy $ReturnCall 0
   StrCpy $Retries 60
   ${If} ${Silent}
     ${GetParameters} $0
@@ -73,6 +75,11 @@ Function .onInit
     ${GetOptions} $0 "/RBLEAUTO" $1
     ${IfNot} ${Errors}
       StrCpy $AutoUpdate 1
+      ClearErrors
+      ${GetOptions} $0 "/RBLEVOICE" $1
+      ${IfNot} ${Errors}
+        StrCpy $ReturnCall 1
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   ; Use a fixed per-user destination even when launched from a legacy ZIP.
@@ -113,6 +120,9 @@ Section "Rble"
   SetOverwrite on
   ; Extract before replacing the running copy. Never terminate an active call.
   File /oname=Rble.pending "${SOURCE}\Rble.exe"
+  !ifdef RBLE_WEBVIEW_LOADER
+    File /oname=WebView2Loader.pending "${SOURCE}\WebView2Loader.dll"
+  !endif
   retry:
     IfFileExists "$INSTDIR\Rble.exe" backup install
   backup:
@@ -127,9 +137,23 @@ Section "Rble"
     Rename "$INSTDIR\Rble.exe" "$INSTDIR\Rble.previous"
     IfErrors busy
   install:
+    !ifdef RBLE_WEBVIEW_LOADER
+      Delete "$INSTDIR\WebView2Loader.previous"
+      ${If} ${FileExists} "$INSTDIR\WebView2Loader.dll"
+        ClearErrors
+        Rename "$INSTDIR\WebView2Loader.dll" "$INSTDIR\WebView2Loader.previous"
+        IfErrors recover
+      ${EndIf}
+      ClearErrors
+      Rename "$INSTDIR\WebView2Loader.pending" "$INSTDIR\WebView2Loader.dll"
+      IfErrors restore_loader
+    !endif
     ClearErrors
     Rename "$INSTDIR\Rble.pending" "$INSTDIR\Rble.exe"
-    IfErrors recover
+    IfErrors restore_pair
+    !ifdef RBLE_WEBVIEW_LOADER
+      Delete "$INSTDIR\WebView2Loader.previous"
+    !endif
     Delete "$INSTDIR\Rble.previous"
     SetOutPath "$INSTDIR\Notices"
     File "${SOURCE}\Notices\LICENSE"
@@ -151,6 +175,12 @@ Section "Rble"
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
     Goto done
+  restore_pair:
+    !ifdef RBLE_WEBVIEW_LOADER
+      Rename "$INSTDIR\WebView2Loader.dll" "$INSTDIR\WebView2Loader.pending"
+    restore_loader:
+      Rename "$INSTDIR\WebView2Loader.previous" "$INSTDIR\WebView2Loader.dll"
+    !endif
   recover:
     Rename "$INSTDIR\Rble.previous" "$INSTDIR\Rble.exe"
   busy:
@@ -163,10 +193,17 @@ Section "Rble"
     ${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "无法替换 Rble。请在托盘退出 Rble 后重试。" /SD IDCANCEL IDRETRY retry
     Delete "$INSTDIR\Rble.pending"
+    !ifdef RBLE_WEBVIEW_LOADER
+      Delete "$INSTDIR\WebView2Loader.pending"
+    !endif
     Abort
   done:
     ${If} $AutoUpdate == 1
-      Exec '"$INSTDIR\Rble.exe"'
+      ${If} $ReturnCall == 1
+        Exec '"$INSTDIR\Rble.exe" --after-update-call'
+      ${Else}
+        Exec '"$INSTDIR\Rble.exe"'
+      ${EndIf}
     ${EndIf}
 SectionEnd
 
@@ -187,6 +224,9 @@ Section "Uninstall"
     Delete "$INSTDIR\Notices\OpenMoji-Credits.md"
     Delete "$INSTDIR\Notices\OpenMoji-License.txt"
     Delete "$INSTDIR\Notices\Third-Party.txt"
+    !ifdef RBLE_WEBVIEW_LOADER
+      Delete "$INSTDIR\WebView2Loader.dll"
+    !endif
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR\Notices"
     RMDir "$INSTDIR"

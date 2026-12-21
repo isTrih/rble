@@ -1,11 +1,11 @@
 // Build locally with "bun clients/slint/package.ts macos" or "... windows".
 // A release never enables the preview feature or reads the sandbox CA.
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { notices } from "../notices";
-import { checkBundle, macExecutables, setMacModes } from "./archive";
+import { checkBundle, macExecutables, setMacModes, verifyLoader, webViewLoader } from "./archive";
 
 const platform=process.argv[2];
 if(!["macos","windows"].includes(platform)) throw new Error("Choose macos or windows.");
@@ -69,7 +69,7 @@ const credits: [string,string][]=[
 ];
 const files = mac
   ? [...macExecutables,"Contents/Info.plist","Contents/Resources/AppIcon.icns","Contents/_CodeSignature/CodeResources"]
-  : ["Rble.exe"];
+  : nativeWindows ? ["Rble.exe"] : ["Rble.exe", webViewLoader];
 for(const name of [...credits.map(([,to]) => to),"Third-Party.txt"])
   files.push((mac?"Contents/Resources/":"Notices/")+name);
 checkBundle(product, files, false);
@@ -92,7 +92,7 @@ if(mac){
   run("xcrun",["--sdk","macosx","swiftc","-swift-version","6","-O","-parse-as-library",
     "-target",(arch==="aarch64"?"arm64":"x86_64")+"-apple-macosx26.0",
     "-debug-prefix-map",root+"=/rble",join(dir,"../ios/Sources/ClipEncoder.swift"),
-    join(dir,"MediaTool.swift"),"-o",helper]);
+    join(dir,"MediaTool.swift"),join(dir,"Reopen.swift"),"-o",helper]);
   if(readFileSync(helper).includes(homedir()+"/"))throw Error("Local path in encoder");
   run("codesign",["--force","--sign","-","--timestamp=none",helper]);
   const iconset=join(folder,"AppIcon.iconset");
@@ -117,6 +117,15 @@ if(mac){
   run("codesign",["--verify","--strict",product]);
 } else if(!nativeWindows){
   const pe=run("x86_64-w64-mingw32-objdump",["-p",exe],true);
+  if(!/DLL Name:\s*WebView2Loader\.dll\b/i.test(pe))
+    throw new Error("Review the Windows loader dependency.");
+  const graph=JSON.parse(run("rustup",["run","stable","cargo","metadata","--locked","--offline",
+      "--format-version","1","--filter-platform",target],true));
+  const sdk=graph.packages.filter((p:{name:string})=>p.name==="webview2-com-sys");
+  if(sdk.length!==1 || sdk[0].version!=="0.39.1") throw Error("Unexpected WebView2 SDK.");
+  const loader=join(dirname(sdk[0].manifest_path),"x64",webViewLoader);
+  verifyLoader(loader);
+  copyFileSync(loader,join(bin,webViewLoader));
   if(!pe.includes("pei-x86-64")||/DLL Name:\s*(lib(?:winpthread|stdc\+\+|gcc|opus|sqlite)|Qt\d|VCRUNTIME|mfplay\.)/i.test(pe))
     throw new Error("Unexpected x64 runtime dependency.");
 }

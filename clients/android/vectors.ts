@@ -5,6 +5,15 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 export function vectors(destination: string) {
   const out = join(destination,"res","drawable");
   mkdirSync(out,{recursive:true});
+  // The same filled paths are compiled into the Apple and desktop apps.
+  for(const name of ["windows", "macos", "android", "ios", "watchos"]) {
+    const raw=readFileSync(join(import.meta.dir,"../assets/DeviceMarks.xcassets","device-"+name+".imageset",name+".svg"),"utf8");
+    const path=raw.match(/ d="([A-Za-z0-9 .,-]+)"/)?.[1];
+    if(!path) throw Error("Bad platform mark "+name);
+    writeFileSync(join(out,"ic_device_"+name+".xml"),
+      '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">\n'+
+      '<path android:fillColor="#FF000000" android:fillType="evenOdd" android:pathData="'+path+'"/>\n</vector>\n');
+  }
   const icons = [
     "file","folder","folder-open","download","upload","refresh-cw","bold","italic","strikethrough","code","quote","at-sign","forward","message-circle-plus",
     "mic","mic-off","volume-2","volume-x","phone-off","radio","messages-square",

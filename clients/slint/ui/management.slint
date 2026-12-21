@@ -1,3 +1,4 @@
+import { WindowFrame } from "chrome.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { State } from "state.slint";
 import { Action, Caption, Tool, Colors, Banner, Rich } from "controls.slint";
@@ -45,66 +46,69 @@ component SectionButton inherits Rectangle {
 export component AdminWindow inherits Window {
     title:"Rble · 管理中心";
     icon:State.brand;
-    background:white;
+    background:transparent;no-frame:true;resize-border-width:6px;
     min-width:1000px;min-height:650px;preferred-width:1160px;preferred-height:760px;
     default-font-size:14px;
     default-font-family:State.theme-font;
     init=>{Palette.color-scheme=ColorScheme.light;}
-    HorizontalLayout {
-        Rectangle {
-            width:192px;background:#f5f7fc;
+    WindowFrame {
+        label:"Rble  ·  管理中心";zoomed<=>root.maximized;iconic<=>root.minimized;dismiss=>{root.close();}
+        HorizontalLayout {
+            Rectangle {
+                width:192px;background:#f5f7fc;
+                VerticalLayout {
+                    padding-left:13px;padding-right:13px;padding-top:16px;padding-bottom:16px;spacing:11px;
+                    HorizontalLayout {height:46px;spacing:9px;padding-left:8px;
+                        Image {width:32px;image-fit:contain;source:State.brand;}
+                        Caption {text:"管理中心";font-size:18px;font-weight:720;color:Colors.ink;horizontal-stretch:1;}
+                    }
+                    Rectangle {height:1px;background:#e4e8f3;}
+                    ListView {for item in Console.sections: SectionButton {entry:item;height:clamp((root.height - 172px) / 12,39px,44px);}}
+                    Rectangle {height:1px;background:#e4e8f3;}
+                    VerticalLayout {height:46px;padding-left:10px;spacing:3px;
+                        Rich {value:State.nickname;weight:620;height:22px;}
+                        Caption {text:State.host;font-size:12px;height:19px;}
+                    }
+                }
+            }
+            Rectangle {width:1px;background:#e5e9f2;}
             VerticalLayout {
-                padding-left:13px;padding-right:13px;padding-top:16px;padding-bottom:16px;spacing:11px;
-                HorizontalLayout {height:46px;spacing:9px;padding-left:8px;
-                    Image {width:32px;image-fit:contain;source:State.brand;}
-                    Caption {text:"管理中心";font-size:18px;font-weight:720;color:Colors.ink;horizontal-stretch:1;}
+                padding-left:24px;padding-right:24px;padding-top:18px;padding-bottom:22px;spacing:15px;
+                HorizontalLayout {height:42px;spacing:13px;
+                    Caption {text:Console.heading;color:Colors.ink;font-weight:710;font-size:22px;horizontal-stretch:1;}
+                    if Console.busy: Caption {text:"处理中…";}
+                    Rectangle {width:34px;Tool {
+                        label:"刷新";icon:@image-url("../../assets/lucide/refresh-cw.svg");
+                        enabled:!Console.busy && !State.release-busy && !State.config-busy && !State.ext-busy &&
+                            !State.catalog-busy && !State.catalog-uploading && !State.ext-ticket && Console.secret=="";
+                        clicked=>{Console.act("refresh","");}
+                    }}
                 }
-                Rectangle {height:1px;background:#e4e8f3;}
-                ListView {for item in Console.sections: SectionButton {entry:item;height:clamp((root.height - 172px) / 12,39px,44px);}}
-                Rectangle {height:1px;background:#e4e8f3;}
-                VerticalLayout {height:46px;padding-left:10px;spacing:3px;
-                    Rich {value:State.nickname;weight:620;height:22px;}
-                    Caption {text:State.host;font-size:12px;height:19px;}
-                }
+                Rectangle {height:1px;background:#eaedf6;}
+                if State.message!="": Banner {}
+                if State.panel==6 && State.can-manage: ChannelAdmin {}
+                if State.panel==11 && (State.can-catalog || State.can-grant): CatalogAdmin {}
+                if State.panel==10 && State.can-release: ReleaseAdmin {}
+                if State.panel==9 && (State.can-plugins || State.can-bots): ExtensionsAdmin {}
+                if State.panel==8 && State.can-configure: ConfigAdmin {}
+                if State.panel>=12: AccessPage {}
             }
         }
-        Rectangle {width:1px;background:#e5e9f2;}
-        VerticalLayout {
-            padding-left:24px;padding-right:24px;padding-top:18px;padding-bottom:22px;spacing:15px;
-            HorizontalLayout {height:42px;spacing:13px;
-                Caption {text:Console.heading;color:Colors.ink;font-weight:710;font-size:22px;horizontal-stretch:1;}
-                if Console.busy: Caption {text:"处理中…";}
-                Rectangle {width:34px;Tool {
-                    label:"刷新";icon:@image-url("../../assets/lucide/refresh-cw.svg");
-                    enabled:!Console.busy && !State.release-busy && !State.config-busy && !State.ext-busy &&
-                        !State.catalog-busy && !State.catalog-uploading && !State.ext-ticket && Console.secret=="";
-                    clicked=>{Console.act("refresh","");}
-                }}
-            }
-            Rectangle {height:1px;background:#eaedf6;}
-            if State.message!="": Banner {}
-            if State.panel==6 && State.can-manage: ChannelAdmin {}
-            if State.panel==11 && (State.can-catalog || State.can-grant): CatalogAdmin {}
-            if State.panel==10 && State.can-release: ReleaseAdmin {}
-            if State.panel==9 && (State.can-plugins || State.can-bots): ExtensionsAdmin {}
-            if State.panel==8 && State.can-configure: ConfigAdmin {}
-            if State.panel>=12: AccessPage {}
-        }
-    }
-    if State.archive!="": Confirm {}
-    if Console.prompt!="" || Console.secret!="": Rectangle {
-        background:#15193860;
-        TouchArea {}
-        Rectangle {
-            width:450px;height:max(204px,confirmation.preferred-height);border-radius:18px;background:white;
-            confirmation:=VerticalLayout {
-                padding:24px;spacing:10px;
-                Caption {text:Console.secret!=""?Console.secret:Console.prompt;color:Colors.ink;font-size:17px;font-weight:660;wrap:char-wrap;max-lines:3;}
-                Caption {text:Console.note;wrap:word-wrap;max-lines:4;font-size:14px;line-height-factor:1.4;}
-                HorizontalLayout {height:36px;alignment:end;spacing:10px;
-                    Action {label:Console.secret!=""?"关闭":"取消";clicked=>{Console.act("cancel","");}}
-                    Action {label:Console.secret!=""?"安全复制":"确认";primary:true;danger:Console.danger;
-                        clicked=>{Console.act(Console.secret!=""?"copy":"confirm","");}}
+        if State.archive!="": Confirm {}
+        if Console.prompt!="" || Console.secret!="": Rectangle {
+            background:#15193860;
+            TouchArea {}
+            Rectangle {
+                width:450px;height:max(204px,confirmation.preferred-height);border-radius:18px;background:white;
+                confirmation:=VerticalLayout {
+                    padding:24px;spacing:10px;
+                    Caption {text:Console.secret!=""?Console.secret:Console.prompt;color:Colors.ink;font-size:17px;font-weight:660;wrap:char-wrap;max-lines:3;}
+                    Caption {text:Console.note;wrap:word-wrap;max-lines:4;font-size:14px;line-height-factor:1.4;}
+                    HorizontalLayout {height:36px;alignment:end;spacing:10px;
+                        Action {label:Console.secret!=""?"关闭":"取消";clicked=>{Console.act("cancel","");}}
+                        Action {label:Console.secret!=""?"安全复制":"确认";primary:true;danger:Console.danger;
+                            clicked=>{Console.act(Console.secret!=""?"copy":"confirm","");}}
+                    }
                 }
             }
         }

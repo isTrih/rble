@@ -44,7 +44,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Delta target creation failed' }
 $delta = (Get-ChildItem "$stage\*-update.exe").FullName
 $lock = [IO.File]::Open($exe, 'Open', 'Read', 'None')
 try {
-    $installer = Start-Process -FilePath $delta -ArgumentList '/S /RBLEAUTO' -PassThru
+    $installer = Start-Process -FilePath $delta -ArgumentList '/S /RBLEAUTO /RBLEVOICE' -PassThru
     for ($i=0; $i -lt 200 -and -not (Test-Path "$destination\Rble.pending"); $i++) { Start-Sleep -Milliseconds 100 }
     Start-Sleep -Milliseconds 800
     if ($installer.HasExited -or -not (Test-Path "$destination\Rble.pending")) { throw 'Auto update did not wait for the app' }
@@ -53,6 +53,8 @@ if (-not $installer.WaitForExit(60000) -or $installer.ExitCode -ne 0) { throw 'A
 if ((Get-FileHash $exe).Hash -ne $expected) { throw 'Reconstructed update has wrong bytes' }
 $reopened = Get-Process -Name Rble -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
 if (-not $reopened) { throw 'Automatic installation did not relaunch Rble' }
+$command = (Get-CimInstance Win32_Process -Filter "ProcessId=$($reopened.Id)").CommandLine
+if ($command -notmatch '\s--after-update-call$') { throw 'Missing the one-time call return marker' }
 # Only the hosted account created for this fixture may be touched.
 $reopened | Stop-Process -Force
 $reopened | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue

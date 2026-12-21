@@ -14,7 +14,7 @@ struct MediaViewer: View {
                 if item.video {
                     Movie(url: item.url, inCall: model.inCall)
                 } else {
-                    ZoomPicture(url: item.url)
+                    ZoomPicture(url: item.url) { dismiss() }
                 }
             } else {
                 VStack(spacing: 16) {
@@ -110,8 +110,21 @@ private struct Movie: UIViewControllerRepresentable {
 
 private struct ZoomPicture: UIViewRepresentable {
     let url: URL
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    let close: () -> Void
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         let image = UIImageView()
+        let close: () -> Void
+        init(close: @escaping () -> Void) { self.close = close }
+
+        // Convert the touch into the image view's space so zoom, panning and
+        // rotation cannot turn a tap on the picture into a dismissal.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let tap = gesture as? UITapGestureRecognizer, let size = image.image?.size else { return false }
+            let picture = AVMakeRect(aspectRatio: size, insideRect: image.bounds)
+            let inside = picture.contains(touch.location(in: image))
+            return tap.numberOfTapsRequired == 1 ? !inside : inside
+        }
+        @objc func closeOutside() { close() }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { image }
         @objc func toggle(_ tap: UITapGestureRecognizer) {
             guard let scroll = tap.view as? UIScrollView else { return }
@@ -125,7 +138,7 @@ private struct ZoomPicture: UIViewRepresentable {
             }
         }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(close: close) }
     func makeUIView(context: Context) -> UIScrollView {
         let view = UIScrollView()
         view.delegate = context.coordinator
@@ -150,7 +163,11 @@ private struct ZoomPicture: UIViewRepresentable {
         ])
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.toggle(_:)))
         doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = context.coordinator
         view.addGestureRecognizer(doubleTap)
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.closeOutside))
+        singleTap.delegate = context.coordinator
+        view.addGestureRecognizer(singleTap)
         return view
     }
     func updateUIView(_ view: UIScrollView, context: Context) {}

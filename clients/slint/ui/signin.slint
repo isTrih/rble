@@ -1,6 +1,8 @@
+import { WindowFrame } from "chrome.slint";
 import { SoundPanel, Tester } from "check.slint";
-import { About } from "overlays.slint";
-import { CheckBox, Palette } from "std-widgets.slint";
+import { About, UpdateDialog } from "overlays.slint";
+import { Palette } from "std-widgets.slint";
+import { CheckBox } from "inputs.slint";
 import { Colors, Action, Field, H1, Brand, Banner, Rich, Tool } from "controls.slint";
 import { State } from "state.slint";
 
@@ -11,7 +13,7 @@ component LoginForm inherits Rectangle {
     private property <bool> dirty: root.username != "" || root.invite != "" || password.value != "" || root.mode != 0;
     changed dirty => { State.login-editing = root.dirty; }
     init => { State.login-editing = false; }
-    private property <bool> ready: !State.update-required && !Tester.opened && !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
+    private property <bool> ready: !State.update-open && !State.update-required && !Tester.opened && !State.busy && password.value != "" && (root.mode == 2 || root.username != "") && (root.mode == 0 || root.invite != "");
     function choose(v:int) {
         root.mode = v;
         password.value = "";
@@ -25,7 +27,7 @@ component LoginForm inherits Rectangle {
             root.invite = "";
         }
     }
-    private property <length> mast: root.mode == 1 || State.message != "" ? 110px : 174px;
+    private property <length> mast: root.mode == 1 || State.message != "" ? 76px : 140px;
     Rectangle {
         x: 0; y: 0; height: root.mast; clip:true;
         background: @linear-gradient(138deg,#e4e8ff,#d8e4ff 60%,#d4f5fb);
@@ -36,12 +38,11 @@ component LoginForm inherits Rectangle {
         Image {source:@image-url("../../assets/rble.svg");width:root.mast*0.91;height:self.width;}
         Rich {value:"🎵"; size:19px; x:root.width/2+root.mast*0.39; y:root.mast*0.28;width:26px;height:25px;}
         Rich {value:"✨";size:18px; x:root.width/2-root.mast*0.52; y:root.mast*0.48;width:26px;height:25px;}
-        Text {x:22px;y:18px;text:"Rble";font-size:22px;font-weight:800;color:Colors.ink;}
         Tool {
             x:parent.width - 86px; y:13px; icon:@image-url("../../assets/lucide/headphones.svg");
             enabled:!State.busy; label:"连接与声音"; clicked=>{ Tester.action("open"); }
         }
-        if State.update-ready: Action { x:18px; y:56px; width:86px; height:29px; size:12px; label:State.update-required?"必须更新":"更新就绪";clicked=>{State.about=true;} }
+        if State.update-ready: Action { x:12px; y:12px; width:86px; height:29px; size:12px; label:State.update-required?"必须更新":"更新就绪";clicked=>{State.update-open=true;} }
         Tool {x:parent.width - 48px; y:13px;icon:@image-url("../../assets/lucide/info.svg");label:"关于 Rble";clicked=>{State.about=true;}}
     }
     VerticalLayout {
@@ -94,10 +95,14 @@ component LoginForm inherits Rectangle {
 
 export component LoginWindow inherits Window {
     title:"Rble · 登录"; icon:@image-url("../../assets/rble.svg");
-    width:384px; height:640px; background:white;
+    width:384px; height:640px; background:transparent;no-frame:true;
     default-font-size:14px;
     init=>{Palette.color-scheme=ColorScheme.light;}
-    if !State.signed-in: LoginForm { visible: !Tester.opened; }
-    if Tester.opened: SoundPanel {}
-    if State.about: About {}
+    WindowFrame {
+        fixed:true;zoomed<=>root.maximized;iconic<=>root.minimized;dismiss=>{root.close();}
+        if !State.signed-in: LoginForm { visible: !Tester.opened; }
+        if Tester.opened: SoundPanel {}
+        if State.about: About {}
+        if State.update-open && !State.about && !Tester.opened: UpdateDialog {}
+    }
 }

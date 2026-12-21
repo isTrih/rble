@@ -13,6 +13,8 @@ fn snapshot(app: &impl ComponentHandle, path: &Path) -> Result<(), Box<dyn std::
         pixels.width(),
         pixels.height(),
     );
+    png.set_compression(png::Compression::Fastest);
+    png.set_filter(png::Filter::NoFilter);
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
     png.write_header()?.write_image_data(pixels.as_bytes())?;
@@ -29,6 +31,26 @@ pub fn render(
         app.window().set_size(slint::LogicalSize::new(964., 626.));
     }
     app.show()?;
+    #[cfg(any(windows, target_os = "macos"))]
+    if std::env::var_os("RBLE_PREVIEW_EMBED").is_some() {
+        use slint::Model;
+        let ui = app.global::<State>();
+        ui.set_painting(true);
+        ui.set_signed_in(true);
+        ui.set_online(true);
+        ui.set_may_browse(true);
+        ui.set_browsing(1);
+        ui.set_destination("视频消息测试".into());
+        sample_links(&ui);
+        let video = ui
+            .get_posts()
+            .iter()
+            .find(|p| p.players.row_count() == 1)
+            .unwrap();
+        ui.set_posts(ModelRc::new(VecModel::from(vec![video])));
+        slint::run_event_loop()?;
+        return Ok(());
+    }
     if std::env::var_os("RBLE_PREVIEW_NAVIGATION").is_some() {
         let check = navigation(&app, directory);
         slint::run_event_loop()?;
@@ -41,13 +63,17 @@ pub fn render(
     overlay.set_speaker("摩卡 👩‍💻".into());
     overlay.set_active(true);
     overlay.set_muted(true);
-    crate::presentation::show_overlay(overlay.window())?;
+    crate::presentation::show_overlay(&overlay)?;
     let admin = crate::AdminWindow::new()?;
     if std::env::var_os("RBLE_PREVIEW_COMPACT").is_some() {
         admin
             .window()
             .set_size(slint::LogicalSize::new(1000., 650.));
     }
+    let apple = cfg!(target_os = "macos") && std::env::var_os("RBLE_PREVIEW_WINDOWS").is_none();
+    admin.global::<State>().set_apple(apple);
+    login.global::<State>().set_apple(apple);
+    app.global::<State>().set_apple(apple);
     admin.show()?;
     capture_when_ready(login, app, overlay, admin, directory, 24);
     slint::run_event_loop()?;
@@ -82,6 +108,15 @@ fn capture_when_ready(
             let ui = app.global::<State>();
             snapshot(&overlay, &directory.join("windows-overlay.png"))?;
             snapshot(&login, &directory.join("windows-login.png"))?;
+            let prompt = login.global::<State>();
+            prompt.set_update_open(true);
+            prompt.set_update_version("0.2.0 · 预览版 15".into());
+            prompt.set_update_note("正在下载更新 · 65%".into());
+            prompt.set_updating(true);
+            prompt.set_update_progress(65);
+            snapshot(&login, &directory.join("windows-update-progress.png"))?;
+            prompt.set_updating(false);
+            prompt.set_update_open(false);
             let check = login.global::<crate::Tester>();
             check.set_opened(true);
             snapshot(&login, &directory.join("windows-check.png"))?;
@@ -133,6 +168,12 @@ fn capture_when_ready(
             ui.set_emojis(crate::messages::emoji_list());
             ui.set_lanes(ModelRc::new(VecModel::from(vec![
                 Lane {
+                    id: -1,
+                    label: "社区".into(),
+                    heading: true,
+                    ..Default::default()
+                },
+                Lane {
                     label: "主频道".into(),
                     hint: "云雀 · 晚间联赛报名".into(),
                     activity: "20:12".into(),
@@ -143,15 +184,27 @@ fn capture_when_ready(
                     ..Lane::default()
                 },
                 Lane {
+                    id: -1,
+                    label: "游戏与语音".into(),
+                    heading: true,
+                    ..Default::default()
+                },
+                Lane {
                     id: 1,
                     label: "一起打游戏".into(),
                     hint: "云雀、摩卡".into(),
+                    people: ModelRc::new(VecModel::from(vec![Member {
+                        id: 2,
+                        name: "摩卡 👩‍💻".into(),
+                        letter: "摩".into(),
+                        ..Default::default()
+                    }])),
                     activity: "19:45".into(),
                     avatar: "🎮".into(),
                     depth: 0,
                     enter: true,
                     browse: true,
-                    count: 2,
+                    count: 1,
                     ..Default::default()
                 },
                 Lane {
@@ -189,6 +242,7 @@ fn capture_when_ready(
                 Member {
                     id: 1,
                     user_id: 1,
+                    platform: "macos".into(),
                     labels: crate::view::labels(&sample_equipment(1)),
                     name: "云雀 🐣".into(),
                     letter: "云".into(),
@@ -202,6 +256,7 @@ fn capture_when_ready(
                 Member {
                     id: 2,
                     user_id: 2,
+                    platform: "windows".into(),
                     labels: crate::view::labels(&sample_equipment(2)),
                     name: "摩卡 👩‍💻".into(),
                     letter: "摩".into(),
@@ -212,11 +267,40 @@ fn capture_when_ready(
                     ..Member::default()
                 },
             ])));
+            ui.set_voice_people(ui.get_members());
+            ui.set_unread_direct(2);
+            overlay.set_people(ui.get_members());
+            overlay.set_recent(ModelRc::new(VecModel::from(
+                [
+                    ("摩卡 👩‍💻", "等我两分钟，马上来！"),
+                    ("云雀 🐣", "[图片]"),
+                    ("摩卡 👩‍💻", "看到了，我们去东边集合吧。"),
+                ]
+                .into_iter()
+                .map(|(name, text)| crate::ListRow {
+                    title: name.into(),
+                    subtitle: text.into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+            )));
+            overlay.set_chat_available(true);
+            overlay.set_expanded(true);
+            crate::presentation::size_overlay(&overlay);
             ui.set_media_ready(true);
             ui.set_upload_avatar(true);
             ui.set_initial("云".into());
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
+            ui.set_update_version("0.2.0 · 预览版 15".into());
+            ui.set_update_remembered(true);
+            ui.set_update_note("下载和校验已完成。".into());
+            ui.set_update_ready(true);
+            ui.set_update_automatic(!ui.get_apple());
+            ui.set_update_open(true);
+            snapshot(&app, &directory.join("windows-update-ready.png"))?;
+            ui.set_update_open(false);
+            ui.set_update_ready(false);
             ui.set_connected(false);
             ui.set_phase("offline".into());
             snapshot(&app, &directory.join("windows-browse.png"))?;
@@ -230,11 +314,14 @@ fn capture_when_ready(
             ui.set_account_menu(false);
             sample_links(&ui);
             snapshot(&app, &directory.join("windows-links.png"))?;
+            ui.set_details(true);
+            snapshot(&app, &directory.join("windows-links-narrow.png"))?;
+            ui.set_details(false);
             // Route a real click through the message context menu and StyledText.
             // This stops at the preview dialog and never calls an OS URL handler.
             if std::env::var_os("RBLE_PREVIEW_POINTER").is_some() {
                 use slint::platform::{PointerEventButton, WindowEvent};
-                let position = slint::LogicalPosition::new(472., 139.);
+                let position = slint::LogicalPosition::new(472., 176.);
                 let button = PointerEventButton::Left;
                 app.window()
                     .dispatch_event(WindowEvent::PointerMoved { position });
@@ -249,6 +336,10 @@ fn capture_when_ready(
                 snapshot(&app, &directory.join("windows-confirm.png"))?;
                 ui.set_pending_link("".into());
                 app.window().dispatch_event(WindowEvent::PointerExited);
+            }
+            sample_images(&app, &directory)?;
+            if std::env::var_os("RBLE_PREVIEW_CHAT_ONLY").is_some() {
+                return Ok(());
             }
             // Include short wide Latin names, a descender, small emoji,
             // a long CJK name and the fallback artwork in every GPU run.
@@ -267,6 +358,8 @@ fn capture_when_ready(
                 ])
                 .enumerate()
             {
+                let device = ["macos", "windows", "ios", "android", "watchos"][index];
+                message.platform = Some(device.into());
                 message.nickname = name.into();
                 message.profile_revision += 1;
                 message.equipment = sample_equipment(1);
@@ -274,6 +367,7 @@ fn capture_when_ready(
                     id: index as i32 + 1,
                     user_id: index as i32 + 1,
                     name: name.into(),
+                    platform: device.into(),
                     letter: rble_desktop::emoji::initial(name).into(),
                     labels: crate::view::labels(&message.equipment),
                     location: "🇨🇳 上海市".into(),
@@ -334,6 +428,7 @@ fn capture_when_ready(
             ui.set_may_join(true);
             ui.set_destination("一起打游戏 🎮".into());
             sample_chat(&ui);
+            studio_examples(&admin, &directory)?;
             for (page, name) in [
                 (12, "members"),
                 (12, "reset-confirm"),
@@ -404,8 +499,119 @@ fn capture_when_ready(
             eprintln!("Preview failed: {error}");
             std::process::exit(1);
         }
-        let _ = slint::quit_event_loop();
+        Timer::single_shot(Duration::from_millis(350), move || {
+            let window = overlay.window();
+            let width = window.size().width as f32 / window.scale_factor();
+            assert!((width - 352.).abs() <= 1., "overlay is {width} wide");
+            let height = window.size().height as f32 / window.scale_factor();
+            assert!(
+                (height - overlay.get_content_height()).abs() <= 1.,
+                "expanded overlay is {height} high"
+            );
+            overlay.set_foreground(true);
+            snapshot(&overlay, &directory.join("windows-overlay-expanded.png"))
+                .expect("expanded panel");
+            overlay.set_foreground(false);
+            snapshot(&overlay, &directory.join("windows-overlay-inactive.png"))
+                .expect("inactive panel");
+            use slint::platform::WindowEvent;
+            let size = window.size();
+            overlay.set_people(ModelRc::new(VecModel::from(
+                (1..=64)
+                    .map(|i| Member {
+                        name: format!("成员 {i}").into(),
+                        letter: i.to_string().into(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            overlay.set_detail("64 人 · 21:03 加入".into());
+            overlay.set_foreground(true);
+            let before = window.take_snapshot().unwrap();
+            let position = slint::LogicalPosition::new(140., 162.);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position,
+                delta_x: 0.,
+                delta_y: -120.,
+            });
+            let after = window.take_snapshot().unwrap();
+            assert_eq!(window.size(), size);
+            assert!(
+                before.as_bytes() != after.as_bytes(),
+                "roster should scroll"
+            );
+            snapshot(&overlay, &directory.join("windows-overlay-scroll.png"))
+                .expect("many members");
+            overlay.set_chat_available(false);
+            assert_eq!(overlay.get_content_height(), 366.);
+            assert_eq!(window.size(), size);
+            let _ = slint::quit_event_loop();
+        });
     });
+}
+
+fn studio_examples(
+    admin: &crate::AdminWindow,
+    directory: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    crate::controller::management::preview(admin, 11, "studio");
+    let ui = admin.global::<State>();
+    ui.set_can_catalog(true);
+    ui.set_media_ready(true);
+    ui.set_painting(true);
+    ui.set_theme_animations(true);
+    ui.set_catalog_edit(true);
+    ui.set_catalog_active(true);
+    ui.set_catalog_kind(1);
+    ui.set_catalog_order("10".into());
+    ui.set_catalog_name("联赛领队".into());
+    ui.set_catalog_title("🏆 周末队长".into());
+    ui.set_catalog_color("#7546B3".into());
+    ui.set_catalog_style("{}".into());
+    ui.set_catalog_detail("本周联赛冠军".into());
+    snapshot(admin, &directory.join("windows-studio-title.png"))?;
+    ui.set_catalog_kind(4);
+    ui.set_catalog_name("薄荷晴空".into());
+    ui.set_catalog_illustrated(true);
+    ui.set_catalog_detail("聊天气泡".into());
+    ui.set_catalog_asset(
+        json!({"static_key":"preview","width":128,"height":96,"render":{"opacity":0.85}})
+            .to_string()
+            .into(),
+    );
+    ui.set_catalog_summary("128 × 96 · 静态".into());
+    ui.set_catalog_style(json!({"insets":[16,16,16,16],"padding":[14,16,14,16],"text_color":"#283453","link_color":"#455AC3"}).to_string().into());
+    let pixels = image::RgbaImage::from_fn(128, 96, |x, y| {
+        let l = x.min(127 - x);
+        let t = y.min(95 - y);
+        let distance = (15_u32.saturating_sub(l)).pow(2) + (15_u32.saturating_sub(t)).pow(2);
+        if distance > 225 {
+            image::Rgba([0, 0, 0, 0])
+        } else if distance > 121 || l < 4 || t < 4 {
+            image::Rgba([9, 124, 133, 255])
+        } else {
+            image::Rgba([49, 195, 195, 255])
+        }
+    });
+    ui.set_catalog_local(ModelRc::new(VecModel::from(vec![crate::StudioArt {
+        key: "preview\n".into(),
+        art: crate::ArtworkLayer {
+            still: slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                pixels.as_raw(),
+                128,
+                96,
+            )),
+            zoom: 1.,
+            alpha: 1.,
+            ..Default::default()
+        },
+    }])));
+    snapshot(admin, &directory.join("windows-studio-bubble.png"))?;
+    ui.set_catalog_edit(false);
+    ui.set_catalog_local(ModelRc::default());
+    Ok(())
 }
 
 // A bounded integration test of the same callbacks and tray lifecycle the
@@ -425,6 +631,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
     let check_extensions =
         check_config && std::env::var("RBLE_SMOKE_EXTENSIONS").as_deref() == Ok("1");
     let mut voice_session = None;
+    let mut handoff = None;
     let mut recovery = zeroize::Zeroizing::new(String::new());
     let replacement = zeroize::Zeroizing::new(rble_desktop::chat::nonce());
     let mut revision = 0_u64;
@@ -454,6 +661,14 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
         let can_upload=||console.get_permissions().iter().find(|r|r.bit=="11").unwrap().mode==1;
         let Some(login)=form.upgrade() else{return};
         let auth=login.global::<State>();
+        // A sleeping or headless Mac may skip paints entirely. Exercise the
+        // same visible attachment rows that enqueue previews on a real display.
+        if step==32 && !ui.get_uploading() && ui.get_files().row_count()==2 {
+            let _=app.window().take_snapshot();
+        }
+        if ui.get_painting() && ui.get_loaded() && (ui.get_target_index() >= 0 || ui.get_restoring() || step == 187) {
+            let _ = app.window().take_snapshot();
+        }
         let last=|| ui.get_posts().row_count().checked_sub(1).and_then(|i|ui.get_posts().row_data(i));
         let tap = |text:slint::SharedString| {
             use slint::platform::WindowEvent;
@@ -474,6 +689,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 _ if ui.get_error() => "client",
                 _ => "timeout",
             };
+            eprintln!("Slint test files={} previewed={} uploading={} visible={} roster={}",ui.get_files().row_count(),
+                ui.get_files().iter().filter(|part|ui.invoke_picture(part.key.clone(),ui.get_preview_revision()).size().width>0).count(),
+                ui.get_uploading(),ui.get_painting(),ui.get_members().row_count());
             eprintln!("Slint test did not complete step {step}, cause={cause} pending={} posts={} topic={} seconds={}",
                 ui.get_pending(),ui.get_posts().row_count(),!ui.get_topic().key.is_empty(),start.elapsed().as_secs());
             std::process::exit(1);
@@ -695,10 +913,16 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
             55 if ui.get_loaded() && ui.get_direct() && ui.get_can_send() =>{
                 assert!(ui.get_connected() && ui.get_current() != ui.get_browsing() && ui.get_draft().is_empty());
+                ui.invoke_float_window(true);
+                with_app(|c| c.expand_float());
                 ui.set_draft("内部私聊".into());
                 ui.invoke_submit();
             }
             56 if !ui.get_pending() && last().is_some_and(|p|p.plain=="内部私聊" && p.read=="未读")=>{
+                with_app(|c| {
+                    assert!(!c.panel_messages().iter().any(|text| text.contains("内部私聊")));
+                });
+                ui.invoke_float_window(false);
                 capture("dm");
                 ui.invoke_browse(ui.get_current(),"".into());
                 assert_eq!(ui.get_draft(),"留在频道");
@@ -711,7 +935,10 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(ui.get_muted() && ui.get_deaf());
                 ui.set_ptt(true);ui.invoke_shortcut(3);
                 ui.invoke_float_window(true);
-                with_app(|c| voice_session = c.test_session());
+                with_app(|c| {
+                    voice_session = c.test_session();
+                    c.expand_float();
+                });
                 ui.set_draft(format!("{}回环语音联调 · 第一层", "与语音并行翻阅消息。\n".repeat(42)).into());
                 ui.invoke_submit();
                 step=179;
@@ -728,6 +955,11 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
             7 if !ui.get_pending() && last().is_some_and(|p|p.mine&&p.plain.contains("回环语音")&&p.card_title.is_empty())=>{
                 assert!(ui.get_overlay()&&ui.get_draft().is_empty());
+                with_app(|c| {
+                    assert!(c.panel_messages().last().is_some_and(|line| line.contains("回环语音")));
+                    c.expand_float();
+                    assert!(c.panel_messages().is_empty());
+                });
                 original=last().unwrap().key;
                 ui.invoke_post("reply".into(),original.clone());
                 assert!(!ui.get_reply().is_empty());
@@ -751,6 +983,9 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 app.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
                 tap("f".into());
                 app.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+                if !ui.get_finding() {
+                    eprintln!("Slint test find eligibility={} menu={} panel={} loaded={}",ui.get_can_find(),ui.get_account_menu(),ui.get_panel(),ui.get_loaded());
+                }
                 assert!(ui.get_finding());
             }
             183 if ui.get_finding()=>{
@@ -774,10 +1009,15 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
             187 if ui.get_highlight_key()==earliest && ui.get_reading_key()==earliest && !ui.get_at_bottom()=>{
                 paragraph=ui.get_reading_offset();
+                let voice=ui.get_lanes().iter().find(|p|p.id==0).unwrap();
+                ui.invoke_member_list(voice.instance.clone(), false);
+                assert!(ui.get_lanes().iter().any(|p|p.id==0 && p.folded));
+                ui.invoke_show_details(true);
                 ui.invoke_browse(101,"".into());
             }
             188 if ui.get_browsing()==101 && ui.get_loaded()=>{
                 assert!(ui.get_draft().is_empty() && ui.get_reading_key().is_empty());
+                assert!(ui.get_details() && ui.get_lanes().iter().any(|p|p.id==0 && p.folded));
                 assert!(ui.get_lanes().iter().any(|p|p.id==0 && p.draft && !p.hint.contains("查找期间的草稿")));
                 ui.invoke_browse(0,"".into());
             }
@@ -794,6 +1034,11 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             191 if ui.get_painting() && !ui.get_restoring() && ui.get_reading_key()==earliest=>{
                 assert!(!ui.get_at_bottom() && (ui.get_reading_offset() - paragraph).abs()<=2);
                 assert!(ui.get_muted() && ui.get_deaf() && ui.get_ptt() && ui.get_udp());
+                assert!(ui.get_details());
+                let voice=ui.get_lanes().iter().find(|p|p.id==0).unwrap();
+                assert!(voice.folded);
+                ui.invoke_member_list(voice.instance,true);
+                ui.invoke_show_details(false);
                 with_app(|c|assert_eq!(c.test_session(),voice_session));
                 ui.invoke_post("latest".into(),"".into());
             }
@@ -1008,9 +1253,15 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(admin.get_catalog_uploading());
             }
             121 if !admin.get_catalog_uploading() => {
-                assert!(admin.get_catalog_preview().size().width>0);
+                let art = admin.get_catalog_local().row_data(0).expect("cached preview").art;
+                assert!(art.still.size().width>0);
+                assert_eq!(art.frames.row_count(), 2);
                 assert!(admin.get_catalog_asset().contains("animated_webp"));
                 assert!(admin.get_catalog_summary().contains("含动效"));
+                catalog("tune:opacity","76");
+                let draft:serde_json::Value=serde_json::from_str(&admin.get_catalog_asset()).unwrap();
+                assert_eq!(draft["render"]["opacity"],0.76);
+                assert!(draft["animated_key"].is_string() && draft["static_key"].is_string());
                 step=129;
             }
             130 => {
@@ -1072,7 +1323,14 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 assert!(admin.get_catalog_target().is_empty() && admin.get_catalog_confirm().is_empty());
             }
             128 if ui.get_wardrobe().row_count()>=7 => {
+                let first=ui.get_wardrobe().row_data(0).unwrap().item;
+                ui.invoke_action("fit".into());
+                ui.invoke_wear(first.key.clone(),0);
+                assert!(ui.get_fitting() && ui.get_fitting_dirty() && !ui.get_applying());
                 capture("wardrobe");
+                ui.invoke_action("cancel-fit".into());
+                assert!(!ui.get_fitting_dirty());
+                assert_eq!(ui.get_wardrobe().row_data(0).unwrap().item.key,first.key);
                 assert_eq!(ui.get_draft(),"临时草稿");
                 ui.invoke_open(8);
                 step=79;
@@ -1298,7 +1556,18 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             65 if !ui.get_folder_busy() && ui.get_file_status().is_empty() && ui.get_folder_upload()
                 && !ui.get_library_rows().iter().any(|r|r.title=="任意格式.rble-test") => {
                 assert!(ui.get_connected() && ui.get_udp());
+                with_app(|c|handoff=Some(c.test_handoff()));
                 ui.invoke_action("leave".into());
+                step=194;
+            }
+            195 if ui.get_phase()=="offline" && !ui.get_connected() => {
+                with_app(|c| c.test_restore(handoff.take().unwrap()));
+            }
+            196 if ui.get_connected() && ui.get_udp() && ui.get_current()==destination => {
+                assert!(ui.get_muted() && ui.get_deaf() && !ui.get_ptt());
+                println!("PASS update handoff returns to the same voice channel with both mute switches preserved");
+                ui.invoke_action("leave".into());
+                step=65;
             }
             66 if !ui.get_connected() => {
                 ui.invoke_open(3);
@@ -1357,13 +1626,128 @@ fn sample_equipment(author: i64) -> rble_desktop::Equipment {
         color: None,
     };
     if author == 1 {
-        rble_desktop::Equipment::from([("badge".into(), vec![item(1, "早期成员")])])
+        rble_desktop::Equipment::from([
+            (
+                "title".into(),
+                vec![rble_desktop::CosmeticRef {
+                    color: Some("#087967".into()),
+                    text_only: true,
+                    ..item(4, "先锋")
+                }],
+            ),
+            ("badge".into(), vec![item(1, "早期成员")]),
+        ])
     } else {
         rble_desktop::Equipment::from([
             ("title".into(), vec![item(2, "队长")]),
             ("badge".into(), vec![item(3, "周冠军"), item(1, "早期成员")]),
         ])
     }
+}
+
+// Render a square sticker and a wide upload using only the bundled mascot.
+fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use rble_desktop::chat::{Attachment, Content, Run};
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let ui = app.global::<State>();
+    let mut page = sample_chat(&ui);
+    page.pins.clear();
+    page.channel.profile.announcement.clear();
+    page.messages.truncate(4);
+    for (i, (row, text)) in page
+        .messages
+        .iter_mut()
+        .zip(["这版头像怎么样？", "", "我喜欢薄荷色！", ""])
+        .enumerate()
+    {
+        row.quote = None;
+        row.pinned = false;
+        row.content = Some(Content {
+            text: text.into(),
+            runs: if text.is_empty() {
+                vec![]
+            } else {
+                vec![Run {
+                    text: text.into(),
+                    ..Default::default()
+                }]
+            },
+            attachments: if text.is_empty() {
+                vec![Attachment::Image {
+                    upload_id: i as i64,
+                }]
+            } else {
+                vec![]
+            },
+            card: None,
+        });
+    }
+    let mint = image::load_from_memory(include_bytes!("../../assets/mint.png"))?.into_rgba8();
+    let sunset = image::load_from_memory(include_bytes!("../../assets/sunset.png"))?.into_rgba8();
+    let mut pair = image::RgbaImage::from_pixel(280, 144, image::Rgba([245, 252, 255, 255]));
+    image::imageops::overlay(&mut pair, &mint, 8, 8);
+    image::imageops::overlay(&mut pair, &sunset, 144, 8);
+    let convert = |pixels: &image::RgbaImage| {
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            pixels.as_raw(),
+            pixels.width(),
+            pixels.height(),
+        ))
+    };
+    let square = convert(&mint);
+    let pair = convert(&pair);
+    let full = square.clone();
+    ui.on_picture(move |key, _| match key.as_str() {
+        "image/1" => pair.clone(),
+        "image/3" => square.clone(),
+        _ => slint::Image::default(),
+    });
+    crate::messages::display(&ui, &page, 1, &[]);
+    snapshot(app, &directory.join("windows-images.png"))?;
+    ui.set_viewing(true);
+    ui.set_full_image(full);
+    ui.set_viewer(true);
+    snapshot(app, &directory.join("windows-viewer.png"))?;
+    let window = app.window();
+    let weak = app.as_weak();
+    ui.on_file(move |action, _| {
+        if action == "close" {
+            weak.unwrap().global::<State>().set_viewer(false);
+        }
+    });
+    let size = window.size().to_logical(window.scale_factor());
+    let center = slint::LogicalPosition::new(size.width / 2., size.height / 2.);
+    let edge = slint::LogicalPosition::new(24., center.y);
+    let press = |position, end| {
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerMoved { position: end });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: end,
+            button,
+        });
+    };
+    press(center, center);
+    assert!(ui.get_viewer(), "a tap on the picture must not dismiss it");
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: center,
+        delta_x: 0.,
+        delta_y: 90.,
+    });
+    press(center, edge);
+    assert!(ui.get_viewer(), "panning across the edge must not dismiss");
+    press(edge, edge);
+    assert!(
+        !ui.get_viewer(),
+        "a tap beyond the scaled picture dismisses it"
+    );
+    ui.set_viewing(false);
+    ui.set_full_image(slint::Image::default());
+    ui.on_picture(crate::media::picture);
+    window.dispatch_event(WindowEvent::PointerExited);
+    println!("PASS square and wide thumbnails, picture hit testing, zoom, pan and outside click");
+    Ok(())
 }
 
 fn sample_links(ui: &State) {
@@ -1380,12 +1764,16 @@ fn sample_links(ui: &State) {
         (1, "收到，我试一下。"),
         (
             2,
-            "https://rble.example/assets/archives/2026/channel/weekend/notes/how-to-get-started-with-a-long-message?from=group&tab=latest",
+            "https://rble.example/assets/archives/2026/channel/weekend/notes/how-to-get-started-with-a-long-message?from=group&tab=latest&ref=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         ),
-        (1, "多行消息\n明天一起试试。"),
+        (
+            1,
+            "https://www.bilibili.com/video/BV1Y3mfzdEeC/?spm_id_from=sample",
+        ),
     ];
     for (message, (author, text)) in page.messages.iter_mut().zip(examples) {
         message.author = author;
+        message.platform = Some(if author == 1 { "macos" } else { "windows" }.into());
         message.equipment = sample_equipment(author);
         message.nickname = if author == 1 {
             "云雀 🐣"
@@ -1406,6 +1794,7 @@ fn sample_links(ui: &State) {
             }
             offset = range.end;
             runs.push(Run {
+                player: rble_desktop::links::bilibili(&target, &text[range.clone()]),
                 text: text[range].into(),
                 url: Some(target),
                 ..Default::default()
@@ -1433,7 +1822,7 @@ fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
         floor: None,
         id,
         author,
-        platform: None,
+        platform: Some(if author == 1 { "macos" } else { "windows" }.into()),
         profile_revision: 1,
         nickname: if author == 1 {
             "云雀 🐣".into()
@@ -1578,6 +1967,11 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                 step += 1;
                 return;
             }
+            // Force a real layout pass in preview runs where the display sleeps
+            // and the compositor doesn't issue its normal redraw events.
+            if ui.get_target_index() >= 0 || ui.get_restoring() || ui.get_reading_key() == "probe" {
+                let _ = app.window().take_snapshot();
+            }
             if (ui.get_target_index() >= 0
                 || ((step == 0 || step == 6) && !ui.get_at_bottom())
                 || step == 5 && ui.get_reading_key() == "probe")
@@ -1660,19 +2054,19 @@ fn navigation(app: &MainWindow, directory: PathBuf) -> Timer {
                     assert!(ui.get_at_bottom());
                     assert_eq!(ui.get_new_count(), 0);
                     println!("PASS variable height message navigation");
-                    click(124., 30.); // Search expands filters.
+                    click(130., 102.); // Search expands filters.
                 }
                 7 => {
-                    click(95., 78.); // Unread
+                    click(142., 143.); // Unread
                     assert_eq!(ui.get_inbox_filter(), 1);
                 }
                 8 => {
                     let size = app.window().size().to_logical(app.window().scale_factor());
-                    let rail = (size.width * 0.284).clamp(284., 354.);
-                    click(rail - 68., 30.); // Close search.
-                    assert_eq!(ui.get_inbox_filter(), 0);
+                    let rail = (size.width * 0.285).clamp(308., 362.);
+                    click(rail - 65., 102.); // Close search.
+                    assert_eq!(ui.get_inbox_filter(), 2);
                     assert!(!ui.get_details());
-                    click(rail + 104., 30.);
+                    click(rail + 104., 64.);
                 }
                 9 => {
                     assert!(ui.get_details());

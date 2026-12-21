@@ -32,6 +32,7 @@ pub(crate) fn preview(window: &AdminWindow, page: i32, scenario: &str) {
     let ui = window.global::<State>();
     ui.on_pieces(view::pieces);
     ui.on_title_paint(|hex| view::title_paint(&hex));
+    super::super::catalog::bind_editor(&ui);
     ui.set_panel(page);
     ui.set_nickname("Trih".into());
     let form = window.global::<Console>();

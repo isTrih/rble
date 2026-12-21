@@ -372,16 +372,17 @@ struct MessageRow: View {
             .font(.caption2).foregroundStyle(.secondary)
     }
 
-    private func rich(_ runs: [Post.Run], inlineTime: Bool) -> Text {
+    private func rich(_ runs: [Post.Run]) -> Text {
         var result = Text("")
         for run in runs {
             var text = Glyphs.label(run.text)
             // The shared core supplies checked destinations for visible
             // scheme:// text. Cards and media still use webLink exclusively.
             if let raw = run.url, let link = URL(string: raw, encodingInvalidCharacters: false) {
-                var label = AttributedString(run.text)
+                var label = AttributedString(run.player?.label ?? run.text)
                 label.link = link
-                text = Text(label).underline()
+                label.underlineStyle = .single
+                text = Text(label).fontWeight(.semibold).underline()
             }
             if run.mention != nil { text = text.foregroundStyle(Color.iris).bold() }
             if run.code == true { text = text.monospaced().foregroundStyle(Color.iris) }
@@ -391,24 +392,25 @@ struct MessageRow: View {
             if run.strike == true { text = text.strikethrough() }
             result = Text("\(result)\(text)")
         }
-        if inlineTime { result = Text("\(result)   \(stamp)") }
         return result
+    }
+
+    @ViewBuilder private var portrait: some View {
+        if grouped || post.content == nil { Color.clear.frame(width: 32, height: 1) }
+        else { Avatar(name: post.nickname, size: 32, asset: post.avatarAssetId, equipment: post.equipment) }
     }
 
     var body: some View {
         let own = post.author == model.account?.id
         let thread = post.floor != nil
-        let identity = !own && !thread && model.selected?.direct != true
         HStack(alignment: .top, spacing: 6) {
-            if identity {
-                if grouped { Color.clear.frame(width: 32, height: 1) }
-                else { Avatar(name: post.nickname, size: 32, asset: post.avatarAssetId, equipment: post.equipment) }
-            }
+            if !thread && !own { portrait }
             VStack(alignment: own && !thread ? .trailing : .leading, spacing: thread ? 10 : 3) {
                 if let floor = post.floor {
                     HStack(spacing: 5) {
                         Avatar(name: post.nickname, size: 30, asset: post.avatarAssetId, equipment: post.equipment)
                         Glyphs.label(post.nickname).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        DeviceMark(post.platform)
                         if post.author == model.timeline?.topic?.author {
                             Text("楼主").foregroundStyle(Color.iris).fontWeight(.semibold)
                         }
@@ -419,15 +421,20 @@ struct MessageRow: View {
                     Nameplate(equipment: post.equipment)
                 }
                 if let content = post.content {
-                    let inlineTime = !thread && !content.runs.isEmpty && (content.attachments ?? []).isEmpty && content.card == nil
+                    let photo = !thread && content.attachments?.count == 1 &&
+                        content.attachments?.first?.target?.kind == "image" &&
+                        content.runs.isEmpty && post.quote == nil && content.card == nil
+                    if !thread && !grouped {
+                        HStack(spacing: 5) {
+                            Glyphs.label(post.nickname).font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                            DeviceMark(post.platform)
+                            Nameplate(equipment: post.equipment)
+                            if post.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
+                            stamp.fixedSize()
+                        }.lineLimit(1)
+                    }
                     VStack(alignment: .leading, spacing: thread ? 9 : 4) {
-                        if identity && !grouped {
-                            HStack(spacing: 6) {
-                                Glyphs.label(post.nickname).font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.iris).lineLimit(1).layoutPriority(1)
-                                Nameplate(equipment: post.equipment)
-                            }
-                        }
                         if let quote = post.quote {
                             Button {
                                 if model.messageAction(["kind": "locate", "id": quote.id, "origin": post.id]) { dismiss?() }
@@ -442,7 +449,8 @@ struct MessageRow: View {
                             }.buttonStyle(.plain).accessibilityHint("跳转到原消息")
                         }
                         if !content.runs.isEmpty {
-                            rich(content.runs, inlineTime: inlineTime)
+                            rich(content.runs)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .environment(\.openURL, OpenURLAction { url in
                                     guard content.runs.contains(where: { $0.url == url.absoluteString }) else {
                                         return .discarded
@@ -451,17 +459,22 @@ struct MessageRow: View {
                                     return .handled
                                 })
                         }
+                        ForEach(content.runs.compactMap(\.player), id: \.src) { video in
+                            InlinePlayer(video: video)
+                        }
                         ForEach(content.attachments ?? [], id: \.self) { file in
-                            MessageAttachment(file: file) { external = $0 }
+                            MessageAttachment(file: file, thumbnailOnly: photo) { external = $0 }
                         }
                         if let card = content.card {
                             CardView(card: card) { raw in external = webLink(raw) }
                         }
-                        if !thread && !inlineTime { stamp }
                     }
-                    .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own))
+                    .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own, bare: photo))
                     .contextMenu { actions(content, own: own) }
                     .accessibilityActions { actions(content, own: own) }
+                    if grouped && !thread && (post.editedAt != nil || (own && model.selected?.direct == true)) {
+                        stamp
+                    }
                     if thread {
                         HStack {
                             Text(Date(timeIntervalSince1970: Double(post.createdAt)), format: .dateTime.month().day().hour().minute())
@@ -483,6 +496,7 @@ struct MessageRow: View {
             .padding(own ? .leading : .trailing, thread ? 0 : 18)
             .padding(thread ? 15 : 0)
             .background(thread ? Color(uiColor: .systemBackground) : .clear, in: .rect(cornerRadius: 15))
+            if !thread && own { portrait }
         }
         .modifier(SwipeReply(enabled: access.send && post.content != nil && model.draft.pending == nil &&
                              model.draft.editing == nil && dismiss == nil, reply: reply))

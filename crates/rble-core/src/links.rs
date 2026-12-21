@@ -74,6 +74,46 @@ pub fn destination(raw: &str) -> Option<Url> {
     Some(url)
 }
 
+/// Rebuild an official player URL from a checked public BV link. Never send
+/// a pasted query, referring page, access token or tracking parameters to it.
+#[cfg(not(target_os = "watchos"))]
+pub fn bilibili(target: &str, text: &str) -> Option<crate::chat::VideoLink> {
+    let url = destination(target)?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.port().is_some()
+        || !matches!(
+            url.domain()?,
+            "www.bilibili.com" | "bilibili.com" | "m.bilibili.com"
+        )
+    {
+        return None;
+    }
+    let path = url.path().strip_prefix("/video/")?;
+    let bv = path.strip_suffix('/').unwrap_or(path);
+    if bv.len() != 12 || !bv.starts_with("BV1") || !bv.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let page = url
+        .query_pairs()
+        .find(|(key, _)| key == "p")
+        .and_then(|(_, value)| value.parse::<u16>().ok())
+        .filter(|p| *p > 1);
+    let mut src =
+        format!("https://player.bilibili.com/player.html?isOutside=true&bvid={bv}&autoplay=0");
+    if let Some(page) = page {
+        src.push_str(&format!("&page={page}"));
+    }
+    let label = if destination(text).as_ref() == Some(&url) {
+        format!(
+            "哔哩哔哩 · {bv}{}",
+            page.map(|p| format!(" · P{p}")).unwrap_or_default()
+        )
+    } else {
+        text.to_owned()
+    };
+    Some(crate::chat::VideoLink { src, label })
+}
+
 /// Byte ranges always refer to the original UTF-8 string, even when the
 /// canonical destination uses a different spelling (e.g. an IDN host).
 pub fn find(text: &str) -> Vec<(Range<usize>, String)> {
@@ -128,6 +168,39 @@ pub fn find(text: &str) -> Vec<(Range<usize>, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_os = "watchos"))]
+    fn video_embeds_are_canonical_and_never_forward_tracking_queries() {
+        let text = "看这个：https://www.bilibili.com/video/BV1Y3mfzdEeC/?spm_id_from=sample&vd_source=private&autoplay=1。";
+        let (span, url) = find(text).pop().unwrap();
+        let video = bilibili(&url, &text[span]).unwrap();
+        assert_eq!(
+            video.src,
+            "https://player.bilibili.com/player.html?isOutside=true&bvid=BV1Y3mfzdEeC&autoplay=0"
+        );
+        assert_eq!(video.label, "哔哩哔哩 · BV1Y3mfzdEeC");
+        let multi = bilibili(
+            "http://m.bilibili.com/video/BV1Y3mfzdEeC?p=4&url=other",
+            "第四集",
+        )
+        .unwrap();
+        assert_eq!(multi.label, "第四集");
+        assert_eq!(multi.src, format!("{}&page=4", video.src));
+        for bad in [
+            "https://www.bilibili.com.evil.example/video/BV1Y3mfzdEeC",
+            "https://www.bilibili.com@evil.example/video/BV1Y3mfzdEeC",
+            "javascript://www.bilibili.com/video/BV1Y3mfzdEeC",
+            "https://www.bilibili.com:8443/video/BV1Y3mfzdEeC",
+            "https://www.bilibili.com/video/BV1Y3mfzdEeC/download",
+            "https://www.bilibili.com/video/BV1Y3mfzdEe%43",
+            "https://www.bilibili.com/video/BV1Y3mfzdEeC//",
+            "https://www.bilibili.com/video/BV1",
+            "https://b23.tv/unknown",
+        ] {
+            assert!(bilibili(bad, "").is_none());
+        }
+    }
 
     #[test]
     fn links_detach_from_prose_without_damaging_the_target() {

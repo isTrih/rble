@@ -369,11 +369,21 @@ struct LocalPicture: View {
     @Environment(Model.self) private var model
     let key: PictureKey
     var fill = false
+    var thumbnailOnly = false
     @State private var image: UIImage?
     var body: some View {
         Group {
-            if let image {
+            if let image, thumbnailOnly {
+                let size = image.size
+                let width = min(size.width, 300, 272 * size.width / max(1, size.height))
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: width)
+                    .clipShape(.rect(cornerRadius: 12))
+            } else if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+            } else if thumbnailOnly {
+                RoundedRectangle(cornerRadius: 12).fill(.quaternary)
+                    .frame(width: 150, height: 104).overlay { Image(systemName: "photo").foregroundStyle(.secondary) }
             } else { Color.clear }
         }
         .task(id: !model.background && model.files.enabled ? key : nil) {
@@ -390,6 +400,7 @@ struct LocalPicture: View {
 struct MessageAttachment: View {
     @Environment(Model.self) private var model
     let file: Attachment
+    var thumbnailOnly = false
     var open: (URL) -> Void
     @State private var requested = false
     var body: some View {
@@ -399,7 +410,9 @@ struct MessageAttachment: View {
                 requested = model.files.opening == target.id
             } else if let raw = file.url, let url = webLink(raw) { open(url) }
         } label: {
-            if let target = file.target {
+            if thumbnailOnly, let target = file.target {
+                LocalPicture(key: target, thumbnailOnly: true)
+            } else if let target = file.target {
                 ZStack {
                     Color(uiColor: .tertiarySystemBackground)
                     Image(systemName: file.video ? "film" : "photo").foregroundStyle(.secondary)

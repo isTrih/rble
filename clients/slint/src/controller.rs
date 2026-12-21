@@ -10,8 +10,8 @@ use std::cell::RefCell;
 fn apply_appearance(ui: &State<'_>, theme: rble_desktop::Appearance) {
     use rble_desktop::config::{Font, Shortcut};
     let color = |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb);
-    ui.set_accent(color(theme.accent.unwrap_or(0x246eae)));
-    ui.set_tint(color(theme.tint.unwrap_or(0xe1effd)));
+    ui.set_accent(color(theme.accent.unwrap_or(0x5063d6)));
+    ui.set_tint(color(theme.tint.unwrap_or(0xeaefff)));
     ui.set_welcome(theme.welcome.into());
     ui.set_member_quality(theme.member_quality);
     ui.set_theme_animations(theme.animations);
@@ -65,6 +65,7 @@ mod editor;
 mod extensions;
 pub mod library;
 pub(crate) mod management;
+mod overlay;
 mod releases;
 #[cfg(feature = "tray-test")]
 pub mod tray_test;
@@ -89,6 +90,7 @@ pub struct Controller {
     login_view: std::rc::Rc<crate::presentation::Presentation>,
     login: LoginWindow,
     overlay: VoiceWindow,
+    preview_target: RefCell<Option<chat::Destination>>,
     shortcut: platform::Shortcut,
     global_down: bool,
     local_down: bool,
@@ -105,6 +107,7 @@ pub struct Controller {
     history: Vec<ConnectionRecord>,
     inventory: Vec<Grant>,
     equipped: Vec<i64>,
+    fitting: Option<Vec<i64>>,
     active: Vec<u32>,
     room: Option<Box<Room>>,
     pub visible: bool,
@@ -118,7 +121,7 @@ impl Controller {
         overlay: &VoiceWindow,
     ) {
         window.global::<State>().set_emojis(messages::emoji_list());
-        let app = Self {
+        let mut app = Self {
             admin: None,
             manager: Default::default(),
             desktop,
@@ -128,6 +131,7 @@ impl Controller {
             login_view: crate::presentation::Presentation::attach(login.window(), false),
             login: login.clone_strong(),
             overlay: overlay.clone_strong(),
+            preview_target: RefCell::default(),
             global_down: false,
             local_down: false,
             shortcut: Default::default(),
@@ -155,6 +159,7 @@ impl Controller {
             history: vec![],
             inventory: vec![],
             equipped: vec![],
+            fitting: None,
             active: vec![],
             room: None,
             visible: false,
@@ -186,6 +191,7 @@ impl Controller {
         let ui = self.window.global::<State>();
         ui.set_painting(true);
         self.render_community();
+        self.refresh_overlay();
         if let Some(snapshot) = &self.snapshot {
             messages::display(
                 &ui,
@@ -218,6 +224,7 @@ impl Controller {
         let ui = self.window.global::<State>();
         ui.set_members(ModelRc::default());
         ui.set_lanes(ModelRc::default());
+        ui.set_voice_people(ModelRc::default());
         ui.set_topics(ModelRc::default());
         ui.set_posts(ModelRc::default());
         ui.set_pins(ModelRc::default());
@@ -228,11 +235,13 @@ impl Controller {
         ui.set_removing("".into());
         self.editor.dismiss(&ui);
         ui.set_painting(false);
+        ui.invoke_clear_players();
         crate::media::ornaments::clear(&ui);
         self.artwork.suspend(&ui);
         self.files.suspend(&self.desktop, &ui);
         view::release_images();
         let _ = self.window.hide();
+        crate::presentation::desktop_visible(false);
     }
     fn active_ui(&self) -> State<'_> {
         if self.account_id == 0 {
@@ -305,66 +314,12 @@ impl Controller {
         ui.set_muted(false);
         self.configure();
     }
-    pub fn float(&self, visible: bool) {
-        self.window.global::<State>().set_overlay(visible);
-        self.refresh_overlay();
-    }
     #[cfg(windows)]
     pub fn game(&self, enabled: bool) {
         let ui = self.window.global::<State>();
         if ui.get_fullscreen() != enabled {
             ui.set_fullscreen(enabled);
             self.sync_admin_media();
-        }
-    }
-    fn refresh_overlay(&self) {
-        let ui = self.window.global::<State>();
-        // The compact call strip follows the active voice channel even
-        // while browsing another chat or with the separate window closed.
-        let speaker = self.room.as_ref().and_then(|r| {
-            r.members
-                .iter()
-                .find(|m| m.member.channel == r.current && self.active.contains(&m.member.session))
-        });
-        ui.set_voice_speaker(speaker.map_or("", |m| m.display.as_str()).into());
-        let shown = ui.get_overlay() && ui.get_connected();
-        if !shown {
-            if self.overlay.window().is_visible() {
-                let _ = self.overlay.hide();
-            }
-            return;
-        }
-        let label = speaker.map(|s| s.display.as_str()).unwrap_or("语音已连接");
-        if let Some(room) = &self.room {
-            let name = room
-                .navigation
-                .iter()
-                .find(|l| l.id == Some(room.current))
-                .map_or("语音频道", |l| l.name.as_str());
-            let count = room
-                .members
-                .iter()
-                .filter(|m| m.member.channel == room.current)
-                .count();
-            self.overlay.set_channel(name.into());
-            self.overlay.set_detail(
-                format!(
-                    "{} 人  ·  {} 加入",
-                    count,
-                    self.joined_at.as_ref().map_or("—", |(_, t)| t.as_str())
-                )
-                .into(),
-            );
-        }
-        self.overlay.set_active(speaker.is_some());
-        self.overlay.set_speaker(label.into());
-        self.overlay.set_muted(ui.get_muted());
-        self.overlay.set_deaf(ui.get_deaf());
-        if !self.overlay.window().is_visible()
-            && crate::presentation::show_overlay(self.overlay.window()).is_err()
-        {
-            ui.set_overlay(false);
-            self.update_error("未能打开语音悬浮窗，请重试。");
         }
     }
     pub fn configure(&mut self) {
@@ -457,6 +412,12 @@ impl Controller {
         ui.set_history_title("".into());
         ui.set_reveal(false);
         ui.set_profile_saving(false);
+        if ui.get_panel() == 2 && panel != 2 {
+            self.fitting = None;
+            ui.set_fitting(false);
+            ui.set_fitting_dirty(false);
+            ui.set_outfit(Default::default());
+        }
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
@@ -494,8 +455,21 @@ impl Controller {
         }
     }
     pub fn action(&mut self, action: &str) {
+        if matches!(action, "leave" | "logout" | "mute" | "deaf") {
+            self.cancel_return();
+        }
         let ui = self.window.global::<State>();
         match action {
+            "minimize" => self.main_view.queue_hide(),
+            "fit" | "cancel-fit" if ui.get_panel() == 2 && !ui.get_applying() => {
+                self.fitting = (action == "fit").then(|| self.equipped.clone());
+                self.display_outfit();
+            }
+            "apply-fit" if ui.get_panel() == 2 && ui.get_fitting_dirty() && !ui.get_applying() => {
+                if let Some(ids) = &self.fitting {
+                    self.apply_outfit(ids.clone());
+                }
+            }
             "debug-export" | "debug-clear" | "debug-on" | "debug-off" => {
                 use rble_desktop::DebugAction;
                 self.dispatch(Command::Debug {
@@ -575,11 +549,37 @@ impl Controller {
             _ => {}
         }
     }
-    pub fn wear(&self, id: &str, direction: i32) {
-        if let Ok(id) = id.parse::<i64>()
-            && let Some(grant_ids) = view::equipment(&self.inventory, &self.equipped, id, direction)
-        {
-            self.dispatch(Command::Wear { grant_ids });
+    fn display_outfit(&self) {
+        let ui = self.window.global::<State>();
+        let selection = self.fitting.as_ref().unwrap_or(&self.equipped);
+        ui.set_fitting(self.fitting.is_some());
+        ui.set_fitting_dirty(selection != &self.equipped);
+        ui.set_outfit(view::outfit(&self.inventory, selection));
+        view::wardrobe(&ui, &self.inventory, selection);
+    }
+    fn apply_outfit(&self, grant_ids: Vec<i64>) {
+        if self.desktop.dispatch(Command::Wear { grant_ids }) {
+            self.window.global::<State>().set_applying(true);
+        } else {
+            self.update_error("暂时不能保存装扮，请重试。");
+        }
+    }
+    pub fn wear(&mut self, id: &str, direction: i32) {
+        let ui = self.window.global::<State>();
+        if ui.get_panel() != 2 || ui.get_applying() {
+            return;
+        }
+        let Ok(id) = id.parse::<i64>() else { return };
+        let current = self.fitting.as_ref().unwrap_or(&self.equipped);
+        let Some(ids) = view::equipment(&self.inventory, current, id, direction) else {
+            self.update_error("请检查装扮顺序，最多可同时佩戴 16 枚徽章。");
+            return;
+        };
+        if self.fitting.is_some() {
+            self.fitting = Some(ids);
+            self.display_outfit();
+        } else {
+            self.apply_outfit(ids);
         }
     }
     pub fn update(&mut self, event: Update) {
@@ -694,6 +694,7 @@ impl Controller {
                 }
             }
             Update::SignedOut => {
+                self.cancel_return();
                 crate::mentions::clear();
                 self.appearance(Default::default());
                 self.close_admin();
@@ -711,6 +712,7 @@ impl Controller {
                 self.shortcut.set(None);
                 self.float(false);
                 self.inbox = Default::default();
+                ui.set_details(false);
                 self.joined_at = None;
                 ui.set_browsing(-1);
                 ui.set_destination("".into());
@@ -747,7 +749,11 @@ impl Controller {
                 ui.set_members(ModelRc::default());
                 ui.set_lanes(ModelRc::default());
                 ui.set_inbox_query("".into());
-                ui.set_inbox_filter(0);
+                ui.set_inbox_filter(2);
+                ui.set_unread_channels(0);
+                ui.set_unread_direct(0);
+                ui.set_voice_people(ModelRc::default());
+                ui.set_voice_instance("".into());
                 ui.set_devices(ModelRc::default());
                 ui.set_wardrobe(ModelRc::default());
                 ui.set_can_view_ip(false);
@@ -769,6 +775,11 @@ impl Controller {
                 self.active.clear();
                 self.inventory.clear();
                 self.equipped.clear();
+                self.fitting = None;
+                ui.set_fitting(false);
+                ui.set_fitting_dirty(false);
+                ui.set_applying(false);
+                ui.set_outfit(Default::default());
                 self.account_id = 0;
                 self.audio = Options::listen_only();
                 self.open(0, None);
@@ -897,7 +908,9 @@ impl Controller {
             Update::Inventory { items, equipped } => {
                 self.inventory = items;
                 self.equipped = equipped;
-                view::wardrobe(&ui, &self.inventory, &self.equipped);
+                self.fitting = None;
+                ui.set_applying(false);
+                self.display_outfit();
             }
             Update::Voice { phase, room } => {
                 self.files.mute(phase != "offline");
@@ -928,7 +941,6 @@ impl Controller {
                 }
                 ui.set_phase(phase.into());
                 if phase == "offline" {
-                    self.schedule_install(3);
                     self.audio.muted = true;
                     ui.set_muted(true);
                     self.tray.set_mic(false);
@@ -936,17 +948,19 @@ impl Controller {
                 ui.set_connected(connected);
                 self.tray.set_connected(connected);
                 if !connected {
+                    self.active.clear();
                     self.press(false);
                     ui.set_current(-1);
                 }
                 self.room = room;
+                self.after_voice(phase);
                 self.render_people();
                 self.sync_shortcut();
                 self.refresh_overlay();
             }
             Update::Speaking { sessions } => {
                 self.active = sessions;
-                self.refresh_overlay();
+                self.refresh_speakers();
                 if self.visible {
                     view::speakers(&ui, &self.active);
                 }
@@ -963,7 +977,15 @@ impl Controller {
                     .into(),
                 );
             }
-            Update::Preferences { options } => {
+            Update::Preferences {
+                options,
+                resumable,
+                restored,
+                member_lists,
+            } => {
+                self.after_login(resumable, restored);
+                self.inbox.folded = member_lists.folded;
+                ui.set_details(member_lists.details);
                 ui.set_hotkey(
                     platform::CHOICES
                         .iter()
@@ -984,7 +1006,11 @@ impl Controller {
                 ui.set_output_index(o);
                 self.audio = options;
             }
-            Update::Community { items } => self.community(items),
+            Update::Community { items } => {
+                self.community(items);
+                self.after_directory();
+            }
+            Update::VoicePreview { destination, items } => self.voice_excerpt(destination, items),
             Update::Targets { request, items } => self.editor.choices(&ui, request, items),
             Update::Direct {
                 request,
@@ -1082,6 +1108,7 @@ impl Controller {
                 ui.set_message(message.into());
             }
             Update::Failure { message } => {
+                ui.set_applying(false);
                 let ui = self.active_ui();
                 ui.set_error(true);
                 ui.set_message(message.into());

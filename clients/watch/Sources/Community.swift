@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Network
 import Security
 
@@ -114,7 +115,11 @@ struct Room: Decodable, Hashable, Identifiable, Sendable {
 }
 
 struct RoomPreview: Decodable, Sendable {
-    struct Member: Decodable, Identifiable, Sendable { let id: Int64; let nickname: String }
+    struct Member: Decodable, Identifiable, Sendable {
+        let id: Int64
+        let nickname: String
+        let platform: String?
+    }
     let canJoin, canBrowse: Bool
     let announcement, latest: String
     let latestId: Int64?
@@ -165,7 +170,10 @@ struct WatchMessage: Decodable, Identifiable, Sendable {
         let card: Card?
     }
     let id, author, createdAt: Int64
+    let platform: String?
     let nickname: String
+    let avatarAssetId: Int64?
+    let equipment: WatchEquipment?
     let content: Content?
     let floor: Int?
     var summary: String {
@@ -283,6 +291,39 @@ struct WatchAPI: Sendable {
     private struct OK: Decodable { let ok: Bool }
     private struct Ticket: Decodable { let ticket: String }
     private struct Sent: Decodable { let id: Int64 }
+
+    func portraitBase(_ token: String) async throws -> URL {
+        struct Media: Decodable { let enabled: Bool; let publicBaseUrl: String? }
+        let media: Media = try await request("media", token: token)
+        guard media.enabled, let base = media.publicBaseUrl, base.utf8.count <= 2048,
+              let url = URL(string: base, encodingInvalidCharacters: false),
+              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { throw WatchFailure.invalid }
+        return url
+    }
+
+    func portrait(_ key: PortraitKey, base: URL, token: String) async throws -> CGImage {
+        let record: PortraitAsset = try await request("assets/\(key.id)", token: token)
+        let url = try record.validatedURL(for: key, base: base)
+        try Task.checkCancellation()
+        // Object storage gets no account header. Redirects and cookies are disabled.
+        var download = URLRequest(url: url)
+        download.networkServiceType = .background
+        let (stream, response) = try await Self.network.bytes(for: download)
+        let file = record.staticFile
+        guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 200,
+              http.mimeType == file.mime,
+              http.expectedContentLength == -1 || http.expectedContentLength == file.bytes else {
+            throw WatchFailure.invalid
+        }
+        var data = Data(capacity: file.bytes)
+        for try await byte in stream {
+            guard data.count < file.bytes else { throw WatchFailure.invalid }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        return try record.thumbnail(data)
+    }
 
     func logout(_ token: String) async throws {
         let _: OK = try await request("logout", method: "POST", token: token)

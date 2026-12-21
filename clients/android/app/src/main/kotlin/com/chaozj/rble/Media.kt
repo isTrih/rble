@@ -50,24 +50,41 @@ internal fun MediaPicker(avatar: Boolean, enabled: Boolean = true) {
 }
 
 @Composable
-internal fun LocalPicture(key: PictureKey, modifier: Modifier, fill: Boolean = false) {
+private fun previewBitmap(key: PictureKey): android.graphics.Bitmap? {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    if (!LocalMediaReady.current || !lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
+    if (!LocalMediaReady.current || !lifecycle.isAtLeast(Lifecycle.State.STARTED)) return null
     val bitmap by produceState<android.graphics.Bitmap?>(null, key) {
         value = null
         val path = MediaFiles.preview(key)
         if (path != null) value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }
     }
-    bitmap?.let { Image(it.asImageBitmap(), null, modifier, contentScale = if (fill) ContentScale.Crop else ContentScale.Fit) }
+    return bitmap
 }
 
 @Composable
-internal fun AttachmentTile(file: Attachment) {
+internal fun LocalPicture(key: PictureKey, modifier: Modifier, fill: Boolean = false) {
+    previewBitmap(key)?.let { Image(it.asImageBitmap(), null, modifier, contentScale = if (fill) ContentScale.Crop else ContentScale.Fit) }
+}
+
+@Composable
+internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false) {
     val key = file.picture
     if (key == null) {
         TextButton(onClick = { MediaFiles.open(file) }) {
             Glyph(R.drawable.ic_link_2, size = 17)
             Text(if (file.video) " 外部视频" else " 外部图片")
+        }
+    } else if (thumbnailOnly) {
+        val image = previewBitmap(key)
+        val shape = RoundedCornerShape(12.dp)
+        if (image != null) {
+            Image(image.asImageBitmap(), "图片", modifier = Modifier
+                .sizeIn(maxWidth = minOf(300, image.width).dp, maxHeight = minOf(272, image.height).dp)
+                .aspectRatio(image.width.toFloat() / image.height)
+                .clip(shape).clickable(onClickLabel = "打开图片") { MediaFiles.open(file) })
+        } else Box(Modifier.size(150.dp, 104.dp).clip(shape).background(colors.surfaceContainerLow)
+            .clickable(onClickLabel = "打开图片") { MediaFiles.open(file) }, contentAlignment = Alignment.Center) {
+            Glyph(R.drawable.ic_image, size = 26, color = colors.primary)
         }
     } else {
         Box(Modifier.fillMaxWidth().height(154.dp).clip(RoundedCornerShape(12.dp))

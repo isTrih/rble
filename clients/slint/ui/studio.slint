@@ -1,0 +1,244 @@
+import { ComboBox, ScrollView, TextEdit } from "std-widgets.slint";
+import { LineEdit, CheckBox } from "inputs.slint";
+import { State, StudioDesign } from "state.slint";
+import { SkinSource } from "ornaments.slint";
+import { Colors, Caption, Action, Field, Hint, Tool } from "controls.slint";
+import { StudioPreview } from "studio-preview.slint";
+
+component Tuner inherits Rectangle {
+    in property <string> label;
+    in property <string> field;
+    in property <bool> enabled;
+    in property <int> low;
+    in property <int> high:100;
+    in property <int> current;
+    in property <string> unit:"%";
+    function set(n:float) {
+        if enabled && round(n)!=current {State.catalog-action("tune:"+field,clamp(round(n),low,high)+"");}
+    }
+    height:33px;
+    accessible-role:slider;accessible-label:root.label;accessible-enabled:enabled;
+    accessible-value:current;accessible-value-minimum:low;accessible-value-maximum:high;
+    accessible-action-increment=>{root.set(current + 1);}
+    accessible-action-decrement=>{root.set(current - 1);}
+    HorizontalLayout {
+        spacing:9px;
+        Caption {width:66px;text:root.label;color:Colors.ink;font-size:14px;}
+        Rectangle {
+            horizontal-stretch:1;
+            Rectangle {
+                width:parent.width - 16px;height:5px;border-radius:2.5px;background:#dfe4f2;
+                Rectangle {x:0px;width:parent.width * clamp((root.current - root.low)/max(1,root.high - root.low),0,1);
+                    border-radius:2.5px;background:Colors.iris;
+                    Rectangle {width:16px;height:16px;x:parent.width - 8px;border-radius:8px;
+                        border-color:Colors.iris;border-width:touch.pressed || key.has-focus?5px:3px;background:white;}
+                }
+            }
+            key:=FocusScope {enabled:root.enabled;key-pressed(e)=>{
+                if e.text==Key.LeftArrow || e.text==Key.DownArrow {root.set(root.current - 1);return accept;}
+                if e.text==Key.RightArrow || e.text==Key.UpArrow {root.set(root.current + 1);return accept;}
+                return reject;
+            }}
+            touch:=TouchArea {
+                enabled:root.enabled;mouse-cursor:pointer;
+                function update(){root.set(root.low + (root.high - root.low)*(self.mouse-x - 8px)/max(1px,self.width - 16px));}
+                pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {key.focus();self.update();}}
+                moved=>{if self.pressed {self.update();}}
+            }
+        }
+        Caption {text:root.current+root.unit;width:64px;horizontal-alignment:right;color:Colors.iris;font-weight:580;}
+    }
+}
+
+component Swatches inherits VerticalLayout {
+    in property <string> label;
+    in property <string> field;
+    in property <string> code;
+    in property <bool> enabled;
+    function update(next:string) {
+        if !root.enabled { return; }
+        if field=="title" {State.catalog-color=next;}
+        State.catalog-action("tune:"+field,next);
+    }
+    spacing:6px;
+    HorizontalLayout {
+        height:35px;spacing:8px;
+        Caption {text:root.label;color:Colors.ink;font-size:14px;font-weight:600;horizontal-stretch:1;}
+        Rectangle {width:24px;Rectangle {height:24px;border-radius:8px;background:State.title-paint(root.code).ink;}}
+        input:=LineEdit {text:root.code;accessible-label:root.label;enabled:root.enabled;width:114px;
+            placeholder-text:"#RRGGBB";edited(text)=>{root.update(text);}}
+    }
+    changed code=>{if input.text!=root.code {input.text=root.code;}}
+    HorizontalLayout {
+        alignment:start;spacing:10px;height:29px;
+        for hex in ["#283453","#455AC3","#7546B3","#B33579","#B83D44","#A76006","#00856E","#236998"]: Rectangle {
+            width:29px;border-radius:14.5px;
+            border-width:1.5px;border-color:root.code==hex?State.title-paint(hex).ink:transparent;
+            Rectangle {width:21px;height:21px;border-radius:10.5px;background:State.title-paint(hex).ink;}
+            TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.update(hex);}
+                accessible-role:button;accessible-label:root.label+" "+hex;accessible-action-default=>{root.update(hex);}}
+        }
+    }
+}
+
+component Margins inherits VerticalLayout {
+    in property <string> label;
+    in property <string> field;
+    in property <bool> enabled;
+    in property <[int]> values;
+    in property <string> help;
+    spacing:5px;
+    HorizontalLayout {
+        height:22px;alignment:start;spacing:5px;
+        Caption {text:root.label;font-size:14px;font-weight:610;color:Colors.ink;}
+        Hint {help:root.help;}
+    }
+    HorizontalLayout {
+        spacing:8px;height:36px;
+        for name[i] in ["上","右","下","左"]: Rectangle {
+            horizontal-stretch:1;
+            HorizontalLayout {
+                spacing:3px;
+                Caption {text:name;font-size:12px;width:14px;}
+                LineEdit {
+                    private property <int> n:root.values[i];
+                    text:self.n+"";enabled:root.enabled;input-type:InputType.number;min-width:34px;
+                    accessible-label:root.label+" "+name;
+                    changed n=>{if self.text!=self.n+"" {self.text=self.n+"";}}
+                    changed has-focus=>{if !self.has-focus {self.text=self.n+"";}}
+                    edited(value)=>{if value!="" {State.catalog-action("tune:"+root.field+"."+i,value);}}
+                }
+            }
+        }
+    }
+}
+
+component ArtworkInputs inherits VerticalLayout {
+    in property <StudioDesign> design;
+    in property <bool> ready;
+    private property <int> slot:State.catalog-slot;
+    spacing:9px;
+    if State.catalog-kind==3 || State.catalog-kind==4: HorizontalLayout {
+        height:34px;spacing:4px;alignment:start;
+        Action {label:"主图";primary:root.slot==0;enabled:root.ready;height:32px;clicked=>{State.catalog-slot=0;}}
+        if State.catalog-kind==4: Action {label:root.design.corner?"角标":"添加角标";height:32px;
+            primary:root.slot==5;enabled:root.ready;clicked=>{State.catalog-slot=5;}}
+        if State.catalog-kind==3: HorizontalLayout {
+            spacing:4px;alignment:start;
+            for n in root.design.layers: Action {label:""+(n+1);height:32px;width:40px;primary:root.slot==n+1;
+                enabled:root.ready;clicked=>{State.catalog-slot=n+1;}}
+            if root.design.layers<4: Tool {label:"叠加图层";icon:@image-url("../../assets/lucide/plus.svg");selected:root.slot>root.design.layers;
+                enabled:root.ready;clicked=>{State.catalog-slot=root.design.layers+1;}}
+        }
+    }
+    HorizontalLayout {
+        spacing:8px;height:40px;
+        if !State.catalog-uploading: Action {
+            label:root.design.w==0?"选择图片":"更换图片";
+            enabled:root.ready && State.media-ready && !State.uploading && !State.avatar-busy;
+            clicked=>{State.choose("cosmetic");}
+        }
+        if State.catalog-uploading: Action {label:"取消上传";clicked=>{State.catalog-action("cancel-upload","");}}
+        Caption {text:State.catalog-uploading?"正在处理…":root.slot==5?"气泡角标":root.slot>0?"图层 "+root.slot:State.catalog-summary;horizontal-stretch:1;}
+        if root.slot>0 && root.slot<5 && root.slot<=root.design.layers: Tool {
+            label:"向下移一层";enabled:root.ready && root.slot>1;icon:@image-url("../../assets/lucide/arrow-down.svg");
+            clicked=>{State.catalog-action("tune:earlier","");}}
+        if root.slot>0 && root.slot<5 && root.slot<=root.design.layers: Tool {
+            label:"向上移一层";enabled:root.ready && root.slot<root.design.layers;icon:@image-url("../../assets/lucide/arrow-up.svg");
+            clicked=>{State.catalog-action("tune:later","");}}
+        if root.slot>0: Tool {label:"移除图层";danger:true;enabled:root.ready;
+            icon:@image-url("../../assets/lucide/trash-2.svg");clicked=>{State.catalog-action("tune:delete","");}}
+        Hint {help:"PNG、JPEG 或 WebP 直接上传到对象存储。动态 WebP 自动生成静态基图。保存后才会更新装扮库。";}
+    }
+    if root.design.w>0: VerticalLayout {
+        spacing:3px;
+        Tuner {label:"缩放";field:"scale";current:root.design.scale;low:5;high:200;enabled:root.ready;}
+        Tuner {label:"不透明度";field:"opacity";current:root.design.opacity;enabled:root.ready;}
+        Tuner {label:"水平偏移";field:"offset_x";unit:" px";current:root.design.dx;low:-self.high;high:max(1,floor(root.design.w/2));enabled:root.ready;}
+        Tuner {label:"垂直偏移";field:"offset_y";unit:" px";current:root.design.dy;low:-self.high;high:max(1,floor(root.design.h/2));enabled:root.ready;}
+        HorizontalLayout {
+            height:34px;
+            if root.design.animated: CheckBox {
+                text:"循环播放";enabled:root.ready;
+                private property <bool> value:root.design.looping;
+                checked:self.value;
+                changed value=>{self.checked=self.value;}
+                toggled=>{State.catalog-action("tune:looping",self.checked?"1":"0");}
+            }
+            Rectangle {horizontal-stretch:1;}
+            Action {label:"重置变换";size:13px;light:true;enabled:root.ready;clicked=>{State.catalog-action("tune:reset","");}}
+        }
+    }
+}
+
+export component AssetForm inherits VerticalLayout {
+    spacing:13px;
+    private property <bool> ready: !State.catalog-busy && !State.catalog-uploading && State.catalog-confirm=="";
+    private property <bool> image-required: State.catalog-kind!=1 || State.catalog-illustrated;
+    private property <bool> frozen;
+    private property <StudioDesign> design:State.catalog-design({
+        asset:State.catalog-asset,style:State.catalog-style,slot:State.catalog-slot,
+        kind:State.catalog-kind,illustrated:State.catalog-illustrated,
+        originals:State.catalog-originals,remote:cache.skin,local:State.catalog-local,
+    });
+    HorizontalLayout {
+        height:36px;spacing:12px;
+        Action {label:"返回列表";light:true;enabled:root.ready;clicked=>{State.catalog-action("back","");}}
+        Rectangle {horizontal-stretch:1;}
+        CheckBox {text:"上架";checked<=>State.catalog-active;enabled:root.ready;}
+        Action {label:"保存装扮";primary:true;
+            enabled:root.ready && root.design.issue=="" && (!root.image-required || State.catalog-asset!="") && State.catalog-name!="" && (State.catalog-kind!=1 || State.catalog-title!="");
+            clicked=>{State.catalog-action("save","");}}
+    }
+    HorizontalLayout {
+        spacing:20px;vertical-stretch:1;
+        ScrollView {
+            min-width:360px;preferred-width:420px;horizontal-stretch:11;content-width:self.visible-width;
+            VerticalLayout {
+                spacing:15px;padding-right:14px;alignment:start;
+                HorizontalLayout {
+                    spacing:10px;height:37px;
+                    Caption {text:"装扮类型";font-size:14px;font-weight:600;color:Colors.ink;horizontal-stretch:1;}
+                    ComboBox {width:172px;model:["徽章","头衔","头像","头像框","聊天气泡","资料卡背景","界面背景"];
+                        enabled:root.ready && !State.catalog-existing;
+                        current-index<=>State.catalog-kind;selected(value)=>{State.catalog-action("kind","");}}
+                }
+                HorizontalLayout {
+                    spacing:12px;
+                    Field {enabled:root.ready;caption:"名称";value<=>State.catalog-name;horizontal-stretch:1;placeholder:"给装扮起个名字";}
+                    Field {enabled:root.ready;caption:"排序";value<=>State.catalog-order;width:84px;}
+                }
+                if State.catalog-kind==1: VerticalLayout {
+                    spacing:11px;
+                    Field {enabled:root.ready;caption:"头衔文字";placeholder:"支持 Emoji";value<=>State.catalog-title;
+                        modified=>{State.catalog-action("tune:title","");}}
+                    Swatches {enabled:root.ready;label:"主题色";field:"title";code:State.catalog-color;}
+                    CheckBox {enabled:root.ready;text:"使用图片底板";checked<=>State.catalog-illustrated;}
+                }
+                if root.image-required: ArtworkInputs {design:root.design;ready:root.ready;}
+                if State.catalog-kind==4: VerticalLayout {
+                    spacing:15px;
+                    Margins {label:"九宫格边距";field:"insets";values:root.design.insets;enabled:root.ready;help:"按原图像素指定边框厚度。切到原图可查看拉伸分界线。";}
+                    Margins {label:"文字内边距";field:"padding";values:root.design.padding;enabled:root.ready;help:"桌面端按 0 到 32 像素显示。文字四周会保留基本阅读空间。";}
+                    Swatches {enabled:root.ready;label:"文字色";field:"text_color";code:root.design.ink;}
+                    Swatches {enabled:root.ready;label:"链接色";field:"link_color";code:root.design.link;}
+                }
+                Field {enabled:root.ready;caption:"说明";value<=>State.catalog-detail;placeholder:"可选";}
+                CheckBox {enabled:root.ready;text:"高级设置";checked<=>State.catalog-advanced;}
+                if State.catalog-advanced: VerticalLayout {
+                    spacing:8px;
+                    Caption {text:"样式 · JSON";}
+                    TextEdit {enabled:root.ready;text<=>State.catalog-style;height:148px;wrap:word-wrap;
+                        edited=>{if State.catalog-kind==1 {State.catalog-action("tune:read-title","");}}}
+                    if root.image-required: Caption {text:"素材与渲染参数 · JSON";}
+                    if root.image-required: TextEdit {enabled:root.ready;text<=>State.catalog-asset;height:164px;wrap:word-wrap;}
+                }
+            }
+        }
+        Rectangle {
+            min-width:315px;preferred-width:370px;max-width:442px;horizontal-stretch:9;
+            cache:=SkinSource {key:root.image-required?State.catalog-edit-key:"";frozen:root.frozen;}
+            StudioPreview {design:root.design;frozen<=>root.frozen;}
+        }
+    }
+}

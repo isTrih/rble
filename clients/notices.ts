@@ -41,6 +41,8 @@ export function notices(cwd:string, target:string, destination:string) {
   if(webp) parts.push("libwebp · https://chromium.googlesource.com/webm/libwebp/",
     ...["COPYING","PATENTS"].map(name=>readFileSync(join(dirname(webp.manifest_path),"vendor",name),"utf8")));
   if(target.endsWith("-android")) parts.push("AndroidX Media3 · https://github.com/androidx/media · Apache License 2.0");
+  if(own.some(pkg=>pkg.name==="webview2-com-sys")) parts.push(
+    "Microsoft Edge WebView2 Loader · Microsoft Corporation · https://aka.ms/webview2-license/");
   const neteq=own.find(pkg=>pkg.name==="neteq");
   if(!neteq) throw new Error("WebRTC time-stretch dependency missing.");
   parts.push("NetEq · WebRTC",readFileSync(join(dirname(neteq.manifest_path),"LICENSE-WEBRTC"),"utf8"));

@@ -369,6 +369,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                 items(room.people, key = { "peer${it.session}" }) { member ->
                     val speaking = member.session in state.speaking
                     val myself = room.session == member.session
+                    val peer = lane.people.firstOrNull { it.id == member.user }
                     Row(Modifier.fillMaxWidth().clickable(enabled = !myself && member.user != null) {
                         selected = member.user
                     }.padding(start = 20.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
@@ -378,12 +379,13 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(member.display, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                DeviceMark(peer?.platform)
                                 if (myself) Small("我", maxLines = 1)
                             }
                             Nameplate(member.worn)
                             if (member.location.isNotBlank()) Small(member.location)
                         }
-                        LinkBadge(lane.people.firstOrNull { it.id == member.user }?.quality)
+                        LinkBadge(peer?.quality)
                         if (member.volume != 100) Small("${member.volume}%")
                         when {
                             speaking -> Glyph(R.drawable.ic_audio_lines, "正在说话", color = colors.tertiary)
@@ -398,6 +400,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Monogram(person.name, size = 36)
                         Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        DeviceMark(person.platform)
                         LinkBadge(person.quality)
                     }
                 }

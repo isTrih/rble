@@ -18,6 +18,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -34,20 +36,41 @@ import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun pictureBounds(view: IntSize, image: IntSize, scale: Float, pan: Offset): Rect {
+    val factor = minOf(view.width.toFloat() / image.width, view.height.toFloat() / image.height) * scale
+    val halfX = image.width * factor / 2
+    val halfY = image.height * factor / 2
+    val center = Offset(view.width * .5f, view.height * .5f) + pan
+    return Rect(center.x - halfX, center.y - halfY, center.x + halfX, center.y + halfY)
+}
+
+private fun Offset.clamped(view: IntSize, pixels: IntSize, scale: Float): Offset {
+    val bounds = pictureBounds(view, pixels, scale, Offset.Zero)
+    val dx = (-bounds.left).coerceAtLeast(0f)
+    val dy = (-bounds.top).coerceAtLeast(0f)
+    return Offset(x.coerceIn(-dx, dx), y.coerceIn(-dy, dy))
+}
+
 @Composable
-private fun ZoomPicture(path: String) {
+private fun ZoomPicture(path: String, close: () -> Unit) {
     val bitmap by produceState<android.graphics.Bitmap?>(null, path) {
         value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }
     }
     val image = bitmap ?: return
     var scale by remember(path) { mutableFloatStateOf(1f) }
     var pan by remember(path) { mutableStateOf(Offset.Zero) }
+    val pixels = IntSize(image.width, image.height)
     Image(image.asImageBitmap(), "图片预览", contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize()
             .pointerInput(path) {
-                detectTapGestures(onDoubleTap = { point ->
-                    scale = if (scale > 1f) 1f else 2.5f
-                    pan = (Offset(size.width * .5f, size.height * .5f) - point) * (scale - 1f)
+                detectTapGestures(onTap = { point ->
+                    if (point !in pictureBounds(size, pixels, scale, pan)) close()
+                }, onDoubleTap = { point ->
+                    if (point in pictureBounds(size, pixels, scale, pan)) {
+                        scale = if (scale > 1f) 1f else 2.5f
+                        pan = ((Offset(size.width * .5f, size.height * .5f) - point) * (scale - 1f))
+                            .clamped(size, pixels, scale)
+                    }
                 })
             }
             .pointerInput(path) {
@@ -55,10 +78,8 @@ private fun ZoomPicture(path: String) {
                     val next = (scale * zoom).coerceIn(1f, 6f)
                     val relative = center - Offset(size.width * .5f, size.height * .5f)
                     val moved = (pan - relative) * (next / scale) + relative + delta
-                    val x = size.width * (next - 1f) * .5f
-                    val y = size.height * (next - 1f) * .5f
                     scale = next
-                    pan = Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y))
+                    pan = moved.clamped(size, pixels, next)
                 }
             }
             .graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y })
@@ -118,7 +139,7 @@ internal fun MediaViewer(state: CallState) {
                 val progress = MediaFiles.progress
                 when {
                     path != null && video -> key(path) { Clip(path, state.inCall || share) }
-                    path != null -> ZoomPicture(path)
+                    path != null -> ZoomPicture(path, close)
                     progress != null -> CircularProgressIndicator(progress = { progress })
                     else -> CircularProgressIndicator()
                 }

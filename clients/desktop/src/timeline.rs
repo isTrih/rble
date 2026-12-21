@@ -118,6 +118,7 @@ pub struct ReadingPosition {
 
 pub(super) struct Selection {
     pub current: watch::Sender<Option<Destination>>,
+    pub preview: watch::Sender<Option<Destination>>,
     positions: RefCell<VecDeque<(Destination, ReadingPosition)>>,
     mentions: RefCell<VecDeque<(Destination, i64)>>,
 }
@@ -126,6 +127,7 @@ impl Selection {
     pub fn new() -> Self {
         Self {
             current: watch::Sender::new(None),
+            preview: watch::Sender::new(None),
             positions: RefCell::default(),
             mentions: RefCell::default(),
         }
@@ -144,6 +146,15 @@ impl Selection {
         };
         self.positions.borrow_mut().retain(|(d, _)| can_read(d));
         self.mentions.borrow_mut().retain(|(d, _)| can_read(d));
+        self.preview.send_if_modified(|target| {
+            target
+                .take_if(|d| {
+                    !places
+                        .iter()
+                        .any(|p| visible(p, d) && p.mode == Mode::Mixed)
+                })
+                .is_some()
+        });
         self.current.send_if_modified(|current| {
             current
                 .take_if(|d| !places.iter().any(|p| visible(p, d)))
@@ -807,6 +818,36 @@ mod tests {
         }
     }
     #[test]
+    fn voice_excerpts_are_bounded_and_exclude_withdrawals_and_private_conversations() {
+        let mut view = page(1, &[1, 2, 3, 4, 5]);
+        for message in &mut view.messages {
+            if message.id == 4 {
+                continue;
+            }
+            message.content = Some(chat::Content {
+                text: "not the markdown source".into(),
+                runs: vec![chat::Run {
+                    text: format!("   消息\n  {}", message.id),
+                    url: Some("https://example.org/".into()),
+                    ..Default::default()
+                }],
+                card: None,
+                attachments: vec![],
+            });
+        }
+        let excerpts = super::super::excerpts;
+        let result = excerpts(&view);
+        assert_eq!(
+            result.iter().map(|row| row.1.as_str()).collect::<Vec<_>>(),
+            ["消息 2", "消息 3", "消息 5"]
+        );
+        for mode in [Mode::Direct, Mode::Forum, Mode::VoiceOnly] {
+            view.channel.profile.mode = mode;
+            assert!(excerpts(&view).is_empty());
+        }
+    }
+
+    #[test]
     fn reading_is_bounded_to_a_session_instance_topic_and_authorized_rows() {
         let marks = Selection::new();
         let mut dest = Destination {
@@ -848,10 +889,12 @@ mod tests {
         marks.restrict(std::slice::from_ref(&place));
         assert_eq!(marks.read(&dest).unwrap().offset, 42);
         marks.current.send_replace(Some(dest.clone()));
+        marks.preview.send_replace(Some(dest.clone()));
         place.mode = Mode::VoiceOnly;
         marks.restrict(std::slice::from_ref(&place));
         assert!(marks.read(&dest).is_none());
         assert!(marks.current.borrow().is_some());
+        assert!(marks.preview.borrow().is_none());
         place.mode = Mode::Mixed;
         marks.remember(&dest, &view, Some(6), 12);
         place.preview.can_browse = false;

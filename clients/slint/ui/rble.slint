@@ -1,47 +1,62 @@
+import { WindowFrame } from "chrome.slint";
 import { NewChat } from "editor.slint";
 import { MediaViewer } from "viewer.slint";
 import { Lounge } from "lounge.slint";
 import { Palette } from "std-widgets.slint";
-import { About, Confirm } from "overlays.slint";
+import { About, Confirm, UpdateDialog } from "overlays.slint";
 import { State } from "state.slint";
 export { Reading, Tester } from "check.slint";
 export { LoginWindow } from "signin.slint";
-export { VoiceWindow } from "overlays.slint";
+export { VoiceWindow } from "voice.slint";
 export { AdminWindow } from "management.slint";
 export { Console, PermissionRow, AdminSection } from "access.slint";
-export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, Post, Attachment, ArtworkLayer, Skin, State } from "state.slint";
+export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, Post, Attachment, ArtworkLayer, Skin, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
 
 export component MainWindow inherits Window {
     title:"Rble";
     icon:State.brand;
     min-width:964px; min-height:626px; preferred-width:1160px; preferred-height:744px;
-    background:white;
+    background:transparent;no-frame:true;resize-border-width:6px;
     default-font-size:14px;
     default-font-family:State.theme-font;
     init=>{Palette.color-scheme=ColorScheme.light;}
-    if State.signed-in: FocusScope {
-        focus-on-tab-navigation:false;
-        init=>{self.focus();}
-        capture-key-pressed(e)=>{
-            if e.text==Key.Escape && State.account-menu {State.account-menu=false;return accept;}
-            if e.text==Key.Escape && State.details && !State.viewer && State.pending-link=="" {
-                State.details=false;return accept;
+    // A borderless NSWindow can minimize without a resize or occlusion event.
+    changed minimized => { if self.minimized {State.action("minimize");} }
+    private property <bool> players:State.players-enabled;
+    changed players=>{if self.players {State.arrange-players();}else{State.clear-players();}}
+    WindowFrame {
+        tray:true;zoomed<=>root.maximized;iconic<=>root.minimized;dismiss=>{root.close();}
+        if State.signed-in: FocusScope {
+            focus-on-tab-navigation:false;
+            init=>{self.focus();}
+            // Closing a transient view destroys its focus item, including after
+            // restoring the tray window. Keep the global shortcuts reachable.
+            private property <bool> covered:!State.painting || State.viewer || State.new-chat ||
+                State.about || State.confirm-logout || State.removing!="" || State.discard!="" ||
+                State.pending-link!="" || State.panel!=0 || State.update-open;
+            changed covered=>{if !self.covered {self.focus();}}
+            capture-key-pressed(e)=>{
+                if e.text==Key.Escape && State.account-menu {State.account-menu=false;return accept;}
+                if e.text==Key.Escape && State.details && !State.finding && State.panel==0 && !State.viewer && !State.new-chat && !State.about && !State.picker && State.pending-link=="" {
+                    State.show-details(false);return accept;
+                }
+                if !State.account-menu && State.can-find && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="f" {
+                    State.post("show-find","");return accept;
+                }
+                return reject;
             }
-            if !State.account-menu && State.can-find && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="f" {
-                State.details=false;State.post("show-find","");return accept;
+            key-pressed(e)=>{
+                if e.text==Key.Escape && State.can-find && State.finding {
+                    State.post("close-find","");self.focus();return accept;
+                }
+                return reject;
             }
-            return reject;
+            Lounge {}
         }
-        key-pressed(e)=>{
-            if e.text==Key.Escape && State.can-find && State.finding {
-                State.post("close-find","");self.focus();return accept;
-            }
-            return reject;
-        }
-        Lounge {}
+        if State.new-chat: NewChat {}
+        if State.viewer: MediaViewer {}
+        if State.about: About {}
+        if State.confirm-logout || State.removing!="" || State.discard!="" || State.pending-link!="": Confirm {}
+        if State.update-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="" && State.pending-link=="": UpdateDialog {}
     }
-    if State.new-chat: NewChat {}
-    if State.viewer: MediaViewer {}
-    if State.about: About {}
-    if State.confirm-logout || State.removing!="" || State.discard!="" || State.pending-link!="": Confirm {}
 }

@@ -4,25 +4,6 @@ export struct Piece {
     picture: image,
     emoji: bool,
 }
-export struct Lane {
-    id: int,
-    label: string,
-    activity: string,
-    depth: int,
-    browse: bool,
-    forum: bool,
-    hint: string,
-    draft: bool,
-    unread: int,
-    direct: bool,
-    mentions: int,
-    mention-topic: string,
-    count: int,
-    enter: bool,
-    heading: bool,
-    voice-only: bool,
-    avatar: string,
-}
 export struct Discussion {
     key: string, title: string, tags: string, summary: string, detail: string,
     pinned: bool, locked: bool, archived: bool, draft: bool,
@@ -36,6 +17,19 @@ export struct Skin {
     playable: bool, loaded-motion: bool,
     top: int, right: int, bottom: int, left: int,
     ink: color, link: color, fade-from: color, fade-to: color,
+}
+// The editor only accepts decoded images from the authorized cache or a
+// completed local upload. JSON edits can never initiate media downloads.
+export struct StudioArt { key: string, art: ArtworkLayer }
+export struct StudioInput {
+    asset: string, style: string, slot: int, kind: int, illustrated: bool,
+    originals: [string], remote: Skin, local: [StudioArt],
+}
+export struct StudioDesign {
+    skin: Skin, raw: ArtworkLayer, w: int, h: int,
+    opacity: int, scale: int, dx: int, dy: int, looping: bool, animated: bool,
+    layers: int, corner: bool, insets: [int], padding: [int],
+    ink: string, link: string, issue: string,
 }
 export struct TitlePaint { ink: color, surface: color }
 export struct Labels {
@@ -57,6 +51,7 @@ export struct Connection {
     details: string,
 }
 export struct Member {
+    platform: string,
     connection: Connection,
     picture: string,
     labels: Labels,
@@ -72,6 +67,27 @@ export struct Member {
     mine: bool,
     talking: bool,
     volume: int,
+}
+export struct Lane {
+    id: int, instance: string, people: [Member], initial: string,
+    label: string,
+    activity: string,
+    depth: int,
+    browse: bool,
+    forum: bool,
+    hint: string,
+    announcement: string,
+    draft: bool,
+    unread: int,
+    direct: bool,
+    mentions: int,
+    mention-topic: string,
+    count: int,
+    enter: bool,
+    heading: bool,
+    folded: bool,
+    voice-only: bool,
+    avatar: string,
 }
 export struct ListRow {
     key: string,
@@ -89,6 +105,7 @@ export struct WardrobeRow {
 export struct Post {
     day: string,
     grouped: bool,
+    platform: string,
     edited: bool,
     picture: string,
     files: [Attachment],
@@ -101,6 +118,7 @@ export struct Post {
     owner: bool,
     read: string,
     body: styled-text,
+    players: [string],
     emoji-line: string,
     simple: bool,
     plain: string,
@@ -115,6 +133,7 @@ export struct Post {
     pin-summary: string,
 }
 export global State {
+    in-out property <bool> apple;
     // Account details are projected from rble-core. No session token is exposed.
     in-out property <string> host: "chat.trih.top";
     in-out property <bool> busy;
@@ -148,6 +167,12 @@ export global State {
     in-out property <string> build-label: "Rble";
     in-out property <string> update-label: "检查更新";
     in-out property <string> update-note;
+    in-out property <string> update-version;
+    in-out property <int> update-progress: -1;
+    in-out property <bool> update-open;
+    in-out property <bool> update-automatic;
+    in-out property <bool> update-remembered;
+    callback defer-update();
     in-out property <bool> updating;
     in-out property <bool> update-ready;
     in-out property <bool> update-required;
@@ -157,8 +182,8 @@ export global State {
     in-out property <string> removing;
     in-out property <bool> reveal;
     in-out property <bool> online;
-    in-out property <color> accent: #246eae;
-    in-out property <color> tint: #e1effd;
+    in-out property <color> accent: #5063d6;
+    in-out property <color> tint: #eaefff;
     in-out property <string> welcome;
     in-out property <string> theme-font;
     in-out property <bool> member-quality:true;
@@ -201,13 +226,21 @@ export global State {
     in-out property <string> local-drops;
     in-out property <[Lane]> lanes;
     in-out property <string> inbox-query;
-    in-out property <int> inbox-filter;
+    in-out property <int> inbox-filter:2;
+    in-out property <int> unread-direct;
+    in-out property <int> unread-channels;
+    in-out property <[Member]> voice-people;
+    in-out property <string> voice-instance;
     callback filter-inbox();
     in-out property <[Member]> members;
     in-out property <[ListRow]> devices;
     in-out property <[ListRow]> history;
     in-out property <bool> more-history;
     in-out property <[WardrobeRow]> wardrobe;
+    in-out property <bool> fitting;
+    in-out property <bool> fitting-dirty;
+    in-out property <bool> applying;
+    in-out property <Labels> outfit;
     in-out property <string> history-title;
     in-out property <bool> audio-devices-loaded;
     in-out property <[string]> inputs: ["系统默认"];
@@ -302,7 +335,10 @@ export global State {
     in-out property <string> catalog-style;
     in-out property <string> catalog-asset;
     in-out property <string> catalog-summary;
-    in-out property <image> catalog-preview;
+    in-out property <int> catalog-slot;
+    in-out property <[string]> catalog-originals;
+    in-out property <[StudioArt]> catalog-local;
+    pure callback catalog-design(StudioInput) -> StudioDesign;
     callback catalog-action(string,string);
     in-out property <bool> ext-plugins;
     in-out property <bool> ext-busy;
@@ -373,6 +409,10 @@ export global State {
     in-out property <[string]> emojis;
     in-out property <bool> picker;
     in-out property <bool> details;
+    callback member-list(string,bool);
+    public function show-details(open:bool) {
+        if details!=open { details=open;member-list("",open); }
+    }
     in-out property <string> server-label;
     in-out property <[ListRow]> admin-rows;
     in-out property <string> managed;
@@ -388,6 +428,7 @@ export global State {
     in-out property <int> new-count;
     in-out property <string> target-key;
     in-out property <int> target-index: -1;
+    in-out property <int> target-offset;
     in-out property <bool> restoring;
     in-out property <string> reading-key;
     in-out property <int> reading-offset;
@@ -411,6 +452,15 @@ export global State {
     callback choose(string);
     callback file(string,string);
     callback submit();
+    // A frame is requested only by visible rows. No idle redraw loop.
+    in-out property <bool> has-players;
+    in-out property <bool> player-unavailable;
+    in-out property <int> player-sample;
+    out property <bool> players-enabled:has-players && painting && !playing && can-find &&
+        !picker && !account-menu && !update-open;
+    callback arrange-players();
+    callback clear-players();
+    callback player-frame(string,string,length,length,length,length,length,length);
     callback post(string,string);
     callback volume(int,int);
     callback launch(string);

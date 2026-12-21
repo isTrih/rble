@@ -9,6 +9,31 @@ use serde_json::{Value, json};
 pub struct ImportedCosmetic {
     pub asset: Value,
     pub preview: Option<PathBuf>,
+    #[serde(skip)]
+    animation: Option<(PathBuf, PathBuf)>,
+}
+
+impl ImportedCosmetic {
+    /// Run on the artwork worker. Only read cache entries produced by the
+    /// validated upload. An edited object key must never become a local path.
+    pub fn artwork(&self) -> Option<Artwork> {
+        let motion = self
+            .animation
+            .as_ref()
+            .and_then(|(png, times)| Motion::read(png, times));
+        Some(Artwork {
+            path: self.preview.clone()?,
+            width: self.asset["width"].as_u64()?.try_into().ok()?,
+            height: self.asset["height"].as_u64()?.try_into().ok()?,
+            scale: 1.,
+            dx: 0.,
+            dy: 0.,
+            opacity: 1.,
+            looping: self.asset["render"]["looping"] == true,
+            can_animate: self.animation.is_some(),
+            motion,
+        })
+    }
 }
 
 fn prepare_cosmetic(path: &Path) -> Result<Picture> {
@@ -102,7 +127,22 @@ impl Session {
             .upload_cache
             .as_deref()
             .map(|folder| folder.join(format!("{}-160.png", base.metadata.sha256)));
-        Ok(ImportedCosmetic { asset, preview })
+        let animation =
+            self.upload_cache
+                .as_deref()
+                .zip(media.objects.get(1))
+                .map(|(dir, object)| {
+                    let hash = &object.metadata.sha256;
+                    (
+                        dir.join(format!("{hash}-motion.png")),
+                        dir.join(format!("{hash}-motion.json")),
+                    )
+                });
+        Ok(ImportedCosmetic {
+            asset,
+            preview,
+            animation,
+        })
     }
 }
 

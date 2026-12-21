@@ -2,7 +2,18 @@
 //! connection histories, authorization data, passwords, tickets or member IPs.
 use crate::{Device, Error, Result, ServerAddress};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
+
+/// Local presentation only. Keep no roster, member names or chat content.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct MemberLists {
+    pub details: bool,
+    pub folded: BTreeSet<String>,
+}
 
 pub struct Cache(Connection);
 impl Cache {
@@ -27,6 +38,10 @@ impl Cache {
                 host TEXT NOT NULL, listener INTEGER NOT NULL, member INTEGER NOT NULL,
                 percent INTEGER NOT NULL CHECK(percent BETWEEN 0 AND 200),
                 PRIMARY KEY(host,listener,member)
+            ) STRICT, WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS member_list_preferences(
+                host TEXT NOT NULL, listener INTEGER NOT NULL, instance TEXT NOT NULL,
+                PRIMARY KEY(host,listener,instance)
             ) STRICT, WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS audio_preferences(
                 host TEXT NOT NULL, listener INTEGER NOT NULL, settings TEXT NOT NULL,
@@ -105,6 +120,44 @@ impl Cache {
             .map_err(|_|Error::Cache)?;
         Ok(())
     }
+    /// Store deviations from the defaults. The empty key denotes the open
+    /// detail pane. Channel instances denote collapsed inline rosters.
+    pub fn member_lists(&self, server: &ServerAddress, listener: i64) -> Result<MemberLists> {
+        let mut q = self
+            .0
+            .prepare("SELECT instance FROM member_list_preferences WHERE host=? AND listener=?")
+            .map_err(|_| Error::Cache)?;
+        let mut folded = q
+            .query_map(params![server.host(), listener], |r| r.get::<_, String>(0))
+            .and_then(|rows| rows.collect::<rusqlite::Result<BTreeSet<_>>>())
+            .map_err(|_| Error::Cache)?;
+        Ok(MemberLists {
+            details: folded.remove(""),
+            folded,
+        })
+    }
+
+    pub fn set_member_list(
+        &self,
+        server: &ServerAddress,
+        listener: i64,
+        channel: Option<&str>,
+        expanded: bool,
+    ) -> Result<()> {
+        if channel.is_some_and(|s| s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(Error::Protocol);
+        }
+        let sql = if expanded == channel.is_some() {
+            "DELETE FROM member_list_preferences WHERE host=? AND listener=? AND instance=?"
+        } else {
+            "INSERT OR IGNORE INTO member_list_preferences(host,listener,instance) VALUES(?,?,?)"
+        };
+        self.0
+            .execute(sql, params![server.host(), listener, channel.unwrap_or("")])
+            .map_err(|_| Error::Cache)?;
+        Ok(())
+    }
+
     pub fn levels(&self, server: &ServerAddress, listener: i64) -> Result<BTreeMap<u32, u16>> {
         let mut q = self
             .0
@@ -244,6 +297,39 @@ mod tests {
         db.0.execute("UPDATE client_config SET snapshot='{}'", [])
             .unwrap();
         assert!(db.client_config(&host, 1, &d, 49).unwrap().is_none());
+    }
+    #[test]
+    fn member_lists_survive_reopening_and_are_scoped_to_the_local_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("client.sqlite");
+        let host = ServerAddress::default();
+        let instance = "0123456789abcdef0123456789abcdef";
+        let db = Cache::open(&file).unwrap();
+        db.set_member_list(&host, 1, None, true).unwrap();
+        db.set_member_list(&host, 1, Some(instance), false).unwrap();
+        assert!(db.set_member_list(&host, 1, Some(""), true).is_err());
+        drop(db);
+        let db = Cache::open(&file).unwrap();
+        assert_eq!(
+            db.member_lists(&host, 1).unwrap(),
+            MemberLists {
+                details: true,
+                folded: BTreeSet::from([instance.to_owned()])
+            }
+        );
+        for (server, user) in [
+            (&host, 2),
+            (&ServerAddress::new("other.invalid").unwrap(), 1),
+        ] {
+            assert_eq!(
+                db.member_lists(server, user).unwrap(),
+                MemberLists::default()
+            );
+        }
+        db.set_member_list(&host, 1, Some(instance), true).unwrap();
+        assert!(db.member_lists(&host, 1).unwrap().details);
+        db.set_member_list(&host, 1, None, false).unwrap();
+        assert_eq!(db.member_lists(&host, 1).unwrap(), MemberLists::default());
     }
     #[test]
     fn levels_are_isolated_by_server_listener_and_stable_member_id() {

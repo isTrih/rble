@@ -1,85 +1,9 @@
-import { ComboBox, TextEdit, LineEdit, ListView, ScrollView, CheckBox } from "std-widgets.slint";
-import { Action, Caption, Colors, Field, Hint, Rich } from "controls.slint";
+import { ListView } from "std-widgets.slint";
+import { LineEdit } from "inputs.slint";
+import { Action, Caption, Colors, Hint, Rich } from "controls.slint";
 import { State } from "state.slint";
 import { Ornament } from "ornaments.slint";
-
-component AssetForm inherits VerticalLayout {
-    spacing:12px;
-    private property <bool> ready: !State.catalog-busy && !State.catalog-uploading && State.catalog-confirm=="";
-    private property <bool> image-required: State.catalog-kind != 1 || State.catalog-illustrated;
-    HorizontalLayout {
-        height:35px;spacing:12px;
-        Action {label:"返回列表";light:true;enabled:root.ready;clicked=>{State.catalog-action("back","");}}
-        Rectangle {horizontal-stretch:1;}
-        CheckBox {text:"上架";checked<=>State.catalog-active;enabled:root.ready;}
-        Action {label:"保存装扮";primary:true;
-            enabled:root.ready && (!root.image-required || State.catalog-asset!="") && State.catalog-name!="" && (State.catalog-kind!=1 || State.catalog-title!="");
-            clicked=>{State.catalog-action("save","");}}
-    }
-    ScrollView {
-        VerticalLayout {
-            spacing:15px;padding-right:12px;alignment:start;
-            HorizontalLayout {
-                spacing:10px;height:80px;
-                if !root.image-required: Rectangle {
-                    horizontal-stretch:1;border-radius:12px;
-                    background:State.title-paint(State.catalog-color).surface;
-                    Rich {x:12px;width:max(parent.width - 24px, 0px);height:parent.height;
-                        value: State.catalog-title==""?"头衔预览":State.catalog-title;
-                        ink:State.title-paint(State.catalog-color).ink;size:15px;weight:620;}
-                }
-                if root.image-required: Rectangle {width:80px;border-radius:14px;background:Colors.base;clip:true;
-                    if State.catalog-preview.width>0: Image {width:parent.width;height:parent.height;source:State.catalog-preview;image-fit:contain;}
-                    if State.catalog-edit-key!="": Ornament {key:State.catalog-edit-key;}
-                }
-                if root.image-required: VerticalLayout {spacing:5px;alignment:center;
-                    HorizontalLayout {alignment:start;spacing:7px;height:35px;
-                        if !State.catalog-uploading: Action {label:State.catalog-asset==""?"选择图片":"更换图片";
-                            enabled:root.ready && State.media-ready && !State.uploading && !State.avatar-busy;
-                            clicked=>{State.choose("cosmetic");}}
-                        if State.catalog-uploading: Action {label:"取消上传";light:true;clicked=>{State.catalog-action("cancel-upload","");}}
-                        Hint {help:"选择 PNG、JPEG 或 WebP 后直传至对象存储。动态 WebP 会自动生成首帧。保存后才会更新装扮库。";}
-                    }
-                    Caption {text:State.catalog-uploading?"正在处理…":State.catalog-summary;}
-                }
-                VerticalLayout {alignment:center;spacing:7px;width:158px;
-                    Caption {text:"装扮类型";}
-                    ComboBox {model:["徽章","头衔","头像","头像框","聊天气泡","资料卡背景","界面背景"];
-                        enabled:root.ready && !State.catalog-existing;
-                        current-index<=>State.catalog-kind;selected(value)=>{State.catalog-action("kind","");}}
-                }
-            }
-            HorizontalLayout {spacing:12px;
-                Field {enabled:root.ready;caption:"名称";value<=>State.catalog-name;horizontal-stretch:1;}
-                Field {enabled:root.ready;caption:"排序";value<=>State.catalog-order;width:94px;}
-            }
-            if State.catalog-kind==1: VerticalLayout {
-                spacing:8px;
-                HorizontalLayout {spacing:12px;
-                    Field {enabled:root.ready;caption:"头衔文字";value<=>State.catalog-title;horizontal-stretch:1;}
-                    Field {enabled:root.ready;caption:"主题色 · #RRGGBB";value<=>State.catalog-color;width:146px;}
-                }
-                HorizontalLayout {spacing:8px;alignment:start;height:32px;
-                    for hex in ["#394CC2","#007967","#A04007","#AD3457","#8343AE","#37475E"]: Rectangle {
-                        width:30px;height:30px;border-radius:15px;background:State.title-paint(hex).ink;
-                        TouchArea {enabled:root.ready;mouse-cursor:pointer;clicked=>{State.catalog-color=hex;}
-                            accessible-role:button;accessible-label:"主题色 "+hex;}
-                    }
-                    CheckBox {enabled:root.ready;text:"使用图片底板";checked<=>State.catalog-illustrated;}
-                }
-            }
-            Field {enabled:root.ready;caption:"说明";value<=>State.catalog-detail;}
-            CheckBox {enabled:root.ready;text:"高级设置";checked<=>State.catalog-advanced;}
-            if State.catalog-advanced: VerticalLayout {
-                spacing:8px;
-                Caption {text:"样式 · JSON";}
-                TextEdit {enabled:root.ready;text<=>State.catalog-style;height:125px;wrap:word-wrap;}
-                if root.image-required: Caption {text:"素材与渲染参数 · JSON";}
-                if root.image-required: TextEdit {enabled:root.ready;text<=>State.catalog-asset;height:155px;wrap:word-wrap;}
-            }
-        }
-    }
-}
+import { AssetForm } from "studio.slint";
 
 export component CatalogAdmin inherits VerticalLayout {
     spacing:12px;

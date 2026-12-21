@@ -36,6 +36,8 @@ final class WatchCall: NSObject, ConversationManagerDelegate {
     private(set) var transport = "正在连接"
     private(set) var recordingAllowed = false
     var error: WatchFailure?
+    var showingControls = false
+    var playback: (frames: Int, shortages: UInt64)? { native?.playback }
 
     @ObservationIgnored private let requests = SystemRequests()
     @ObservationIgnored private var callID: UUID?
@@ -75,8 +77,11 @@ final class WatchCall: NSObject, ConversationManagerDelegate {
         self.recordingAllowed = microphone
         error = nil
         callID = id
-        transport = "正在启动通话"
-        let handle = Handle(type: .generic, value: room.instance, displayName: room.title)
+        transport = "正在加入频道"
+        showingControls = true
+        // The watch's compact system UI can show the raw handle, ignoring
+        // displayName. The opaque channel instance belongs only in API calls.
+        let handle = Self.channelHandle(room)
         let action = StartConversationAction(conversationUUID: id, handles: [handle], isVideo: false)
         timeout = Task {
             try? await Task.sleep(for: .seconds(22))
@@ -91,6 +96,18 @@ final class WatchCall: NSObject, ConversationManagerDelegate {
             reset()
             throw Self.requestFailure(error as NSError)
         }
+    }
+
+    private static func channelHandle(_ room: Room) -> Handle {
+        let title = room.title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let label = title.isEmpty || title == room.instance ? "Rble 语音" : "Rble · " + String(title.prefix(48))
+        return Handle(type: .generic, value: label, displayName: label)
+    }
+
+    private func updateName() {
+        guard let room else { return }
+        let handle = Self.channelHandle(room)
+        report(.conversationUpdated(.init(members: [handle], activeRemoteMembers: [handle])))
     }
 
     // LiveCommunicationKit may forward an underlying system transaction error.
@@ -171,6 +188,7 @@ final class WatchCall: NSObject, ConversationManagerDelegate {
             if started == nil {
                 started = .now
                 timeout?.cancel()
+                updateName()
                 report(.conversationConnected(.now))
                 // Keep the system's microphone switch in sync with our muted default.
                 if muted { setMuted(true) }
@@ -242,6 +260,7 @@ final class WatchCall: NSObject, ConversationManagerDelegate {
     }
 
     private func reset() {
+        showingControls = false
         dropLink()
         timeout?.cancel()
         reconnect?.cancel()
@@ -312,6 +331,7 @@ final class WatchCall: NSObject, ConversationManagerDelegate {
                 accepted = true
                 transport = "正在启用音频"
                 start.fulfill(dateStarted: .now)
+                updateName()
                 report(.conversationStartedConnecting(.now))
                 startAudioIfReady()
             } catch {

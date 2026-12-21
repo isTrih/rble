@@ -149,8 +149,12 @@ private fun BadgeLabel(badge: Emblem, more: Int) {
 }
 
 @Composable
-internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean,
+internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean, bare: Boolean = false,
     content: @Composable ColumnScope.(Decoration?) -> Unit) {
+    if (bare) {
+        Column { content(null) }
+        return
+    }
     val image = decoration(key)?.takeIf { !forum && it.padding.size == 4 }
     val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
         bottomStart = if (mine) 16.dp else 5.dp, bottomEnd = if (mine) 5.dp else 16.dp)
@@ -163,7 +167,7 @@ internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean,
         }
         else -> PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     }
-    Box(surface.background(if (mine && !forum && image == null) Color(0xFFD4F6DE) else colors.surface)) {
+    Box(surface.background(colors.surface)) {
         if (image != null) Art(image.base, Modifier.matchParentSize(), 0.19f, insets = image.insets)
         Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(3.dp)) { content(image) }
         image?.corner?.let { Art(it, Modifier.align(Alignment.TopEnd).size(18.dp)) }

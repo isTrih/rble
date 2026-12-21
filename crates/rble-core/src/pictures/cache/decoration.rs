@@ -139,6 +139,21 @@ fn ink(raw: &str) -> Option<u32> {
     color(raw).map(|n| readable_rgb(n, Tone::Ink))
 }
 
+impl Artwork {
+    /// Editor and displayed artwork use identical scale, anchor and offset rules.
+    pub fn preview_placement(
+        descriptor: &Value,
+        style: Option<&Value>,
+    ) -> Result<(f32, f32, f32, f32)> {
+        let layer = Layer::deserialize(descriptor).map_err(|_| invalid())?;
+        let style = style
+            .map(Style::deserialize)
+            .transpose()
+            .map_err(|_| invalid())?;
+        layer.placement(style.as_ref())
+    }
+}
+
 impl Layer {
     fn placement(&self, extra: Option<&Style>) -> Result<(f32, f32, f32, f32)> {
         let r = &self.render;

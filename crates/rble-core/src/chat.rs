@@ -130,6 +130,52 @@ fn recognize_links(content: &mut Content) {
             out.push(run);
         }
     }
+    // One renderer per distinct video within a message. Repeated links keep
+    // their original action and text without duplicating a player.
+    let mut embedded = Vec::new();
+    for run in out {
+        if run.code || run.mention.is_some() {
+            continue;
+        }
+        if let Some(video) = run
+            .url
+            .as_deref()
+            .and_then(|raw| links::bilibili(raw, &run.text))
+            && !embedded.contains(&video.src)
+            && embedded.len() < links::MAX_LINKS
+        {
+            embedded.push(video.src.clone());
+            run.player = Some(video);
+        }
+    }
+}
+
+#[test]
+fn only_locally_recognized_video_links_are_rendered() {
+    let raw = "https://www.bilibili.com/video/BV1Y3mfzdEeC/";
+    let mut content: Content = serde_json::from_value(json!({
+        "text":raw, "runs":[
+            {"text":raw,"code":true},
+            {"text":"fake","player":{"src":"https://example.com","label":"fake"},"bold":true},
+            {"text":raw},
+            {"text":"重复","url":raw},
+        ]
+    }))
+    .unwrap();
+    recognize_links(&mut content);
+    assert_eq!(content.text, raw);
+    assert_eq!(
+        content.runs.iter().filter(|r| r.player.is_some()).count(),
+        1
+    );
+    let data = serde_json::to_value(&content).unwrap();
+    assert_eq!(
+        data["runs"][2]["player"]["label"],
+        "哔哩哔哩 · BV1Y3mfzdEeC"
+    );
+    assert_eq!(data["runs"][2]["text"], raw);
+    let reloaded: Content = serde_json::from_value(data).unwrap();
+    assert!(reloaded.runs.iter().all(|r| r.player.is_none()));
 }
 
 #[test]

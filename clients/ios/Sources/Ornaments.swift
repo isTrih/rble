@@ -238,7 +238,12 @@ struct TitlePlate: View {
 struct ChatSkin: ViewModifier {
     let key: DecorationKey?
     let forum, mine: Bool
+    var bare = false
     func body(content: Content) -> some View {
+        if bare { content } else { decorated(content) }
+    }
+
+    private func decorated(_ content: Content) -> some View {
         DecorationReader(key: forum ? nil : key) { skin in
             content
                 .foregroundStyle(skin?.textColor.map(Color.artwork) ?? Color.primary)
@@ -251,7 +256,7 @@ struct ChatSkin: ViewModifier {
                         Color.white
                         ArtworkView(art: skin.base, insets: skin.insets).opacity(0.19)
                     } else if !forum {
-                        (mine ? Color(red: 0.831, green: 0.940, blue: 0.865) : .white)
+                        Color.white
                             .clipShape(.rect(topLeadingRadius: 16, bottomLeadingRadius: mine ? 16 : 5,
                                              bottomTrailingRadius: mine ? 5 : 16, topTrailingRadius: 16))
                     }

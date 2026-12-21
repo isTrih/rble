@@ -1,6 +1,22 @@
 import { State, Labels } from "state.slint";
 import { Ornament, BadgeIcon } from "ornaments.slint";
-import { LineEdit } from "std-widgets.slint";
+import { LineEdit } from "inputs.slint";
+
+export component DeviceMark inherits Rectangle {
+    in property <string> platform;
+    width:16px;
+    accessible-role:image;
+    accessible-label:root.platform=="macos"?"Mac":root.platform=="ios"?"iOS":root.platform=="android"?"Android":root.platform=="watchos"?"Apple Watch":"Windows";
+    Image {
+        width:16px;height:16px;image-fit:contain;colorize:#637895;
+        source:root.platform=="macos"?@image-url("../../assets/DeviceMarks.xcassets/device-macos.imageset/macos.svg"):
+            root.platform=="android"?@image-url("../../assets/DeviceMarks.xcassets/device-android.imageset/android.svg"):
+            root.platform=="ios"?@image-url("../../assets/DeviceMarks.xcassets/device-ios.imageset/ios.svg"):
+            root.platform=="watchos"?@image-url("../../assets/DeviceMarks.xcassets/device-watchos.imageset/watchos.svg"):
+            @image-url("../../assets/DeviceMarks.xcassets/device-windows.imageset/windows.svg");
+    }
+    Tooltip {text:@markdown("\{root.accessible-label}");}
+}
 
 export global Colors {
     out property <color> ink: #192a3a;
@@ -8,10 +24,10 @@ export global Colors {
     out property <color> iris: State.accent;
     out property <color> lilac: State.tint;
     out property <color> leaf: #107752;
-    out property <color> base: #f1f5f9;
-    out property <color> rule: #e3e9ee;
-    out property <color> chat: #e2eef1;
-    out property <color> outgoing: #d4f6de;
+    out property <color> base: #f3f5fb;
+    out property <color> rule: #e6eaf3;
+    out property <color> chat: #edf1fc;
+    out property <color> outgoing: #d9e1ff;
     out property <color> warning: #c3394e;
 }
 export component Rich inherits Rectangle {
@@ -225,13 +241,18 @@ export component Nameplate inherits Rectangle {
     in property <Labels> labels;
     in property <bool> compact;
     in property <bool> inline;
+    out property <length> inline-width:labels.title!="" ?
+        max(46px,min(76px,title-label.content-width + 12px)) + (labels.badges.length>0?26px:0px):
+        labels.badges.length>0?min(108px,badge-size.preferred-width + 24px):0px;
+    badge-size:=Text {visible:false;font-size:12px;text:root.labels.badges.length>0?root.labels.badges[0]+
+        (root.labels.badges.length>1?"  +"+(root.labels.badges.length - 1):""):"";}
     height:22px;
     min-width:0px;
     private property <bool> titled: labels.title!="" && self.width>=46px;
-    private property <bool> awarded: labels.badges.length>0 && self.width>=(titled?82px:18px);
+    private property <bool> awarded: labels.badges.length>0 && self.width>=(titled && !inline?82px:18px);
     private property <bool> narrow: compact || self.width<160px;
     private property <length> title-width: titled ? min(title-label.content-width + 12px,
-        narrow ? 76px : 110px, root.width - (awarded?42px:0px)) : 0px;
+        narrow ? 76px : 110px, root.width - (awarded?(inline && titled?26px:42px):0px)) : 0px;
     Rectangle {
         x:0px;
         visible:root.titled; height:root.height;

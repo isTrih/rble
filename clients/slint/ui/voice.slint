@@ -1,0 +1,147 @@
+import { ListView } from "std-widgets.slint";
+import { Member, ListRow } from "state.slint";
+import { DeviceMark, Colors, Caption, Rich, Tool } from "controls.slint";
+
+component Participant inherits Rectangle {
+    in property <Member> person;
+    height:40px;
+    Rectangle {
+        height:37px;border-radius:12px;
+        background:root.person.talking?#e1f8ef:transparent;
+        HorizontalLayout {
+            padding-left:7px;padding-right:10px;spacing:9px;
+            Rectangle {
+                width:28px;
+                Rectangle {
+                    height:28px;border-radius:14px;
+                    background:root.person.talking?#bdeeda:root.person.mine?#e4eaff:#e9eff7;
+                    Rich {value:root.person.letter;size:13px;weight:680;centered:true;
+                        ink:root.person.talking?Colors.leaf:root.person.mine?Colors.iris:#3c536e;}
+                }
+            }
+            Rich {value:root.person.name;size:14px;weight:580;horizontal-stretch:1;}
+            if root.person.platform!="": DeviceMark {platform:root.person.platform;}
+            if root.person.mine: Caption {text:"我";font-size:12px;}
+            if root.person.talking: Caption {text:"正在说话";font-size:12px;color:Colors.leaf;}
+            Image {
+                width:16px;image-fit:contain;
+                source:root.person.talking?@image-url("../../assets/lucide/audio-lines.svg"):
+                    root.person.deaf?@image-url("../../assets/lucide/volume-x.svg"):
+                    root.person.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
+                colorize:root.person.talking?Colors.leaf:root.person.muted || root.person.deaf?Colors.warning:#8995ad;
+                accessible-role:image;
+                accessible-label:root.person.talking?"正在说话":root.person.deaf?"已关闭声音":root.person.muted?"已闭麦":"麦克风开启";
+            }
+        }
+    }
+}
+
+component VoiceButton inherits Tool {
+    in property <bool> off;
+    size:17px;width:32px;height:32px;border-radius:16px;
+    ink:root.off?Colors.warning:#4051a4;
+    background:root.off?#ffe5ed:#e5eaff;
+    danger:root.off;
+}
+
+export component VoiceWindow inherits Window {
+    title:"Rble · 语音";
+    no-frame:true;always-on-top:true;background:transparent;
+    // Winit enforces physical size on show, expansion and display changes.
+    preferred-width:352px; preferred-height:root.content-height;
+    min-width:1px; min-height:1px;
+    default-font-size:14px;
+    in property <string> speaker;
+    in property <string> channel;
+    in property <string> detail;
+    in property <bool> muted;
+    in property <bool> deaf;
+    in property <bool> active;
+    in property <bool> foreground:true;
+    in property <bool> expanded;
+    in property <bool> chat-available;
+    in property <[Member]> people;
+    in property <[ListRow]> recent;
+    // Roster and messages never resize the native window or move its controls.
+    out property <length> content-height:expanded?366px:72px;
+    private property <length> chat-height:122px;
+    private property <length> people-height:content-height - 124px - (chat-available?chat-height:0px);
+    callback action(string);
+    Rectangle {
+        background:white;border-radius:22px;clip:true;
+        opacity:root.foreground?1.0:0.82;
+        WindowMoveArea {
+            height:72px;y:0px;
+            Rectangle {
+                background:root.active?@linear-gradient(108deg,#e3fbf3,#f3faff 56%,#f6f5ff):
+                    @linear-gradient(108deg,#e8edff,#f6f8ff 60%,#f7f7ff);
+            }
+            Rectangle {
+                x:13px;width:42px;height:42px;border-radius:21px;
+                background:white;
+                Image {width:39px;height:39px;source:@image-url("../../assets/rble.svg");}
+                Rectangle {width:16px;height:16px;border-radius:8px;x:28px;y:28px;
+                    border-color:white;border-width:1px;background:root.active?#0c9467:Colors.iris;
+                    Image {width:11px;height:11px;colorize:white;source:@image-url("../../assets/lucide/audio-lines.svg");}
+                }
+            }
+            VerticalLayout {
+                x:66px;width:136px;alignment:center;spacing:1px;
+                Rich {value:root.channel;size:15px;weight:700;height:22px;}
+                Rich {value:root.active?root.speaker+" 正在说话":root.detail;
+                    ink:root.active?Colors.leaf:Colors.subtle;size:12px;height:18px;}
+            }
+            TouchArea {
+                width:204px;x:0px;mouse-cursor:grab;
+                double-clicked=>{root.action("chat");}
+                Tooltip {text:@markdown("双击打开频道，拖动可移动");}
+            }
+            HorizontalLayout {
+                x:207px;width:137px;height:32px;spacing:4px;
+                VoiceButton {off:root.muted;label:root.muted?"打开麦克风":"闭麦";
+                    icon:root.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
+                    clicked=>{root.action("mute");}}
+                VoiceButton {off:root.deaf;label:root.deaf?"打开扬声器":"关闭扬声器";
+                    icon:root.deaf?@image-url("../../assets/lucide/volume-x.svg"):@image-url("../../assets/lucide/volume-2.svg");
+                    clicked=>{root.action("deaf");}}
+                Tool {width:31px;height:32px;border-radius:15px;label:root.expanded?"收起详情":"展开成员和新消息";
+                    icon:root.expanded?@image-url("../../assets/lucide/chevron-up.svg"):@image-url("../../assets/lucide/chevron-down.svg");
+                    clicked=>{root.action("expand");}}
+                Tool {width:29px;height:32px;border-radius:14px;label:"关闭悬浮窗，保持通话";
+                    icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.action("close");}}
+            }
+        }
+        if root.expanded: VerticalLayout {
+            x:10px;y:72px;width:parent.width - 20px;height:parent.height - 72px;
+            padding-bottom:10px;
+            HorizontalLayout {
+                height:42px;spacing:4px;padding-left:8px;padding-right:3px;
+                Caption {text:root.detail;font-size:13px;font-weight:620;horizontal-stretch:1;}
+                Rectangle {width:32px;Tool {label:"打开频道";icon:@image-url("../../assets/lucide/arrow-up-right.svg");
+                    ink:Colors.iris;clicked=>{root.action("chat");}}}
+                Rectangle {width:32px;Tool {label:"离开语音";danger:true;icon:@image-url("../../assets/lucide/phone-off.svg");
+                    clicked=>{root.action("leave");}}}
+            }
+            ListView {
+                height:root.people-height;
+                for member in root.people: Participant {person:member;}
+            }
+            if root.chat-available: VerticalLayout {
+                height:root.chat-height;alignment:start;padding-top:6px;padding-left:9px;padding-right:9px;padding-bottom:7px;
+                Rectangle {height:1px;background:#e6e9f2;}
+                Caption {height:30px;text:"最新消息";font-weight:650;}
+                if root.recent.length==0: Caption {height:26px;text:"暂无消息";}
+                for message in root.recent: Rectangle {
+                    height:26px;
+                    HorizontalLayout {
+                        spacing:9px;
+                        author:=Rich {value:message.title;weight:630;ink:Colors.iris;size:13px;width:min(self.content-width,94px);}
+                        Rich {value:message.subtitle;size:13px;horizontal-stretch:1;}
+                    }
+                    TouchArea {mouse-cursor:pointer;clicked=>{root.action("chat");}}
+                }
+            }
+        }
+        Rectangle {border-radius:22px;border-width:1px;border-color:#687caf3d;}
+    }
+}

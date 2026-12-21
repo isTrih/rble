@@ -249,6 +249,7 @@ struct OccupantRow: View {
                 HStack {
                     Avatar(name: peer.nickname, size: 36)
                     Glyphs.label(peer.nickname).lineLimit(1)
+                    DeviceMark(peer.platform)
                     Spacer()
                     LinkBadge(quality: peer.quality)
                 }
@@ -267,6 +268,7 @@ struct MemberList: View {
     var body: some View {
         let links = model.places?.first { $0.id == room.current }?.members ?? []
         List(room.participants) { peer in
+            let occupant = links.first { $0.id == peer.userId }
             NavigationLink {
                 PeerPage(session: peer.id)
             } label: {
@@ -275,6 +277,7 @@ struct MemberList: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Glyphs.label(peer.display).font(.headline).lineLimit(1)
+                            DeviceMark(occupant?.platform)
                             if peer.id == room.session { Text("我").font(.caption).foregroundStyle(.secondary) }
                         }
                         Nameplate(equipment: peer.equipment)
@@ -283,7 +286,7 @@ struct MemberList: View {
                         }
                     }
                     Spacer()
-                    LinkBadge(quality: links.first { $0.id == peer.userId }?.quality)
+                    LinkBadge(quality: occupant?.quality)
                     if peer.deafened || peer.selfDeafened { Image(systemName: "speaker.slash.fill").foregroundStyle(.secondary) }
                     if peer.muted || peer.selfMuted || peer.suppressed {
                         Image(systemName: "mic.slash.fill").foregroundStyle(.secondary)

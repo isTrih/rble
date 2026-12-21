@@ -15,7 +15,9 @@ fn reachable(window: &Window) -> bool {
         let size = w.inner_size();
         size.width > 0
             && size.height > 0
-            && w.available_monitors().any(|m| {
+            // A sleeping Mac still has an NSScreen for this window even
+            // though CGGetActiveDisplayList reports no active displays.
+            && w.current_monitor().into_iter().chain(w.available_monitors()).any(|m| {
                 let origin = m.position();
                 let end = m.size();
                 p.x + size.width as i32 > origin.x
@@ -27,16 +29,23 @@ fn reachable(window: &Window) -> bool {
 }
 
 #[cfg(windows)]
-fn topmost(window: &Window) -> bool {
+fn panel_style(window: &Window, panel: bool) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, WS_EX_TOPMOST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
     window.with_winit_window(|w| {
         let RawWindowHandle::Win32(handle) = w.window_handle().unwrap().as_raw() else {
             return false;
         };
         // SAFETY: read the extended style of our own live, borrowed HWND.
         let style = unsafe { GetWindowLongW(handle.hwnd.get() as _, GWL_EXSTYLE) };
-        style as u32 & WS_EX_TOPMOST != 0
+        let bits = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        if panel {
+            style as u32 & (bits | WS_EX_APPWINDOW) == bits
+        } else {
+            style as u32 & bits == 0
+        }
     }) == Some(true)
 }
 
@@ -46,14 +55,19 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
     let tray = tray.clone_strong();
     let start = Instant::now();
     let mut phase = 0;
+    let mut last_phase = None;
     let mut cycles = 0;
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-        if start.elapsed() > Duration::from_secs(25) {
+        if start.elapsed() > Duration::from_secs(if cfg!(target_os = "macos") { 75 } else { 25 }) {
             eprintln!("Tray restore timed out in phase {phase}, cycle {cycles}");
             std::process::exit(1);
         }
         let main = app.window();
+        if last_phase.replace(phase) != Some(phase) {
+            let info = |w: &Window| w.with_winit_window(|w| (w.is_visible(), w.is_minimized(), w.outer_position().ok(), w.inner_size()));
+            println!("phase {phase}: login={:?} main={:?}",info(login.window()),info(main));
+        }
         if let Some(m) = rble_desktop::memory(){
             assert!(m.working_kib > 0 && m.peak_kib >= m.working_kib);
             assert!(m.private_working_kib.is_none_or(|n| n > 0 && n <= m.working_kib));
@@ -72,7 +86,13 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
                     c.login.hide().unwrap();
                 });
             }
-            3 if reachable(main) => main.set_minimized(true),
+            3 if reachable(main) => {
+                if cycles == 0 {
+                    main.set_minimized(true);
+                } else {
+                    app.global::<State>().invoke_action("minimize".into());
+                }
+            }
             4 if !main.is_visible() && !main.has_winit_window() => {
                 tray.invoke_restore();
                 tray.invoke_restore();
@@ -86,20 +106,23 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
             }
             6 if reachable(main) => {
                 app.global::<State>().set_connected(true);
-                with_app(|c| c.float(true));
+                tray.invoke_toggle_float();
             }
-            7 => {
+            7..=9 => {
                 let mut ready = false;
                 with_app(|c| {
                     let overlay = c.overlay.window();
-                    ready = reachable(overlay);
+                    let height = overlay.size().height as f32 / overlay.scale_factor();
+                    let expected = if phase == 8 { 366. } else { 72. };
+                    ready = reachable(overlay) && (height - expected).abs() <= 1.;
                     #[cfg(windows)]
-                    { ready &= topmost(overlay) && !topmost(main); }
-                    if ready { c.float(false); }
+                    { ready &= panel_style(overlay, true) && panel_style(main, false); }
+                    if ready && phase < 9 { c.expand_float(); }
                 });
                 if !ready { return; }
+                if phase == 9 { tray.invoke_toggle_float(); }
             }
-            8 => {
+            10 => {
                 let mut destroyed = false;
                 with_app(|c| destroyed = !c.overlay.window().has_winit_window());
                 if !destroyed { return; }

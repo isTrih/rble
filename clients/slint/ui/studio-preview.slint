@@ -1,0 +1,161 @@
+import { ScrollView } from "std-widgets.slint";
+import { State, StudioDesign, Skin } from "state.slint";
+import { Colors, Caption, Rich, Tool } from "controls.slint";
+import { ArtLayer } from "ornaments.slint";
+
+// The sample messages use exactly the same alpha, insets and padding as the
+// timeline. Raw mode shows source pixels before the nine-slice transform.
+component SampleMessage inherits Rectangle {
+    in property <Skin> skin;
+    in property <bool> decorated;
+    in property <bool> frozen;
+    in property <bool> long;
+    private property <length> inset-left:decorated?max(10px,skin.left*1px):13px;
+    private property <length> inset-right:decorated?max(10px,skin.right*1px):13px;
+    in property <length> available;
+    width:root.long?available:min(available,110px + inset-left + inset-right);
+    height:stack.preferred-height;
+    background:white;border-radius:15px;border-bottom-left-radius:5px;
+    if root.decorated: ArtLayer {art:root.skin.base;opacity:0.19;frozen:root.frozen;}
+    if root.decorated && root.skin.corner.still.width>0: ArtLayer {
+        art:root.skin.corner;x:parent.width - self.width;y:0px;width:18px;height:18px;frozen:root.frozen;
+    }
+    stack:=VerticalLayout {
+        padding-left:root.inset-left;padding-right:root.inset-right;
+        padding-top:root.decorated?max(8px,root.skin.top*1px):10px;
+        padding-bottom:root.decorated?max(8px,root.skin.bottom*1px):10px;
+        spacing:4px;
+        if root.long: Rich {height:21px;value:State.nickname==""?"小羽":State.nickname;size:14px;weight:640;ink:Colors.iris;}
+        Text {text:root.long?"周末联赛开始报名啦，今晚八点在主频道集合！":"一起出发吧！";
+            wrap:word-wrap;font-size:15px;line-height-factor:1.28;
+            color:root.decorated?root.skin.ink:Colors.ink;}
+        if root.long: Caption {text:"查看活动详情";font-size:14px;color:root.decorated?root.skin.link:Colors.iris;}
+    }
+}
+
+component SampleCard inherits Rectangle {
+    in property <Skin> skin;
+    in property <bool> frozen;
+    in property <int> kind:State.catalog-kind;
+    height:124px;border-radius:18px;clip:true;
+    background:@linear-gradient(118deg,#d7dfff,#ece9ff 55%,#d6f6f1);
+    if root.kind==5: ArtLayer {art:root.skin.base;cover:true;frozen:root.frozen;opacity:0.28;}
+    Rectangle {
+        x:17px;width:72px;height:72px;border-radius:36px;
+        background:white;
+        Rectangle {
+            width:66px;height:66px;border-radius:33px;clip:true;background:#f3f5ff;
+            if root.kind==2 && root.skin.base.still.width>0: ArtLayer {art:root.skin.base;cover:true;frozen:root.frozen;}
+            if root.kind!=2 || root.skin.base.still.width==0: Image {width:62px;height:62px;image-fit:contain;source:@image-url("../../assets/rble.svg");}
+        }
+        if root.kind==3: Rectangle {
+            width:78px;height:78px;
+            ArtLayer {art:root.skin.base;frozen:root.frozen;}
+            for layer in root.skin.layers: ArtLayer {art:layer;frozen:root.frozen;}
+        }
+    }
+    VerticalLayout {
+        x:105px;width:parent.width - 122px;alignment:center;spacing:6px;
+        HorizontalLayout {
+            height:26px;spacing:6px;
+            name:=Rich {value:State.nickname==""?"小羽":State.nickname;size:17px;weight:700;
+                width:min(self.content-width,parent.width - (root.kind==0?32px:0px));}
+            if root.kind==0: Rectangle {
+                width:23px;
+                if root.skin.base.still.width>0: ArtLayer {art:root.skin.base;width:22px;height:22px;frozen:root.frozen;}
+                if root.skin.base.still.width==0: Image {source:@image-url("../../assets/lucide/badge-check.svg");width:19px;height:19px;colorize:Colors.iris;}
+            }
+            Rectangle {horizontal-stretch:1;}
+        }
+        if root.kind==1: Rectangle {
+            height:25px;
+            Rectangle {
+                x:0px;width:min(parent.width,title.content-width + 18px);border-radius:7px;clip:true;
+                background:State.title-paint(State.catalog-color).surface;
+                if root.skin.base.still.width>0: Rectangle {
+                    background:@linear-gradient(110deg,root.skin.fade-from,root.skin.fade-to);opacity:0.11;
+                }
+                ArtLayer {art:root.skin.base;opacity:0.12;frozen:root.frozen;}
+                title:=Rich {x:9px;width:max(0px,parent.width - 18px);height:parent.height;
+                    value:State.catalog-title==""?"你的头衔":State.catalog-title;
+                    size:13px;weight:620;ink:State.title-paint(State.catalog-color).ink;}
+            }
+        }
+        if root.kind!=1: Caption {height:19px;text:root.kind==0 && State.catalog-name!=""?State.catalog-name:"语音已连接";color:#4c5781;}
+    }
+}
+
+component Original inherits Rectangle {
+    in property <StudioDesign> design;
+    private property <bool> sliced:State.catalog-kind==4 && State.catalog-slot==0;
+    private property <float> scale:min((self.width - 24px)/1px/max(1,design.w),(self.height - 24px)/1px/max(1,design.h));
+    border-radius:16px;background:white;clip:true;
+    Rectangle {
+        width:root.design.w * 1px * root.scale;height:root.design.h * 1px * root.scale;
+        background:#e8edf4;clip:true;
+        Image {source:root.design.raw.still;image-fit:fill;}
+        if root.sliced: Rectangle {
+            x:root.design.insets[3]*root.scale*1px;y:root.design.insets[0]*root.scale*1px;
+            width:max(0px,parent.width - self.x - root.design.insets[1]*root.scale*1px);
+            height:max(0px,parent.height - self.y - root.design.insets[2]*root.scale*1px);
+            background:#5063d633;
+        }
+        if root.sliced: Rectangle {
+            for side[i] in root.design.insets: Rectangle {
+                width:mod(i,2)==0?parent.width:1px;height:mod(i,2)==0?1px:parent.height;
+                x:i==1?parent.width - side*root.scale*1px:i==3?side*root.scale*1px:0px;
+                y:i==0?side*root.scale*1px:i==2?parent.height - side*root.scale*1px:0px;
+                background:Colors.iris;drop-shadow-color:white;drop-shadow-blur:2px;
+            }
+        }
+    }
+}
+
+export component StudioPreview inherits Rectangle {
+    in property <StudioDesign> design;
+    in-out property <bool> frozen;
+    private property <bool> original;
+    private property <bool> long:true;
+    private property <bool> available:root.design.raw.still.width>0;
+    private property <bool> showing-original:root.original && root.available;
+    private property <bool> fallback:root.frozen || State.playing || !State.theme-animations;
+    border-radius:20px;clip:true;
+    background:@linear-gradient(159deg,#f3f5ff,#e9effc 75%,#e5f4f6);
+    if State.catalog-kind==6 && !root.showing-original: ArtLayer {art:root.design.skin.base;cover:true;opacity:0.13;frozen:root.frozen;}
+    VerticalLayout {
+        padding:15px;spacing:12px;
+        HorizontalLayout {
+            height:34px;spacing:6px;
+            Caption {text:root.showing-original?"静态原图":"佩戴预览";color:Colors.ink;font-size:16px;font-weight:680;horizontal-stretch:1;}
+            if root.available: Tool {label:root.showing-original?"查看佩戴效果":"查看静态原图";selected:root.showing-original;
+                icon:@image-url("../../assets/lucide/eye.svg");clicked=>{root.original=!root.original;}}
+            if State.catalog-kind==4 && !root.showing-original: Tool {label:root.long?"预览短消息":"预览长消息";
+                icon:@image-url("../../assets/lucide/messages-square.svg");clicked=>{root.long=!root.long;}}
+            if root.design.skin.playable && !root.showing-original: Tool {label:root.frozen?"播放动效":"查看游戏模式静态图";selected:!root.fallback;
+                enabled:!State.playing && State.theme-animations;icon:@image-url("../../assets/lucide/play.svg");clicked=>{root.frozen=!root.frozen;}}
+        }
+        if root.showing-original: Original {design:root.design;vertical-stretch:1;}
+        if !root.showing-original: ScrollView {
+            content-width:self.visible-width;
+            VerticalLayout {
+                padding-top:4px;padding-right:3px;spacing:20px;alignment:start;
+                SampleCard {skin:root.design.skin;frozen:root.frozen;}
+                Rectangle {
+                    height:message.height;
+                    message:=SampleMessage {x:0px;available:parent.width;skin:root.design.skin;decorated:State.catalog-kind==4;
+                        frozen:root.frozen;long:root.long;}
+                }
+            }
+        }
+        if root.design.issue!="": Text {
+            text:root.design.issue;wrap:word-wrap;color:Colors.warning;font-size:13px;
+        }
+        if root.design.issue=="" && root.design.w>0: Caption {
+            text:!root.available?"这张素材还没有可用的预览":root.showing-original && State.catalog-kind==4 && State.catalog-slot==0?
+                "蓝色区域会随文字拉伸":root.design.w+" × "+root.design.h+"  ·  "+
+                (root.showing-original?"静态基图":root.design.animated?
+                    (root.fallback || root.design.raw.frames.length<2?"静态基图":"动态 WebP"):"静态");
+            horizontal-alignment:center;height:19px;
+        }
+    }
+}

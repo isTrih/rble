@@ -13,6 +13,7 @@ mod mentions;
 mod messages;
 mod movie;
 mod platform;
+mod players;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
@@ -62,10 +63,12 @@ fn launch_link(link: slint::SharedString) {
 
 fn bind_login(app: &LoginWindow) {
     let state = app.global::<State>();
+    state.set_apple(cfg!(target_os = "macos"));
     state.on_pieces(view::pieces);
     app.global::<Tester>()
         .on_action(|action| with_app(|app| app.check(&action)));
     state.on_update_app(|| with_app(Controller::delivery));
+    state.on_defer_update(|| with_app(Controller::defer_update));
     state.on_launch(launch_link);
     let weak = app.as_weak();
     state.on_login(move |username, password, code, mode, remember| {
@@ -99,13 +102,17 @@ fn bind_login(app: &LoginWindow) {
     });
 }
 fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
+    players::install(app);
     let ui = app.global::<State>();
+    ui.set_apple(cfg!(target_os = "macos"));
     ui.on_pieces(view::pieces);
     ui.on_open(|panel| with_app(|c| c.open(panel, None)));
     ui.on_browse(|id, key| with_app(|c| c.browse(id, key.parse().ok())));
     ui.on_filter_inbox(|| with_app(|c| c.render_lanes()));
+    ui.on_member_list(|instance, expanded| with_app(|c| c.member_list(&instance, expanded)));
     ui.on_join(|id| {
         with_app(|c| {
+            c.cancel_return();
             c.dispatch(Command::Join {
                 channel: (id >= 0).then_some(id as u32),
             })
@@ -155,16 +162,16 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
         }
     });
     ui.on_update_app(|| with_app(Controller::delivery));
+    ui.on_defer_update(|| with_app(Controller::defer_update));
     ui.on_launch(launch_link);
     ui.on_emoji(|s| with_app(|c| c.emoji(&s)));
     overlay.global::<State>().on_pieces(view::pieces);
     overlay.on_action(|name| {
-        with_app(|c| {
-            if name == "close" {
-                c.float(false)
-            } else {
-                c.action(&name)
-            }
+        with_app(|c| match name.as_str() {
+            "close" => c.float(false),
+            "expand" => c.expand_float(),
+            "chat" => c.open_voice_chat(),
+            _ => c.action(&name),
         })
     });
     overlay.window().on_close_requested(|| {
@@ -176,6 +183,9 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
         // window procedure, outside winit's normal dispatch. Wake the loop
         // explicitly so even a fully idle tray can recreate the UI.
         let _ = slint::invoke_from_event_loop(|| with_app(Controller::show));
+    });
+    tray.on_toggle_float(|| {
+        let _ = slint::invoke_from_event_loop(|| with_app(|c| c.toggle_float()));
     });
     tray.on_mute(|| with_app(|c| c.action("mute")));
     tray.on_leave(|| with_app(|c| c.action("leave")));

@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import CoreGraphics
 import Observation
 
 @Observable @MainActor
@@ -14,6 +15,7 @@ final class WatchStore {
     @ObservationIgnored private var restoring = true
     @ObservationIgnored private var session: AccountSession?
     @ObservationIgnored private var api: WatchAPI?
+    @ObservationIgnored private var portraits = Portraits()
     @ObservationIgnored private var renewal: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var refreshing = false
@@ -53,6 +55,9 @@ final class WatchStore {
             throw WatchFailure.storage
         }
         restoring = false
+        if profile?.id != session.user.id || api?.host != client.host {
+            portraits = Portraits()
+        }
         self.profile = session.user
         self.session = session
         api = client
@@ -108,6 +113,7 @@ final class WatchStore {
         renewal = nil
         handoff = nil
         profile = nil
+        portraits = Portraits()
         session = nil
         api = nil
         directory = nil
@@ -134,6 +140,13 @@ final class WatchStore {
         } catch {
             if current == generation && (!quiet || (error as? WatchFailure) == .expired) { report(error) }
         }
+    }
+
+    func portrait(_ key: PortraitKey) async -> CGImage? {
+        guard let api, let session else { return nil }
+        let current = generation
+        let image = await portraits.image(key, api: api, token: session.token, cachedOnly: call.room != nil)
+        return current == generation && !Task.isCancelled ? image : nil
     }
 
     func history(_ room: Room, topic: Int64?) async throws -> History {

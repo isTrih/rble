@@ -12,6 +12,9 @@ export component MediaViewer inherits Rectangle {
     private property <length> base-y;
     private property <length> area-width:self.width;
     private property <length> area-height:self.height;
+    private property <float> ratio:State.full-image.width/max(1,State.full-image.height);
+    private property <length> picture-width:min(self.width,(self.height - 116px)*self.ratio)*self.zoom;
+    private property <length> picture-height:min(self.height - 116px,self.width/max(0.00001,self.ratio))*self.zoom;
     changed area-width=>{if State.video {State.file("resize","");}}
     changed area-height=>{if State.video {State.file("resize","");}}
     function scale(amount:float) {
@@ -43,7 +46,7 @@ export component MediaViewer inherits Rectangle {
         y:58px;width:100%;height:parent.height - 116px;background:#121524;clip:true;
         if State.viewing && !State.video: Image {
             source:State.full-image;
-            width:parent.width * root.zoom;height:parent.height * root.zoom;
+            width:root.picture-width;height:root.picture-height;
             x:(parent.width - self.width)/2 + root.pan-x;
             y:(parent.height - self.height)/2 + root.pan-y;
             image-fit:contain;
@@ -54,12 +57,17 @@ export component MediaViewer inherits Rectangle {
         }
         if State.viewing && !State.video: TouchArea {
             mouse-cursor:root.zoom>1?MouseCursor.grab:MouseCursor.pointer;
-            double-clicked=>{root.scale(root.zoom>1?1:2.5);}
+            private property <bool> outside:
+                abs(self.mouse-x - self.width / 2 - root.pan-x)>root.picture-width / 2 ||
+                abs(self.mouse-y - self.height / 2 - root.pan-y)>root.picture-height / 2;
+            clicked=>{if self.outside && !State.choosing && abs(self.mouse-x - self.pressed-x)<5px
+                && abs(self.mouse-y - self.pressed-y)<5px {State.file("close","");}}
+            double-clicked=>{if !self.outside {root.scale(root.zoom>1?1:2.5);}}
             scroll-event(event)=>{root.scale(root.zoom*(event.delta-y>0px?1.16:0.86));return accept;}
             pointer-event(e)=>{if e.kind==PointerEventKind.down {root.base-x=root.pan-x;root.base-y=root.pan-y;}}
             moved=>{if self.pressed && root.zoom>1 {
-                root.pan-x=clamp(root.base-x+self.mouse-x - self.pressed-x,-self.width*(root.zoom - 1)/2,self.width*(root.zoom - 1)/2);
-                root.pan-y=clamp(root.base-y+self.mouse-y - self.pressed-y,-self.height*(root.zoom - 1)/2,self.height*(root.zoom - 1)/2);
+                root.pan-x=clamp(root.base-x+self.mouse-x - self.pressed-x,-max(0px,root.picture-width - self.width)/2,max(0px,root.picture-width - self.width)/2);
+                root.pan-y=clamp(root.base-y+self.mouse-y - self.pressed-y,-max(0px,root.picture-height - self.height)/2,max(0px,root.picture-height - self.height)/2);
             }}
         }
     }

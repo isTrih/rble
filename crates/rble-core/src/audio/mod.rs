@@ -181,6 +181,8 @@ pub struct Playback {
     pub input_signal: u64,
     pub output_signal: u64,
     pub driver_xruns: u64,
+    pub capture_overflows: u64,
+    pub playback_shortages: u64,
     pub input_stalls: u64,
     pub output_stalls: u64,
     pub encode_overruns: u64,
@@ -198,6 +200,8 @@ struct Meter {
     input_signal: AtomicU64,
     output_signal: AtomicU64,
     driver_xruns: AtomicU64,
+    capture_overflows: AtomicU64,
+    playback_shortages: AtomicU64,
     input_stalls: AtomicU64,
     output_stalls: AtomicU64,
     encode_overruns: AtomicU64,
@@ -222,6 +226,8 @@ impl Meter {
             input_signal: self.input_signal.load(Ordering::Relaxed),
             output_signal: self.output_signal.load(Ordering::Relaxed),
             driver_xruns: self.driver_xruns.load(Ordering::Relaxed),
+            capture_overflows: self.capture_overflows.load(Ordering::Relaxed),
+            playback_shortages: self.playback_shortages.load(Ordering::Relaxed),
             input_stalls: self.input_stalls.load(Ordering::Relaxed),
             output_stalls: self.output_stalls.load(Ordering::Relaxed),
             encode_overruns: self.encode_overruns.load(Ordering::Relaxed),
@@ -457,6 +463,10 @@ impl Worker {
         );
         #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
         let _scheduling = Scheduling::for_mixer();
+        // On Android/Linux, PRIO_PROCESS with id 0 targets this thread. Use
+        // Android's audio nice value, never require real-time privileges.
+        #[cfg(target_os = "android")]
+        let _ = rustix::process::setpriority_process(None, -16);
         let mut seq = 0;
         let mut status = Status::default();
         let mut last_input = None;
@@ -591,6 +601,7 @@ impl Worker {
             }
             let mut retry_mix = None;
             if let Some(playback) = output.stream.as_mut() {
+                playback.set_active(!mixer.silent());
                 while playback.needs_audio() && !mixer.silent() {
                     if mixer.pending_packet()
                         && let Some(until) = playback.deadline()
@@ -607,6 +618,11 @@ impl Worker {
                         break;
                     }
                 }
+            }
+            if mixer.silent()
+                && let Some(playback) = output.stream.as_mut()
+            {
+                playback.set_active(false);
             }
             if mixer.silent() {
                 last_mix = None;

@@ -11,6 +11,7 @@ class CallStateTest {
         assertTrue(next.groupsAfter(start))
         assertFalse(next.copy(at = 330).groupsAfter(start))
         assertFalse(next.copy(author = 2).groupsAfter(start))
+        assertFalse(next.copy(platform = "android").groupsAfter(start.copy(platform = "ios")))
         assertFalse(next.copy(quoteId = 10).groupsAfter(start))
         assertFalse(next.copy(pinned = true).groupsAfter(start))
         assertFalse(next.groupsAfter(start.copy(text = null)))

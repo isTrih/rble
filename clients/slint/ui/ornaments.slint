@@ -4,9 +4,10 @@ import { State, ArtworkLayer, Skin } from "state.slint";
 // the current frame with the first still and stops the timer immediately.
 export component ArtLayer inherits Rectangle {
     in property <ArtworkLayer> art;
+    in property <bool> frozen;
     in property <bool> cover;
     private property <int> step:0;
-    private property <bool> moving: State.painting && State.theme-animations && !State.playing
+    private property <bool> moving: !root.frozen && State.painting && State.theme-animations && !State.playing
         && !State.viewer && art.frames.length>1 && art.delays.length==art.frames.length;
     changed moving => { root.step=0; }
     // A refresh of a different row must not restart a non-looping animation.
@@ -28,19 +29,23 @@ export component ArtLayer inherits Rectangle {
     }
 }
 
-export component Ornament inherits Rectangle {
+export component SkinSource inherits Rectangle {
     in property <string> key;
-    in property <bool> cover;
+    in property <bool> frozen;
     private property <string> wanted:State.media-ready && State.painting ? key : "";
     out property <Skin> skin:State.skin(wanted,State.skin-revision);
     out property <bool> ready:skin.base.still.width>0;
-    private property <string> motion-key: ready && skin.playable && !skin.loaded-motion
+    private property <string> motion-key: !frozen && ready && skin.playable && !skin.loaded-motion
         && State.theme-animations && !State.playing && !State.viewer ? wanted : "";
     init => { if root.wanted!="" { State.load-skin(root.wanted,root.motion-key!=""); } }
     changed wanted => { if root.wanted!="" { State.load-skin(root.wanted,false); } }
     changed motion-key => { if root.motion-key!="" { State.load-skin(root.motion-key,true); } }
-    ArtLayer {art:root.skin.base;cover:root.cover;}
-    for item in root.skin.layers: ArtLayer {art:item;cover:root.cover;}
+}
+
+export component Ornament inherits SkinSource {
+    in property <bool> cover;
+    ArtLayer {art:root.skin.base;cover:root.cover;frozen:root.frozen;}
+    for item in root.skin.layers: ArtLayer {art:item;cover:root.cover;frozen:root.frozen;}
 }
 export component BadgeIcon inherits Rectangle {
     in property <string> key;

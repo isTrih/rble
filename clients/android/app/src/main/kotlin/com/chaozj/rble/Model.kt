@@ -29,12 +29,12 @@ internal data class VoiceLink(
         if (loss != null && late != null) append(" · 上行丢包 ${loss / 10.0}% · 迟到 ${late / 10.0}%")
     }
 }
-internal data class Occupant(val id: Long, val name: String, val quality: VoiceLink?)
+internal data class Occupant(val id: Long, val name: String, val quality: VoiceLink?, val platform: String = "")
 private fun occupant(data: JSONObject) = Occupant(data.getLong("id"), data.text("nickname"),
     data.optJSONObject("quality")?.let {
         VoiceLink(it.text("transport"), it.text("grade"), it.getInt("rtt_ms"),
             it.number("loss_per_mille")?.toInt(), it.number("late_per_mille")?.toInt())
-    })
+    }, data.text("platform"))
 
 internal data class Place(
     val id: Long?, val instance: String, val name: String, val avatar: String, val mode: String,
@@ -73,15 +73,17 @@ internal data class Room(
 internal data class Run(
     val text: String, val bold: Boolean, val italic: Boolean, val strike: Boolean,
     val code: Boolean, val quote: Boolean, val url: String, val mention: String? = null,
+    val player: VideoLink? = null,
 )
 internal data class Card(val title: String, val icon: String, val fields: List<Pair<String, String>>, val url: String)
 internal data class Message(
     val id: Long, val author: Long, val nickname: String, val at: Long, val edited: Boolean,
     val pinned: Boolean, val text: String?, val runs: List<Run>, val quote: String?, val card: Card?,
     val avatar: Long? = null, val files: List<Attachment> = emptyList(), val floor: Int? = null, val worn: Worn = Worn(),
-    val quoteId: Long? = null,
+    val quoteId: Long? = null, val platform: String = "",
 ) {
     fun groupsAfter(previous: Message): Boolean = author == previous.author && nickname == previous.nickname &&
+        platform == previous.platform && avatar == previous.avatar && worn == previous.worn &&
         at >= previous.at && at - previous.at in 0L until 300L && !pinned && !previous.pinned &&
         quoteId == null && previous.quoteId == null && text != null && previous.text != null &&
         card == null && previous.card == null && floor == null && previous.floor == null
@@ -200,11 +202,11 @@ private fun message(item: JSONObject): Message {
                 "member", "role" -> mention.number("id")?.let { "@{$kind:$it}" }
                 else -> null
             }
-        }) }.orEmpty()
+        }, r.optJSONObject("player")?.let { VideoLink.checked(it.text("src"), it.text("label")) }) }.orEmpty()
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
         !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
         item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt(), item.equipment(),
-        item.optJSONObject("quote")?.number("id"))
+        item.optJSONObject("quote")?.number("id"), item.text("platform"))
 }
 
 private fun chat(s: JSONObject): Chat {

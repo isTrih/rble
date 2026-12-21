@@ -1,0 +1,218 @@
+//! Apply only the field the operator touched. Advanced metadata (for
+//! example duration, gradients and anchors) survives visual editing.
+use super::{json_object, pretty, text};
+use crate::State;
+use serde_json::{Value, json};
+
+pub(super) type Checked<T> = Result<T, &'static str>;
+
+fn object(ui: &State) -> Checked<Value> {
+    json_object(&ui.get_catalog_style()).ok_or("请先修正高级设置中的样式 JSON")
+}
+
+pub(super) fn title(style: &mut Value, label: &str, color: &str) {
+    style["text"] = json!(label.trim());
+    let hex = color.trim();
+    if hex.is_empty() {
+        if let Some(map) = style.as_object_mut() {
+            map.remove("color");
+            map.remove("text_color");
+        }
+    } else {
+        let key = if style["text_color"].is_string() {
+            "text_color"
+        } else {
+            "color"
+        };
+        style[key] = json!(hex);
+    }
+}
+
+fn render(layer: &mut Value, field: &str, value: &str) -> Checked<()> {
+    if !layer.is_object() {
+        return Err("请先选择图层素材");
+    }
+    if layer["render"].is_null() {
+        layer["render"] = json!({});
+    }
+    let render = layer["render"]
+        .as_object_mut()
+        .ok_or("渲染参数需要是 JSON 对象")?;
+    let number = |min, max| {
+        value
+            .parse::<i32>()
+            .ok()
+            .filter(|n| (min..=max).contains(n))
+            .ok_or("请输入范围内的整数")
+    };
+    match field {
+        "scale" | "opacity" => {
+            let n = if field == "scale" {
+                number(5, 200)?
+            } else {
+                number(0, 100)?
+            };
+            render.insert(field.into(), json!(n as f64 / 100.));
+        }
+        "offset_x" | "offset_y" => {
+            render.insert(field.into(), json!(number(-4096, 4096)?));
+        }
+        "looping" => {
+            render.insert(field.into(), json!(value == "1"));
+        }
+        "reset" => {
+            for k in ["scale", "offset_x", "offset_y", "opacity", "anchor"] {
+                render.remove(k);
+            }
+        }
+        _ => return Err("无法识别此渲染选项"),
+    }
+    Ok(())
+}
+
+fn layers(style: &mut Value) -> Checked<&mut Vec<Value>> {
+    if style["layers"].is_null() {
+        style["layers"] = json!([]);
+    }
+    style["layers"].as_array_mut().ok_or("头像框图层需要是数组")
+}
+
+pub(super) fn insert(style: &mut Value, index: i32, layer: Value) -> Checked<()> {
+    if index == 5 {
+        style["corner"] = layer;
+        return Ok(());
+    }
+    let list = layers(style)?;
+    if !(1..=4).contains(&index) || index as usize > list.len() + 1 {
+        return Err("请选择有效的头像框图层");
+    }
+    if index as usize == list.len() + 1 {
+        list.push(layer);
+    } else {
+        list[index as usize - 1] = layer;
+    }
+    Ok(())
+}
+
+pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
+    let mut style = object(ui)?;
+    let index = ui.get_catalog_slot();
+    let kind = ui.get_catalog_kind();
+    if field == "read-title" {
+        if kind == 1 {
+            ui.set_catalog_title(text(&style, "text").into());
+            ui.set_catalog_color(
+                style["text_color"]
+                    .as_str()
+                    .or(style["color"].as_str())
+                    .unwrap_or_default()
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    if field == "title" && kind == 1 {
+        title(&mut style, &ui.get_catalog_title(), &ui.get_catalog_color());
+    } else if matches!(field, "earlier" | "later" | "delete") {
+        if index == 5 && kind == 4 && field == "delete" {
+            style["corner"] = Value::Null;
+            ui.set_catalog_slot(0);
+        } else if kind == 3 && (1..=4).contains(&index) {
+            let list = layers(&mut style)?;
+            let from = index as usize - 1;
+            if from >= list.len() {
+                ui.set_catalog_slot(0);
+                return Ok(());
+            }
+            if field == "delete" {
+                list.remove(from);
+                ui.set_catalog_slot(0);
+            } else {
+                let next = if field == "earlier" {
+                    index - 1
+                } else {
+                    index + 1
+                };
+                if !(1..=4).contains(&next) || next as usize > list.len() {
+                    return Ok(());
+                }
+                list.swap(from, next as usize - 1);
+                ui.set_catalog_slot(next);
+            }
+        }
+    } else if kind == 4 && matches!(field, "text_color" | "link_color") {
+        style[field] = json!(value.trim());
+    } else if kind == 4
+        && let Some((axis, side)) = field.split_once('.')
+        && matches!(axis, "insets" | "padding")
+    {
+        let side = side
+            .parse::<usize>()
+            .ok()
+            .filter(|i| *i < 4)
+            .ok_or("请选择有效方向")?;
+        let n = value
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n <= if axis == "insets" { 8191 } else { 32 })
+            .ok_or("请输入有效的边距")?;
+        let mut edges: [u16; 4] = serde_json::from_value(style[axis].clone()).unwrap_or_default();
+        edges[side] = n;
+        style[axis] = json!(edges);
+    } else if index == 0 {
+        let mut asset = json_object(&ui.get_catalog_asset()).ok_or("请先选择有效素材")?;
+        render(&mut asset, field, value)?;
+        ui.set_catalog_asset(pretty(&asset));
+        return Ok(());
+    } else if index == 5 && kind == 4 {
+        render(&mut style["corner"], field, value)?;
+    } else if (1..=4).contains(&index) && kind == 3 {
+        let layer = layers(&mut style)?
+            .get_mut(index as usize - 1)
+            .ok_or("请先选择图层素材")?;
+        render(layer, field, value)?;
+    }
+    ui.set_catalog_style(pretty(&style));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::studio;
+    use super::*;
+    #[test]
+    fn visual_changes_preserve_advanced_metadata_and_original_layer_order() {
+        let mut style =
+            json!({"text_color":"#aaaaaa","color":"#000000","gradient":["#000000","#FFFFFF"]});
+        title(&mut style, "⭐ 队长", "#ffffff");
+        assert_eq!(style["text_color"], "#ffffff");
+        assert_eq!(style["color"], "#000000");
+        assert_eq!(style["gradient"][1], "#FFFFFF");
+        let mut art = json!({"static_key":"a","render":{"looping":true,"duration_ms":600,"anchor":[0.3,0.5]}});
+        render(&mut art, "opacity", "38").unwrap();
+        render(&mut art, "offset_x", "-15").unwrap();
+        assert_eq!(art["render"]["opacity"], 0.38);
+        assert_eq!(art["render"]["anchor"][0], 0.3);
+        assert!(render(&mut art, "opacity", "101").is_err());
+        render(&mut art, "reset", "").unwrap();
+        assert_eq!(art["render"], json!({"duration_ms":600,"looping":true}));
+        insert(&mut style, 1, art.clone()).unwrap();
+        assert!(insert(&mut style, 3, art.clone()).is_err());
+        insert(&mut style, 2, json!({"static_key":"b"})).unwrap();
+        insert(&mut style, 1, json!({"static_key":"c"})).unwrap();
+        assert_eq!(style["layers"][1]["static_key"], "b");
+        assert!(insert(&mut json!({"layers":false}), 1, art).is_err());
+    }
+
+    #[test]
+    fn nine_slice_requires_a_nonempty_center_and_both_colors() {
+        let mut style = super::super::style("chat_bubble");
+        let art = json!({"static_key":"asset","width":64,"height":32,"render":{}});
+        assert!(studio::validate(&art, &style, 4).is_ok());
+        style["insets"] = json!([16, 1, 16, 1]);
+        assert!(studio::validate(&art, &style, 4).is_err());
+        style["insets"] = json!([0, 0, 0, 0]);
+        style["link_color"] = json!("#bad");
+        assert!(studio::validate(&art, &style, 4).is_err());
+    }
+}

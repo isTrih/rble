@@ -8,6 +8,28 @@ thread_local! {
     static PIXELS:RefCell<rble_desktop::render::TexturePool<String,Image>>=RefCell::new(rble_desktop::render::TexturePool::new(1024*1024));
     static GLYPHS:RefCell<emoji::Renderer>=RefCell::new(emoji::Renderer::default());
 }
+// Keep the ListView's model identity and viewport when a roster changes.
+// Speaking transitions already update an individual row in speaking_rows.
+pub(crate) fn update_rows<T: Clone + PartialEq + 'static>(
+    model: ModelRc<T>,
+    data: Vec<T>,
+) -> ModelRc<T> {
+    let Some(rows) = model.as_any().downcast_ref::<VecModel<T>>() else {
+        return ModelRc::new(VecModel::from(data));
+    };
+    while rows.row_count() > data.len() {
+        rows.remove(rows.row_count() - 1);
+    }
+    for (index, row) in data.into_iter().enumerate() {
+        match rows.row_data(index) {
+            Some(old) if old != row => rows.set_row_data(index, row),
+            None => rows.push(row),
+            _ => (),
+        }
+    }
+    model
+}
+
 pub fn release_images() {
     GLYPHS.with_borrow_mut(emoji::Renderer::clear);
     PIXELS.with_borrow_mut(|cache| cache.clear());
@@ -171,6 +193,13 @@ pub fn connection(quality: Option<rble_desktop::chat::LinkQuality>) -> crate::Co
         details: details.into(),
     }
 }
+pub fn platform(value: Option<&str>) -> SharedString {
+    match value {
+        Some(name @ ("windows" | "macos" | "ios" | "android" | "watchos")) => name.into(),
+        _ => SharedString::default(),
+    }
+}
+
 pub fn room(ui: &State, room: &Room, active: &[u32], occupants: &[rble_desktop::chat::Occupant]) {
     ui.set_current(room.current as i32);
     ui.set_udp(room.udp);
@@ -184,18 +213,17 @@ pub fn room(ui: &State, room: &Room, active: &[u32], occupants: &[rble_desktop::
     if ui.get_browsing() != room.current as i32 {
         return;
     }
-    let links: std::collections::HashMap<_, _> = occupants
-        .iter()
-        .filter_map(|p| Some((p.id, p.quality?)))
-        .collect();
+    let links: std::collections::HashMap<_, _> = occupants.iter().map(|p| (p.id, p)).collect();
     let members = room
         .members
         .iter()
         .filter(|m| m.member.channel == room.current)
         .map(|m| {
             let u = &m.member;
+            let occupant = u.user_id.and_then(|id| links.get(&i64::from(id)));
             Member {
-                connection: connection(u.user_id.and_then(|id| links.get(&i64::from(id)).copied())),
+                platform: platform(occupant.and_then(|p| p.platform.as_deref())),
+                connection: connection(occupant.and_then(|p| p.quality)),
                 picture: crate::media::avatar(m.avatar_asset_id),
                 labels: labels(&m.equipment),
                 id: u.session as i32,
@@ -216,13 +244,15 @@ pub fn room(ui: &State, room: &Room, active: &[u32], occupants: &[rble_desktop::
             }
         })
         .collect::<Vec<_>>();
-    ui.set_members(ModelRc::new(VecModel::from(members)));
+    ui.set_members(update_rows(ui.get_members(), members));
 }
 pub fn speakers(ui: &State, active: &[u32]) {
-    let members = ui.get_members();
+    speaking_rows(ui.get_members(), active);
+}
+pub fn speaking_rows(members: ModelRc<Member>, active: &[u32]) {
     for i in 0..members.row_count() {
         if let Some(mut row) = members.row_data(i) {
-            let now = active.contains(&(row.id as u32));
+            let now = row.id != 0 && active.contains(&(row.id as u32));
             if row.talking != now {
                 row.talking = now;
                 members.set_row_data(i, row);
@@ -259,6 +289,27 @@ pub fn history(ui: &State, items: &[ConnectionRecord]) {
         })
         .collect::<Vec<_>>();
     ui.set_history(ModelRc::new(VecModel::from(rows)));
+}
+
+pub fn outfit(items: &[Grant], selected: &[i64]) -> Labels {
+    let mut equipment = rble_desktop::Equipment::default();
+    for id in selected {
+        let Some(grant) = items.iter().find(|item| item.grant_id == *id) else {
+            continue;
+        };
+        equipment
+            .entry(grant.kind.clone())
+            .or_default()
+            .push(rble_desktop::CosmeticRef {
+                id: grant.cosmetic_id,
+                asset_id: grant.asset_id,
+                revision: grant.revision,
+                text_only: grant.text_only,
+                label: Some(grant.label.as_ref().unwrap_or(&grant.name).clone()),
+                color: grant.color.clone(),
+            });
+    }
+    labels(&equipment)
 }
 
 pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
@@ -339,6 +390,16 @@ pub fn equipment(items: &[Grant], equipped: &[i64], id: i64, direction: i32) -> 
                         || g.kind == item.kind && g.kind != "badge")
             })
         });
+        if selected.len() >= 22
+            || item.kind == "badge"
+                && selected
+                    .iter()
+                    .filter(|&&n| items.iter().any(|g| g.grant_id == n && g.kind == "badge"))
+                    .count()
+                    >= 16
+        {
+            return None;
+        }
         selected.push(id);
     } else {
         return None;
@@ -375,6 +436,8 @@ mod tests {
             asset_id: 1,
             text_only: false,
             revision: 1,
+            label: None,
+            color: None,
         }
     }
     #[test]
@@ -416,6 +479,26 @@ mod tests {
         assert_eq!(equipment(&items, &[1, 2, 3], 1, 1), Some(vec![3, 2, 1]));
         assert_eq!(equipment(&items, &[1, 2, 3], 1, -1), None);
         assert_eq!(equipment(&items, &[1, 2, 3], 2, 0), Some(vec![1, 3]));
+    }
+    #[test]
+    fn fitting_uses_title_text_and_badge_order_without_modifying_worn_ids() {
+        let mut title = grant(17, "title");
+        title.name = "内部名称".into();
+        title.label = Some("🏆 队长".into());
+        title.text_only = true;
+        let mut items: Vec<_> = (1..=16).map(|n| grant(n, "badge")).collect();
+        items[0].name = "第一".into();
+        items[1].name = "第二".into();
+        items.push(title);
+        items.push(grant(18, "badge"));
+        let equipped = vec![1, 2, 17];
+        let fitting = equipment(&items, &equipped, 2, -1).unwrap();
+        let labels = outfit(&items, &fitting);
+        assert_eq!(equipped, vec![1, 2, 17]);
+        assert_eq!(labels.all_badges, "第二  ·  第一");
+        assert_eq!(labels.title, "🏆 队长");
+        assert!(labels.title_art.is_empty());
+        assert!(equipment(&items, &(1..=17).collect::<Vec<_>>(), 18, 0).is_none());
     }
     #[test]
     fn chinese_and_color_emoji_in_one_row() {

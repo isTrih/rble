@@ -230,6 +230,7 @@ impl Recorder {
                 })
                 .is_err()
             {
+                meter.capture_overflows.fetch_add(1, Ordering::Relaxed);
                 break;
             }
         }
@@ -270,7 +271,17 @@ impl Input {
         gate: Arc<Gate>,
         worker: std::thread::Thread,
         meter: Arc<Meter>,
-    ) -> Result<(Stream, Self)> {
+    ) -> Result<(CaptureStream, Self)> {
+        #[cfg(target_os = "android")]
+        if name.is_empty() {
+            let (recorder, input) =
+                Self::prepare(1, RATE, gate.clone(), worker.clone(), meter.clone())?;
+            if let Ok(stream) = android::capture(recorder) {
+                return Ok((CaptureStream::Voice { _stream: stream }, input));
+            }
+            // Some vendor routes reject a low-latency mono stream. Reuse
+            // the existing default-device path only if opening it failed.
+        }
         let (dev, spec) = select(name, true)?;
         let config = spec.config();
         let (recorder, input) = Self::prepare(
@@ -282,6 +293,8 @@ impl Input {
         )?;
         let stream = stream!(spec.sample_format(), capture, &dev, config, recorder)?;
         stream.play().map_err(|_| Error::AudioDevice)?;
+        #[cfg(target_os = "android")]
+        let stream = CaptureStream::Default { _stream: stream };
         Ok((stream, input))
     }
     fn prepare(
@@ -323,6 +336,7 @@ impl Input {
 // mixes in a row. Publish an absolute, non-renewable deadline to the worker
 // only after observing a regular callback clock. No timer runs on the driver.
 struct Schedule {
+    active: AtomicBool,
     start: Instant,
     target: AtomicUsize,
     until_us: AtomicU64,
@@ -338,6 +352,7 @@ struct Schedule {
 impl Schedule {
     fn new(rate: usize) -> Self {
         Self {
+            active: AtomicBool::new(false),
             start: Instant::now(),
             target: AtomicUsize::new(rate / 50),
             until_us: AtomicU64::new(0),
@@ -363,7 +378,81 @@ struct Cadence {
     previous: Option<Instant>,
     size: usize,
     regular: u8,
+    #[cfg(target_os = "android")]
+    reserve: MobileReserve,
 }
+
+// Android can split a native burst into several callbacks sent back-to-back.
+// Add one tick only after actual starvation, then step back after two seconds
+// of clean playback. A silent channel never requests extra audio.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+struct MobileReserve {
+    remaining: usize,
+}
+#[cfg(any(target_os = "android", test))]
+impl MobileReserve {
+    fn target(&mut self, frames: usize, starved: bool) -> usize {
+        self.remaining = if starved {
+            2 * RATE as usize
+        } else {
+            self.remaining.saturating_sub(frames)
+        };
+        let base = super::playback_target(RATE as usize, frames);
+        if self.remaining > 0 {
+            (base + TICK).min(RATE as usize / 20)
+        } else {
+            base
+        }
+    }
+}
+// Sampled by the AAudio callback at most four times per second. Once
+// underruns stop, release only the extra bursts we asked for, never a
+// larger minimum negotiated by the driver. Avoid oscillating after a dip.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+struct BurstReserve {
+    stable_checks: u16,
+    floor: i32,
+    cooldown: u16,
+}
+#[cfg(any(target_os = "android", test))]
+impl BurstReserve {
+    fn adjust(&mut self, frames: i32, burst: i32, lost: bool) -> Option<i32> {
+        if frames <= 0 || burst <= 0 {
+            return None;
+        }
+        if lost {
+            if self.cooldown > 0 {
+                self.cooldown = 4 * 180;
+            }
+            self.stable_checks = 0;
+            let cap = burst.saturating_mul(4).min(RATE as i32 * 30 / 1000);
+            let target = frames.saturating_add(burst).min(cap);
+            if target > frames {
+                if self.floor == 0 {
+                    self.floor = frames.max(burst.saturating_mul(2));
+                }
+                return Some(target);
+            }
+        } else if self.cooldown > 0 {
+            self.cooldown -= 1;
+        } else if self.floor > 0 {
+            self.stable_checks += 1;
+            if self.stable_checks >= 4 * 45 {
+                self.stable_checks = 0;
+                self.cooldown = 4 * 15;
+                let target = (frames - burst).max(self.floor);
+                if target <= self.floor {
+                    self.floor = 0;
+                }
+                return (target < frames).then_some(target);
+            }
+        }
+        None
+    }
+}
+
 impl Cadence {
     fn callback(&mut self, at: Instant, schedule: &Schedule, rate: usize, size: usize) {
         let elapsed = self
@@ -385,6 +474,7 @@ impl Cadence {
         } else {
             0
         };
+        #[cfg(not(target_os = "android"))]
         schedule
             .target
             .store(super::playback_target(rate, size), Ordering::Relaxed);
@@ -431,11 +521,14 @@ impl Renderer {
         let epoch = gate.revision();
         let enabled = epoch & super::DEAF == 0;
         let consumed = !ring.is_empty();
+        let active = enabled && schedule.active.load(Ordering::Acquire);
+        let mut short = false;
         let mut signal = false;
         #[cfg(test)]
         let (mut read, mut rendered) = (0, 0);
         for frame in data.chunks_exact_mut(channels) {
             let sample = ring.pop().ok();
+            short |= sample.is_none();
             #[cfg(test)]
             {
                 read += usize::from(sample.is_some());
@@ -471,7 +564,15 @@ impl Renderer {
         if signal {
             meter.output_signal.fetch_add(1, Ordering::Relaxed);
         }
-        if consumed {
+        if active && short {
+            meter.playback_shortages.fetch_add(1, Ordering::Relaxed);
+        }
+        #[cfg(target_os = "android")]
+        schedule.target.store(
+            self.cadence.reserve.target(size, active && short),
+            Ordering::Relaxed,
+        );
+        if consumed || active {
             self.notify.worker.unpark();
         }
     }
@@ -479,6 +580,14 @@ impl Renderer {
 
 #[cfg(not(target_os = "android"))]
 type PlaybackStream = Stream;
+#[cfg(not(target_os = "android"))]
+type CaptureStream = Stream;
+
+#[cfg(target_os = "android")]
+pub(super) enum CaptureStream {
+    Voice { _stream: android::CaptureStream },
+    Default { _stream: Stream },
+}
 
 #[cfg(not(target_os = "android"))]
 fn playback<T: SizedSample + FromSample<f32>>(
@@ -587,6 +696,9 @@ impl Output {
     pub fn queued_samples(&self) -> usize {
         self.capacity - self.samples.slots()
     }
+    pub fn set_active(&self, value: bool) {
+        self.schedule.active.store(value, Ordering::Release);
+    }
     pub fn needs_audio(&self) -> bool {
         self.queued_samples() < self.schedule.target.load(Ordering::Relaxed)
     }
@@ -639,6 +751,44 @@ mod driver_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mobile_reserve_is_bounded_and_recovers_at_the_sample_clock() {
+        for period in [96, 192, 240, 480, 960, 1_920, 2_400] {
+            let mut reserve = MobileReserve::default();
+            let base = reserve.target(period, false);
+            assert_eq!(base, super::super::playback_target(RATE as usize, period));
+            assert_eq!(reserve.target(period, true), (base + TICK).min(2_400));
+            for _ in 0..(96_000 / period - 1) {
+                assert_eq!(reserve.target(period, false), (base + TICK).min(2_400));
+            }
+            assert_eq!(reserve.target(period, false), base);
+        }
+    }
+    #[test]
+    fn mobile_reserve_tunes_in_bursts_and_does_not_shrink_an_unmodified_stream() {
+        let mut reserve = BurstReserve::default();
+        for _ in 0..600 {
+            assert_eq!(reserve.adjust(768, 192, false), None);
+        }
+        assert_eq!(reserve.adjust(384, 192, true), Some(576));
+        assert_eq!(reserve.adjust(576, 192, true), Some(768));
+        assert_eq!(reserve.adjust(768, 192, true), None);
+        for _ in 0..179 {
+            assert_eq!(reserve.adjust(768, 192, false), None);
+        }
+        assert_eq!(reserve.adjust(768, 192, false), Some(576));
+        assert_eq!(reserve.adjust(576, 192, true), Some(768));
+        for _ in 0..600 {
+            assert_eq!(reserve.adjust(768, 192, false), None);
+        }
+        assert_eq!(reserve.adjust(1920, 960, true), None);
+        let mut clipped = BurstReserve::default();
+        assert_eq!(clipped.adjust(1300, 480, true), Some(1440));
+        for _ in 0..179 {
+            let _ = clipped.adjust(1440, 480, false);
+        }
+        assert_eq!(clipped.adjust(1440, 480, false), Some(1300));
+    }
     #[test]
     fn headset_and_phone_buses_pass_audio_in_both_directions_and_respect_mute() {
         use crate::audio::{Options, RECORD};

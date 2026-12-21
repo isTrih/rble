@@ -15,7 +15,7 @@ pub struct Motion {
     pub delays: Vec<u32>,
 }
 impl Motion {
-    pub(super) fn read(path: &Path, timings: &Path) -> Option<Self> {
+    pub(in crate::pictures) fn read(path: &Path, timings: &Path) -> Option<Self> {
         if !fs::symlink_metadata(timings).is_ok_and(|m| m.is_file() && m.len() <= 512)
             || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 16 * MIB)
         {

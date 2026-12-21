@@ -16,9 +16,19 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/movie/apple.m");
         println!("cargo:rerun-if-changed=src/mentions.m");
+        println!("cargo:rerun-if-changed=src/window.m");
         cc::Build::new()
             .file("src/movie/apple.m")
             .file("src/mentions.m")
+            .file("src/window.m")
+            .define(
+                "RBLE_PREVIEW",
+                if std::env::var_os("CARGO_FEATURE_PREVIEW").is_some() {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
             .flag("-fobjc-arc")
             .compile("rble_player");
         for kit in [

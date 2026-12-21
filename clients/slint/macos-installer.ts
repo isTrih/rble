@@ -93,7 +93,7 @@ try {
   }
   for(const [file,title,text] of [
     ["welcome","安装 Rble","将在「应用程序」中安装 Rble "+version+" 预览版 "+build+"。请先退出正在运行的 Rble。登录状态和声音设置将保留。"],
-    ["done","Rble 已安装","请在「应用程序」中打开 Rble。登录后，单击频道查看消息，双击进入语音。"]
+    ["done","Rble 已安装","从客户端发起更新时，Rble 将自动重开。首次安装请在「应用程序」中打开 Rble。"]
   ])writeFileSync(join(resources,file+".html"),'<!doctype html><meta charset="utf-8"><style>body{font:14px -apple-system;line-height:1.65;color:CanvasText;color-scheme:light dark}h1{font-size:21px}</style><h1>'+title+'</h1><p>'+text+'</p>');
   writeFileSync(spec,`<?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">

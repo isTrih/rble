@@ -131,6 +131,14 @@ pub struct TargetChoice {
     pub name: String,
 }
 
+/// Local display data for native views. Never accept an embed from a server,
+/// a stored message, a forwarded attachment, or user-authored HTML.
+#[derive(Clone, Serialize, PartialEq, Eq)]
+pub struct VideoLink {
+    pub src: String,
+    pub label: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Run {
@@ -149,6 +157,8 @@ pub struct Run {
     pub quote: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub player: Option<VideoLink>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

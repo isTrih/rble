@@ -73,6 +73,7 @@ audio_thread_priority = { version = "0.35", default-features = false, optional =
 
 [target.'cfg(target_os = "android")'.dependencies]
 oboe = { version = "0.6.1", optional = true }
+rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(not(windows))'.dependencies]
 cpal = { version = "0.18.2", optional = true }

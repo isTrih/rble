@@ -71,6 +71,10 @@ pub struct Grant {
     pub text_only: bool,
     #[serde(default)]
     pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Inventory {
@@ -529,6 +533,62 @@ impl Session {
                 return Err(Error::Protocol);
             }
             inventory.grants.extend(more.grants);
+        }
+        Ok(inventory)
+    }
+    /// The original inventory endpoint gives grants their catalog name.
+    /// A title can have different display text. Fetch only pages containing
+    /// missing titles, on wardrobe open, never during chat or a voice event.
+    pub async fn wardrobe(&self) -> Result<Inventory> {
+        let mut inventory = self.inventory().await?;
+        let mut after = 0;
+        for _ in 0..50 {
+            let Some(first) = inventory
+                .grants
+                .iter()
+                .filter(|g| g.kind == "title" && g.label.is_none() && g.cosmetic_id > after)
+                .map(|g| g.cosmetic_id)
+                .min()
+            else {
+                break;
+            };
+            let route = format!("cosmetics?limit=100&cursor={}", first - 1);
+            let page = match self.call::<Value>(Method::GET, &route, None).await {
+                Ok(v) => v,
+                Err(Error::Revoked) => return Err(Error::Revoked),
+                Err(_) => break, // Older servers can still show the grant name.
+            };
+            let Some(items) = page["items"].as_array() else {
+                break;
+            };
+            for item in items {
+                let Some(id) = item["id"].as_i64() else {
+                    continue;
+                };
+                if id < first {
+                    continue;
+                }
+                after = after.max(id);
+                if item["kind"] != "title" {
+                    continue;
+                }
+                let style = &item["style"];
+                for grant in &mut inventory.grants {
+                    if grant.cosmetic_id == id
+                        && grant.kind == "title"
+                        && grant.revision == item["revision"].as_i64().unwrap_or_default()
+                    {
+                        grant.label = style["text"].as_str().map(str::to_owned);
+                        grant.color = style["text_color"]
+                            .as_str()
+                            .or(style["color"].as_str())
+                            .map(str::to_owned);
+                    }
+                }
+            }
+            if items.len() < 100 || after < first {
+                break;
+            }
         }
         Ok(inventory)
     }
