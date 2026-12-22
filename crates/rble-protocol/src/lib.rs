@@ -6,6 +6,7 @@ pub mod config;
 pub mod media;
 pub mod release;
 pub mod resources;
+pub mod slices;
 
 /// Public appearance is a list per slot, in the wearer's chosen order.
 /// Ownership identifiers and expiry times belong to private inventory only.

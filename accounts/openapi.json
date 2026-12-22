@@ -11656,10 +11656,74 @@
                 "type": "null"
               }
             ]
+          },
+          "fixed_regions": {
+            "description": "Only chat_bubble and profile_background. Omission fixes four corners only. All false and null stretches the entire image. Mirror incoming artwork after layout.",
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "corners",
+                  "edges"
+                ],
+                "properties": {
+                  "corners": {
+                    "type": "array",
+                    "items": {
+                      "type": "boolean"
+                    },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Independent corner locks in TL, TR, BR, BL order."
+                  },
+                  "edges": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 999
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Top, right, bottom, left. Each null stretches that edge. [start,end] locks one interval in thousandths between perpendicular guides, from left or top. Start must be less than end, side thickness positive and inner span at least three pixels."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "frame_outset": {
+            "description": "Only profile_background. Extension beyond each side of the profile card, in logical units. Artwork is a non-interactive overlay, separate from the personal cover.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 48,
+                "default": 16
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [],
-        "description": "Insets are source pixels and fallback padding uses logical units, both ordered [top,right,bottom,left]. Opposite insets must sum to less than the corresponding dimension. Fix the four corners at template scale for every message. Extend edges along one axis and the center along both. text_box determines the text origin independently of insets. For incoming messages mirror only the artwork, corner ornament and left/right margins. Layers apply only to avatar frames. Only titles with text accept background_color (#RRGGBB or #RRGGBBAA)."
+        "description": "Insets are source pixels and fallback padding uses logical units, both ordered [top,right,bottom,left]. Opposite insets must sum to less than the corresponding dimension. Locked regions keep a constant template scale. Profile frames without insets default to one eighth of the shorter side on each edge. Extend edges along one axis and the center along both. text_box determines the text origin independently of insets. For incoming messages mirror only the artwork, corner ornament and left/right margins. Layers apply only to avatar frames. Only titles with text accept background_color (#RRGGBB or #RRGGBBAA)."
       },
       "Cosmetic": {
         "type": "object",
@@ -11847,15 +11911,11 @@
                 "style": {
                   "required": [
                     "insets",
-                    "padding",
                     "text_color",
                     "link_color"
                   ],
                   "properties": {
                     "insets": {
-                      "type": "array"
-                    },
-                    "padding": {
                       "type": "array"
                     },
                     "text_color": {
@@ -11866,7 +11926,115 @@
                       "type": "string",
                       "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
                     }
+                  },
+                  "anyOf": [
+                    {
+                      "required": [
+                        "padding"
+                      ],
+                      "properties": {
+                        "padding": {
+                          "type": "array"
+                        }
+                      }
+                    },
+                    {
+                      "required": [
+                        "text_box"
+                      ],
+                      "properties": {
+                        "text_box": {
+                          "type": "object"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "style"
+              ],
+              "properties": {
+                "style": {
+                  "required": [
+                    "fixed_regions"
+                  ],
+                  "properties": {
+                    "fixed_regions": {
+                      "type": "object"
+                    }
                   }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "chat_bubble",
+                    "profile_background"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "style"
+              ],
+              "properties": {
+                "style": {
+                  "required": [
+                    "frame_outset"
+                  ],
+                  "properties": {
+                    "frame_outset": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "profile_background"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "style"
+              ],
+              "properties": {
+                "style": {
+                  "required": [
+                    "insets"
+                  ],
+                  "properties": {
+                    "insets": {
+                      "type": "array"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "chat_bubble",
+                    "profile_background"
+                  ]
                 }
               }
             }

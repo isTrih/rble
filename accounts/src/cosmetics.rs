@@ -7,6 +7,7 @@ use crate::{
 use rble_protocol::{
     bubble::BubbleTextBox,
     media::{Media, Purpose},
+    slices::{FixedRegions, frame_insets},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -182,6 +183,10 @@ struct Style {
     link_color: Option<String>,
     // Insets are source pixels. Padding remains available to older clients.
     insets: Option<[u16; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_regions: Option<FixedRegions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_outset: Option<u16>,
     padding: Option<[u16; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text_box: Option<BubbleTextBox>,
@@ -238,25 +243,32 @@ impl Cosmetic {
             check(self.kind == "title" && s.text.is_some())?;
         }
         if self.kind != "chat_bubble" {
-            check(
-                s.insets.is_none()
-                    && s.padding.is_none()
-                    && s.text_box.is_none()
-                    && s.corner.is_none(),
-            )?
+            check(s.padding.is_none() && s.text_box.is_none() && s.corner.is_none())?;
+        }
+        if let Some(distance) = s.frame_outset {
+            check(self.kind == "profile_background" && distance <= 48)?;
+        }
+        match self.kind.as_str() {
+            "chat_bubble" | "profile_background" => {
+                let asset = self.asset.as_ref().ok_or(Error::bad("invalid_cosmetic"))?;
+                let size = [asset.width, asset.height];
+                let cuts = match s.insets {
+                    Some(cuts) => cuts,
+                    None if self.kind == "profile_background" => frame_insets(size),
+                    None => return Err(Error::bad("missing_insets")),
+                };
+                check(s.fixed_regions.unwrap_or_default().fits(size, cuts))?;
+            }
+            _ => check(s.fixed_regions.is_none() && s.insets.is_none())?,
         }
         if self.kind != "avatar_frame" {
             check(s.layers.is_empty())?
         }
         match self.kind.as_str() {
             "chat_bubble" => {
-                let asset = self.asset.as_ref().ok_or(Error::bad("invalid_cosmetic"))?;
-                let [t, r, b, l] = s.insets.ok_or(Error::bad("missing_insets"))?.map(u32::from);
                 check(
-                    l + r < asset.width
-                        && t + b < asset.height
-                        && s.padding
-                            .map_or(s.text_box.is_some(), |p| p.iter().all(|v| *v <= 1024))
+                    s.padding
+                        .map_or(s.text_box.is_some(), |p| p.iter().all(|v| *v <= 1024))
                         && s.text_color.is_some()
                         && s.link_color.is_some(),
                 )?;

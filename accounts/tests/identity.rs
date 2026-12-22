@@ -768,6 +768,56 @@ async fn ordered_titles_survive_slot_conflicts_and_partial_revocation() {
 }
 
 #[tokio::test]
+async fn independent_frame_and_bubble_regions_validate_and_round_trip() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let a = token(&admin);
+    let fixed =
+        json!({"corners":[true, false, false, true],"edges":[[80,320],null,[300,700],null]});
+    for kind in ["profile_background", "chat_bubble"] {
+        let mut body = item(kind);
+        body["style"]["fixed_regions"] = fixed.clone();
+        body["style"]["insets"] = json!([8, 15, 12, 21]);
+        if kind == "profile_background" {
+            body["style"]["frame_outset"] = json!(24);
+        }
+        f.post("admin/cosmetics", a, body.clone(), 200).await;
+        for bad in [
+            json!([0, 450]),
+            json!([600, 600]),
+            json!([500, 300]),
+            json!([450, 1000]),
+        ] {
+            body["style"]["fixed_regions"]["edges"][0] = bad;
+            f.post("admin/cosmetics", a, body.clone(), 400).await;
+        }
+        body["style"]["fixed_regions"] = fixed.clone();
+        for invalid in [json!([0, 8, 8, 8]), json!([8, 63, 8, 63])] {
+            body["style"]["insets"] = invalid;
+            f.post("admin/cosmetics", a, body.clone(), 400).await;
+        }
+    }
+    for (kind, key, value) in [
+        ("badge", "fixed_regions", fixed.clone()),
+        ("chat_bubble", "frame_outset", json!(8)),
+        ("profile_background", "frame_outset", json!(49)),
+    ] {
+        let mut body = item(kind);
+        body["style"][key] = value;
+        f.post("admin/cosmetics", a, body, 400).await;
+    }
+    let list = f.get("cosmetics", a, 200).await;
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        assert_eq!(item["style"]["fixed_regions"], fixed);
+        if item["kind"] == "profile_background" {
+            assert_eq!(item["style"]["frame_outset"], 24);
+        }
+    }
+}
+
+#[tokio::test]
 async fn bubble_text_box_validates_source_bounds_and_preserves_legacy_padding() {
     let f = Fixture::new();
     let admin = f.admin().await;

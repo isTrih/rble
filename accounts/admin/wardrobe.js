@@ -1,4 +1,4 @@
-import {bubbleEditor} from "./bubble.js"
+import {bubbleEditor,readRegions} from "./bubble.js"
 import {
   api, badge, box, button, confirm, date, edit, el, expand, field, group, hint, input,
   jsonField, list, modal, number, object, run, select, t, table, toast,
@@ -15,7 +15,7 @@ const staticFormats=names(["webp","avif","png","jpeg"])
 const animatedFormats=[["",t("无动效","None")],...names(["rive","dotlottie","animated_webp","animated_avif","hevc_alpha","webm_alpha"])]
 const compact=value=>Object.fromEntries(Object.entries(value??{}).filter(([,v])=>v!=null&&(!Array.isArray(v)||v.length)))
 function styleFields(kind,original) {
-  const {insets,padding,text_color,link_color,text,...more}=compact(original)
+  const {insets,padding,text_color,link_color,text,fixed_regions,frame_outset,...more}=compact(original)
   const controls=[]
   if(kind==="title") {
     controls.push(el("fieldset",{class:"grid","data-title-text":true},
@@ -27,10 +27,11 @@ function styleFields(kind,original) {
   }
   if(kind==="profile_background") {
     controls.push(field(t("资料卡昵称颜色","Profile name color"),input("text_color",text_color??more.color??"#273451",{required:true,maxlength:9})))
+    controls.push(bubbleEditor({insets,fixed_regions,frame_outset},!original,true))
     delete more.color
   }
   if(kind==="chat_bubble") {
-    controls.push(bubbleEditor({insets,padding,text_color,link_color,text_box:more.text_box},!original))
+    controls.push(bubbleEditor({insets,padding,text_color,link_color,fixed_regions,text_box:more.text_box},!original))
     delete more.text_box
   } else if(text && kind!=="title") more.text=text
   if(kind!=="chat_bubble") Object.assign(more,compact({text_color:kind==="title"||kind==="profile_background"?null:text_color,link_color}))
@@ -51,7 +52,11 @@ function descriptor(v,kind) {
       style.background_color=v.background_color.trim()||null
     }
   }
-  if (kind==="profile_background") style.text_color=v.text_color.trim()
+  if (kind==="profile_background"||kind==="chat_bubble") Object.assign(style,readRegions(v))
+  if (kind==="profile_background") {
+    style.text_color=v.text_color.trim()
+    style.frame_outset=+v.frame_outset
+  }
   if (kind==="chat_bubble") {
     const edges=prefix=>[0,1,2,3].map(i=>+v[prefix+i])
     if(v.glyph==="yes") {
@@ -59,7 +64,7 @@ function descriptor(v,kind) {
       if(size<1||x+size>+v.width||y+size>+v.height) throw new Error("invalid_text_box")
       style.text_box={x,y,size}
     } else delete style.text_box
-    Object.assign(style,{text_color:v.text_color,link_color:v.link_color,insets:edges("inset"),padding:edges("padding")})
+    Object.assign(style,{text_color:v.text_color,link_color:v.link_color,padding:edges("padding")})
   }
   return {
     kind,name:v.name.trim(),description:v.description,sort_order:+v.sort_order,active:v.active==="yes",style,
