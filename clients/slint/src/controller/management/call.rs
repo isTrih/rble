@@ -76,6 +76,13 @@ impl Controller {
         }
     }
 
+    pub(crate) fn set_pending_mute(&mut self, request: Option<u32>) {
+        self.pending_mute = request;
+        for floating in [false, true] {
+            self.call_ui(floating).set_muting(request.is_some());
+        }
+    }
+
     fn call_action(&mut self, floating: bool, op: &str, key: &str) {
         if op == "close" {
             self.dismiss_call_menu();
@@ -87,7 +94,8 @@ impl Controller {
         if self.call_menu.as_ref().is_some_and(|v| v.applying) {
             return;
         }
-        let action = if op == "open" {
+        let direct = matches!(op, "mute" | "unmute");
+        let action = if direct || op == "open" {
             let Ok(id) = key.parse::<u64>() else { return };
             if id == 0 || id == self.account_id as u64 {
                 return;
@@ -96,6 +104,12 @@ impl Controller {
             let Some((instance, name, muted)) = allowed(&self.inbox.places, id) else {
                 return;
             };
+            if direct {
+                if self.pending_mute.is_some() || muted != (op == "unmute") {
+                    return;
+                }
+                return self.send_call_operation(Operation::VoiceMute { id, muted: !muted }, true);
+            }
             self.call_menu = Some(CallMenu {
                 id,
                 source: instance.to_owned(),
@@ -107,7 +121,6 @@ impl Controller {
             });
             let ui = self.call_ui(floating);
             ui.set_call_name(name.into());
-            ui.set_call_muted(muted);
             ui.set_call_status("正在获取可移入的频道…".into());
             Operation::VoiceDestinations { id }
         } else {
@@ -118,10 +131,6 @@ impl Controller {
                 return;
             }
             match op {
-                "mute" => Operation::VoiceMute {
-                    id: menu.id,
-                    muted: !menu.muted,
-                },
                 "move" => {
                     let Ok((action, _)) = members::destination(menu.id, &menu.destinations, key)
                     else {
@@ -132,17 +141,25 @@ impl Controller {
                 _ => return,
             }
         };
+        self.send_call_operation(action, false);
+    }
+
+    fn send_call_operation(&mut self, action: Operation, direct: bool) {
         self.admin_serial = self.admin_serial.wrapping_add(1);
         let request = self.admin_serial;
-        let Some(menu) = self.call_menu.as_mut() else {
+        if direct {
+            self.set_pending_mute(Some(request));
+        } else if let Some(menu) = self.call_menu.as_mut() {
+            menu.applying = matches!(action, Operation::VoiceMove { .. });
+            menu.pending = Some(request);
+            if menu.applying {
+                let floating = menu.floating;
+                let ui = self.call_ui(floating);
+                ui.set_call_busy(true);
+                ui.set_call_status("正在移动…".into());
+            }
+        } else {
             return;
-        };
-        menu.applying = op != "open";
-        menu.pending = Some(request);
-        if menu.applying {
-            let ui = self.call_ui(floating);
-            ui.set_call_busy(true);
-            ui.set_call_status("正在应用…".into());
         }
         if !self.desktop.dispatch(Command::Manage {
             request,
@@ -161,12 +178,22 @@ impl Controller {
     }
 
     pub(super) fn call_pending(&self, request: u32) -> bool {
-        self.call_menu
-            .as_ref()
-            .is_some_and(|m| m.pending == Some(request))
+        self.pending_mute == Some(request)
+            || self
+                .call_menu
+                .as_ref()
+                .is_some_and(|m| m.pending == Some(request))
     }
 
     pub(super) fn call_reply(&mut self, request: u32, data: Option<Value>) {
+        if self.pending_mute == Some(request) {
+            self.set_pending_mute(None);
+            self.dispatch(Command::RefreshCommunity);
+            if data.is_none() {
+                self.update_error("未确认闭麦状态，请刷新名单。");
+            }
+            return;
+        }
         if !self.call_pending(request) {
             return;
         }

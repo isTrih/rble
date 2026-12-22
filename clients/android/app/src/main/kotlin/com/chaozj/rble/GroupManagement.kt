@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Only rows for which the server sent an explicit capability expose this menu.
+// Only rows for which the server sent an explicit capability expose these actions.
 @Composable
 internal fun ParticipantActions(member: Occupant, source: String) {
     val muted = member.managedMute ?: return
@@ -32,23 +32,16 @@ internal fun ParticipantActions(member: Occupant, source: String) {
             } finally { busy = false }
         }
     }
-    Box {
-        IconButton(onClick = { state = "menu" }, enabled = !busy, modifier = Modifier.size(38.dp)) {
-            Glyph(if (muted) R.drawable.ic_mic_off else R.drawable.ic_ellipsis, "管理通话", 20,
-                if (muted) colors.error else colors.primary)
+    Row {
+        IconButton(onClick = {
+            apply(obj("kind" to "voice_mute", "id" to member.id, "muted" to !muted))
+        }, enabled = !busy, modifier = Modifier.size(44.dp)) {
+            Glyph(if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic,
+                muteLabel + " · " + member.name, 20, if (muted) colors.error else colors.primary)
         }
-        DropdownMenu(expanded = state == "menu", onDismissRequest = { state = "" }) {
-            DropdownMenuItem(text = { Text(muteLabel) }, onClick = { state = "mute" })
-            DropdownMenuItem(text = { Text("移动到语音频道") }, onClick = { state = "move" })
+        IconButton(onClick = { state = "move" }, enabled = !busy, modifier = Modifier.size(44.dp)) {
+            Glyph(R.drawable.ic_forward, "移动到语音频道", 20, colors.primary)
         }
-    }
-    if (state == "mute") {
-        AlertDialog(onDismissRequest = { state = "" }, title = { Text("$muteLabel · " + member.name) },
-            text = { Text("对该成员的所有频道生效，不改变对方自己的麦克风设置。") },
-            confirmButton = { TextButton(onClick = {
-                apply(obj("kind" to "voice_mute", "id" to member.id, "muted" to !muted))
-            }) { Text(muteLabel) } },
-            dismissButton = { TextButton(onClick = { state = "" }) { Text("取消") } })
     }
     if (state == "move") key(member.id, source) {
         VoiceDestination(member, source, { state = "" }, ::apply)

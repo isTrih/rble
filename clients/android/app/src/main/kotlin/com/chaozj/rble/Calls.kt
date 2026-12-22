@@ -108,6 +108,12 @@ internal object Calls {
         stopService()
     }
 
+    fun tune(next: VoiceTuning) {
+        if (Native.command("tune", "tuning" to next.json())) {
+            state.value = current.copy(audio = current.audio.copy(tuning = next))
+        }
+    }
+
     fun audio(options: AudioOptions) {
         if ((!options.muted && current.audio.muted || !options.deaf && current.audio.deaf) &&
             current.inCall && service?.ensureFocus() != true) {

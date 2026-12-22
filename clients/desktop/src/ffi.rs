@@ -15,6 +15,16 @@ thread_local! {static FONT:RefCell<Renderer>=RefCell::new(Renderer::default());}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rble_start(directory: *const c_char, callback: Option<Callback>) -> bool {
+    // SAFETY: preserve the original bridge for reference clients.
+    unsafe { rble_start_with_cache(directory, std::ptr::null(), callback) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_start_with_cache(
+    directory: *const c_char,
+    caches: *const c_char,
+    callback: Option<Callback>,
+) -> bool {
     if directory.is_null() {
         return false;
     }
@@ -49,7 +59,16 @@ pub unsafe extern "C" fn rble_start(directory: *const c_char, callback: Option<C
     } else {
         config
     };
-    let Ok(desktop) = Desktop::start(config, move |event| {
+    let media = if caches.is_null() {
+        None
+    } else {
+        // SAFETY: Swift retains both NUL-terminated paths through this call.
+        let Ok(path) = unsafe { CStr::from_ptr(caches) }.to_str() else {
+            return false;
+        };
+        Some(PathBuf::from(path))
+    };
+    let Ok(desktop) = Desktop::start_with_cache(config, media, move |event| {
         if let Ok(json) = serde_json::to_vec(&event) {
             let bytes = Zeroizing::new(json);
             callback(bytes.as_ptr(), bytes.len());

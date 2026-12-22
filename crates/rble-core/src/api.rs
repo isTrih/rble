@@ -125,6 +125,7 @@ pub struct Client {
 pub struct Session {
     client: Client,
     token: Arc<Zeroizing<String>>,
+    pub(crate) renders: Arc<crate::pictures::Renders>,
     pub(crate) upload_cache: Option<Arc<std::path::PathBuf>>,
     pub user: Identity,
 }
@@ -180,6 +181,7 @@ impl Authenticated {
             Session {
                 client: client.clone(),
                 token: Arc::new(access),
+                renders: Default::default(),
                 upload_cache: None,
                 user,
             },

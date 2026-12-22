@@ -1,5 +1,6 @@
 //! Per-account disk cache. Ask the service for authorized metadata before a
 //! read, including on a cache hit. No user-supplied URL is fetched implicitly.
+mod blobs;
 mod decoration;
 pub use decoration::{Artwork, Decoration, DecorationKey};
 mod motion;
@@ -33,6 +34,29 @@ use tokio::{
 };
 use view::View;
 
+// Native decoders require real paths. Only keep their derived files while
+// this session is alive. Several media/theme workers can share the same lease.
+#[derive(Default)]
+pub(crate) struct Renders(Mutex<Option<View>>);
+impl Renders {
+    fn path(&self, directory: &Path) -> Result<PathBuf> {
+        let mut active = self.0.lock().map_err(|_| Error::Cache)?;
+        if let Some(view) = &*active
+            && view.path().parent().and_then(Path::parent) == Some(directory)
+            && fs::symlink_metadata(view.path()).is_ok_and(|m| m.is_dir())
+        {
+            return Ok(view.path().to_owned());
+        }
+        ensure_account(directory, true)?;
+        let parent = directory.join("views");
+        view::reclaim(&parent);
+        let view = View::new(&parent)?;
+        let path = view.path().to_owned();
+        *active = Some(view);
+        Ok(path)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
 #[serde(
     rename_all = "snake_case",
@@ -49,6 +73,7 @@ pub enum Preview {
 #[derive(Clone)]
 pub struct PreviewStore {
     directory: PathBuf,
+    renders: Arc<Renders>,
     server: crate::ServerAddress,
     account: i64,
     client: Client,
@@ -146,6 +171,24 @@ fn ensure_account(directory: &Path, create: bool) -> Result<()> {
     ensure_directory(directory, create)
 }
 
+fn legacy_name(name: &str) -> bool {
+    let Some((hash, suffix)) = name.split_at_checked(64) else {
+        return false;
+    };
+    matches!(
+        suffix,
+        "-160.png"
+            | "-640.png"
+            | "-256.png"
+            | "-1280.png"
+            | "-motion.png"
+            | "-motion.json"
+            | ".media"
+    ) && hash
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 // Cache eviction belongs to the member. Only touch files whose exact names
 // could have been produced by this cache, never active views or exports.
 fn cache_bytes(directory: &Path, clear: bool) -> Result<u64> {
@@ -158,27 +201,11 @@ fn cache_bytes(directory: &Path, clear: bool) -> Result<u64> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(_) => return Err(Error::Cache),
     };
-    let mut bytes = 0u64;
+    let mut bytes = blobs::bytes(directory, clear)?;
     for e in entries {
         let e = e?;
         let name = e.file_name();
-        let Some((hash, suffix)) = name.to_str().and_then(|s| s.split_at_checked(64)) else {
-            continue;
-        };
-        if !matches!(
-            suffix,
-            "-160.png"
-                | "-640.png"
-                | "-256.png"
-                | "-1280.png"
-                | "-motion.png"
-                | "-motion.json"
-                | ".media"
-        ) || !hash
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || !e.file_type()?.is_file()
-        {
+        if !name.to_str().is_some_and(legacy_name) || !e.file_type()?.is_file() {
             continue;
         }
         if clear && fs::remove_file(e.path()).is_ok() {
@@ -191,8 +218,28 @@ fn cache_bytes(directory: &Path, clear: bool) -> Result<u64> {
     Ok(bytes)
 }
 
-// Retain the compressed, hash-verified source. A viewer holds its own link,
-// so clearing the cache never invalidates a movie that is already playing.
+// Open viewers own an independent file. Migrate pre-19 media only after
+// verifying its hash; a full disk must leave the old cache usable.
+fn restore_primary(path: &Path, target: &Path, meta: &FileMeta) -> bool {
+    let Some(directory) = path.parent() else {
+        return false;
+    };
+    if let Ok(mut out) = fs::File::create_new(target) {
+        if blobs::get(directory, meta, &mut out).is_ok() {
+            return true;
+        }
+        drop(out);
+        let _ = fs::remove_file(target);
+    }
+    if !reuse(path, target, meta) {
+        return false;
+    }
+    if blobs::put_file(directory, meta, target).is_ok() {
+        let _ = fs::remove_file(path);
+    }
+    true
+}
+
 fn reuse(path: &Path, target: &Path, meta: &FileMeta) -> bool {
     if !fs::symlink_metadata(path).is_ok_and(|info| info.is_file() && info.len() == meta.bytes) {
         return false;
@@ -216,26 +263,6 @@ fn reuse(path: &Path, target: &Path, meta: &FileMeta) -> bool {
     valid
 }
 
-fn retain(source: &Path, dest: &Path) {
-    if fs::hard_link(source, dest).is_ok() {
-        return;
-    }
-    // Filesystems without hard links still get atomic publication.
-    copy_to_cache(source, dest);
-}
-
-// System encoders may return a caller-owned video path. Keep an independent
-// file so edits to the export cannot mutate a cached or currently playing copy.
-fn copy_to_cache(source: &Path, dest: &Path) {
-    let Some(dir) = dest.parent() else { return };
-    if fs::symlink_metadata(source).is_ok_and(|m| m.is_file())
-        && let Ok(temp) = NamedTempFile::new_in(dir)
-        && fs::copy(source, temp.path()).is_ok()
-    {
-        let _ = temp.persist(dest);
-    }
-}
-
 fn read_bytes(path: &Path, meta: &FileMeta) -> Result<Vec<u8>> {
     use std::io::Read;
     let info = fs::symlink_metadata(path)?;
@@ -249,18 +276,20 @@ fn read_bytes(path: &Path, meta: &FileMeta) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-// An encoded visual can back a theme, an ornament and a signed resource.
-// Keep a single original beside its derived stills and sprite sheet.
-fn save_visual(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let mut file = NamedTempFile::new_in(path.parent().ok_or(Error::Cache)?)?;
-    file.write_all(bytes)?;
-    file.persist(path).map_err(|_| Error::Cache)?;
-    Ok(())
-}
-
+// If a previously published file exists, import it lazily without a second download.
 fn verified_visual(target: &Path, meta: &FileMeta) -> Option<Vec<u8>> {
-    read_bytes(target, meta).ok().filter(|raw| valid(raw, meta))
+    let directory = target.parent()?;
+    let mut bytes = Vec::new();
+    if blobs::get(directory, meta, &mut bytes).is_ok() {
+        return Some(bytes);
+    }
+    let raw = read_bytes(target, meta)
+        .ok()
+        .filter(|raw| valid(raw, meta))?;
+    if blobs::put(directory, meta, raw.as_slice()).is_ok() {
+        let _ = fs::remove_file(target);
+    }
+    Some(raw)
 }
 
 fn valid(bytes: &[u8], info: &FileMeta) -> bool {
@@ -277,7 +306,7 @@ fn cached_picture(file: &Path, source: Option<&Path>, meta: &FileMeta, edge: u32
         return Ok(true);
     }
     if let Some(saved) = source
-        && let Ok(raw) = read_bytes(saved, meta)
+        && let Some(raw) = verified_visual(saved, meta)
     {
         match publish(file, meta, raw, edge) {
             Ok(()) => return Ok(true),
@@ -410,7 +439,31 @@ impl Session {
     /// Count or clear only this member's on-disk media. This operation is
     /// independent of the current S3 configuration. Run it on a file worker.
     pub fn media_cache_bytes(&self, root: &Path, clear: bool) -> Result<u64> {
-        cache_bytes(&account_directory(root, self), clear)
+        let directory = account_directory(root, self);
+        if clear {
+            let old = self.renders.0.lock().map_err(|_| Error::Cache)?.take();
+            drop(old);
+        }
+        cache_bytes(&directory, clear)
+    }
+
+    /// Move only this member's cache between the native application's private
+    /// directories. Do not traverse links or overwrite an existing cache.
+    pub fn move_media_cache(&self, from: &Path, to: &Path) {
+        let source = account_directory(from, self);
+        let dest = account_directory(to, self);
+        if source == dest
+            || ensure_account(&source, false).is_err()
+            || !fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir())
+            || fs::symlink_metadata(&dest).is_ok()
+        {
+            return;
+        }
+        if let Some(parent) = dest.parent()
+            && ensure_directory(parent, true).is_ok()
+        {
+            let _ = fs::rename(source, dest);
+        }
     }
 
     /// Opt a media worker into reusing its own confirmed encodes. The
@@ -453,50 +506,21 @@ fn seed_upload(
     variant: Option<&Path>,
 ) -> Result<()> {
     ensure_account(directory, true)?;
+    if !matches!(
+        purpose,
+        Purpose::Cosmetic | Purpose::Avatar | Purpose::Image | Purpose::Video
+    ) {
+        return Err(Error::Protocol);
+    }
     let meta = &objects.first().ok_or(Error::Protocol)?.metadata;
-    let (path, meta, edge) = match purpose {
-        Purpose::Cosmetic => {
-            retain(main, &directory.join(format!("{}.media", meta.sha256)));
-            publish(
-                &directory.join(format!("{}-160.png", meta.sha256)),
-                meta,
-                read_bytes(main, meta)?,
-                160,
-            )?;
-            if let (Some(part), Some(path)) = (objects.get(1), variant) {
-                let hash = &part.metadata.sha256;
-                retain(path, &directory.join(format!("{hash}.media")));
-                motion::compile(
-                    &directory.join(format!("{hash}-motion.png")),
-                    &directory.join(format!("{hash}-motion.json")),
-                    &part.metadata,
-                    read_bytes(path, &part.metadata)?,
-                )?;
-            }
-            return Ok(());
-        }
-        Purpose::Avatar => (main, meta, 160),
-        Purpose::Image | Purpose::Video => {
-            // Only client-generated WebP/MP4 files reach this path. The
-            // original camera roll or file picker source is never linked.
-            primary_extension(meta, purpose == Purpose::Video)?;
-            let dest = directory.join(format!("{}.media", meta.sha256));
-            if purpose == Purpose::Video {
-                copy_to_cache(main, &dest);
-            } else {
-                retain(main, &dest);
-            }
-            (
-                variant.ok_or(Error::Protocol)?,
-                &objects.get(1).ok_or(Error::Protocol)?.metadata,
-                640,
-            )
-        }
-        _ => return Err(Error::Protocol),
-    };
-    validate_meta(meta, purpose == Purpose::Avatar)?;
-    let dest = directory.join(format!("{}-{edge}.png", meta.sha256));
-    publish(&dest, meta, read_bytes(path, meta)?, edge)
+    if matches!(purpose, Purpose::Image | Purpose::Video) {
+        primary_extension(meta, purpose == Purpose::Video)?;
+    }
+    blobs::put_file(directory, meta, main)?;
+    if let (Some(part), Some(path)) = (objects.get(1), variant) {
+        blobs::put_file(directory, &part.metadata, path)?;
+    }
+    Ok(())
 }
 
 impl PreviewStore {
@@ -509,6 +533,7 @@ impl PreviewStore {
             .build()?;
         Ok(Self {
             directory: account_directory(root, session),
+            renders: session.renders.clone(),
             server: session.server().clone(),
             account: session.user.id,
             client,
@@ -621,14 +646,13 @@ impl PreviewStore {
         edge: u32,
         preview: Option<Preview>,
     ) -> Result<PathBuf> {
-        let file = self.directory.join(format!("{}-{edge}.png", meta.sha256));
-        // One cosmetic can be a theme, a badge and a frame. The surface sizes
-        // differ, but the signed source bytes are identical. Keep them under the
-        // same object lock and derive each requested resolution locally.
-        let source_cache = preview
-            .is_none()
-            .then(|| self.directory.join(format!("{}.media", meta.sha256)));
-        let pending = download_gate(source_cache.as_deref().unwrap_or(&file));
+        let file = self
+            .renders
+            .path(&self.directory)?
+            .join(format!("{}-{edge}.png", meta.sha256));
+        // Different projections and preview requests share one verified source.
+        let source_cache = self.directory.join(format!("{}.media", meta.sha256));
+        let pending = download_gate(&source_cache);
         let guard = match pending.clone().try_lock_owned() {
             Ok(guard) => guard,
             Err(_) => {
@@ -642,9 +666,15 @@ impl PreviewStore {
                 guard
             }
         };
+        let legacy = self.directory.join(format!("{}-{edge}.png", meta.sha256));
         let (check, saved, info) = (file.clone(), source_cache.clone(), meta.clone());
         if tokio::task::spawn_blocking(move || {
-            cached_picture(&check, saved.as_deref(), &info, edge)
+            if !check.exists() && cached_picture(&legacy, None, &info, edge)? {
+                // Older clients kept only rendered thumbnails. Use them until
+                // the member clears the cache rather than downloading again.
+                let _ = fs::hard_link(legacy, &check);
+            }
+            cached_picture(&check, Some(&saved), &info, edge)
         })
         .await
         .map_err(|_| Error::Cache)??
@@ -657,8 +687,8 @@ impl PreviewStore {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             publish(&target, &meta, &raw, edge)?;
-            if let Some(saved) = source_cache {
-                let _ = save_visual(&saved, &raw);
+            if let Some(directory) = source_cache.parent() {
+                let _ = blobs::put(directory, &meta, raw.as_slice());
             }
             Ok::<_, Error>(())
         })
@@ -750,7 +780,7 @@ impl PreviewStore {
             .join(format!("{}.media", object.metadata.sha256));
         let guard = download_gate(&cached).lock_owned().await;
         let (saved, view, meta) = (cached.clone(), path.clone(), object.metadata.clone());
-        let hit = tokio::task::spawn_blocking(move || reuse(&saved, &view, &meta))
+        let hit = tokio::task::spawn_blocking(move || restore_primary(&saved, &view, &meta))
             .await
             .map_err(|_| Error::Cache)?;
         if !hit {
@@ -778,9 +808,9 @@ impl PreviewStore {
         }
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let result = verify_primary(temp, path.clone(), object.metadata, ext, hit)?;
-            if !hit {
-                retain(&path, &cached)
+            let result = verify_primary(temp, path.clone(), object.metadata.clone(), ext, hit)?;
+            if !hit && let Some(directory) = cached.parent() {
+                let _ = blobs::put_file(directory, &object.metadata, &path);
             }
             Ok(result)
         })
@@ -859,11 +889,23 @@ mod tests {
     fn uploaded_clip_is_independent_of_the_system_export() {
         let root = tempfile::tempdir().unwrap();
         let export = root.path().join("export.mp4");
-        let dest = root.path().join("clip.media");
+        let meta = FileMeta {
+            mime: "video/mp4".into(),
+            bytes: 8,
+            sha256: format!("{:x}", Sha256::digest(b"original")),
+            width: 64,
+            height: 64,
+            duration_ms: 1000,
+        };
         fs::write(&export, b"original").unwrap();
-        copy_to_cache(&export, &dest);
+        blobs::put_file(root.path(), &meta, &export).unwrap();
         fs::write(&export, b"modified").unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert!(blobs::put_file(root.path(), &meta, &export).is_err());
+        let mut read = Vec::new();
+        blobs::get(root.path(), &meta, &mut read).unwrap();
+        assert_eq!(read, b"original");
+        assert_eq!(cache_bytes(root.path(), false).unwrap(), meta.bytes);
+        assert_eq!(cache_bytes(root.path(), true).unwrap(), 0);
     }
 
     #[test]

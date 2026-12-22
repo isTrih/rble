@@ -5,6 +5,7 @@ mod cosmetic;
 pub use cosmetic::ImportedCosmetic;
 pub use rble_protocol::bubble::{BubbleTextBox, bubble_layout};
 mod video;
+pub(crate) use cache::Renders;
 pub use cache::{
     Artwork, Decoration, DecorationKey, Motion, Opened, Preview, PreviewStore, ResourceFeed,
     ResourcePack,

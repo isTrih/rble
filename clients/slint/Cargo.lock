@@ -60,6 +60,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -492,6 +498,15 @@ checksum = "8a1f4a482976d8fcdf7c3077aace5d52caadd1a736cd79dbceeb339a934c6706"
 dependencies = [
  "bytes",
  "cfg_aliases",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
 ]
 
 [[package]]
@@ -4770,19 +4785,26 @@ dependencies = [
  "png",
  "raw-window-handle",
  "rble-desktop",
+ "reqwest",
  "rfd",
+ "rusqlite",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "slint",
  "slint-build",
  "tempfile",
  "time",
  "tokio",
+ "ttf-parser",
  "url",
  "webbrowser",
  "windows",
  "windows-sys 0.61.2",
  "wry",
+ "wuff",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -4823,6 +4845,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sonora",
+ "sonora-common-audio",
  "sonora-ns",
  "subtle",
  "tempfile",
@@ -4986,6 +5009,7 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "http",
@@ -7788,6 +7812,16 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-version",
+]
+
+[[package]]
+name = "wuff"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
+dependencies = [
+ "brotli-decompressor",
+ "bytes",
 ]
 
 [[package]]

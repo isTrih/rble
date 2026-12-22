@@ -41,7 +41,9 @@ pub use find::MessageMatch;
 
 pub use rble_core::{
     ConnectionRecord, CosmeticRef, Equipment, Grant, Identity, LoginDevice, MemberCard,
-    audio::{Devices, Options, Playback, SoundPhase, SoundProgress, Status},
+    audio::{
+        Devices, Options, Playback, SoundPhase, SoundProgress, Status, VoiceQuality, VoiceTuning,
+    },
     chat, config, files as storage, links, render,
     voice::Quality,
 };
@@ -142,6 +144,9 @@ pub enum Command {
     Leave,
     Audio {
         options: Options,
+    },
+    Tune {
+        tuning: VoiceTuning,
     },
     Press {
         down: bool,
@@ -521,6 +526,19 @@ impl Desktop {
         config: Configuration,
         send: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::start_with_cache(config, None, send)
+    }
+
+    fn start_with_cache(
+        config: Configuration,
+        media_directory: Option<PathBuf>,
+        send: impl Fn(Update) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let media_root = if config.loopback_ca.is_some() {
+            None
+        } else {
+            media_directory
+        };
         let (tx, rx) = mpsc::channel(64);
         let (voice, _) = watch::channel(room::Intent::default());
         let state = voice.clone();
@@ -565,6 +583,7 @@ impl Desktop {
                         session::Workers {
                             voice: voice_rt.handle(),
                             trace: samples,
+                            media_root,
                         },
                     ))
                 });
@@ -635,6 +654,8 @@ impl Desktop {
                 }
                 state.audio.pressed = pressed;
             }),
+            // Changing codec/DSP preferences must not release a held PTT key.
+            Command::Tune { tuning } => self.voice.send_modify(|state| state.audio.tuning = tuning),
             Command::Audio { mut options } => {
                 options.pressed = false;
                 self.voice.send_modify(|state| {

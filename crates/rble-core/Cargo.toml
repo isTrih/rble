@@ -32,6 +32,7 @@ tokio = { version="1",features=["rt","io-util","macros","sync","time"] }
 rble-protocol = { path = "../rble-protocol" }
 sonora = { version = "0.3", optional = true }
 sonora-ns = { version = "0.3", optional = true }
+sonora-common-audio = { version = "0.3", optional = true }
 sha2.workspace = true
 ring = "0.17"
 base64.workspace = true
@@ -50,7 +51,7 @@ tokio-tungstenite = { version="0.28", features=["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 form_urlencoded="1"
 rustls-pemfile = "2"
-rusqlite = {workspace=true,optional=true}
+rusqlite = {workspace=true, features=["blob"]}
 webp = { version = "0.3.1", default-features = false }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "watchos")))'.dependencies]
@@ -81,8 +82,8 @@ cpal = { version = "0.18.2", optional = true }
 [features]
 default = ["audio","cache"]
 voice-codec = ["dep:rtrb","dep:rubato","dep:neteq"]
-audio = ["voice-codec","dep:cpal","dep:oboe","dep:coreaudio-rs","dep:objc2-audio-toolbox","dep:audio_thread_priority","dep:sonora","dep:sonora-ns"]
-cache = ["dep:rusqlite"]
+audio = ["voice-codec","dep:cpal","dep:oboe","dep:coreaudio-rs","dep:objc2-audio-toolbox","dep:audio_thread_priority","dep:sonora","dep:sonora-ns","dep:sonora-common-audio"]
+cache = []
 
 
 [dev-dependencies]

@@ -1,4 +1,4 @@
-import { HintAnchor, TipBubble } from "hints.slint";
+import { HintAnchor } from "hints.slint";
 import { State, Labels } from "state.slint";
 import { Ornament } from "ornaments.slint";
 import { LineEdit } from "inputs.slint";
@@ -16,7 +16,6 @@ export component DeviceMark inherits Rectangle {
             root.platform=="watchos"?@image-url("../../assets/DeviceMarks.xcassets/device-watchos.imageset/watchos.svg"):
             @image-url("../../assets/DeviceMarks.xcassets/device-windows.imageset/windows.svg");
     }
-    Tooltip {TipBubble {label:root.accessible-label;}}
 }
 
 export global Colors {
@@ -87,6 +86,47 @@ export component Caption inherits Text {
     vertical-alignment: center;
     overflow: elide;
 }
+// Use absolute coordinates because the grip moves during the drag. Only
+// persist at release, keeping SQLite and callbacks off the resize path.
+export component Splitter inherits Rectangle {
+    in property <length> column;
+    in property <bool> right;
+    in property <int> reset-to;
+    in property <string> label;
+    callback resize(int);
+    width:9px;
+    accessible-role:slider;accessible-label:root.label;
+    accessible-value:round(root.column/1px);
+    accessible-action-increment=>{root.resize(round(root.column/1px)+8);State.save-layout();}
+    accessible-action-decrement=>{root.resize(round(root.column/1px) - 8);State.save-layout();}
+    Rectangle {width:1px;background:Colors.rule;}
+    if hit.has-hover || hit.pressed: Rectangle {
+        width:3px;border-radius:1.5px;background:Colors.iris;opacity:hit.pressed?0.85:0.55;
+    }
+    hit:=TouchArea {
+        mouse-cursor:MouseCursor.ew-resize;
+        private property <length> start;
+        private property <length> original;
+        private property <bool> dragging;
+        pure function point()->length {return self.absolute-position.x + self.mouse-x;}
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                self.start=self.point();self.original=root.column;self.dragging=true;
+            }
+            if self.dragging && (e.kind==PointerEventKind.cancel || e.kind==PointerEventKind.up) {
+                self.dragging=false;State.save-layout();
+            }
+        }
+        moved=>{
+            if self.dragging && self.pressed {
+                let delta=self.point() - self.start;
+                root.resize(round((self.original + (root.right?-delta:delta))/1px));
+            }
+        }
+        double-clicked=>{root.resize(root.reset-to);State.save-layout();}
+    }
+}
+
 export component H1 inherits Text {
     color: Colors.ink;
     font-weight: 750;
@@ -188,6 +228,7 @@ export component Banner inherits Rectangle {
 }
 
 export component Tool inherits Rectangle {
+    in property <bool> explain;
     out property <bool> hovered:touch.has-hover;
     in property <color> hover-color:#e9edf9;
     in property <color> pressed-color:Colors.lilac;
@@ -211,7 +252,7 @@ export component Tool inherits Rectangle {
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled {root.clicked();} }
     Image { source: root.icon; width: root.size; height: root.size; image-fit: contain; colorize: root.solid ? white : root.ink; }
-    HintAnchor {active:touch.has-hover && !touch.pressed;label:root.label;}
+    if root.explain: HintAnchor {active:touch.has-hover && !touch.pressed;label:root.label;}
     focus := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => {

@@ -11,6 +11,7 @@ use crate::{Error, Result, media::Audio, voice::VoiceSender};
 pub use devices::{Devices, devices};
 use devices::{Input, Output};
 pub use dsp::Processor;
+pub use mixer::VoiceQuality;
 use mixer::{Microphone, Mixer};
 use port::Port;
 use serde::{Deserialize, Serialize};
@@ -27,9 +28,18 @@ use std::{
 };
 use tokio::sync::watch;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceTuning {
+    pub quality: VoiceQuality,
+    pub low_cut: bool,
+    pub listen_low_cut: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
+    pub tuning: VoiceTuning,
     pub input: String,
     pub output: String,
     pub muted: bool,
@@ -49,6 +59,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            tuning: VoiceTuning::default(),
             muted: true,
             deaf: false,
             temporary_deaf: false,
@@ -252,6 +263,7 @@ pub struct Engine {
     settings: Arc<Mutex<Settings>>,
     packets: mpsc::SyncSender<(u64, Instant, Option<Audio>)>,
     levels: watch::Sender<BTreeMap<u32, u16>>,
+    tuning: watch::Sender<VoiceTuning>,
     worker: thread::JoinHandle<()>,
     status: watch::Receiver<Status>,
 }
@@ -259,6 +271,7 @@ impl Engine {
     pub fn start(sender: VoiceSender, visit: u64, initial: Options) -> Result<Self> {
         let gate = Arc::new(Gate(AtomicU64::new(0)));
         gate.set(&initial);
+        let (tuning, tuning_rx) = watch::channel(initial.tuning);
         let settings = Arc::new(Mutex::new(Settings {
             options: initial,
             visit,
@@ -270,6 +283,7 @@ impl Engine {
         let run = Worker {
             meter: meter.clone(),
             levels: changes,
+            tuning: tuning_rx,
             gate: gate.clone(),
             settings: settings.clone(),
             rx,
@@ -287,6 +301,7 @@ impl Engine {
             settings,
             packets,
             levels,
+            tuning,
             worker,
             status,
         })
@@ -294,6 +309,13 @@ impl Engine {
     pub fn configure(&self, options: Options) {
         if let Ok(mut settings) = self.settings.lock() {
             let current = &mut settings.options;
+            // These controls need no device reset, DSP restart, packet flush
+            // or output interruption. Only the audio worker owns the encoder.
+            if current.tuning != options.tuning {
+                current.tuning = options.tuning;
+                self.tuning.send_replace(options.tuning);
+                self.worker.thread().unpark();
+            }
             if *current == options {
                 return;
             }
@@ -419,6 +441,7 @@ struct Worker {
     settings: Arc<Mutex<Settings>>,
     rx: mpsc::Receiver<(u64, Instant, Option<Audio>)>,
     levels: watch::Receiver<BTreeMap<u32, u16>>,
+    tuning: watch::Receiver<VoiceTuning>,
     tx: watch::Sender<Status>,
     sender: VoiceSender,
 }
@@ -434,7 +457,10 @@ impl Worker {
     fn run(mut self) {
         let mut mixer = Mixer::default();
         let mut bandwidth = self.sender.max_bandwidth();
-        let mut mic = Microphone::with_bandwidth(bandwidth).ok();
+        let mut tuning = *self.tuning.borrow_and_update();
+        let mut mic = Microphone::with_quality(bandwidth, tuning.quality).ok();
+        let mut mic_cut = dsp::LowCut::new();
+        let mut listen_cut = dsp::LowCut::new();
         let mut dsp = None;
         let mut revision = 0;
         let mut visit = 0;
@@ -551,6 +577,16 @@ impl Worker {
                 capture.reset_filter();
                 reset = true;
             }
+            if self.tuning.has_changed().unwrap_or(false) {
+                let next = *self.tuning.borrow_and_update();
+                if next.quality != tuning.quality
+                    && let Some(encoder) = mic.as_mut()
+                    && encoder.tune(next.quality).is_err()
+                {
+                    mic = Microphone::with_quality(bandwidth, next.quality).ok();
+                }
+                tuning = next;
+            }
             let limit = self.sender.max_bandwidth();
             if reset || limit != bandwidth {
                 if mic.as_mut().is_some_and(Microphone::stop) && visit == previous_visit {
@@ -561,12 +597,14 @@ impl Worker {
                 }
                 if limit != bandwidth {
                     bandwidth = limit;
-                    mic = Microphone::with_bandwidth(limit).ok();
+                    mic = Microphone::with_quality(limit, tuning.quality).ok();
                 }
             }
             // A codec budget change does not alter the device or echo path.
             // Keep the adaptive filter converged while changing packet size.
             if reset {
+                mic_cut.reset();
+                listen_cut.reset();
                 last_input = None;
                 dsp = if opts.record() && input.stream.is_some() {
                     dsp::Processor::new(
@@ -609,7 +647,8 @@ impl Worker {
                         retry_mix = Some(until);
                         break;
                     }
-                    let block = mixer.mix();
+                    let mut block = mixer.mix();
+                    listen_cut.apply(&mut block, tuning.listen_low_cut);
                     last_mix = Some(now);
                     self.meter.record(mixer.totals());
                     if playback.send(revision, &block).is_err() {
@@ -625,6 +664,7 @@ impl Worker {
                 playback.set_active(false);
             }
             if mixer.silent() {
+                listen_cut.reset();
                 last_mix = None;
             } else {
                 // A stopped output can have a full ring even before the first mix.
@@ -657,6 +697,7 @@ impl Worker {
                         if self.gate.revision() != revision {
                             break;
                         }
+                        mic_cut.apply(&mut frame, tuning.low_cut);
                         if let Some(payload) = mic.encode(&mut frame, opts.push_to_talk)?
                             && self.gate.revision() == revision
                         {

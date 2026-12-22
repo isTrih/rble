@@ -6,42 +6,41 @@ struct ParticipantActions: View {
     let member: Place.Occupant
     @State private var moving = false
     @State private var applying = false
-    @State private var asking = false
 
     var body: some View {
         if let muted = member.managedMute, member.id != model.account?.id, let source = model.places?.first(where: {
             $0.members.contains(where: { $0.id == member.id && $0.managedMute == muted })
         })?.instance {
             let title = muted ? "解除管理员闭麦" : "管理员闭麦"
-            Menu {
-                Button(title, systemImage: muted ? "mic" : "mic.slash") { asking = true }
-                Button("移动到语音频道", systemImage: "arrow.right.arrow.left") { moving = true }
-            } label: {
-                Image(systemName: muted ? "mic.slash.circle.fill" : "ellipsis.circle")
-                    .foregroundStyle(muted ? Color.red : Color.iris)
-                    .frame(width: 38, height: 42).contentShape(.rect)
-            }.buttonStyle(.borderless).disabled(applying)
-            .accessibilityLabel("管理\(member.nickname)的通话")
-            .confirmationDialog("\(title) · \(member.nickname)", isPresented: $asking, titleVisibility: .visible) {
-                Button(title) {
+            HStack(spacing: 0) {
+                Button {
+                    guard !applying else { return }
                     applying = true
                     model.admin.request(["kind": "voice_mute", "id": member.id, "muted": !muted]) { result in
                         applying = false
-                        if result == nil { model.error("未确认结果，请刷新名单。") }
+                        if result == nil { model.error("未确认闭麦状态，请刷新名单。") }
                         model.send("refresh_community")
                     }
-                }
-            } message: {
-                Text("对该成员的所有频道生效，不改变对方自己的麦克风设置。")
-            }
+                } label: {
+                    Image(systemName: muted ? "mic.slash.circle.fill" : "mic.circle")
+                        .foregroundStyle(muted ? Color.red : Color.iris)
+                        .frame(width: 44, height: 44).contentShape(.rect)
+                }.accessibilityLabel("\(title) · \(member.nickname)")
+                    .accessibilityHint("所有频道生效，保留对方本机的静音选择")
+                Button {
+                    moving = true
+                } label: {
+                    Image(systemName: "arrow.right.arrow.left")
+                        .frame(width: 44, height: 44).contentShape(.rect)
+                }.accessibilityLabel("移动\(member.nickname)到其他频道")
+            }.buttonStyle(.borderless).disabled(applying)
             .sheet(isPresented: $moving) {
                 NavigationStack {
                     VoiceDestination(member: member, source: source)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { moving = false } } }
                 }.withNotices().presentationDetents([.medium, .large])
             }
-            .onChange(of: source) { _, _ in moving = false; asking = false }
-            .onChange(of: muted) { _, _ in asking = false }
+            .onChange(of: source) { _, _ in moving = false }
         }
     }
 }

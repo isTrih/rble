@@ -1,6 +1,6 @@
 import { State } from "state.slint";
 import { Colors, Tool } from "controls.slint";
-import { HintAnchor, HintLayer } from "hints.slint";
+import { HintLayer } from "hints.slint";
 
 // One hit target per light, independent of the painted circle. Reveal all
 // three glyphs together so they stay readable as the pointer moves across.
@@ -15,7 +15,6 @@ export component WindowLight inherits Rectangle {
     width:22px;height:26px;
     accessible-role:button;accessible-label:label;accessible-enabled:enabled;
     accessible-action-default=>{if root.enabled {root.clicked();}}
-    HintAnchor {active:hit.has-hover && !hit.pressed;label:root.label;}
     Rectangle {
         width:14px;height:14px;border-radius:7px;
         background:!root.enabled?#92dbaa:hit.pressed?root.fill.darker(14%):root.fill;
@@ -45,6 +44,7 @@ export component WindowButton inherits Tool {
 export component WindowFrame inherits Rectangle {
     in property <bool> fixed;
     in property <bool> tray;
+    in property <bool> integrated;
     in property <string> label:"Rble";
     in-out property <bool> zoomed;
     in-out property <bool> iconic;
@@ -53,9 +53,11 @@ export component WindowFrame inherits Rectangle {
     // clipped children so the DX12 surface never exposes black corner pixels.
     border-radius:root.zoomed?0px:State.apple?18px:8px;
     background:white;clip:true;
+    Rectangle {y:root.integrated?0px:34px;height:parent.height - self.y;@children}
     WindowMoveArea {
-        y:0px;height:34px;
-        Rectangle {
+        enabled:!root.integrated;
+        y:root.integrated?(State.apple?6px:13px):0px;height:34px;
+        if !root.integrated: Rectangle {
             background:root.fixed ? @linear-gradient(100deg,#e4e8ff,#daeaff) : #f7f9ff;
             HorizontalLayout {
                 width:min(self.preferred-width,max(0px,parent.width - (State.apple?180px:root.fixed?184px:272px)));spacing:6px;
@@ -64,13 +66,13 @@ export component WindowFrame inherits Rectangle {
                 Text {text:root.label;color:#384360;vertical-alignment:center;font-size:14px;font-weight:680;overflow:elide;}
             }
         }
-        TouchArea {double-clicked=>{if !root.fixed {root.zoomed=!root.zoomed;}}}
+        if !root.integrated: TouchArea {double-clicked=>{if !root.fixed {root.zoomed=!root.zoomed;}}}
         if State.apple: HorizontalLayout {
-            x:10px;width:self.preferred-width;padding-top:4px;padding-bottom:4px;
+            x:root.integrated?4px:10px;width:self.preferred-width;padding-top:4px;padding-bottom:4px;
             private property <bool> reveal:close-light.hovered || yellow.hovered || green.hovered;
-            close-light:=WindowLight {label:"关闭";reveal:parent.reveal;fill:#ff6159;icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.dismiss();}}
-            yellow:=WindowLight {label:"最小化";reveal:parent.reveal;fill:#ffbd44;icon:@image-url("../../assets/lucide/minus.svg");clicked=>{if root.tray {State.action("minimize");}else{root.iconic=true;}}}
-            green:=WindowLight {
+            close-light:=WindowLight {width:root.integrated?18px:22px;label:"关闭";reveal:parent.reveal;fill:#ff6159;icon:@image-url("../../assets/lucide/x.svg");clicked=>{root.dismiss();}}
+            yellow:=WindowLight {width:root.integrated?18px:22px;label:"最小化";reveal:parent.reveal;fill:#ffbd44;icon:@image-url("../../assets/lucide/minus.svg");clicked=>{if root.tray {State.action("minimize");}else{root.iconic=true;}}}
+            green:=WindowLight {width:root.integrated?18px:22px;
                 label:root.fixed?"登录窗口大小固定":root.zoomed?"还原":"最大化";reveal:parent.reveal;
                 enabled:!root.fixed;fill:#2acb67;
                 icon:root.zoomed?@image-url("../../assets/lucide/copy.svg"):@image-url("../../assets/lucide/maximize-2.svg");
@@ -95,7 +97,6 @@ export component WindowFrame inherits Rectangle {
             }
         }
     }
-    Rectangle {y:34px;height:parent.height - self.y;@children}
     HintLayer {}
     if !root.zoomed: Rectangle {border-radius:root.border-radius;border-width:1px;border-color:#54659629;}
 }

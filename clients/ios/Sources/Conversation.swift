@@ -78,6 +78,8 @@ struct Conversation: View {
     @State private var newCount = 0
     @State private var highlighted: Int64?
     @State private var bottomVisible = false
+    @State private var historyEdge = false
+    @State private var pendingOlder: Int64?
     @State private var anchor: VisiblePost?
     @State private var aligning: VisiblePost?
     @State private var scroll = ScrollPosition(idType: Int64.self)
@@ -95,10 +97,8 @@ struct Conversation: View {
                     }.padding(.top, 8)
                 }
                 if page.before != nil {
-                    Button(topic ? "加载更早的楼层" : "更早的消息") {
-                        if model.messageAction(["kind": "older"]) { following = false }
-                    }
-                        .font(.subheadline).frame(maxWidth: .infinity)
+                    Color.clear.frame(height: 5).accessibilityHidden(true)
+                        .onScrollVisibilityChange(threshold: 0.1) { historyEdge = $0 }
                 }
                 if page.messages.isEmpty {
                     ContentUnavailableView("还没有消息", systemImage: "bubble.left.and.bubble.right")
@@ -135,6 +135,28 @@ struct Conversation: View {
             if navigating { following = atBottom }
             if atBottom && aligning == nil {
                 newCount = 0
+            }
+        }
+        .task(id: historyEdge && !navigating && aligning == nil && !model.finding && !model.protected) {
+            guard historyEdge, !navigating, aligning == nil, !model.finding, !model.protected else { return }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let cursor = page.before, pendingOlder != cursor, model.restoring == nil,
+                  model.path.last?.instance == page.channel.instance, model.path.last?.topic == page.topic?.id,
+                  model.messageAction(["kind": "older", "before": cursor]) else { return }
+            pendingOlder = cursor
+            following = false
+        }
+        .onChange(of: historyEdge) { _, visible in
+            if !visible { pendingOlder = nil }
+        }
+        .onChange(of: page.before) { previous, _ in
+            guard let previous, previous == pendingOlder else { return }
+            pendingOlder = nil
+            // Preserve the measured reading point on insertion, not the index
+            // shifted by the preceding page. Never override a new gesture.
+            if !navigating, !following, !model.finding, aligning == nil, let anchor,
+               page.messages.contains(where: { $0.id == anchor.id }) {
+                seek(anchor.id, offset: anchor.offset)
             }
         }
         .onChange(of: model.restoring, initial: true) { _, position in

@@ -90,6 +90,9 @@ pub fn render(
             .set_size(slint::LogicalSize::new(1000., 650.));
     }
     let apple = cfg!(target_os = "macos") && std::env::var_os("RBLE_PREVIEW_WINDOWS").is_none();
+    admin
+        .global::<State>()
+        .set_theme_font(app.global::<State>().get_theme_font());
     admin.global::<State>().set_apple(apple);
     login.global::<State>().set_apple(apple);
     app.global::<State>().set_apple(apple);
@@ -424,6 +427,49 @@ fn capture_when_ready(
             ui.set_initial("云".into());
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
+            if std::env::var_os("RBLE_PREVIEW_LAYOUT").is_some() {
+                let apple = ui.get_apple();
+                ui.set_apple(true);
+                ui.set_dock_width(162);
+                ui.set_channels_width(281);
+                snapshot(&app, &directory.join("mac-expanded.png"))?;
+                ui.set_dock_width(68);
+                ui.set_channels_width(266);
+                ui.set_apple(apple);
+                ui.set_details(true);
+                snapshot(&app, &directory.join("windows-details.png"))?;
+                ui.set_details(false);
+                ui.set_account_menu(true);
+                snapshot(&app, &directory.join("windows-menu.png"))?;
+                ui.set_account_menu(false);
+                let floating = overlay.global::<State>();
+                floating.set_painting(true);
+                floating.set_media_ready(true);
+                sample_badges(&floating)?;
+                snapshot(&overlay, &directory.join("windows-roster.png"))?;
+                floating.set_call_name("摩卡".into());
+                floating.set_call_status("移动到语音频道".into());
+                floating.set_call_choices(ModelRc::new(VecModel::from(vec![crate::ListRow {
+                    key: "target".into(),
+                    title: "合作训练".into(),
+                    ..Default::default()
+                }])));
+                snapshot(&overlay, &directory.join("windows-voice-menu.png"))?;
+                ui.set_panel(5);
+                ui.set_hotkey_ready(true);
+                ui.set_audio_devices_loaded(true);
+                ui.set_inputs(ModelRc::new(VecModel::from(vec!["系统默认输入".into()])));
+                ui.set_outputs(ModelRc::new(VecModel::from(vec!["系统默认输出".into()])));
+                ui.set_denoise(true);
+                ui.set_low_cut(true);
+                ui.set_join_sound(true);
+                snapshot(&app, &directory.join("windows-sound.png"))?;
+                ui.set_preferences_section(1);
+                snapshot(&app, &directory.join("windows-fonts.png"))?;
+                ui.set_preferences_section(2);
+                snapshot(&app, &directory.join("windows-diagnostics.png"))?;
+                return Ok(());
+            }
             if std::env::var_os("RBLE_PREVIEW_SETTINGS").is_some() {
                 settings_navigation(&app, &directory)?;
             }
@@ -685,7 +731,9 @@ fn capture_when_ready(
             eprintln!("Preview failed: {error}");
             std::process::exit(1);
         }
-        if std::env::var_os("RBLE_PREVIEW_STUDIO_ONLY").is_some() {
+        if std::env::var_os("RBLE_PREVIEW_STUDIO_ONLY").is_some()
+            || std::env::var_os("RBLE_PREVIEW_LAYOUT").is_some()
+        {
             let _ = slint::quit_event_loop();
             return;
         }
@@ -748,8 +796,8 @@ fn settings_navigation(
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     let window = app.window();
     let size = window.size().to_logical(window.scale_factor());
-    let rail = (size.width * 0.285).clamp(308., 362.);
     let ui = app.global::<State>();
+    let rail = (ui.get_dock_width() + ui.get_channels_width()) as f32;
     let weak = app.as_weak();
     ui.on_open(move |panel| {
         if let Some(app) = weak.upgrade() {
@@ -781,18 +829,19 @@ fn settings_navigation(
         window.take_snapshot()?;
         click(rail - 32., size.height - 36.);
         assert_eq!(ui.get_panel(), 5, "settings gear");
-        for (y, panel) in [(116., 1), (162., 2), (269., 3), (315., 4), (207., 5)] {
+        for (y, panel) in [(87., 1), (132., 2), (350., 3), (395., 4), (196., 5)] {
             click(148., y);
             assert_eq!(ui.get_panel(), panel, "settings tab");
         }
-        click(92., 65.);
+        let back = if ui.get_apple() { 86. } else { 30. };
+        click(back, 30.);
         assert_eq!(ui.get_panel(), 0, "return arrow");
         click(100., size.height - 36.);
         assert!(ui.get_account_menu());
-        click(80., 190.);
+        click(140., size.height - 150.);
         assert!(!ui.get_account_menu());
         assert_eq!(ui.get_panel(), 5, "account menu");
-        click(rail - 32., size.height - 36.);
+        click(back, 30.);
         assert_eq!(ui.get_panel(), 0);
         window.dispatch_event(WindowEvent::KeyPressed {
             text: Key::Control.into(),
@@ -803,7 +852,7 @@ fn settings_navigation(
         });
         assert_eq!(ui.get_panel(), 5, "settings shortcut");
         window.take_snapshot()?;
-        click(148., 116.);
+        click(148., 87.);
         snapshot(app, &directory.join("settings-profile.png"))?;
         key(Key::Escape.into());
         assert_eq!(ui.get_panel(), 0, "escape");

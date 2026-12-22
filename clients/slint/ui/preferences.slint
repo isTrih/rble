@@ -1,0 +1,242 @@
+import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { CheckBox, LineEdit } from "inputs.slint";
+import { Colors, Caption, Action, Rich, Hint, Tool } from "controls.slint";
+import { State } from "state.slint";
+import { MenuRow } from "sidebar.slint";
+
+component Divider inherits Rectangle {
+    height:17px;
+    Rectangle {height:1px;background:Colors.rule;}
+}
+component GroupLabel inherits Text {
+    font-size:15px;font-weight:680;color:Colors.ink;
+    height:27px;vertical-alignment:center;
+}
+
+export component PreferencesNav inherits Rectangle {
+    background:#f5f7fc;
+    function page(section:int) {
+        if State.panel!=5 { State.open(5); }
+        State.preferences-section=section;
+        if section==1 { State.font-action("local",""); }
+    }
+    VerticalLayout {
+        padding-left:12px;padding-right:12px;padding-bottom:12px;
+        WindowMoveArea {
+            height:60px;
+            TouchArea {double-clicked=>{State.action("maximize");}}
+            HorizontalLayout {
+                padding-left:State.apple?57px:1px;spacing:5px;padding-top:13px;padding-bottom:13px;
+                Tool {label:"返回聊天";icon:@image-url("../../assets/lucide/arrow-left.svg");
+                    clicked=>{State.open(0);}}
+                Caption {text:"设置";font-size:18px;font-weight:710;color:Colors.ink;horizontal-stretch:1;}
+            }
+        }
+        ScrollView {
+            content-width:self.visible-width;
+            VerticalLayout {
+                spacing:2px;alignment:start;padding-top:6px;
+                MenuRow {label:"个人资料";current:State.panel==1;icon:@image-url("../../assets/lucide/user-round.svg");clicked=>{if !self.current {State.open(1);}}}
+                MenuRow {label:"我的装扮";current:State.panel==2;icon:@image-url("../../assets/lucide/palette.svg");clicked=>{if !self.current {State.open(2);}}}
+                Divider {}
+                MenuRow {label:"语音与音频";current:State.panel==5 && State.preferences-section==0;
+                    icon:@image-url("../../assets/lucide/headphones.svg");clicked=>{root.page(0);}}
+                MenuRow {label:"外观与字体";current:State.panel==5 && State.preferences-section==1;
+                    icon:@image-url("../../assets/lucide/panels-top-left.svg");clicked=>{root.page(1);}}
+                MenuRow {label:"缓存与诊断";current:State.panel==5 && State.preferences-section==2;
+                    icon:@image-url("../../assets/lucide/settings-2.svg");clicked=>{root.page(2);}}
+                Divider {}
+                MenuRow {label:"登录设备";current:State.panel==3;icon:@image-url("../../assets/lucide/monitor.svg");clicked=>{if !self.current {State.open(3);}}}
+                MenuRow {label:"连接记录";current:State.panel==4;icon:@image-url("../../assets/lucide/globe.svg");clicked=>{if !self.current {State.open(4);}}}
+                MenuRow {label:"关于与更新";icon:@image-url("../../assets/lucide/info.svg");clicked=>{State.about=true;}}
+            }
+        }
+        MenuRow {label:"退出登录";destructive:true;icon:@image-url("../../assets/lucide/log-out.svg");clicked=>{State.confirm-logout=true;}}
+    }
+}
+
+component QualityChoice inherits Rectangle {
+    in property <int> index;
+    in property <string> label;
+    in property <int> rate;
+    private property <bool> selected:State.voice-quality==index;
+    height:54px;horizontal-stretch:1;
+    border-radius:11px;background:root.selected?Colors.lilac:hit.has-hover?Colors.base:white;
+    border-width:1px;border-color:root.selected || keyboard.has-focus?Colors.iris:Colors.rule;
+    accessible-role:button;accessible-label:root.label+" "+root.rate+" kbps";accessible-action-default=>{root.apply();}
+    HorizontalLayout {
+        padding-left:14px;padding-right:12px;spacing:6px;
+        Caption {text:root.label;font-size:14px;color:root.selected?Colors.iris:Colors.ink;font-weight:650;}
+        Caption {text:root.rate+" kbps";horizontal-stretch:1;font-size:12px;}
+        if root.selected: Image {width:16px;image-fit:contain;source:@image-url("../../assets/lucide/check.svg");colorize:Colors.iris;}
+    }
+    function apply(){if !self.selected {State.voice-quality=root.index;State.tune();}}
+    keyboard:=FocusScope {key-pressed(e)=>{if e.text==" " || e.text==Key.Return {root.apply();return accept;}return reject;}}
+    hit:=TouchArea {mouse-cursor:pointer;clicked=>{root.apply();}}
+}
+
+export component AudioSettings inherits ScrollView {
+    content-width:self.visible-width;
+    VerticalLayout {
+        padding-right:12px;spacing:10px;alignment:start;padding-bottom:20px;
+        GroupLabel {text:"输入与输出";}
+        HorizontalLayout {
+            spacing:18px;
+            VerticalLayout {spacing:6px;
+                Caption {text:"麦克风";height:19px;}
+                ComboBox {enabled:State.audio-devices-loaded;model:State.inputs;current-index<=>State.input-index;selected(item)=>{State.audio();}}
+            }
+            VerticalLayout {spacing:6px;
+                Caption {text:"扬声器";height:19px;}
+                ComboBox {enabled:State.audio-devices-loaded;model:State.outputs;current-index<=>State.output-index;selected(item)=>{State.audio();}}
+            }
+        }
+        if State.connected && State.audio-error!="": HorizontalLayout {
+            height:36px;spacing:8px;alignment:start;
+            Caption {text:State.audio-error;color:Colors.warning;}
+            Action {label:"重新连接设备";clicked=>{State.action("reopen-audio");}}
+        }
+        HorizontalLayout {
+            height:36px;spacing:7px;alignment:start;
+            CheckBox {text:"全局按住说话";checked<=>State.ptt;toggled=>{State.audio();}}
+            ComboBox {enabled:State.ptt;model:["F8","F6","F7","F9","F10","Ctrl+Space","Alt+V"];current-index:State.hotkey;
+                selected(key)=>{State.shortcut(self.current-index);}}
+            Hint {help:"开麦后按住快捷键说话。关闭时自动检测声音。";}
+        }
+        if State.ptt && State.connected && !State.hotkey-ready: Caption {text:"快捷键注册失败，请切换其他按键。";color:Colors.warning;}
+        Divider {}
+        HorizontalLayout {height:27px;spacing:4px;alignment:start;
+            GroupLabel {text:"发送音质";}
+            Hint {help:"通话中可以直接切换。Opus 码率会受服务器带宽上限约束，切换音质不会延长语音帧。";}
+        }
+        HorizontalLayout {
+            spacing:10px;
+            QualityChoice {index:0;label:"省流";rate:32;}
+            QualityChoice {index:1;label:"均衡";rate:48;}
+            QualityChoice {index:2;label:"高清";rate:64;}
+        }
+        Divider {}
+        GroupLabel {text:"声音处理";}
+        HorizontalLayout {height:30px;spacing:6px;alignment:start;
+            CheckBox {text:"背景降噪";checked<=>State.denoise;toggled=>{State.audio();}}
+            Hint {help:"减少风扇、空调等持续底噪。";}
+            Rectangle {width:22px;}
+            CheckBox {text:"消除回声";checked<=>State.echo;toggled=>{State.audio();}}
+            Hint {help:"用本机播放的音频减少回传给其他人的声音。";}
+        }
+        HorizontalLayout {height:30px;spacing:6px;alignment:start;
+            CheckBox {text:"麦克风低频过滤";checked<=>State.low-cut;toggled=>{State.tune();}}
+            Hint {help:"说话时有低沉的嗡鸣或桌面震动声，可以在发声的设备上打开。会减弱 105 Hz 以下的声音。";}
+        }
+        HorizontalLayout {height:30px;spacing:6px;alignment:start;
+            CheckBox {text:"收听时过滤低频";checked<=>State.listen-low-cut;toggled=>{State.tune();}}
+            Hint {help:"仅影响自己听到的通话。低沉人声也可能稍微变薄。";}
+        }
+        Divider {}
+        GroupLabel {text:"通话偏好";}
+        HorizontalLayout {height:30px;spacing:6px;alignment:start;
+            CheckBox {text:"入场提示音";checked<=>State.join-sound;toggled=>{State.audio();}}
+            Rectangle {width:24px;}
+            CheckBox {text:"语音悬浮窗";checked:State.overlay;toggled=>{State.float-window(self.checked);}}
+        }
+    }
+}
+
+export component DisplaySettings inherits VerticalLayout {
+    spacing:12px;
+    HorizontalLayout {height:35px;spacing:6px;
+        CheckBox {text:"游戏模式";checked<=>State.game;}
+        Hint {help:"冻结动态装扮和界面动效。Windows 还会自动识别全屏游戏。";}
+        if State.fullscreen: Caption {text:"已检测全屏游戏";color:Colors.leaf;}
+        Rectangle {horizontal-stretch:1;}
+        Action {label:"恢复默认栏宽";light:true;clicked=>{
+            State.dock-width=68;State.channels-width=266;State.people-width=274;State.settings-width=222;State.save-layout();
+        }}
+    }
+    Divider {}
+    HorizontalLayout {height:34px;spacing:10px;
+        GroupLabel {text:"界面字体";}
+        Caption {text:State.font-label;color:Colors.iris;horizontal-stretch:1;}
+        Action {label:"导入字体";light:true;enabled:!State.font-busy;clicked=>{State.font-action("import","");}}
+    }
+    Rectangle {
+        height:77px;background:Colors.base;border-radius:13px;
+        VerticalLayout {padding:13px;spacing:4px;
+            Caption {text:"一起打游戏，今晚见！  Rble 0123456789";font-size:18px;color:Colors.ink;}
+            Rich {value:"有空来语音频道聊聊吧  🎧  👋🏻  🐣";size:14px;ink:Colors.subtle;}
+        }
+    }
+    HorizontalLayout {height:36px;spacing:8px;
+        LineEdit {text<=>State.font-query;placeholder-text:"搜索字体、作者或编号";
+            edited(q)=>{State.font-action("filter",q);}accepted(q)=>{State.font-action("browse",q);}}
+        Action {label:State.font-busy?"载入中…":"浏览 ZeoSeven";enabled:!State.font-busy;clicked=>{State.font-action("browse",State.font-query);}}
+        Action {label:"本机";light:true;enabled:!State.font-busy;clicked=>{State.font-action("local","");}}
+    }
+    if State.font-note!="": Caption {height:22px;text:State.font-note;}
+    ListView {
+        for font in State.fonts: Rectangle {
+            height:57px;
+            Rectangle {height:1px;y:parent.height - 1px;background:Colors.rule;}
+            HorizontalLayout {
+                spacing:9px;padding-right:8px;
+                VerticalLayout {alignment:center;spacing:3px;horizontal-stretch:1;
+                    Caption {text:font.title;height:21px;color:Colors.ink;font-size:15px;font-weight:570;}
+                    Caption {text:font.source;height:17px;font-size:12px;}
+                }
+                if font.key==State.font-key: Caption {text:"使用中";color:Colors.leaf;}
+                if font.key!=State.font-key: Action {
+                    label:font.saved?"使用":font.direct?"下载并使用":"来源与下载";
+                    enabled:!State.font-busy;light:true;
+                    clicked=>{State.font-action(font.saved?"apply":font.direct?"download":"source",font.key);}
+                }
+            }
+        }
+    }
+}
+
+export component Diagnostics inherits ScrollView {
+    content-width:self.visible-width;
+    private property <bool> diagnostics:true;
+    VerticalLayout {
+        spacing:14px;alignment:start;padding-right:12px;
+        GroupLabel {text:"语音连接";}
+        HorizontalLayout {height:30px;spacing:5px;alignment:start;
+            CheckBox {text:"仅用 TLS 隧道";checked<=>State.tunnel;toggled=>{State.action("tunnel");}}
+            Hint {help:"默认优先使用低延迟加密 UDP，仅在网络受限时开启。";}
+        }
+        if State.connected: HorizontalLayout {
+            height:30px;spacing:6px;alignment:start;
+            Action {label:root.diagnostics?"收起连接详情":"连接详情";light:true;clicked=>{root.diagnostics=!root.diagnostics;}}
+            Caption {text:State.quality == "" ? "测量中" : State.quality;}
+            Hint {help:"往返时间测到语音服务器，上行丢包以服务器本次会话收到的 UDP 数据和探测包为准。";}
+        }
+        if State.connected && root.diagnostics && State.playback!="": HorizontalLayout {
+            height:26px;spacing:5px;alignment:start;
+            Caption {text:State.playback;}
+            Hint {help:"补帧为接收端通过解码器补偿的音频时长占比。已回收积压为本次连接所有说话人累计缩短的缓冲时长。";}
+        }
+        if State.connected && root.diagnostics && State.local-drops!="": HorizontalLayout {
+            height:26px;spacing:5px;alignment:start;
+            Caption {text:State.local-drops;}
+            Hint {help:"仅统计本机语音队列已满或等待超时丢弃的包。切频道或闭麦主动清理的音频不计入。";}
+        }
+        if State.connected && root.diagnostics && State.driver!="": HorizontalLayout {
+            height:26px;spacing:5px;alignment:start;
+            Caption {text:State.driver;}
+            Hint {help:"采集和播放延迟由音频驱动估算，不含网络和编解码。未使用或驱动没有报告时显示横线。缓冲异常为驱动报告的欠载或溢出次数。";}
+        }
+        Rectangle {height:1px;background:#e9edf7;}
+        GroupLabel {text:"本机存储";}
+        HorizontalLayout {height:34px;spacing:10px;alignment:start;
+            CheckBox {text:"本机诊断";checked:State.debug-enabled;toggled=>{State.action(self.checked?"debug-on":"debug-off");}}
+            Hint {help:"保留最近 1 MiB 运行状态，仅存本机。不含聊天、语音、地址或凭据。";}
+            Action {label:"导出记录";light:true;clicked=>{State.action("debug-export");}}
+            Action {label:"清空";light:true;clicked=>{State.action("debug-clear");}}
+        }
+        HorizontalLayout {height:34px;spacing:10px;alignment:start;
+            Caption {text:"媒体缓存  " + (State.cache-busy ? "处理中…" : State.cache-size);}
+            Hint {help:"磁盘缓存不设固定上限。清理只影响此账号的本地副本，消息和已保存的文件会保留。";}
+            Action {label:"清理缓存";light:true;enabled:!State.cache-busy;clicked=>{State.file("clear-cache","");}}
+        }
+    }
+}

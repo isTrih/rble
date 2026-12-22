@@ -83,14 +83,14 @@ export component Editor inherits VerticalLayout {
     }
     if root.formatting: HorizontalLayout {
         height:38px;spacing:2px;
-        if State.can-upload && State.media-ready: Tool {label:"发送视频";icon:@image-url("../../assets/lucide/film.svg");enabled:State.allow-file;clicked=>{State.choose("video");}}
+        if State.can-upload && State.media-ready: Tool {explain:true;label:"发送视频";icon:@image-url("../../assets/lucide/film.svg");enabled:State.allow-file;clicked=>{State.choose("video");}}
         if !State.direct: Tool {label:"提及";icon:@image-url("../../assets/lucide/at-sign.svg");enabled:!State.pending;clicked=>{root.mark("at","");}}
         Tool {label:"加粗";icon:@image-url("../../assets/lucide/bold.svg");clicked=>{root.mark("bold","");}}
         Tool {label:"斜体";icon:@image-url("../../assets/lucide/italic.svg");clicked=>{root.mark("italic","");}}
         Tool {label:"删除线";icon:@image-url("../../assets/lucide/strikethrough.svg");clicked=>{root.mark("strike","");}}
-        Tool {label:"行内代码";icon:@image-url("../../assets/lucide/code.svg");clicked=>{root.mark("code","");}}
-        Tool {label:"引用段落";icon:@image-url("../../assets/lucide/quote.svg");clicked=>{root.mark("quote","");}}
-        Tool {label:"代码块";icon:@image-url("../../assets/lucide/scroll-text.svg");clicked=>{root.mark("block","");}}
+        Tool {explain:true;label:"行内代码";icon:@image-url("../../assets/lucide/code.svg");clicked=>{root.mark("code","");}}
+        Tool {explain:true;label:"引用段落";icon:@image-url("../../assets/lucide/quote.svg");clicked=>{root.mark("quote","");}}
+        Tool {explain:true;label:"代码块";icon:@image-url("../../assets/lucide/scroll-text.svg");clicked=>{root.mark("block","");}}
         Rectangle {horizontal-stretch:1;}
     }
     Rectangle {

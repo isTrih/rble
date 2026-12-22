@@ -17,6 +17,7 @@ pub struct ResourcePack {
 }
 
 pub struct ResourceFeed {
+    renders: Arc<Renders>,
     directory: PathBuf,
     index: PathBuf,
     client: Client,
@@ -37,7 +38,9 @@ impl ResourceFeed {
         if session.server() != &crate::ServerAddress::default() {
             return None;
         }
-        Self::in_directory(root, account_directory(root, session))
+        let mut feed = Self::in_directory(root, account_directory(root, session))?;
+        feed.renders = session.renders.clone();
+        Some(feed)
     }
 
     fn in_directory(root: &Path, directory: PathBuf) -> Option<Self> {
@@ -49,6 +52,7 @@ impl ResourceFeed {
             .build()
             .ok()?;
         Some(Self {
+            renders: Default::default(),
             directory,
             index: root.join(format!("resources-{}-v1.json", release_channel().name())),
             client,
@@ -155,8 +159,9 @@ impl ResourceFeed {
             self.still(manifest.background.as_ref(), online).await?
         };
         let motion = if let Some(meta) = &manifest.animation {
-            let path = self.directory.join(format!("{}-motion.png", meta.sha256));
-            let timing = self.directory.join(format!("{}-motion.json", meta.sha256));
+            let rendered = self.renders.path(&self.directory)?;
+            let path = rendered.join(format!("{}-motion.png", meta.sha256));
+            let timing = rendered.join(format!("{}-motion.json", meta.sha256));
             let data = self.content(meta, online).await?;
             let info = meta.clone();
             Some(
@@ -182,7 +187,10 @@ impl ResourceFeed {
 
     async fn still(&self, meta: Option<&FileMeta>, online: bool) -> Result<Option<PathBuf>> {
         let Some(meta) = meta else { return Ok(None) };
-        let path = self.directory.join(format!("{}-1280.png", meta.sha256));
+        let path = self
+            .renders
+            .path(&self.directory)?
+            .join(format!("{}-1280.png", meta.sha256));
         let data = self.content(meta, online).await?;
         let info = meta.clone();
         tokio::task::spawn_blocking(move || {
@@ -218,7 +226,7 @@ impl ResourceFeed {
             if !valid(&data, &info) {
                 return Err(invalid());
             }
-            atomic(&path, &data)?;
+            blobs::put(path.parent().ok_or(Error::Cache)?, &info, data.as_slice())?;
             Ok(data)
         })
         .await
@@ -368,6 +376,7 @@ mod tests {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
         let feed = ResourceFeed {
+            renders: Default::default(),
             directory: temp.path().join("previews").join("member"),
             index: temp.path().join("index"),
             client: Client::builder()
@@ -491,8 +500,13 @@ mod tests {
         );
 
         // Same size corruption must be detected locally. Repair only that object.
-        let target = feed.directory.join(format!("{}.media", one.sha256));
-        fs::write(target, vec![0; first.len()]).unwrap();
+        rusqlite::Connection::open(feed.directory.join("media.sqlite"))
+            .unwrap()
+            .execute(
+                "UPDATE objects SET data=zeroblob(length(data)) WHERE digest=?1",
+                [&one.sha256],
+            )
+            .unwrap();
         assert!(feed.restore().await.is_err());
         offer(&active.manifest);
         assert!(feed.refresh(None).await.unwrap().unwrap().available());

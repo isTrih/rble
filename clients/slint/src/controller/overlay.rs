@@ -151,6 +151,9 @@ impl Controller {
         if !expanded && floating.get_painting() && !self.visible {
             crate::media::ornaments::clear(&ui);
         }
+        floating.set_theme_font(ui.get_theme_font());
+        floating.set_theme_animations(ui.get_theme_animations());
+        floating.set_game(ui.get_playing());
         floating.set_painting(expanded);
         floating.set_media_ready(ui.get_media_ready());
         let lane = self.room.as_ref().and_then(|room| {

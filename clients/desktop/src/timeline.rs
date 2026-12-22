@@ -48,7 +48,10 @@ pub enum ChatAction {
         id: i64,
         pinned: bool,
     },
-    Older,
+    Older {
+        #[serde(default)]
+        before: Option<i64>,
+    },
     Remember {
         id: Option<i64>,
         #[serde(default)]
@@ -470,6 +473,11 @@ impl Visit<'_> {
             Fetch::Older(id) => (None, Some(*id)),
         };
         let page = self.session.channel(&self.dest, since, before).await?;
+        if let (Some(cursor), Some(next)) = (before, page.before)
+            && next >= cursor
+        {
+            return Err(Error::Protocol);
+        }
         if page.delta
             && since == Some(page.revision)
             && page.messages.is_empty()
@@ -523,6 +531,7 @@ impl Visit<'_> {
             if matches!(
                 request.action,
                 ChatAction::Seen { .. }
+                    | ChatAction::Older { .. }
                     | ChatAction::Remember { .. }
                     | ChatAction::Find { .. }
                     | ChatAction::FindStep { .. }
@@ -550,7 +559,14 @@ impl Visit<'_> {
                     .await?;
                 return Ok(Fetch::Full);
             }
-            ChatAction::Older => return Ok(view.before.map_or(Fetch::Newer, Fetch::Older)),
+            ChatAction::Older { before } => {
+                // A scroll callback for the previous page can be waiting behind
+                // the request which just fetched it. Never advance twice.
+                return Ok(match view.before {
+                    Some(id) if before.is_none_or(|cursor| cursor == id) => Fetch::Older(id),
+                    _ => Fetch::None,
+                });
+            }
             ChatAction::Remember { id, offset } => {
                 self.selection.remember(&self.dest, view, *id, *offset);
                 return Ok(Fetch::None);
@@ -626,6 +642,12 @@ impl Visit<'_> {
                 match self.fetch(&request, cards).await {
                     Ok(()) => failures = 0,
                     Err(Error::Revoked) => return Err(Error::Revoked),
+                    Err(e @ (Error::Transport | Error::Timeout))
+                        if matches!(request, Fetch::Older(_)) =>
+                    {
+                        // Leave the current page and its cursor intact for a retry.
+                        (self.emit)(Update::failure(&e));
+                    }
                     Err(Error::Api(404, _))
                         if self.dest.topic.is_some() && !matches!(request, Fetch::Topics(_)) =>
                     {

@@ -27,6 +27,7 @@ pub extern "system" fn Java_com_chaozj_rble_Native_start<'local>(
     this: JObject<'local>,
     app: JObject<'local>,
     path: JString<'local>,
+    media: JString<'local>,
 ) -> bool {
     caller
         .with_env(|env| -> JResult<bool> {
@@ -63,22 +64,26 @@ pub extern "system" fn Java_com_chaozj_rble_Native_start<'local>(
             } else {
                 config
             };
-            let session = Desktop::start(config, move |event| {
-                let Ok(bytes) = serde_json::to_vec(&event) else {
-                    return;
-                };
-                let bytes = Zeroizing::new(bytes);
-                let _: JResult<()> = bridge.java.attach_current_thread(|env| {
-                    let payload = env.byte_array_from_slice(&bytes)?;
-                    env.call_method(
-                        bridge.callbacks.as_obj(),
-                        jni_str!("onUpdate"),
-                        jni_sig!("([B)V"),
-                        &[(&payload).into()],
-                    )?;
-                    Ok(())
-                });
-            });
+            let session = Desktop::start_with_cache(
+                config,
+                Some(PathBuf::from(media.to_string())),
+                move |event| {
+                    let Ok(bytes) = serde_json::to_vec(&event) else {
+                        return;
+                    };
+                    let bytes = Zeroizing::new(bytes);
+                    let _: JResult<()> = bridge.java.attach_current_thread(|env| {
+                        let payload = env.byte_array_from_slice(&bytes)?;
+                        env.call_method(
+                            bridge.callbacks.as_obj(),
+                            jni_str!("onUpdate"),
+                            jni_sig!("([B)V"),
+                            &[(&payload).into()],
+                        )?;
+                        Ok(())
+                    });
+                },
+            );
             Ok(session.is_ok_and(|s| SESSION.set(s).is_ok()))
         })
         .resolve::<ThrowRuntimeExAndDefault>()

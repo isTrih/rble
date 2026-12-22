@@ -81,6 +81,16 @@ pub(super) fn reclaim(parent: &Path) {
                 removed &= fs::remove_file(file).is_ok();
             }
         }
+        // A render lease can contain only named derivatives, never user exports.
+        if let Ok(files) = fs::read_dir(&dir) {
+            for file in files.flatten() {
+                if file.file_type().is_ok_and(|t| t.is_file())
+                    && file.file_name().to_str().is_some_and(super::legacy_name)
+                {
+                    removed &= fs::remove_file(file.path()).is_ok();
+                }
+            }
+        }
         drop(lease);
         if removed {
             let _ = fs::remove_file(marker);

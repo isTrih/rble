@@ -177,6 +177,16 @@ private struct EditProfile: View {
 struct SoundPreferences: View {
     @Environment(Model.self) private var model
 
+    private func tuning<Value>(_ key: WritableKeyPath<VoiceTuning, Value>) -> Binding<Value> {
+        Binding(get: { model.audio.tuning[keyPath: key] }, set: { value in
+            var next = model.audio.tuning
+            next[keyPath: key] = value
+            if let body = try? model.object(next), model.send("tune", ["tuning": body]) {
+                model.audio.tuning = next
+            }
+        })
+    }
+
     private func preference(_ key: WritableKeyPath<AudioOptions, Bool>) -> Binding<Bool> {
         Binding(get: { model.audio[keyPath: key] }, set: { value in
             model.audio[keyPath: key] = value
@@ -185,12 +195,20 @@ struct SoundPreferences: View {
     }
     var body: some View {
         Form {
+            Section {
+                Picker("发送音质", selection: tuning(\.quality)) {
+                    Text("省流 · 32").tag(VoiceTuning.Quality.economy)
+                    Text("均衡 · 48").tag(VoiceTuning.Quality.balanced)
+                    Text("高清 · 64").tag(VoiceTuning.Quality.high)
+                }.pickerStyle(.segmented)
+            } header: { Text("发送音质 · kbps") }
             Section("输入") {
                 if model.inCall {
                     LabeledContent("麦克风") { OutputMenu(input: true) }
                 }
                 Toggle("按住说话", isOn: preference(\.pushToTalk))
                 Toggle("降噪", isOn: preference(\.noiseSuppression))
+                Toggle("麦克风低频过滤", isOn: tuning(\.lowCut))
                 Toggle("回声消除", isOn: preference(\.echoCancellation))
                 Toggle("同频道入场提示音", isOn: preference(\.joinSound))
                 if model.microphone.denied {
@@ -198,6 +216,7 @@ struct SoundPreferences: View {
                 }
             }
             Section("输出") {
+                Toggle("收听时过滤低频", isOn: tuning(\.listenLowCut))
                 if model.inCall {
                     LabeledContent("通话设备") { OutputMenu() }
                     if model.audio.muted && !model.interrupted {

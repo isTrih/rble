@@ -159,8 +159,9 @@ impl PreviewStore {
             return Err(invalid());
         }
         let source = Origin::Public(object_url(&self.base, key, "animated")?);
-        let png = self.directory.join(format!("{}-motion.png", meta.sha256));
-        let timings = self.directory.join(format!("{}-motion.json", meta.sha256));
+        let rendered = self.renders.path(&self.directory)?;
+        let png = rendered.join(format!("{}-motion.png", meta.sha256));
+        let timings = rendered.join(format!("{}-motion.json", meta.sha256));
         let raw = self.directory.join(format!("{}.media", meta.sha256));
         let guard = download_gate(&raw).lock_owned().await;
         let (path, info) = (png.clone(), timings.clone());
@@ -184,7 +185,7 @@ impl PreviewStore {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             ensure_account(raw.parent().ok_or(Error::Cache)?, true)?;
-            let _ = save_visual(&raw, &data);
+            let _ = blobs::put(raw.parent().ok_or(Error::Cache)?, &meta, data.as_slice());
             compile(&png, &timings, &meta, data)
         })
         .await

@@ -634,10 +634,23 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
         }
     }
     val currentPage by rememberUpdatedState(page)
+    LaunchedEffect(scroll, pins, finder != null) {
+        if (pins || finder != null) return@LaunchedEffect
+        // Listen for entering the edge, not every recomposition of the list.
+        snapshotFlow {
+            scroll.layoutInfo.visibleItemsInfo.any { it.key == "older" }
+        }.collectLatest { visible ->
+            if (!visible) return@collectLatest
+            kotlinx.coroutines.delay(120)
+            val shown = currentPage
+            val cursor = shown.before ?: return@collectLatest
+            Calls.chat(shown, obj("kind" to "older", "before" to cursor))
+        }
+    }
     LaunchedEffect(scroll, pins, topic) {
         if (pins) return@LaunchedEffect
         // Use the actual lazy-list key, since a topic heading, a page
-        // button and reverse layout can all shift the numeric index.
+        // sentinel and reverse layout can all shift the numeric index.
         snapshotFlow {
             if (scroll.isScrollInProgress) null else {
                 val info = scroll.layoutInfo
@@ -719,9 +732,7 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                   modifier = Modifier.fillMaxSize().testTag("history"), contentPadding = PaddingValues(vertical = 8.dp)) {
                 fun androidx.compose.foundation.lazy.LazyListScope.older() {
                     if (page.older && !pins) item("older") {
-                        TextButton(onClick = { Calls.chat(page, obj("kind" to "older")) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (topic) "加载更早的楼层" else "加载更早消息")
-                        }
+                        Spacer(Modifier.height(5.dp))
                     }
                 }
                 fun androidx.compose.foundation.lazy.LazyListScope.row(post: Message, previous: Message? = null) {

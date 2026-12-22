@@ -1,5 +1,5 @@
 import { CallMenu, CallButton } from "call.slint";
-import { HintLayer, HintAnchor } from "hints.slint";
+import { HintLayer } from "hints.slint";
 import { WindowLight, WindowButton } from "chrome.slint";
 import { ListView } from "std-widgets.slint";
 import { Member, ListRow, State } from "state.slint";
@@ -23,7 +23,7 @@ component Participant inherits Rectangle {
             if root.person.platform!="": DeviceMark {platform:root.person.platform;}
             if root.person.mine: Caption {text:"我";font-size:12px;}
             if root.person.talking: Caption {text:"正在说话";font-size:12px;color:Colors.leaf;}
-            Image {
+            if !root.person.can-moderate || root.person.deaf || root.person.talking || (root.person.muted && !root.person.managed-mute): Image {
                 width:16px;image-fit:contain;
                 source:root.person.talking?@image-url("../../assets/lucide/audio-lines.svg"):
                     root.person.deaf?@image-url("../../assets/lucide/volume-x.svg"):
@@ -38,6 +38,7 @@ component Participant inherits Rectangle {
 }
 
 component VoiceButton inherits Tool {
+    explain:true;
     in property <bool> off;
     size:17px;width:32px;height:32px;border-radius:16px;
     ink:root.off?Colors.warning:#4051a4;
@@ -53,7 +54,7 @@ export component VoiceWindow inherits Window {
     // size_overlay applies the expanded size at the current display scale.
     preferred-width:352px; preferred-height:72px;
     min-width:1px; min-height:1px;
-    default-font-size:14px;
+    default-font-family:State.theme-font;default-font-size:14px;
     in property <string> speaker;
     in property <string> channel;
     in property <string> detail;
@@ -97,7 +98,6 @@ export component VoiceWindow inherits Window {
             TouchArea {
                 width:204px;x:0px;mouse-cursor:grab;
                 double-clicked=>{root.action("chat");}
-                HintAnchor {active:parent.has-hover && !parent.pressed;label:"双击打开频道，拖动可移动";}
             }
             HorizontalLayout {
                 x:207px;width:137px;height:32px;spacing:4px;
@@ -107,7 +107,7 @@ export component VoiceWindow inherits Window {
                 VoiceButton {off:root.deaf;label:root.deaf?"打开扬声器":"关闭扬声器";
                     icon:root.deaf?@image-url("../../assets/lucide/volume-x.svg"):@image-url("../../assets/lucide/volume-2.svg");
                     clicked=>{root.action("deaf");}}
-                Tool {width:31px;height:32px;border-radius:15px;label:root.expanded?"收起详情":"展开成员和新消息";
+                Tool {explain:true;width:31px;height:32px;border-radius:15px;label:root.expanded?"收起详情":"展开成员和新消息";
                     icon:root.expanded?@image-url("../../assets/lucide/chevron-up.svg"):@image-url("../../assets/lucide/chevron-down.svg");
                     clicked=>{root.action("expand");}}
                 if !State.apple: WindowButton {width:29px;height:30px;danger:true;label:"关闭悬浮窗，保持通话";

@@ -90,11 +90,17 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
             3 if reachable(main) => {
                 if cycles == 0 {
                     main.set_minimized(true);
+                } else if cycles == 2 {
+                    with_app(|c| c.main_view.queue_hide());
                 } else {
                     app.global::<State>().invoke_action("minimize".into());
                 }
             }
-            4 if !main.is_visible() && !main.has_winit_window() => {
+            #[cfg(windows)]
+            4 if cycles < 2 && main.with_winit_window(|w| w.is_minimized()) == Some(Some(true)) => {
+                if cycles == 0 { main.set_minimized(false); } else { tray.invoke_restore(); }
+            }
+            4 if (!cfg!(windows) || cycles == 2) && !main.is_visible() && !main.has_winit_window() => {
                 tray.invoke_restore();
                 tray.invoke_restore();
             }
@@ -138,7 +144,7 @@ pub fn start(app: &MainWindow, login: &LoginWindow, tray: &RbleTray) -> Timer {
                 cycles += 1;
                 if cycles == 3 {
                     println!(
-                        "PASS login restore and three minimize / destroy / tray restore and topmost overlay cycles"
+                        "PASS login restore and minimize / taskbar / tray restore and topmost overlay cycles"
                     );
                     slint::quit_event_loop().unwrap();
                     return;

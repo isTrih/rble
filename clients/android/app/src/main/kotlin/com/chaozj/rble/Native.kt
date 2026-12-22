@@ -26,7 +26,7 @@ class RbleApp : Application() {
 
 /** JNI is private to the application. Only projected state reaches Compose. */
 internal object Native {
-    private external fun start(app: Application, directory: String): Boolean
+    private external fun start(app: Application, directory: String, media: String): Boolean
     private external fun fetchUpdate(directory: String, installed: String, version: String, build: Int): String
     fun downloadUpdate(folder: File, source: String): JSONObject {
         check(available)
@@ -44,7 +44,7 @@ internal object Native {
         vault = Vault(app.noBackupFilesDir)
         available = try {
             System.loadLibrary("rble_desktop")
-            start(app, app.noBackupFilesDir.absolutePath)
+            start(app, app.noBackupFilesDir.absolutePath, File(app.cacheDir, "Rble").absolutePath)
         } catch (_: LinkageError) {
             false
         } catch (_: RuntimeException) {

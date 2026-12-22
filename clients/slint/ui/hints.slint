@@ -1,3 +1,5 @@
+import { State } from "state.slint";
+
 // One non-interactive overlay per window. Keep hover off the focus stack and
 // out of the input path. A single delayed timer avoids e.g. 50 per-item clocks.
 global Hints {
@@ -15,7 +17,14 @@ export component TipBubble inherits Rectangle {
     height:max(36px,content.preferred-height + 16px);
     border-radius:13px;
     background:#2c3252;
-    border-color:#454e77;border-width:1px;
+    in property <bool> pointer;
+    in property <bool> above;
+    in property <length> arrow-x;
+    if root.pointer: Rectangle {
+        width:10px;height:10px;border-radius:1.6px;background:#2c3252;
+        x:clamp(root.arrow-x,15px,parent.width - 15px) - 5px;
+        y:root.above?parent.height - 5px:-5px;transform-rotation:45deg;
+    }
     accessible-role:text;accessible-label:root.label;
     measure:=Text {visible:false;text:root.label;font-size:13px;font-weight:540;}
     Image {x:8px;y:7px;width:22px;height:22px;image-fit:contain;source:@image-url("../../assets/rble.svg");}
@@ -48,15 +57,35 @@ export component HintLayer inherits Rectangle {
     private property <int> generation:Hints.generation;
     private property <bool> active:Hints.text!="";
     private property <bool> shown;
+    // Keep the previous label and geometry until the opacity transition ends.
+    private property <string> caption;
+    private property <length> anchor;
+    private property <length> upper;
+    private property <length> lower;
+    private property <float> fade:shown?1:0;
+    animate fade {duration:State.playing || !State.theme-animations?0ms:root.shown?115ms:85ms;easing:ease-out;}
     changed generation=>{root.shown=false;show.start();show.restart();expire.stop();}
     changed active=>{if !root.active {root.shown=false;show.stop();expire.stop();}}
-    show:=Timer {running:false;interval:165ms;triggered=>{self.stop();if root.active {root.shown=true;expire.start();expire.restart();}}}
-    // Bound a stale hint even when its virtualized anchor is destroyed.
+    show:=Timer {
+        running:false;interval:180ms;
+        triggered=>{
+            self.stop();
+            if !root.active {return;}
+            root.caption=Hints.text;
+            root.anchor=Hints.center - root.absolute-position.x;
+            root.upper=Hints.top - root.absolute-position.y;
+            root.lower=Hints.bottom - root.absolute-position.y;
+            root.shown=true;
+            expire.start();expire.restart();
+        }
+    }
     expire:=Timer {running:false;interval:7s;triggered=>{self.stop();root.shown=false;}}
-    if root.shown && root.active: TipBubble {
-        label:Hints.text;limit:min(310px,parent.width - 16px);
-        x:clamp(Hints.center - self.width/2,8px,parent.width - self.width - 8px);
-        y:Hints.bottom + 8px + self.height < parent.height?Hints.bottom + 6px:max(4px,Hints.top - self.height - 6px);
+    if root.fade>0: TipBubble {
+        label:root.caption;limit:min(310px,parent.width - 20px);
+        opacity:root.fade;pointer:true;arrow-x:root.anchor - self.x;
+        x:clamp(root.anchor - self.width/2,10px,parent.width - self.width - 10px);
+        above:root.lower + 12px + self.height>parent.height && root.upper>self.height + 10px;
+        y:self.above?root.upper - self.height - 9px:root.lower + 9px;
         drop-shadow-color:#20244026;drop-shadow-offset-y:3px;drop-shadow-blur:10px;
     }
 }

@@ -97,12 +97,20 @@ enum Record {
         input_error: bool,
         output_error: bool,
     },
+    Tuning {
+        target_kbps: u32,
+        low_cut: bool,
+        listen_low_cut: bool,
+    },
     Settings {
         mute: bool,
         deaf: bool,
         ptt: bool,
         noise: bool,
         echo: bool,
+        target_kbps: u32,
+        low_cut: bool,
+        listen_low_cut: bool,
     },
 }
 
@@ -176,6 +184,13 @@ impl Trace {
             Command::ReopenAudio => "route",
             Command::Tunnel { enabled: true } => "force_tcp",
             Command::Tunnel { .. } => "auto_udp",
+            Command::Tune { tuning } => {
+                return self.log(Record::Tuning {
+                    target_kbps: tuning.quality.kbps(),
+                    low_cut: tuning.low_cut,
+                    listen_low_cut: tuning.listen_low_cut,
+                });
+            }
             Command::Audio { options: o } => {
                 return self.log(Record::Settings {
                     mute: o.muted,
@@ -183,6 +198,9 @@ impl Trace {
                     ptt: o.push_to_talk,
                     noise: o.noise_suppression,
                     echo: o.echo_cancellation,
+                    target_kbps: o.tuning.quality.kbps(),
+                    low_cut: o.tuning.low_cut,
+                    listen_low_cut: o.tuning.listen_low_cut,
                 });
             }
             Command::Manage { .. } => "manage",

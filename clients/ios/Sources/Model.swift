@@ -163,7 +163,13 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try store.setResourceValues(values)
-            if !store.path.withCString({ rble_start($0, receiveEvent) }) {
+            let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                    appropriateFor: nil, create: true)
+                .appending(path: "Rble", directoryHint: .isDirectory)
+            let running = store.path.withCString { directory in
+                cache.path.withCString { rble_start_with_cache(directory, $0, receiveEvent) }
+            }
+            if !running {
                 error("语音内核启动失败。")
             }
         } catch { self.error("无法打开本地数据目录。") }

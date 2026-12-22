@@ -1,4 +1,4 @@
-//! Tray hide destroys Slint's native window and GPU surface. Never keep a
+//! Only close-to-tray destroys the native window and GPU surface. Never keep a
 //! winit handle alive across hide or restore from Windows' icon position.
 use crate::controller::{Controller, with_app};
 use slint::{
@@ -165,6 +165,8 @@ pub struct Presentation {
     #[cfg(windows)]
     shape: Shape,
     pending_hide: Cell<bool>,
+    #[cfg(windows)]
+    minimized: Cell<bool>,
     focus_on_create: Cell<bool>,
     #[cfg(windows)]
     placement: Cell<Option<placement::Frame>>,
@@ -183,7 +185,35 @@ impl Presentation {
         let view = state.clone();
         window.on_winit_window_event(move |window, event| {
             #[cfg(windows)]
-            view.shape.update(window, event);
+            {
+                // A taskbar click is a reversible OS minimize. Destroying the
+                // HWND here also removes the button Explorer needs to restore it.
+                if main
+                    && matches!(
+                        event,
+                        WindowEvent::Resized(_)
+                            | WindowEvent::Moved(_)
+                            | WindowEvent::Occluded(_)
+                            | WindowEvent::Focused(_)
+                    )
+                    && let Some(Some(iconic)) = window.with_winit_window(|w| w.is_minimized())
+                {
+                    if view.minimized.replace(iconic) != iconic {
+                        let view = view.clone();
+                        Timer::single_shot(Duration::ZERO, move || {
+                            if view.minimized.get() == iconic && !view.pending_hide.get() {
+                                with_app(|c| c.taskbar_changed(iconic));
+                            }
+                        });
+                    }
+                    if iconic && matches!(event, WindowEvent::Resized(_)) {
+                        return EventResult::PreventDefault;
+                    }
+                }
+                if !view.minimized.get() {
+                    view.shape.update(window, event);
+                }
+            }
             if view.focus_on_create.get() {
                 view.activate(window);
             }
@@ -196,11 +226,8 @@ impl Presentation {
                         == Some(true) =>
                 {
                     if main {
+                        #[cfg(not(windows))]
                         view.queue_hide();
-                        // Win32 emits a zero-size resize before our deferred
-                        // hide. Do not mark the replacement surface occluded.
-                        #[cfg(windows)]
-                        return EventResult::PreventDefault;
                     } else {
                         cancel_check();
                     }
@@ -236,6 +263,8 @@ impl Presentation {
 
     pub fn show(&self, window: &Window) -> Result<(), slint::PlatformError> {
         // A restore can race with Resized + Occluded from the previous HWND.
+        #[cfg(windows)]
+        self.minimized.set(false);
         desktop_visible(true);
         self.pending_hide.set(false);
         #[cfg(windows)]

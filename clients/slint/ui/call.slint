@@ -2,15 +2,22 @@ import { ListView } from "std-widgets.slint";
 import { State, Member } from "state.slint";
 import { Rich, Tool, Caption, Action, Colors } from "controls.slint";
 
-export component CallButton inherits Rectangle {
+export component CallButton inherits HorizontalLayout {
     in property <Member> person;
-    width:25px;
+    private property <bool> allowed:person.can-moderate && !person.mine && person.user-id>0;
+    width:54px;spacing:2px;
     Tool {
-        width:25px;height:25px;size:16px;
-        label:root.person.managed-mute?"解除管理员闭麦或移动频道":"管理通话 · 闭麦或移动频道";
-        icon:root.person.managed-mute?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/ellipsis.svg");
-        danger:root.person.managed-mute;
-        clicked=>{ if root.person.can-moderate && !root.person.mine {State.call-menu("open",root.person.user-id+"");} }
+        explain:true;width:26px;height:26px;size:16px;
+        enabled:root.allowed && !State.muting;
+        label:root.person.managed-mute?"解除管理员闭麦":"管理员闭麦";
+        icon:root.person.managed-mute?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
+        danger:root.person.managed-mute;selected:root.person.managed-mute;
+        clicked=>{State.call-menu(root.person.managed-mute?"unmute":"mute",root.person.user-id+"");}
+    }
+    Tool {
+        explain:true;width:26px;height:26px;size:16px;enabled:root.allowed;
+        label:"移动到其他语音频道";icon:@image-url("../../assets/lucide/forward.svg");
+        clicked=>{State.call-menu("open",root.person.user-id+"");}
     }
 }
 
@@ -22,7 +29,7 @@ export component CallMenu inherits Rectangle {
         capture-key-pressed(e)=>{if e.text==Key.Escape {State.call-menu("close","");return accept;}return reject;}
         Rectangle {
             width:min(334px,parent.width - 20px);
-            height:min(parent.height - 20px,164px + State.call-choices.length*42px);
+            height:min(parent.height - 20px,103px + State.call-choices.length*42px);
             background:white;border-radius:18px;
             drop-shadow-color:#1f2d4b26;drop-shadow-blur:18px;drop-shadow-offset-y:5px;
             TouchArea {}
@@ -33,12 +40,6 @@ export component CallMenu inherits Rectangle {
                     Rich {value:State.call-name;weight:680;size:16px;horizontal-stretch:1;}
                     Tool {label:"关闭";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.call-menu("close","");}}
                 }
-                Action {
-                    width:100%;height:37px;enabled:!State.call-busy;danger:!State.call-muted;
-                    label:State.call-muted?"解除管理员闭麦":"管理员闭麦 · 所有频道";
-                    clicked=>{State.call-menu("mute","");}
-                }
-                Caption {height:19px;font-size:12px;text:"不改变对方自己的麦克风设置";}
                 Caption {height:22px;color:Colors.ink;font-weight:600;text:State.call-status;}
                 if State.call-choices.length>0: ListView {
                     for target in State.call-choices: Rectangle {

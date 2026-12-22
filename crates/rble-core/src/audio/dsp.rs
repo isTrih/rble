@@ -9,6 +9,63 @@ use sonora::{
 };
 use sonora_ns::noise_suppressor::NoiseSuppressor;
 
+use sonora_common_audio::cascaded_biquad_filter::{BiQuadCoefficients, CascadedBiQuadFilter};
+
+/// Fourth-order Butterworth high-pass for steady fan and microphone rumble.
+/// One in-place cascade per direction, independent of the number of speakers.
+/// The existing DC blocker remains in the microphone when this is switched off.
+pub(super) struct LowCut {
+    filter: CascadedBiQuadFilter,
+    active: bool,
+}
+impl LowCut {
+    pub(super) fn new() -> Self {
+        let (sin, cos) = (std::f64::consts::TAU * 105. / f64::from(RATE)).sin_cos();
+        let sections = [0.541_196_100_146, 1.306_562_964_876].map(|q| {
+            let alpha = sin / (2. * q);
+            let inv = 1. / (1. + alpha);
+            let b = ((1. + cos) * 0.5 * inv) as f32;
+            BiQuadCoefficients {
+                b: [b, -2. * b, b],
+                a: [(-2. * cos * inv) as f32, ((1. - alpha) * inv) as f32],
+            }
+        });
+        Self {
+            filter: CascadedBiQuadFilter::new(&sections),
+            active: false,
+        }
+    }
+    pub(super) fn reset(&mut self) {
+        if self.active {
+            self.filter.reset();
+            self.active = false;
+        }
+    }
+    pub(super) fn apply(&mut self, frame: &mut [f32; TICK], enabled: bool) {
+        if enabled == self.active {
+            if enabled {
+                self.filter.process_in_place(frame);
+                for v in frame {
+                    *v = v.clamp(-1., 1.);
+                }
+            }
+            return;
+        }
+        // Blend only on the transition, without waiting for another tick.
+        let dry = *frame;
+        self.filter.process_in_place(frame);
+        for (i, (v, original)) in frame.iter_mut().zip(dry).enumerate() {
+            let t = (i + 1) as f32 / TICK as f32;
+            let wet = if enabled { t } else { 1. - t };
+            *v = (original + wet * (*v - original)).clamp(-1., 1.);
+        }
+        if !enabled {
+            self.filter.reset();
+        }
+        self.active = enabled;
+    }
+}
+
 /// Stateful 48 kHz mono DSP. Supply the actual rendered samples as the
 /// echo reference, one 10 ms block for each capture block.
 pub struct Processor {

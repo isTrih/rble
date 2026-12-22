@@ -438,6 +438,30 @@ private struct MessageBody: View {
     }
 }
 
+private struct MuteParticipant: View {
+    @Environment(WatchStore.self) private var store
+    let room: Room
+    let member: RoomPreview.Member
+    @State private var applying = false
+
+    var body: some View {
+        let muted = member.managedMute == true
+        Button {
+            guard !applying else { return }
+            applying = true
+            Task {
+                await store.moderate(member, room: room, list: nil, target: nil)
+                applying = false
+            }
+        } label: {
+            Image(systemName: muted ? "mic.slash.circle.fill" : "mic.circle")
+                .foregroundStyle(muted ? Color.red : Color.mint)
+                .frame(width: 34, height: 36).contentShape(.rect)
+        }.buttonStyle(.plain).disabled(applying)
+            .accessibilityLabel(muted ? "解除管理员闭麦" : "管理员闭麦")
+    }
+}
+
 private struct ParticipantActions: View {
     @Environment(WatchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -449,10 +473,8 @@ private struct ParticipantActions: View {
     @State private var saving = false
 
     var body: some View {
-        let title = member.managedMute == true ? "解除管理员闭麦" : "管理员闭麦"
         let channel = list?.destinations.first { $0.instance == pending }
         List {
-            Button(title) { pending = "" }
             Section("移动到语音频道") {
                 if loading { ProgressView() }
                 else if let list, !list.destinations.isEmpty {
@@ -469,15 +491,13 @@ private struct ParticipantActions: View {
         }
         .confirmationDialog(member.nickname, isPresented: Binding(get: { pending != nil },
             set: { if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { action in
-            Button(action.isEmpty ? title : "移入「\(channel?.name ?? "")」") {
+            Button("移入「\(channel?.name ?? "")」") {
                 saving = true
                 Task {
-                    await store.moderate(member, room: room, list: list, target: action.isEmpty ? nil : action)
+                    await store.moderate(member, room: room, list: list, target: action)
                     dismiss()
                 }
             }
-        } message: { action in
-            if action.isEmpty { Text("所有频道生效，保留对方自己的麦克风设置。") }
         }
     }
 }
@@ -586,9 +606,10 @@ private struct Conversation: View {
                                 DeviceMark(member.platform)
                                 Text(verbatim: member.nickname).lineLimit(1)
                                 if member.managedMute != nil, member.id != store.profile?.id {
+                                    MuteParticipant(room: room, member: member)
                                     NavigationLink { ParticipantActions(room: room, member: member) } label: {
-                                        Image(systemName: "ellipsis.circle")
-                                    }.buttonStyle(.plain).accessibilityLabel("管理通话")
+                                        Image(systemName: "arrow.right.arrow.left").frame(width: 28, height: 36)
+                                    }.buttonStyle(.plain).accessibilityLabel("移动到其他频道")
                                 }
                             }.font(.caption).foregroundStyle(.mint)
                         }

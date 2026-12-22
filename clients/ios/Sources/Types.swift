@@ -33,7 +33,15 @@ struct Account: Decodable, Identifiable {
     var canManageChannels: Bool { ((UInt64(permissions) ?? 0) & (1 << 19)) != 0 }
 }
 
+struct VoiceTuning: Codable, Equatable {
+    enum Quality: String, Codable { case economy, balanced, high }
+    var quality: Quality = .balanced
+    var lowCut = false
+    var listenLowCut = false
+}
+
 struct AudioOptions: Codable {
+    var tuning = VoiceTuning()
     var muted = true
     var deaf = false
     var temporaryDeaf: Bool?

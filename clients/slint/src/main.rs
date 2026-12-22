@@ -14,6 +14,7 @@ mod messages;
 mod movie;
 mod platform;
 mod players;
+mod preferences;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
@@ -127,6 +128,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_revoke(|id| with_app(|c| c.dispatch(Command::Revoke { id: id.into() })));
     ui.on_wear(|id, step| with_app(|c| c.wear(&id, step)));
     ui.on_audio(|| with_app(Controller::configure));
+    ui.on_tune(|| with_app(Controller::tune));
     ui.on_volume(|user, value| {
         with_app(|c| {
             c.dispatch(Command::Level {
@@ -158,7 +160,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     });
     ui.on_paste_image(media::paste_image);
     ui.on_post(|op, id| {
-        if op == "seen" {
+        if op == "seen" || op == "older" {
             let _ = slint::invoke_from_event_loop(move || with_app(|c| c.post(&op, &id)));
         } else {
             with_app(|c| c.post(&op, &id));
@@ -265,10 +267,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     bind(&app, &tray, &overlay);
     #[cfg(feature = "preview")]
     if let Some(directory) = std::env::var_os("RBLE_PREVIEW_DIR") {
-        return preview::render(login, app, overlay, directory.into());
+        let directory = PathBuf::from(directory);
+        preferences::install(&app, &login, &overlay, &directory.join("local-preferences"));
+        return preview::render(login, app, overlay, directory);
     }
     platform::Shortcut::listen();
-    let desktop = Desktop::start(configuration()?, |event| {
+    let config = configuration()?;
+    preferences::install(&app, &login, &overlay, &config.directory);
+    let desktop = Desktop::start(config, |event| {
         let _ = slint::invoke_from_event_loop(move || with_app(|c| c.update(event)));
     })
     .map_err(|_| "unable to start Rble")?;

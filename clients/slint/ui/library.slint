@@ -39,10 +39,14 @@ component Entry inherits Rectangle {
 }
 
 export component Library inherits VerticalLayout {
-    padding:26px;spacing:16px;
-    HorizontalLayout {height:40px;spacing:10px;
+    padding:24px;padding-top:10px;spacing:16px;
+    HorizontalLayout {height:40px;spacing:10px;padding-right:State.apple?0px:116px;
         if State.folder-name!="": Tool {icon:@image-url("../../assets/lucide/arrow-left.svg");label:"所有频道";clicked=>{State.library("root","");}}
-        H1 {text:State.folder-name==""?"服务器文件":State.folder-name;overflow:elide;horizontal-stretch:1;}
+        WindowMoveArea {
+            horizontal-stretch:1;
+            H1 {text:State.folder-name==""?"服务器文件":State.folder-name;overflow:elide;font-size:20px;}
+            TouchArea {double-clicked=>{State.action("maximize");}}
+        }
         Tool {label:"刷新";icon:@image-url("../../assets/lucide/refresh-cw.svg");enabled:!State.folder-busy;clicked=>{State.library("refresh","");}}
         if State.folder-upload: Action {label:"上传文件";primary:true;enabled:!State.folder-busy && State.file-status=="";
             clicked=>{State.library("upload","");}}

@@ -15,7 +15,7 @@ fn apply_appearance(ui: &State<'_>, theme: rble_desktop::Appearance) {
     ui.set_welcome(theme.welcome.into());
     ui.set_member_quality(theme.member_quality);
     ui.set_theme_animations(theme.animations);
-    ui.set_theme_font(
+    ui.set_community_font(
         match theme.font {
             Some(Font::Mono) if cfg!(windows) => "Consolas",
             Some(Font::Mono) => "Menlo",
@@ -25,6 +25,9 @@ fn apply_appearance(ui: &State<'_>, theme: rble_desktop::Appearance) {
         }
         .into(),
     );
+    if ui.get_font_key() == "server" {
+        ui.set_theme_font(ui.get_community_font());
+    }
     let shortcuts = theme
         .shortcuts
         .unwrap_or_default()
@@ -80,6 +83,7 @@ pub struct Controller {
     extensions: extensions::Manager,
     releases: releases::Manager,
     call_menu: Option<management::CallMenu>,
+    pending_mute: Option<u32>,
     admin_serial: u32,
     inbox: community::Inbox,
     editor: editor::Editor,
@@ -144,6 +148,7 @@ impl Controller {
             extensions: Default::default(),
             releases: Default::default(),
             call_menu: None,
+            pending_mute: None,
             admin_serial: 0,
             inbox: Default::default(),
             editor: Default::default(),
@@ -187,8 +192,21 @@ impl Controller {
             let _ = self.login_view.show(self.login.window());
             return;
         }
-        let resuming = !self.visible;
-        if resuming {
+        if self.visible {
+            let _ = self.main_view.show(self.window.window());
+            return;
+        }
+        self.resume_content();
+        if self.main_view.show(self.window.window()).is_ok() {
+            self.resume_admin();
+            self.seen();
+        } else {
+            self.visible = false;
+            self.window.global::<State>().set_painting(false);
+        }
+    }
+    fn resume_content(&mut self) {
+        if !self.visible {
             self.artwork.restore();
         }
         self.visible = true;
@@ -203,30 +221,39 @@ impl Controller {
                 self.account_id,
                 &self.inbox.topic_drafts(snapshot),
             );
-            if resuming && let Some(mark) = self.inbox.reading.and_then(|m| m.resolve(snapshot)) {
+            if let Some(mark) = self.inbox.reading.and_then(|m| m.resolve(snapshot)) {
                 messages::restore(&ui, snapshot, mark);
             }
         }
-        if self.main_view.show(self.window.window()).is_ok() {
-            self.resume_admin();
-            self.seen();
-        } else {
-            self.visible = false;
-            ui.set_painting(false);
-        }
     }
-    pub fn hide(&mut self) {
-        if !self.visible {
+    // Keep the HWND, draft, settings and independent photo window alive.
+    // Recheck the live handle after the native resize/occlusion event burst.
+    #[cfg(windows)]
+    pub(crate) fn taskbar_changed(&mut self, minimized: bool) {
+        use slint::winit_030::WinitWindowAccessor;
+        let window = self.window.window();
+        if self.account_id == 0
+            || self.visible != minimized
+            || window.with_winit_window(|w| w.is_minimized()) != Some(Some(minimized))
+        {
             return;
         }
+        if minimized {
+            self.pause_content();
+        } else {
+            self.desktop.lifecycle(rble_desktop::Lifecycle::Shown);
+            self.resume_content();
+            self.seen();
+        }
+    }
+    fn pause_content(&mut self) {
         self.dismiss_call_menu();
-        self.suspend_admin();
-        self.close_find();
         self.press(false);
         self.desktop.lifecycle(rble_desktop::Lifecycle::Hidden);
         self.visible = false;
-        self.open(0, None);
         let ui = self.window.global::<State>();
+        ui.set_painting(false);
+        ui.set_account_menu(false);
         ui.set_members(ModelRc::default());
         ui.set_lanes(ModelRc::default());
         ui.set_voice_people(ModelRc::default());
@@ -234,12 +261,6 @@ impl Controller {
         ui.set_posts(ModelRc::default());
         ui.set_pins(ModelRc::default());
         ui.set_picker(false);
-        ui.set_pending_link("".into());
-        ui.set_about(false);
-        ui.set_confirm_logout(false);
-        ui.set_removing("".into());
-        self.editor.dismiss(&ui);
-        ui.set_painting(false);
         ui.invoke_clear_players();
         crate::media::ornaments::clear(&ui);
         let panel = self.overlay.global::<State>();
@@ -248,8 +269,25 @@ impl Controller {
             panel.set_skin_epoch(panel.get_skin_epoch().wrapping_add(1));
         }
         self.artwork.suspend(&ui);
-        self.files.suspend(&self.desktop, &ui);
         view::release_images();
+    }
+    pub fn hide(&mut self) {
+        if self.account_id == 0 {
+            return;
+        }
+        self.suspend_admin();
+        self.close_find();
+        if self.visible {
+            self.pause_content();
+        }
+        self.open(0, None);
+        let ui = self.window.global::<State>();
+        ui.set_pending_link("".into());
+        ui.set_about(false);
+        ui.set_confirm_logout(false);
+        ui.set_removing("".into());
+        self.editor.dismiss(&ui);
+        self.files.suspend(&self.desktop, &ui);
         let _ = self.window.hide();
         crate::presentation::desktop_visible(false);
     }
@@ -332,6 +370,22 @@ impl Controller {
             self.sync_admin_media();
         }
     }
+    pub fn tune(&mut self) {
+        use rble_desktop::VoiceQuality;
+        let ui = self.window.global::<State>();
+        let tuning = rble_desktop::VoiceTuning {
+            quality: match ui.get_voice_quality() {
+                0 => VoiceQuality::Economy,
+                2 => VoiceQuality::High,
+                _ => VoiceQuality::Balanced,
+            },
+            low_cut: ui.get_low_cut(),
+            listen_low_cut: ui.get_listen_low_cut(),
+        };
+        self.audio.tuning = tuning;
+        self.dispatch(Command::Tune { tuning });
+    }
+
     pub fn configure(&mut self) {
         self.global_down = false;
         self.press(false);
@@ -347,6 +401,7 @@ impl Controller {
             }
         }
         self.audio = Options {
+            tuning: self.audio.tuning,
             input: device(ui.get_inputs(), ui.get_input_index()),
             output: device(ui.get_outputs(), ui.get_output_index()),
             muted: ui.get_muted(),
@@ -428,6 +483,9 @@ impl Controller {
             ui.set_fitting_dirty(false);
             ui.set_outfit(Default::default());
         }
+        if panel == 5 && ui.get_panel() != 5 {
+            ui.set_preferences_section(0);
+        }
         ui.set_panel(panel);
         ui.set_error(false);
         ui.set_message("".into());
@@ -470,6 +528,13 @@ impl Controller {
         }
         let ui = self.window.global::<State>();
         match action {
+            "maximize" => {
+                let window = self.window.window();
+                window.set_maximized(!window.is_maximized());
+            }
+            #[cfg(windows)]
+            "minimize" => self.window.window().set_minimized(true),
+            #[cfg(not(windows))]
             "minimize" => self.main_view.queue_hide(),
             "fit" | "cancel-fit" if ui.get_panel() == 2 && !ui.get_applying() => {
                 self.fitting = (action == "fit").then(|| self.equipped.clone());
@@ -717,6 +782,7 @@ impl Controller {
                 self.appearance(Default::default());
                 self.close_admin();
                 self.dismiss_call_menu();
+                self.set_pending_mute(None);
                 self.manager = Default::default();
                 ui.set_can_admin(false);
                 ui.set_can_catalog(false);
@@ -1022,6 +1088,13 @@ impl Controller {
                 ui.set_echo(options.echo_cancellation);
                 ui.set_join_sound(options.join_sound);
                 ui.set_denoise(options.noise_suppression);
+                ui.set_voice_quality(match options.tuning.quality {
+                    rble_desktop::VoiceQuality::Economy => 0,
+                    rble_desktop::VoiceQuality::Balanced => 1,
+                    rble_desktop::VoiceQuality::High => 2,
+                });
+                ui.set_low_cut(options.tuning.low_cut);
+                ui.set_listen_low_cut(options.tuning.listen_low_cut);
                 let (inputs, i) = view::device_options(Vec::new(), &options.input);
                 let (outputs, o) = view::device_options(Vec::new(), &options.output);
                 ui.set_inputs(inputs);
@@ -1476,7 +1549,19 @@ impl Controller {
                 return;
             }
             "older" => {
-                self.chat(ChatAction::Older);
+                if self.visible
+                    && ui.get_panel() == 0
+                    && !ui.get_pins_visible()
+                    && !ui.get_finding()
+                    && !ui.get_restoring()
+                    && !ui.get_show_topics()
+                    && let Ok(cursor) = key.parse()
+                    && self.snapshot.as_ref().and_then(|v| v.before) == Some(cursor)
+                {
+                    self.chat(ChatAction::Older {
+                        before: Some(cursor),
+                    });
+                }
                 return;
             }
             "refresh" => {

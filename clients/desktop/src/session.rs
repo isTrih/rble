@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 pub(super) struct Workers<'a> {
     pub voice: &'a tokio::runtime::Handle,
     pub trace: super::diagnostics::Trace,
+    pub media_root: Option<std::path::PathBuf>,
 }
 pub(super) async fn run(
     config: Configuration,
@@ -72,10 +73,13 @@ pub(super) async fn run(
                 continue;
             }
         };
+        if let Some(root) = &workers.media_root {
+            login.session.move_media_cache(&config.directory, root);
+        }
         let result = signed_in(
             &mut login,
             &cache,
-            &config.directory,
+            workers.media_root.as_deref().unwrap_or(&config.directory),
             &mut rx,
             &voice,
             emit,

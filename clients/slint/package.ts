@@ -1,6 +1,6 @@
 // Build locally with "bun clients/slint/package.ts macos" or "... windows".
 // A release never enables the preview feature or reads the sandbox CA.
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -85,6 +85,7 @@ if (process.platform === "darwin" && binary.includes(homedir() + "/"))
   throw new Error("Local source path in desktop binary. Rebuild cached native dependencies.");
 for(const [from,to] of credits)copyFileSync(from,join(resources,to));
 notices(dir,target,join(resources,"Third-Party.txt"));
+appendFileSync(join(resources,"Third-Party.txt"),"\n\nNowar Rounded CN 0.3.0\n"+readFileSync(join(dir,"fonts","Nowar-LICENSE.txt"),"utf8"));
 if(mac){
   // Keep AVFoundation out of the idle UI and audio process. Sign the
   // short-lived encoder before sealing the containing application.

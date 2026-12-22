@@ -29,7 +29,28 @@ const MAX_SPEAKERS: usize = 24;
 const STABLE_TICKS: u8 = 60;
 const ADJUST_INTERVAL: u8 = 18;
 
+/// Opus payload targets, never a replacement for the relay's wire limit.
+/// Lowering the target alone must not add packetization or codec delay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceQuality {
+    Economy,
+    #[default]
+    Balanced,
+    High,
+}
+impl VoiceQuality {
+    pub fn kbps(self) -> u32 {
+        match self {
+            Self::Economy => 32,
+            Self::Balanced => 48,
+            Self::High => 64,
+        }
+    }
+}
+
 pub struct Microphone {
+    budget: u32,
     encoder: Encoder,
     speech_power: f32,
     peak: f32,
@@ -47,6 +68,9 @@ impl Microphone {
         Self::with_bandwidth(0)
     }
     pub fn with_bandwidth(max_bps: u32) -> Result<Self> {
+        Self::with_quality(max_bps, VoiceQuality::High)
+    }
+    pub fn with_quality(max_bps: u32, quality: VoiceQuality) -> Result<Self> {
         // The native relay charges 32 bytes for each packet before Opus.
         // Use 10 ms normally. Only amortize headers if the server limits us.
         let ticks = match max_bps {
@@ -75,14 +99,13 @@ impl Microphone {
                 Application::LowDelay
             },
         )?;
-        encoder.set_bitrate(Bitrate::Bits(budget as i32))?;
         encoder.set_vbr_constraint(true)?;
-        encoder.set_complexity(6)?;
         if voice {
             encoder.set_inband_fec(true)?;
             encoder.set_packet_loss_perc(5)?;
         }
-        Ok(Self {
+        let mut mic = Self {
+            budget,
             encoder,
             speech_power: 0.,
             peak: 0.,
@@ -94,8 +117,23 @@ impl Microphone {
             filtered: 0.,
             hangover: 0,
             active: false,
-        })
+        };
+        mic.tune(quality)?;
+        Ok(mic)
     }
+
+    pub fn tune(&mut self, quality: VoiceQuality) -> Result<()> {
+        let target = self.budget.min(quality.kbps() * 1000);
+        self.encoder.set_bitrate(Bitrate::Bits(target as i32))?;
+        // Keep the encoder state, FEC, server-derived packet size and sequence.
+        self.encoder.set_complexity(match quality {
+            VoiceQuality::Economy => 4,
+            VoiceQuality::Balanced => 5,
+            VoiceQuality::High => 6,
+        })?;
+        Ok(())
+    }
+
     /// PTT and mute gates precede the encoder. Never encode held-over samples
     /// when the user releases PTT, mutes, or switches the input device.
     pub fn stop(&mut self) -> bool {

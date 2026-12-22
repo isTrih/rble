@@ -165,6 +165,16 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                 }
                 ServerIconOption()
                 if (picture.supported) Option("通话时自动画中画", picture.enabled, picture::enable)
+                val tune = audio.tuning
+                Text("发送音质 · kbps", Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((value, label) in listOf("economy" to "省流 32", "balanced" to "均衡 48", "high" to "高清 64")) {
+                        FilterChip(selected = tune.quality == value,
+                            onClick = { Calls.tune(tune.copy(quality = value)) }, label = { Text(label) })
+                    }
+                }
+                Option("麦克风低频过滤", tune.lowCut) { Calls.tune(tune.copy(lowCut = it)) }
+                Option("收听时过滤低频", tune.listenLowCut) { Calls.tune(tune.copy(listenLowCut = it)) }
                 Option("按住说话", audio.ptt) { Calls.audio(audio.copy(ptt = it)) }
                 Option("噪声抑制", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }
                 Option("回声消除", audio.echo) { Calls.audio(audio.copy(echo = it)) }

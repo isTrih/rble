@@ -42,7 +42,6 @@ component TitleChip inherits Rectangle {
         surface:root.title.paint.surface;ink:root.title.paint.ink;
         image-only:root.title.image-only;limit:root.limit;
     }
-    Tooltip {TipBubble {label:"\{root.title.caption}";}}
 }
 
 export component BadgeStrip inherits HorizontalLayout {
@@ -87,7 +86,6 @@ export component Identity inherits Rectangle {
         nick:=Rich {
             value:root.name;size:13px;weight:640;ink:#364964;
             width:min(self.content-width,max(0px,root.available - root.budget));
-            Tooltip {TipBubble {label:"\{root.name}";}}
         }
         if root.platform!="": DeviceMark {platform:root.platform;}
         if root.pinned: Image {width:13px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.subtle;}

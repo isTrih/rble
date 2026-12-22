@@ -2700,6 +2700,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sonora",
+ "sonora-common-audio",
  "sonora-ns",
  "subtle",
  "tempfile",

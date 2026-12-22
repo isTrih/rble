@@ -288,7 +288,12 @@ pub fn display(ui: &State, view: &Snapshot, me: i64, drafts: &[i64]) {
     ui.set_can_send(view.access.send);
     ui.set_can_pin(view.access.pin);
     ui.set_can_moderate(view.access.moderate);
-    ui.set_older(view.before.is_some());
+    ui.set_older_cursor(
+        view.before
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+            .into(),
+    );
     let mut previous_day = String::new();
     let posts = view
         .messages
@@ -468,7 +473,7 @@ pub fn clear(ui: &State) {
     ui.set_pins_visible(false);
     ui.set_discard("".into());
     ui.set_pending_link("".into());
-    ui.set_older(false);
+    ui.set_older_cursor("".into());
     clear_position(ui);
     ui.set_voice_only(false);
     reset(ui);

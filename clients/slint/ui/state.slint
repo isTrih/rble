@@ -1,3 +1,4 @@
+export struct FontEntry { key:string, title:string, source:string, direct:bool, saved:bool }
 export struct EditRange { anchor: int, cursor: int }
 export struct Piece {
     text: string,
@@ -169,6 +170,22 @@ export global State {
     in-out property <bool> can-view-ip;
     in-out property <string> message;
     in-out property <bool> error;
+    // Physical window resizing only clamps these saved logical widths for display.
+    in-out property <bool> menu-from-top;
+    in-out property <int> dock-width:68;
+    in-out property <int> channels-width:266;
+    in-out property <int> people-width:274;
+    in-out property <int> settings-width:222;
+    in-out property <int> preferences-section:0;
+    in-out property <string> font-label:"有爱圆体";
+    in-out property <string> font-key:"nowar";
+    in-out property <string> font-query;
+    in-out property <string> font-note;
+    in-out property <bool> font-busy;
+    in-out property <[FontEntry]> fonts;
+    in-out property <string> community-font;
+    callback save-layout();
+    callback font-action(string,string);
     in-out property <int> panel: 0;
     out property <bool> settings-open:panel>=1 && panel<=5;
     callback library(string,string);
@@ -276,6 +293,10 @@ export global State {
     in-out property <bool> ptt;
     in-out property <bool> pressing;
     in-out property <bool> tunnel;
+    in-out property <int> voice-quality:1;
+    in-out property <bool> low-cut;
+    in-out property <bool> listen-low-cut;
+    callback tune();
     in-out property <bool> denoise: true;
     in-out property <bool> join-sound: true;
     in-out property <bool> echo: true;
@@ -344,7 +365,7 @@ export global State {
     callback call-menu(string,string);
     in-out property <string> call-name;
     in-out property <string> call-status;
-    in-out property <bool> call-muted;
+    in-out property <bool> muting;
     in-out property <bool> call-busy;
     in-out property <[ListRow]> call-choices;
     callback typing(int,int);
@@ -447,7 +468,7 @@ export global State {
     in-out property <bool> can-manage;
     in-out property <bool> can-admin;
     in-out property <bool> admin-open;
-    in-out property <bool> older;
+    in-out property <string> older-cursor;
     in-out property <bool> pins-visible;
     in-out property <[Post]> posts;
     in-out property <[Post]> pins;

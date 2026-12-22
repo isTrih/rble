@@ -335,11 +335,11 @@ component Composer inherits Rectangle {
             height:input.editor-height;spacing:3px;
             if State.can-upload && State.media-ready: Rectangle {
                 width:36px;
-                Tool {y:parent.height - 38px;label:"发送图片";size:21px;icon:@image-url("../../assets/lucide/image.svg");enabled:State.allow-file;clicked=>{State.choose("image");}}
+                Tool {explain:true;y:parent.height - 38px;label:"发送图片";size:21px;icon:@image-url("../../assets/lucide/image.svg");enabled:State.allow-file;clicked=>{State.choose("image");}}
             }
             input:=Editor {horizontal-stretch:1;formatting:root.formatting;}
             Rectangle {width:35px;
-                Tool {y:parent.height - 38px;label:"文字格式与提及";size:20px;icon:@image-url("../../assets/lucide/plus.svg");
+                Tool {explain:true;y:parent.height - 38px;label:"文字格式与提及";size:20px;icon:@image-url("../../assets/lucide/plus.svg");
                     selected:root.formatting;enabled:!State.pending;clicked=>{root.formatting=!root.formatting;State.picker=false;}}
             }
             Rectangle {width:37px;
@@ -374,6 +374,18 @@ component History inherits Rectangle {
     private property <bool> materialized;
     private property <length> last-correction;
     private property <int> sample;
+    private property <string> requested;
+    private property <bool> may-page;
+    function earlier() {
+        if !self.may-page || State.older-cursor=="" || self.requested==State.older-cursor || State.finding ||
+            State.pins-visible || State.show-topics || State.panel!=0 { return; }
+        self.may-page=false;
+        self.requested=State.older-cursor;
+        retry.start();retry.restart();
+        State.post("older",self.requested);
+    }
+    // Permit a fresh gesture to retry after a transient network failure.
+    retry:=Timer {running:false;interval:2800ms;triggered=>{root.requested="";self.stop();}}
     private property <length> scroll-y:list.content-y;
     private property <length> saved-y;
     private property <bool> bottom:!pinned && list.content-height>0px && list.visible-height>0px &&
@@ -401,7 +413,11 @@ component History inherits Rectangle {
     }
     init=>{if !self.pinned && (State.topic.key=="" || State.target-index>=0) {self.jump();}}
     changed request=>{self.jump();}
-    changed scroll-y=>{settled.start();settled.restart();if State.has-players {State.arrange-players();}}
+    changed scroll-y=>{
+        if root.seek==0 && !root.pinned && !State.restoring && State.loaded { root.may-page=true; }
+        settled.start();settled.restart();
+        if State.has-players {State.arrange-players();}
+    }
     changed height=>{if State.has-players {State.arrange-players();}}
     changed count=>{self.publish();}
     changed bottom=>{self.publish();}
@@ -474,6 +490,9 @@ component History inherits Rectangle {
                         State.reading-offset=offset;
                         State.post("remember",item.key);
                     }
+                    if i<=1 && (!self.start || top + self.height < list.visible-height) {
+                        root.earlier();
+                    }
                 }
             }
             private property <int> locating:root.seek>0 && !root.pinned && item.key==State.target-key?root.seek:0;
@@ -514,7 +533,7 @@ component History inherits Rectangle {
             if start: HorizontalLayout {
                 y:parent.height - 41px;height:36px;padding-left:18px;padding-right:16px;
                 Caption {text:"全部回复";font-weight:670;color:Colors.ink;horizontal-stretch:1;}
-                if State.older: Action {label:"加载更早的楼层";light:true;size:12px;height:30px;clicked=>{State.post("older","");}}
+
             }
         }
     }
@@ -633,7 +652,7 @@ component Messages inherits Rectangle {
             Text {text:"频道置顶  ·  "+State.pins.length;vertical-alignment:center;font-weight:650;color:Colors.iris;horizontal-stretch:1;}
             Action {label:"返回消息";light:true;clicked=>{State.pins-visible=false;}}
         }
-        if State.older && !State.pins-visible && State.topic.key=="": Action {label:"加载更早的消息";light:true;size:12px;height:29px;clicked=>{State.post("older","");}}
+
         if State.posts.length==0 && !State.pins-visible: VerticalLayout {
             vertical-stretch:1;alignment:center;spacing:10px;
             Image {height:92px;image-fit:contain;source:@image-url("../../assets/rble.svg");}
@@ -650,15 +669,15 @@ component Messages inherits Rectangle {
 component DiscussionTools inherits HorizontalLayout {
     in property <Discussion> item;
     spacing:2px;height:32px;
-    if State.can-pin: Tool {
+    if State.can-pin: Tool {explain:true;
         label:root.item.pinned?"取消置顶":"置顶讨论";size:15px;selected:root.item.pinned;
         icon:@image-url("../../assets/lucide/pin.svg");clicked=>{State.post("topic-pin",root.item.key);}
     }
-    if State.can-moderate: Tool {
+    if State.can-moderate: Tool {explain:true;
         label:root.item.locked?"解锁讨论":"锁定讨论";size:15px;selected:root.item.locked;
         icon:@image-url("../../assets/lucide/lock-keyhole.svg");clicked=>{State.post("topic-lock",root.item.key);}
     }
-    if State.can-moderate: Tool {
+    if State.can-moderate: Tool {explain:true;
         label:root.item.archived?"恢复讨论":"归档讨论";size:15px;selected:root.item.archived;
         icon:@image-url("../../assets/lucide/scroll-text.svg");clicked=>{State.post("topic-archive",root.item.key);}
     }

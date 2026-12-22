@@ -12,7 +12,7 @@ export { PhotoWindow } from "viewer.slint";
 export { VoiceWindow } from "voice.slint";
 export { AdminWindow } from "management.slint";
 export { Console, PermissionRow, AdminSection } from "access.slint";
-export { EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, WornTitle, Post, Attachment, CutLines, Patch, ArtworkLayer, Skin, ViewerData, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
+export { FontEntry, EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, WornTitle, Post, Attachment, CutLines, Patch, ArtworkLayer, Skin, ViewerData, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
 
 export component MainWindow inherits Window {
     title:"Rble";
@@ -23,7 +23,7 @@ export component MainWindow inherits Window {
     default-font-family:State.theme-font;
     init=>{Palette.color-scheme=ColorScheme.light;}
     // A borderless NSWindow can minimize without a resize or occlusion event.
-    changed minimized => { if self.minimized {State.action("minimize");} }
+    changed minimized => { if State.apple && self.minimized {State.action("minimize");} }
     private property <bool> players:State.players-enabled;
     changed players=>{if self.players {State.arrange-players();}else{State.clear-players();}}
     // One notification per state change, including the final album index.
@@ -32,7 +32,7 @@ export component MainWindow inherits Window {
     callback present-photo();
     changed current-media=>{root.present-photo();}
     WindowFrame {
-        tray:true;zoomed<=>root.maximized;iconic<=>root.minimized;dismiss=>{if State.viewer {State.file("close","");}else{root.close();}}
+        integrated:true;tray:true;zoomed<=>root.maximized;iconic<=>root.minimized;dismiss=>{if State.viewer {State.file("close","");}else{root.close();}}
         if State.signed-in: FocusScope {
             focus-on-tab-navigation:false;
             init=>{self.focus();}

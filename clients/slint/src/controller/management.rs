@@ -143,7 +143,7 @@ impl Controller {
         self.sync_admin_media();
     }
 
-    pub(super) fn sync_admin_media(&self) {
+    pub(crate) fn sync_admin_media(&self) {
         let Some(window) = &self.admin else { return };
         let src = self.window.global::<State>();
         let dst = window.global::<State>();

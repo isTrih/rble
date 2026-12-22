@@ -9,6 +9,8 @@
 // retains the caller's buffers. Events carry UTF-8 JSON and no session tokens.
 typedef void (*RbleEvent)(const uint8_t * _Nonnull bytes, size_t length);
 bool rble_start(const char * _Nonnull directory, RbleEvent _Nonnull callback);
+bool rble_start_with_cache(const char * _Nonnull directory, const char * _Nullable caches,
+                           RbleEvent _Nonnull callback);
 bool rble_send(const uint8_t * _Nonnull bytes, size_t length);
 void rble_close(void);
 // Premultiplied RGBA output. An unsupported grapheme returns false.

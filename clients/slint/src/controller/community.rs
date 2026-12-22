@@ -621,12 +621,39 @@ impl Controller {
         }
         if self.visible {
             let ui = self.window.global::<State>();
+            let prepended = !follow
+                && reading.is_none()
+                && !ui.get_pins_visible()
+                && !ui.get_finding()
+                && !ui.get_restoring()
+                && ui.get_target_index() < 0
+                && self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.before)
+                    .is_some_and(|cursor| {
+                        page.messages
+                            .iter()
+                            .any(|m| m.floor != Some(1) && m.id < cursor)
+                    });
             messages::display(&ui, &page, self.account_id, &self.inbox.topic_drafts(&page));
             if follow {
                 self.close_find();
                 messages::position(&ui, &page, None, None);
             } else if let Some(mark) = reading {
                 messages::restore(&ui, &page, mark);
+            } else if prepended
+                && let Some(mark) = self.inbox.reading
+                && page
+                    .messages
+                    .binary_search_by_key(&mark.id, |m| m.id)
+                    .is_ok()
+            {
+                let trail = ui.get_return_key();
+                let count = ui.get_new_count();
+                messages::restore(&ui, &page, mark);
+                ui.set_return_key(trail);
+                ui.set_new_count(count);
             }
             if !self.inbox.trail.is_empty() {
                 if ui.get_return_key().is_empty() {

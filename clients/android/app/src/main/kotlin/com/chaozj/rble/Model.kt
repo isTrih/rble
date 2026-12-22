@@ -2,12 +2,20 @@ package com.chaozj.rble
 
 import org.json.JSONObject
 
+internal data class VoiceTuning(
+    val quality: String = "balanced", val lowCut: Boolean = false, val listenLowCut: Boolean = false,
+) {
+    fun json() = obj("quality" to quality, "low_cut" to lowCut, "listen_low_cut" to listenLowCut)
+}
+
 internal data class AudioOptions(
     val muted: Boolean = true, val deaf: Boolean = false, val ptt: Boolean = false,
     val denoise: Boolean = true, val echo: Boolean = true, val joinSound: Boolean = true,
+    val tuning: VoiceTuning = VoiceTuning(),
 ) {
     fun json(): JSONObject = obj("muted" to muted, "deaf" to deaf, "push_to_talk" to ptt,
-        "noise_suppression" to denoise, "echo_cancellation" to echo, "join_sound" to joinSound)
+        "noise_suppression" to denoise, "echo_cancellation" to echo, "join_sound" to joinSound,
+        "tuning" to tuning.json())
 }
 
 internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int,
@@ -114,6 +122,7 @@ internal data class Chat(
     val pins: List<Message>, val messages: List<Message>, val upload: Boolean = false,
     val mode: String = "mixed", val createTopic: Boolean = false, val topic: Topic? = null,
     val topics: List<Topic> = emptyList(), val moreTopics: Boolean = false, val peerRead: Long? = null,
+    val before: Long? = null,
 ) {
     val destination get() = Destination(channel, instance, topic?.id)
     val forum get() = mode == "forum" && topic == null
@@ -123,7 +132,7 @@ internal data class Chat(
         if (index < 0) return null
         if (topic == null) return messages.lastIndex - index
         if (index == 0 && messages.first().floor == 1) return 0
-        // Threads have a replies heading and sometimes an older-page button.
+        // Threads have a replies heading and sometimes a paging sentinel.
         return index + 1 + if (older) 1 else 0
     }
 }
@@ -249,7 +258,7 @@ private fun chat(s: JSONObject): Chat {
         access.getBoolean("send"), access.getBoolean("pin"), access.getBoolean("moderate"), !s.isNull("before"),
         s.rows("pins", ::message), s.rows("messages", ::message), access.optBoolean("upload"),
         profile.text("mode"), access.optBoolean("create_topic"), s.optJSONObject("topic")?.let(::topic),
-        s.rows("topics", ::topic), !s.isNull("more_topics"), s.number("peer_read"))
+        s.rows("topics", ::topic), !s.isNull("more_topics"), s.number("peer_read"), s.number("before"))
 }
 
 internal typealias Change = (CallState) -> CallState
@@ -307,8 +316,11 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     }
     "preferences" -> {
         val o = event.getJSONObject("options")
+        val t = o.optJSONObject("tuning")
         val audio = AudioOptions(o.getBoolean("muted"), o.getBoolean("deaf"), o.getBoolean("push_to_talk"),
-            o.getBoolean("noise_suppression"), o.getBoolean("echo_cancellation"), o.optBoolean("join_sound", true))
+            o.getBoolean("noise_suppression"), o.getBoolean("echo_cancellation"), o.optBoolean("join_sound", true),
+            VoiceTuning(t?.optString("quality", "balanced") ?: "balanced",
+                t?.optBoolean("low_cut") == true, t?.optBoolean("listen_low_cut") == true))
         change { it.copy(audio = audio) }
     }
     "voice" -> {
