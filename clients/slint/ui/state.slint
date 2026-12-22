@@ -117,6 +117,11 @@ export struct WardrobeRow {
     item: ListRow,
     art: string,
 }
+export struct TableRoom {
+    code: string, game: string, host: string, seats: string,
+    phase: string, target: string,
+}
+
 export struct Post {
     day: string,
     grouped: bool,
@@ -136,6 +141,7 @@ export struct Post {
     body: styled-text,
     links: [ListRow],
     assist-id: string, assist-url: string,
+    table-code: string, table-only: bool,
     players: [string],
     emoji-line: string,
     simple: bool,
@@ -568,6 +574,8 @@ export global State {
     callback clear-players();
     callback retry-player(string,string);
     callback player-frame(string,string,length,length,length,length,length,length);
+    in-out property <[TableRoom]> tables;
+    pure callback table-info(string, [TableRoom]) -> TableRoom;
     callback post(string,string);
     callback volume(int,int);
     callback launch(string);

@@ -21,6 +21,7 @@ pub mod files;
 pub mod links;
 #[cfg(not(target_os = "watchos"))]
 pub mod pictures;
+pub mod tables;
 #[cfg(not(any(target_os = "ios", target_os = "watchos")))]
 pub mod updates;
 #[cfg(not(target_os = "watchos"))]

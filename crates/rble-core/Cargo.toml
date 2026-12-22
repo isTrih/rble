@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 neteq = { version = "1.0.4", default-features = false, optional = true }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 prost = "0.14"
@@ -41,7 +42,6 @@ image = {version="0.25.10", default-features=false, features=["jpeg","png","webp
 mp4san = "0.5.4"
 tempfile.workspace = true
 tokio-util = {version="0.7",features=["io"]}
-serde_json.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features=["fs"] }
 tokio-rustls = { version="0.26", default-features=false, features=["ring","tls12"] }

@@ -4,7 +4,7 @@ import { Identity, ProfileAnchor } from "identity.slint";
 import { Ornament, BubbleCorner } from "ornaments.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { LineEdit } from "inputs.slint";
-import { State, Post, Attachment, Discussion } from "state.slint";
+import { State, Post, Attachment, Discussion, TableRoom } from "state.slint";
 import { DeviceMark, Action, Avatar, Caption, Colors, Hint, Rich, Tool, Preview } from "controls.slint";
 
 // A local projection of literal UU clipboard text, never a server action.
@@ -55,6 +55,85 @@ component RemoteAssist inherits Rectangle {
         FocusScope {key-pressed(e)=>{if e.text==Key.Return || e.text==" " {State.launch(root.item.assist-url);return accept;}return reject;}}
         open:=TouchArea {mouse-cursor:pointer;clicked=>{State.launch(root.item.assist-url);}}
     }
+}
+
+// A room invitation may claim a seat when opened. Only a deliberate
+// button press launches it. Visible cards ask the shared Rust lobby for data.
+component TableInvite inherits Rectangle {
+    in property <string> code;
+    in property <length> view-top;
+    in property <length> view-bottom;
+    private property <length> top: self.absolute-position.y;
+    private property <bool> active: State.painting && State.can-find && !State.viewer &&
+        self.top < self.view-bottom && self.top + self.height > self.view-top;
+    private property <TableRoom> room: State.table-info(root.code, State.tables);
+    private property <bool> busy: room.phase=="";
+    private property <bool> watch: room.phase=="playing" || room.phase=="full";
+    private property <bool> open-seat: room.phase=="waiting";
+    private property <bool> known: watch || open-seat;
+    private property <color> accent: watch?#5a48b9:open-seat?#08776a:#596477;
+    private property <string> action: busy?"查询中":watch?"观战":open-seat?"加入房间":"打开原链接";
+    private property <string> status: room.phase=="playing"?"进行中":room.phase=="full"?"已满员":
+        open-seat?"等人中":busy?"正在查询":room.phase=="missing"?"已结束或未公开":"暂时无法连接";
+    private property <bool> narrow: self.width < 245px;
+    height: 148px;
+    background: watch?@linear-gradient(132deg,#eeeaff,#f7f5ff 62%,#ececff):
+        open-seat?@linear-gradient(132deg,#def5ed,#f4fcf7 65%,#e1f5f4):#f2f4f8;
+    border-color:watch?#dcd6fa:open-seat?#c8e9dc:#dfe4ed;
+    border-width:1px;border-radius:16px;
+    // Deferring the first request also skips transient rows during fast scrolling.
+    first:=Timer { running:false;interval:140ms;triggered=>{self.stop();if root.active {State.post("table",root.code);}} }
+    init=>{if root.active {first.start();first.restart();}}
+    changed code=>{if root.active {first.start();first.restart();}}
+    changed active=>{if root.active {first.start();first.restart();}else{first.stop();}}
+    Timer {running:root.active && !State.playing;interval:root.room.phase=="missing"?60s:12s;
+        triggered=>{State.post("table",root.code);}}
+    Caption {x:15px;y:9px;height:22px;width:parent.width - 91px;text:"DEND 桌游厅";
+        font-size:12px;font-weight:650;color:root.accent;}
+    Rectangle {
+        x:parent.width - 77px;y:9px;width:63px;height:23px;border-radius:7px;
+        background:copy.has-hover?white:#ffffffb5;
+        accessible-role:button;accessible-label:"复制房间号 "+root.code;
+        accessible-action-default=>{State.copy-link(root.code);}
+        Caption {text:root.code;width:parent.width - 19px;horizontal-alignment:center;
+            font-size:12px;color:root.accent;font-weight:700;}
+        Image {x:parent.width - 19px;y:5px;width:13px;height:13px;
+            source:@image-url("../../assets/lucide/copy.svg");colorize:root.accent;}
+        copy:=TouchArea {mouse-cursor:pointer;clicked=>{State.copy-link(root.code);}}
+    }
+    if !narrow: Rectangle {
+        x:15px;y:46px;width:39px;height:39px;border-radius:11px;background:root.accent;
+        transform-rotation:-9deg;
+        for p in [{x:9,y:9},{x:24,y:9},{x:16.5,y:16.5},{x:9,y:24},{x:24,y:24}]: Rectangle {
+            x:p.x*1px;y:p.y*1px;width:6px;height:6px;border-radius:3px;background:white;
+        }
+    }
+    private property <length> left: narrow?14px:66px;
+    Caption {x:root.left;y:39px;height:25px;width:root.width - root.left - 12px;
+        text:root.busy?"桌游邀请":root.room.game;font-size:17px;font-weight:720;color:#222741;}
+    Rich {x:root.left;y:66px;height:22px;width:root.width - root.left - 12px;
+        value:root.known?"房主  "+(root.room.host!=""?root.room.host:"未提供"):root.status;
+        size:13px;ink:#515971;}
+    if known: HorizontalLayout {
+        x:15px;y:100px;height:36px;width:root.width - cta.width - 38px;spacing:5px;alignment:start;
+        if !root.narrow: Image {width:16px;image-fit:contain;source:@image-url("../../assets/lucide/users.svg");colorize:root.accent;}
+        Caption {text:root.room.seats;font-size:13px;font-weight:660;color:root.accent;}
+        if !root.narrow: Caption {text:" · "+root.status;font-size:13px;color:root.accent;}
+    }
+    cta:=Rectangle {
+        x:root.width - self.width - 12px;y:99px;height:37px;width:root.known?min(root.width - 77px,110px):root.width - 24px;
+        border-radius:11px;background:root.busy?#dbe1ea:open.pressed?root.accent.darker(20%):open.has-hover?root.accent.darker(8%):root.accent;
+        accessible-role:button;accessible-label:root.action;accessible-enabled:!root.busy;
+        accessible-action-default=>{root.launch();}
+        HorizontalLayout {alignment:center;spacing:5px;
+            if !root.busy && root.width>=205px: Image {width:16px;image-fit:contain;
+                source:root.watch?@image-url("../../assets/lucide/eye.svg"):@image-url("../../assets/lucide/arrow-up-right.svg");colorize:white;}
+            Caption {text:root.action;font-size:14px;font-weight:670;color:root.busy?#55627a:white;}
+        }
+        FocusScope {key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.launch();return accept;}return reject;}}
+        open:=TouchArea {enabled:!root.busy;mouse-cursor:pointer;clicked=>{root.launch();}}
+    }
+    function launch() { if !root.busy && root.room.target!="" {State.launch(root.room.target);} }
 }
 
 component Card inherits Rectangle {
@@ -157,7 +236,7 @@ component SelectableBody inherits Rectangle {
     public function select-text() {input.focus();input.select-all();}
     public function copy-selection() {input.copy();}
     callback context();
-    height:item.plain=="" || item.assist-url!=""?0px:rich?(item.simple?23px:formatted.preferred-height):input.preferred-height;
+    height:item.plain=="" || item.assist-url!="" || item.table-only?0px:rich?(item.simple?23px:formatted.preferred-height):input.preferred-height;
     input:=TextInput {
         read-only:true;single-line:false;text-cursor-width:0px;
         width:parent.width;height:parent.height;wrap:word-wrap;line-height-factor:1.14;
@@ -187,7 +266,7 @@ component Message inherits Rectangle {
     private property <bool> outgoing:item.mine && !topic;
     private property <bool> identity:!topic && !item.grouped && !item.removed;
     private property <bool> decorated:item.labels.badges.length>0;
-    private property <bool> assist:item.assist-url!="";
+    private property <bool> standalone:item.assist-url!="" || item.table-only;
     private property <bool> picture-only:!topic && item.files.length==1 && item.files[0].key!="" &&
         !item.files[0].video && item.plain=="" && item.quote=="" && item.card-title=="" && !item.removed;
     private property <int> photos:picture-only?item.files[0].photos.length:0;
@@ -199,9 +278,9 @@ component Message inherits Rectangle {
     private property <length> identity-height:identity?(decorated?44px:24px):0px;
     private property <length> limit:min(620px,max(160px,root.width * 0.78 - 40px));
     private property <length> gap:67px;
-    private property <length> pad-left:picture-only || root.assist?0px:skin.ready?(outgoing?skin.skin.left:skin.skin.right)*1px:topic?16px:12px;
-    private property <length> pad-right:picture-only || root.assist?0px:skin.ready?(outgoing?skin.skin.right:skin.skin.left)*1px:topic?16px:12px;
-    private property <length> natural:max(item.players.length>0?438px:0px,item.files.length>0 || item.card-title!="" ? 330px:0px,
+    private property <length> pad-left:picture-only || root.standalone?0px:skin.ready?(outgoing?skin.skin.left:skin.skin.right)*1px:topic?16px:12px;
+    private property <length> pad-right:picture-only || root.standalone?0px:skin.ready?(outgoing?skin.skin.right:skin.skin.left)*1px:topic?16px:12px;
+    private property <length> natural:max(item.players.length>0?438px:0px,item.table-code!="" || item.files.length>0 || item.card-title!="" ? 330px:0px,
         root.item.quote!="" ? min(330px,quote-size.preferred-width + 27px) : 0px,
         root.item.removed ? 96px:0px,measure.preferred-width * 1.04 + 4px);
     private property <string> stamp:(item.edited?"已编辑  ":"")+item.at+(item.read!=""?"  "+item.read:"");
@@ -227,23 +306,23 @@ component Message inherits Rectangle {
             width:parent.width - root.gap - 14px;
         }
         surface:=Rectangle {
-            width:root.topic?root.width:root.assist?min(326px,root.limit):root.picture-only?root.photo-width:min(root.limit,max(skin.ready?skin.skin.base.cuts.min-w*1px:40px,root.natural + root.pad-left + root.pad-right));
+            width:root.topic?root.width:root.standalone?min(326px,root.limit):root.picture-only?root.photo-width:min(root.limit,max(skin.ready?skin.skin.base.cuts.min-w*1px:40px,root.natural + root.pad-left + root.pad-right));
             x:root.topic?0px:root.outgoing?root.width - self.width - root.gap:root.gap;
             y:root.inset + root.identity-height;height:max(stack.preferred-height,skin.skin.base.cuts.min-h*1px);
-            background:root.picture-only || (root.assist && !root.topic) || skin.ready?transparent:white;
+            background:root.picture-only || (root.standalone && !root.topic) || skin.ready?transparent:white;
             border-top-left-radius:root.topic?12px:!root.outgoing && root.item.grouped?6px:15px;
             border-top-right-radius:root.topic?12px:root.outgoing && root.item.grouped?6px:15px;
             border-bottom-left-radius:root.topic?12px:root.outgoing?15px:5px;
             border-bottom-right-radius:root.topic?12px:root.outgoing?5px:15px;
             skin:=Ornament {
-                key:root.topic || root.picture-only || root.assist?"":root.item.labels.bubble;
+                key:root.topic || root.picture-only || root.standalone?"":root.item.labels.bubble;
                 // Only the artwork faces the sender. Keep message selection, links and attachments upright.
                 transform-scale-x:root.outgoing?1:-1;
             }
             stack:=VerticalLayout {
                 padding-left:root.pad-left;padding-right:root.pad-right;spacing:root.topic?9px:4px;alignment:start;
-                padding-top:root.picture-only || (root.assist && !root.topic)?0px:skin.ready?skin.skin.top*1px:root.topic?15px:8px;
-                padding-bottom:root.picture-only || (root.assist && !root.topic)?0px:skin.ready?skin.skin.bottom*1px:root.topic?14px:8px;
+                padding-top:root.picture-only || (root.standalone && !root.topic)?0px:skin.ready?skin.skin.top*1px:root.topic?15px:8px;
+                padding-bottom:root.picture-only || (root.standalone && !root.topic)?0px:skin.ready?skin.skin.bottom*1px:root.topic?14px:8px;
                 if root.topic: HorizontalLayout {
                     height:root.decorated?44px:34px;spacing:11px;
                     Rectangle {
@@ -271,13 +350,17 @@ component Message inherits Rectangle {
                     quote:=TouchArea {mouse-cursor:pointer;clicked=>{State.post("locate",root.item.key);}}
                 }
                 if root.item.removed: Caption {text:"消息已撤回";font-italic:true;height:22px;}
-                if root.assist: RemoteAssist {item:root.item;width:min(326px,surface.width - root.pad-left - root.pad-right);}
+                if root.item.assist-url!="": RemoteAssist {item:root.item;width:min(326px,surface.width - root.pad-left - root.pad-right);}
                 body:=SelectableBody {
-                    visible:root.item.plain!="" && !root.assist;item:root.item;
+                    visible:root.item.plain!="" && !root.standalone;item:root.item;
                     context=>{actions.show({x:self.x,y:self.y + self.height/2});}
                     width:surface.width - root.pad-left - root.pad-right;
                     ink:skin.ready?skin.skin.ink:Colors.ink;
                     link:skin.ready?skin.skin.link:#0057b8;
+                }
+                if root.item.table-code!="": TableInvite {
+                    code:root.item.table-code;view-top:root.view-top;view-bottom:root.view-bottom;
+                    width:min(326px,surface.width - root.pad-left - root.pad-right);
                 }
                 for player in root.item.players: VideoSlot {
                     source:player;key:root.item.key;span:surface.width - root.pad-left - root.pad-right;
@@ -311,7 +394,7 @@ component Message inherits Rectangle {
                 Menu {
                     MenuItem {title:"回复";enabled:State.can-send && !root.item.removed;activated=>{State.post("reply",root.item.key);}}
                     MenuItem {title:"复制选中内容";enabled:body.selected;activated=>{body.copy-selection();}}
-                    MenuItem {title:"选择文本";enabled:root.item.plain!="" && !root.assist;activated=>{body.select-text();}}
+                    MenuItem {title:"选择文本";enabled:root.item.plain!="" && !root.standalone;activated=>{body.select-text();}}
                     if root.item.links.length==1: MenuItem {title:"复制链接";activated=>{State.copy-link(root.item.links[0].key);}}
                     if root.item.links.length>1: Menu {
                         title:"复制链接";

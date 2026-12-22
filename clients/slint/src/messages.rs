@@ -1,6 +1,6 @@
 //! Slint projection for the server's validated runs. HTML, remote resources
 //! and application callbacks are never interpreted by the client.
-use crate::{ListRow, Post, State, view};
+use crate::{ListRow, Post, State, TableRoom, view};
 use rble_desktop::{
     chat::{Draft, Message, Mode, Run, Snapshot, Topic},
     emoji,
@@ -201,6 +201,17 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
     if !post.simple {
         post.body = styled(&content.runs, &text);
     }
+    if let Some(code) = content.runs.iter().find_map(|r| r.table.as_deref()) {
+        post.table_code = code.into();
+        post.table_only = content
+            .runs
+            .iter()
+            .all(|r| r.table.is_some() || r.text.trim().is_empty())
+            && content.attachments.is_empty();
+        if post.table_only {
+            post.pin_summary = format!("桌游邀请 · {code}").into();
+        }
+    }
     if let Some(invite) = content.runs.first().and_then(|r| r.assist.as_ref()) {
         post.assist_id = invite.device.as_str().into();
         post.assist_url = invite.url.as_str().into();
@@ -285,6 +296,27 @@ fn discussion(t: &Topic) -> crate::Discussion {
         draft: false,
     }
 }
+// Keep volatile public lobby data out of message text and stored snapshots.
+pub fn update_table(ui: &State, table: rble_desktop::tables::Table) {
+    let entry = TableRoom {
+        code: table.code.into(),
+        game: table.game.into(),
+        host: table.host.into(),
+        seats: table.seats.into(),
+        phase: table.state.into(),
+        target: table.target.into(),
+    };
+    let model = ui.get_tables();
+    if model.iter().any(|r| r == entry) {
+        return;
+    }
+    let rows = std::iter::once(entry.clone())
+        .chain(model.iter().filter(|r| r.code != entry.code))
+        .take(64)
+        .collect::<Vec<_>>();
+    ui.set_tables(ModelRc::new(VecModel::from(rows)));
+}
+
 pub fn topics(ui: &State, view: &Snapshot, drafts: &[i64]) {
     ui.set_topics(ModelRc::new(VecModel::from(
         view.topics

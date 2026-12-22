@@ -1,5 +1,5 @@
-//! Client-side recognition only. Never fetch a preview, modify the source
-//! message, or send the derived destinations back to the community.
+//! Client-side recognition only. Parsing a message does not fetch previews,
+//! modify the original text, or publish destinations to the community.
 use linkify::{LinkFinder, LinkKind};
 use std::ops::Range;
 use url::Url;
@@ -72,6 +72,23 @@ pub fn destination(raw: &str) -> Option<Url> {
         return None;
     }
     Some(url)
+}
+
+/// This public lobby serves HTTP. Only the published literal origin may
+/// produce an automatic request. Never use a user-supplied host or port.
+pub const TABLE_ORIGIN: &str = "http://8.131.77.219:16531";
+
+pub fn table_code(value: &str) -> bool {
+    (3..=5).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub fn table_invite(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix(TABLE_ORIGIN)?;
+    let code = rest
+        .strip_prefix('/')
+        .unwrap_or(rest)
+        .strip_prefix("?room=")?;
+    table_code(code).then(|| code.to_ascii_uppercase())
 }
 
 pub const UU_HEADER: &str = "【网易UU远程】";

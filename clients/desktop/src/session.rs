@@ -343,6 +343,7 @@ async fn signed_in(
     let (library, file_actions) = mpsc::channel(8);
     let (open_direct, direct) = mpsc::channel(1);
     let (query, search) = watch::channel(None);
+    let (tables, mut requests_for_tables) = mpsc::channel::<String>(32);
     // Native voice observes the latest controls directly. SQLite writes can
     // coalesce while locked, and key-down transitions are never persisted.
     let mut driver = tokio::task::JoinSet::new();
@@ -407,6 +408,11 @@ async fn signed_in(
                         }
                     }
                 },
+                Command::TablePreview { code } => {
+                    if rble_core::links::table_code(&code) {
+                        let _ = tables.try_send(code);
+                    }
+                }
                 Command::ListAudio => {
                     if scan.is_empty() {
                         scan.spawn_blocking(audio::devices);
@@ -514,6 +520,17 @@ async fn signed_in(
         result=super::community::run(session,emit,voice,in_voice.clone(),&selected,notifications.clone(),direct)=>result,
         result=super::community::voice_preview(session,emit,in_voice,selected.preview.subscribe())=>result,
         result=super::community::search(session,emit,search)=>result,
+        // Drop pending lookups and the lobby cache when this account disconnects.
+        // Preview failures stay on the card, outside voice and IM requests.
+        result=async {
+            let mut lobby = rble_core::tables::Lobby::default();
+            while let Some(code) = requests_for_tables.recv().await {
+                if let Some(table) = lobby.preview(&code).await {
+                    emit(Update::TablePreview { table });
+                }
+            }
+            Ok(())
+        }=>result,
         result=requests_loop(requests,session,emit,voice)=>result,
         result=super::files::run(session,file_actions,emit)=>result,
         result=media::run(session,directory,media_actions,selected.current.subscribe(),emit)=>result,

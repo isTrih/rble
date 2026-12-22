@@ -47,7 +47,7 @@ pub use rble_core::{
     audio::{
         Devices, Options, Playback, SoundPhase, SoundProgress, Status, VoiceQuality, VoiceTuning,
     },
-    chat, config, files as storage, links, render,
+    chat, config, files as storage, links, render, tables,
     voice::Quality,
 };
 use rble_core::{Error, Result, ServerAddress};
@@ -89,6 +89,9 @@ fn remember_default() -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    TablePreview {
+        code: String,
+    },
     CheckConnection {
         request: u32,
         host: String,
@@ -239,6 +242,9 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    TablePreview {
+        table: tables::Table,
+    },
     MemberCard {
         request: u32,
         card: Option<Box<MemberCard>>,

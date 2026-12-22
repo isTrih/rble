@@ -185,6 +185,9 @@ pub struct Run {
     pub player: Option<VideoLink>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub assist: Option<RemoteInvite>,
+    /// Literal invitation identified by the client, never trusted from a message.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
 }
 
 /// Pixel dimensions of the confirmed image, after orientation and compression.

@@ -460,6 +460,44 @@ fn capture_when_ready(
             ui.set_upload_avatar(true);
             ui.set_initial("云".into());
             sample_chat(&ui);
+            if std::env::var_os("RBLE_PREVIEW_TABLES").is_some() {
+                let mut sample = sample_chat(&ui);
+                sample.pins.clear();
+                sample.channel.profile.announcement.clear();
+                sample.messages.truncate(2);
+                for (n, entry) in sample.messages.iter_mut().enumerate() {
+                    let (code, game, host, seats, phase) = if n == 0 {
+                        ("AB2", "国标麻将", "云雀", "3/4", "waiting")
+                    } else {
+                        ("XYZ", "五子棋", "摩卡", "2/2", "playing")
+                    };
+                    entry.pinned = false;
+                    entry.quote = None;
+                    let raw = format!("https://rble.example/?room={code}");
+                    let content = entry.content.as_mut().unwrap();
+                    content.text = raw.clone();
+                    content.runs = vec![rble_desktop::chat::Run {
+                        table: Some(code.into()),
+                        text: raw.clone(),
+                        url: Some(raw),
+                        ..Default::default()
+                    }];
+                    crate::messages::update_table(
+                        &ui,
+                        rble_desktop::tables::Table {
+                            code: code.into(),
+                            game: game.into(),
+                            host: host.into(),
+                            seats: seats.into(),
+                            state: phase,
+                            target: String::new(),
+                        },
+                    );
+                }
+                crate::messages::display(&ui, &sample, 1, &[]);
+                snapshot(&app, &directory.join("table-invites.png"))?;
+                return Ok(());
+            }
             snapshot(&app, &directory.join("windows-room.png"))?;
             if std::env::var_os("RBLE_PREVIEW_LAYOUT").is_some() {
                 use slint::Model;

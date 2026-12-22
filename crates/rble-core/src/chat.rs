@@ -148,8 +148,23 @@ fn recognize_links(content: &mut Content) {
     // One renderer per distinct video within a message. Repeated links keep
     // their original action and text without duplicating a player.
     let mut embedded = Vec::new();
+    let mut table = false;
     for run in out {
         if run.code || run.mention.is_some() {
+            continue;
+        }
+        // One card per message. Never turn a hidden Markdown destination,
+        // code example, mention, or quoted invitation into a lobby request.
+        if !table
+            && !run.quote
+            && content.card.is_none()
+            && let Some(code) = links::table_invite(&run.text)
+            && let Some(target) = run.url.as_deref()
+            && links::table_invite(target).as_ref() == Some(&code)
+            && content.text.contains(&run.text)
+        {
+            run.table = Some(code);
+            table = true;
             continue;
         }
         if let Some(video) = run
@@ -511,4 +526,47 @@ impl Session {
         self.call(Method::GET, &format!("admin/channels/jobs/{id}"), None)
             .await
     }
+}
+
+#[test]
+fn table_links_are_literal_local_and_keep_the_source() {
+    let origin = crate::links::TABLE_ORIGIN;
+    let url = format!("{origin}/?room=a2B");
+    let parse = |raw: &str, runs: Value| {
+        let mut c: Content = serde_json::from_value(json!({"text":raw,"runs":runs})).unwrap();
+        recognize_links(&mut c);
+        assert_eq!(c.text, raw);
+        c.runs
+    };
+    let runs = parse(&url, json!([{"text":url}]));
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].table.as_deref(), Some("A2B"));
+    assert_eq!(runs[0].url.as_deref(), Some(url.as_str()));
+    let text = format!("来玩：{url}，还有 {origin}/?room=XYZ");
+    let runs = parse(&text, json!([{"text":text}]));
+    assert_eq!(runs.iter().filter(|r| r.table.is_some()).count(), 1);
+    assert_eq!(
+        runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+        text
+    );
+    for raw in [
+        format!("{url}&x=1"),
+        format!("{url}234"),
+        format!("{origin}/?room=AB"),
+        format!("{origin}/?room=泳1"),
+        format!("{origin}/x?room=AB2"),
+        "http://invalid.example/?room=AB2".to_owned(),
+    ] {
+        assert!(
+            parse(&raw, json!([{"text":raw,"table":"AB2"}]))
+                .iter()
+                .all(|r| r.table.is_none())
+        );
+    }
+    let runs = parse(
+        &url,
+        json!([{"text":url,"quote":true},{"text":url,"code":true},
+        {"text":"隐藏","url":url,"table":"AA1"},{"text":url,"url":"https://invalid.example"}]),
+    );
+    assert!(runs.iter().all(|r| r.table.is_none()));
 }

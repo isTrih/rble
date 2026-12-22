@@ -855,6 +855,7 @@ impl Controller {
                 }
             }
             Update::SignedOut => {
+                ui.set_tables(ModelRc::default());
                 self.cancel_return();
                 crate::mentions::clear();
                 self.appearance(Default::default());
@@ -1278,6 +1279,11 @@ impl Controller {
                     self.channel = Some(channel);
                 }
             }
+            Update::TablePreview { table } => {
+                if self.account_id != 0 && self.visible {
+                    messages::update_table(&ui, table);
+                }
+            }
             Update::ReleaseChanged => self.release_changed(),
             Update::Events { online } => ui.set_online(online),
             Update::Mention {
@@ -1602,6 +1608,12 @@ impl Controller {
     pub fn post(&mut self, op: &str, key: &str) {
         let ui = self.window.global::<State>();
         match op {
+            "table" => {
+                if self.visible && self.account_id != 0 && ui.get_panel() == 0 {
+                    self.dispatch(Command::TablePreview { code: key.into() });
+                }
+                return;
+            }
             "more" | "thread" | "start" | "topic-pin" | "topic-lock" | "topic-archive" => {
                 return self.discuss(op, key);
             }
