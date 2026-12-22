@@ -217,7 +217,7 @@ struct SoundPreferences: View {
                     LabeledContent("麦克风") { OutputMenu(input: true) }
                 }
                 Toggle("按住说话", isOn: preference(\.pushToTalk))
-                Toggle("降噪", isOn: preference(\.noiseSuppression))
+                Toggle("背景降噪（含电流声）", isOn: preference(\.noiseSuppression))
                 Toggle("麦克风低频过滤", isOn: tuning(\.lowCut))
                 Toggle("回声消除", isOn: preference(\.echoCancellation))
                 Toggle("同频道入场提示音", isOn: preference(\.joinSound))
@@ -226,7 +226,7 @@ struct SoundPreferences: View {
                 }
             }
             Section("输出") {
-                Toggle("收听时过滤低频", isOn: tuning(\.listenLowCut))
+                Toggle("收听时过滤低频和嗡声", isOn: tuning(\.listenLowCut))
                 if model.inCall {
                     LabeledContent("通话设备") { OutputMenu() }
                     if model.audio.muted && !model.interrupted {
