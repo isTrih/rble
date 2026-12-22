@@ -153,6 +153,15 @@ private struct EditProfile: View {
                     }
                 }
             }
+            if model.files.canAvatar {
+                Section("个人封面") {
+                    ProfileBanner(id: model.account?.coverAssetId).clipShape(.rect(cornerRadius: 12))
+                    MediaPicker(avatar: true, cover: true)
+                    if model.account?.coverAssetId != nil {
+                        Button("恢复默认封面") { model.files.clearAvatar(cover: true) }.disabled(model.files.busy)
+                    }
+                }
+            }
             Section("昵称") { TextField("昵称", text: $nickname) }
             Section("个人简介") { TextField("介绍一下自己", text: $bio, axis: .vertical).lineLimit(3...8) }
         }

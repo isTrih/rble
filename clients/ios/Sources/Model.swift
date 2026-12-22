@@ -112,12 +112,31 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         return drafts.contains { matches($0.destination) }
     }
     var selected: Place? { places?.first { $0.instance == path.last?.instance } }
+    struct ComposerRequest: Equatable {
+        let id = UUID()
+        let draft: UUID
+        let member: Int64?
+        let name: String
+    }
+    var composerRequest: ComposerRequest?
+    func canMention(_ id: Int64) -> Bool {
+        guard id > 0, let me = account?.id, me != id, draft.pending == nil,
+              let place = selected, !place.direct, let timeline,
+              timeline.channel.instance == place.instance, timeline.access.send,
+              !place.forum || timeline.topic != nil else { return false }
+        return timeline.topic?.archived != true && timeline.topic?.locked != true
+    }
+    func quickMention(_ member: Int64, name: String) {
+        guard canMention(member) else { return }
+        closeFind()
+        composerRequest = ComposerRequest(draft: draft.id, member: member, name: name)
+    }
     var callSheet = false
     var showAdmin = false
     @ObservationIgnored lazy var files = MediaFiles(self)
     @ObservationIgnored lazy var library = ChannelFiles(self)
     var draft = Draft() {
-        didSet { if oldValue.id != draft.id { files.cancelDraft() } }
+        didSet { if oldValue.id != draft.id { composerRequest = nil; files.cancelDraft() } }
     }
     var directory: Directory?
     var channel: Channel?

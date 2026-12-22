@@ -54,10 +54,10 @@ struct WatchImageFile: Decodable, Sendable {
     let width, height, bytes: Int
     let durationMs: Int?
 
-    func validate(key: String, kind: String, maxMiB: Int) throws {
+    func validate(key: String, kind: String, maxMiB: Int, privateIcon: Bool = false) throws {
         let parts = key.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[2] == kind,
-              parts[0] == "media" || (kind == "thumbnail" && parts[0] == "private"),
+              parts[0] == "media" || ((kind == "thumbnail" || privateIcon) && parts[0] == "private"),
               (24...128).contains(parts[1].utf8.count),
               parts[1].utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                   (97...122).contains($0) || $0 == 45 || $0 == 95 }),
@@ -86,11 +86,13 @@ enum WatchPreview: Hashable, Sendable {
     case portrait(PortraitKey)
     case background(PortraitKey)
     case photo(Int64)
+    case channel(Int64)
 
     var cacheKey: NSString {
         switch self {
         case .background(let key): "card:\(key.id):\(key.revision)" as NSString
         case .portrait(let key): "avatar:\(key.id):\(key.revision)" as NSString
+        case .channel(let id): "channel:\(id)" as NSString
         case .photo(let id): "photo:\(id)" as NSString
         }
     }
@@ -166,6 +168,7 @@ struct WatchAvatar: View {
     let face: PortraitKey?
     let frame: PortraitKey?
     var side: CGFloat = 22
+    var away = false
     private struct Request: Equatable { let key: PortraitKey?; let calling: Bool }
     @State private var loaded: (PortraitKey, CGImage)?
     @State private var border: (PortraitKey, CGImage)?
@@ -184,6 +187,11 @@ struct WatchAvatar: View {
             if let (key, image) = border, frame == key {
                 Image(decorative: image, scale: 2).resizable().scaledToFit()
                     .frame(width: side * 1.33, height: side * 1.33)
+            }
+        }.overlay(alignment: .bottomTrailing) {
+            if away {
+                Image(systemName: "moon.fill").font(.system(size: 8)).foregroundStyle(.black)
+                    .frame(width: 13, height: 13).background(.yellow, in: Circle()).offset(x: 2, y: 2)
             }
         }.accessibilityHidden(true)
         .task(id: Request(key: face, calling: store.call.room != nil), priority: .background) {
@@ -242,6 +250,32 @@ struct MessageIdentity: View {
     }
 }
 
+struct WatchChannelIcon: View {
+    @Environment(WatchStore.self) private var store
+    let id: Int64
+    @State private var image: CGImage?
+    var body: some View {
+        Group {
+            if let image { Image(decorative: image, scale: 2).resizable().scaledToFill().clipShape(.circle) }
+            else { Color.clear }
+        }.task(id: store.call.room == nil) { image = await store.preview(.channel(id)) }
+    }
+}
+
+private struct WatchBadge: View {
+    @Environment(WatchStore.self) private var store
+    let badge: WatchEquipment.Item
+    @State private var image: CGImage?
+    var body: some View {
+        Group {
+            if let image { Image(decorative: image, scale: 2).resizable().scaledToFit() }
+            else { Image(systemName: "rosette").foregroundStyle(.mint) }
+        }.frame(maxWidth: 38, maxHeight: 20)
+            .accessibilityLabel(badge.text ?? "徽章")
+            .task(id: badge.art) { if let art = badge.art { image = await store.preview(.portrait(art)) } }
+    }
+}
+
 struct WatchMember: Identifiable { let id: Int64 }
 
 struct WatchMemberSheet: View {
@@ -251,11 +285,13 @@ struct WatchMemberSheet: View {
     let open: (Room) -> Void
     @State private var card: WatchCard?
     @State private var background: CGImage?
+    @State private var rim: CGImage?
+    @State private var allBadges = false
     @State private var loading = true
     @State private var opening = false
 
     private var ink: Color {
-        guard background != nil, let code = card?.equipment?.profileBackground?.first?.color, code.hasPrefix("#"),
+        guard let code = card?.equipment?.profileBackground?.first?.color, code.hasPrefix("#"),
               [7, 9].contains(code.count), let rgb = UInt32(code.dropFirst().prefix(6), radix: 16) else { return .white }
         return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
@@ -264,27 +300,62 @@ struct WatchMemberSheet: View {
         ScrollView {
             if let card {
                 VStack(alignment: .leading, spacing: 7) {
+                    Color.clear.aspectRatio(2.5, contentMode: .fit)
+                        .overlay {
+                            if let background { Image(decorative: background, scale: 2).resizable().scaledToFill() }
+                            else { Image("ProfileHills").resizable().scaledToFill() }
+                        }.clipShape(.rect(cornerRadius: 9))
                     HStack {
                         WatchAvatar(name: card.nickname, face: card.equipment?.face ??
                                     card.avatarAssetId.map { PortraitKey(id: $0, revision: 0) },
-                                    frame: card.equipment?.frame, side: 32)
-                        Glyphs.label(card.nickname).font(.headline).lineLimit(2)
+                                    frame: card.equipment?.frame, side: 32, away: card.away == true)
+                        Glyphs.label(card.nickname).font(.headline).foregroundStyle(ink).lineLimit(2)
                     }
                     HStack {
                         Text("Lv.\(card.level)")
                         if card.away == true { Text("暂离").bold().foregroundStyle(.black).padding(3).background(.yellow, in: Capsule()) }
                     }
+                    if let titles = card.equipment?.title, !titles.isEmpty {
+                        Text(titles.compactMap(\.text).joined(separator: " · ")).font(.caption2)
+                    }
+                    if let badges = card.equipment?.badge, !badges.isEmpty {
+                        HStack(spacing: 4) {
+                            ForEach(badges.prefix(3).indices, id: \.self) { i in WatchBadge(badge: badges[i]) }
+                            if badges.count > 3 {
+                                Button("+\(badges.count - 3)") { allBadges = true }.buttonStyle(.plain)
+                            }
+                        }.sheet(isPresented: $allBadges) {
+                            NavigationStack {
+                                List(badges.indices, id: \.self) { i in
+                                    HStack { WatchBadge(badge: badges[i]); Text(badges[i].text ?? "") }
+                                }.navigationTitle("全部徽章")
+                            }
+                        }
+                    }
                     if let version = card.clientVersion {
                         HStack(spacing: 4) { DeviceMark(version: version); Text(verbatim: version).minimumScaleFactor(0.7).lineLimit(1) }
                     }
                     if let location = card.location { Glyphs.label(location.label) }
-                }.font(.caption).foregroundStyle(ink)
-                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                    .background {
-                        if let background { Image(decorative: background, scale: 2).resizable().scaledToFill() }
-                    }.clipShape(.rect(cornerRadius: 15))
+                }.font(.caption)
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.gray.opacity(0.16), in: .rect(cornerRadius: 15))
+                    .overlay {
+                        if let rim {
+                            let cap = CGFloat(min(rim.width, rim.height)) / 16
+                            Image(decorative: rim, scale: 2).resizable(capInsets: EdgeInsets(top: cap, leading: cap, bottom: cap, trailing: cap))
+                                .mask {
+                                    GeometryReader { box in
+                                        let rect = CGRect(origin: .zero, size: box.size)
+                                        Path { shape in
+                                            shape.addRect(rect)
+                                            shape.addRoundedRect(in: rect.insetBy(dx: 13, dy: 13), cornerSize: CGSize(width: 12, height: 12))
+                                        }.fill(style: FillStyle(eoFill: true))
+                                    }
+                                }.padding(-6).allowsHitTesting(false)
+                        }
+                    }.padding(6)
                 if card.id != store.profile?.id {
-                    Button("私聊") {
+                    Button("消息") {
                         opening = true
                         Task {
                             if let room = await store.direct(member.id) { dismiss(); open(room) }
@@ -298,7 +369,8 @@ struct WatchMemberSheet: View {
         .task(id: member.id) {
             card = await store.card(member.id)
             loading = false
-            if let key = card?.equipment?.profileBackground?.first?.art { background = await store.preview(.background(key)) }
+            if let id = card?.coverAssetId { background = await store.preview(.background(PortraitKey(id: id, revision: 0))) }
+            if let key = card?.equipment?.profileBackground?.first?.art { rim = await store.preview(.background(key)) }
         }
     }
 }

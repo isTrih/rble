@@ -94,11 +94,13 @@ struct Avatar: View {
     var equipment: Equipment?
     var recipient: Int64?
     var onOpen: (() -> Void)?
+    var away = false
+    var compact = false
     @State private var showingCard = false
     @Environment(Model.self) private var model
 
     var body: some View {
-        if let recipient, recipient > 0, recipient != model.account?.id {
+        if let recipient, recipient > 0 {
             Button { showingCard = true } label: { image.contentShape(Circle()) }
                 .buttonStyle(.plain).accessibilityLabel("查看\(name)的资料")
                 .sheet(isPresented: $showingCard) { MemberCardSheet(id: recipient, onOpen: onOpen) }
@@ -121,7 +123,7 @@ struct Avatar: View {
                 }
             }
             .overlay {
-                if let key = equipment?.avatarFrame?.first?.art {
+                if !compact, let key = equipment?.avatarFrame?.first?.art {
                     DecorationReader(key: key) { skin in
                         if let skin {
                             ZStack {
@@ -135,6 +137,16 @@ struct Avatar: View {
                 }
             }
             .overlay(Circle().strokeBorder(talking ? Color.leaf : .clear, lineWidth: 2))
+            .overlay(alignment: .bottomTrailing) {
+                if away {
+                    let diameter = min(25, max(15, size * 0.42))
+                    Image(systemName: "moon.fill").font(.system(size: diameter * 0.52, weight: .bold))
+                        .foregroundStyle(Color.brown).frame(width: diameter, height: diameter)
+                        .background(Color.yellow, in: .circle)
+                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                        .offset(x: diameter * 0.13, y: diameter * 0.13)
+                }
+            }
             .accessibilityHidden(true)
     }
 }
@@ -222,6 +234,64 @@ struct AwayButton: View {
     }
 }
 
+struct ProfileBanner: View {
+    let id: Int64?
+    var body: some View {
+        Color.clear.aspectRatio(2.5, contentMode: .fit)
+            .overlay {
+                Image("ProfileHills").resizable().scaledToFill()
+                if let id, id > 0 {
+                    DecorationReader(key: DecorationKey(assetId: id, revision: 0)) { skin in
+                        if let art = skin?.base { ArtworkView(art: art, cover: true) }
+                    }
+                }
+            }.clipped().accessibilityHidden(true)
+    }
+}
+
+struct BadgeStrip: View {
+    let badges: [Equipment.Item]
+    @State private var selected: Equipment.Item?
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(badges.prefix(3)) { badge in
+                Button { selected = badge } label: {
+                    Emblem(key: badge.art, size: 22, maxWidth: badges.count > 3 ? 40 : 56)
+                        .frame(minHeight: 34).contentShape(.rect)
+                }.accessibilityLabel(badge.text ?? "徽章")
+            }
+            if badges.count > 3 {
+                NavigationLink {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], spacing: 12) {
+                            ForEach(badges) { item in
+                                VStack(spacing: 12) {
+                                    Emblem(key: item.art, size: 62, maxWidth: 120)
+                                    Glyphs.label(item.text ?? "").font(.subheadline.weight(.medium))
+                                        .multilineTextAlignment(.center)
+                                }.frame(maxWidth: .infinity, minHeight: 136)
+                                    .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 17))
+                            }
+                        }.padding()
+                    }.navigationTitle("全部徽章 · \(badges.count)").navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("+\(badges.count - 3)").monospacedDigit()
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }.font(.caption.bold()).foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 26)
+                        .background(Color(uiColor: .secondarySystemBackground), in: .capsule)
+                }.accessibilityLabel("查看全部 \(badges.count) 枚徽章")
+            }
+        }.buttonStyle(.plain)
+            .popover(item: $selected) { badge in
+                VStack(spacing: 12) {
+                    Emblem(key: badge.art, size: 76, maxWidth: 220)
+                    Glyphs.label(badge.text ?? "").font(.subheadline.weight(.medium))
+                }.padding().presentationCompactAdaptation(.popover)
+            }
+    }
+}
+
 struct MemberCardSheet: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -233,22 +303,23 @@ struct MemberCardSheet: View {
             Group {
                 if let card = model.memberCard, card.id == id {
                     ScrollView {
-                        VStack(spacing: 18) {
+                        DecorationReader(key: card.equipment?.profileBackground?.first?.art) { skin in
+                            let outset = min(48, CGFloat(skin?.frameOutset ?? 0))
                             profile(card)
-                            if card.id != model.account?.id {
-                                Button {
-                                    dismiss()
-                                    onOpen?()
-                                    model.recipients.start(id)
-                                } label: {
-                                    Label("私聊", systemImage: "bubble.left.and.bubble.right.fill")
-                                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                .background(.white)
+                                .clipShape(.rect(cornerRadius: 21))
+                                .shadow(color: .black.opacity(0.07), radius: 11, y: 4)
+                                .overlay {
+                                    if let skin {
+                                        ArtworkView(art: skin.base, allowOverflow: true, insets: skin.insets,
+                                                    bubbleScale: 0, regions: skin.fixedRegions ?? FixedRegions())
+                                            .padding(-outset).allowsHitTesting(false)
+                                    }
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(model.recipients.pending != nil)
-                            }
-                        }.padding()
-                    }
+                                .frame(maxWidth: 332)
+                                .padding(max(12, outset + 4))
+                        }
+                    }.scrollBounceBehavior(.basedOnSize).background(Color(uiColor: .systemGroupedBackground))
                 } else if model.loadingCard {
                     ProgressView("正在获取资料")
                 } else {
@@ -262,43 +333,73 @@ struct MemberCardSheet: View {
             .navigationTitle("成员资料").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
-        .presentationDetents([.height(370), .large])
+        .presentationDetents([.height(486), .large])
         .presentationDragIndicator(.visible)
         .onAppear { model.fetchCard(id) }
         .emojiText()
     }
 
+    private func action(_ title: String, _ icon: String, primary: Bool, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Label(title, systemImage: icon).font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(primary ? Color.iris : .secondary)
+                .background(primary ? Color.softIris : Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 13))
+        }.buttonStyle(.plain)
+    }
+
     private func profile(_ card: PublicCard) -> some View {
-        let art = card.equipment?.profileBackground?.first
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 15) {
-                Avatar(name: card.nickname, size: 62, asset: card.avatarAssetId, equipment: card.equipment)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Glyphs.label(card.nickname).font(.title3.bold()).lineLimit(1)
-                        if card.away == true { AwayTag() }
+        let ink = Color.titleInk(card.equipment?.profileBackground?.first?.color) ?? .primary
+        return VStack(alignment: .leading, spacing: 0) {
+            ProfileBanner(id: card.coverAssetId)
+            HStack(alignment: .bottom, spacing: 6) {
+                Avatar(name: card.nickname, size: 64, asset: card.avatarAssetId, equipment: card.equipment, away: card.away == true)
+                    .background(Circle().fill(.white).padding(-4))
+                Spacer(minLength: 0)
+                if let badges = card.equipment?.badges, !badges.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        BadgeStrip(badges: badges).fixedSize(horizontal: true, vertical: false)
+                        ScrollView(.horizontal) { BadgeStrip(badges: badges) }.scrollIndicators(.hidden)
                     }
-                    Text("Lv.\(card.level)").font(.subheadline)
                 }
-            }
-            Nameplate(equipment: card.equipment)
-            if let version = card.clientVersion {
+            }.padding(.horizontal, 15).padding(.top, -32)
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
-                    DeviceMark(version: version)
-                    Text(verbatim: version).monospacedDigit()
+                    Glyphs.label(card.nickname).font(.title2.bold()).foregroundStyle(ink).lineLimit(2)
+                    if card.away == true { AwayTag() }
                 }
-            }
-            if let location = card.location { Glyphs.label(location.label) }
+                if let items = card.equipment?.titles, !items.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 3) { ForEach(items) { TitlePlate(item: $0, limit: 132) } }
+                    }.scrollIndicators(.hidden)
+                }
+                if card.id != model.account?.id {
+                    HStack(spacing: 10) {
+                        action("消息", "message", primary: true) {
+                            dismiss()
+                            onOpen?()
+                            model.recipients.start(id)
+                        }.disabled(model.recipients.pending != nil)
+                        if model.canMention(id) {
+                            action("提及", "at", primary: false) {
+                                dismiss()
+                                onOpen?()
+                                model.quickMention(id, name: card.nickname)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                LabeledContent("成员等级", value: "Lv.\(card.level)")
+                if let location = card.location {
+                    LabeledContent("归属地") { Glyphs.label(location.label) }
+                }
+                if let version = card.clientVersion, !version.isEmpty {
+                    LabeledContent("客户端") {
+                        HStack(spacing: 6) { DeviceMark(version: version); Text(verbatim: version).monospacedDigit() }
+                    }
+                }
+            }.font(.subheadline).padding(.horizontal, 16).padding(.vertical, 12)
         }
-        .font(.subheadline).padding(20)
-        .frame(maxWidth: .infinity, minHeight: 172, alignment: .leading)
-        .foregroundStyle(Color.titleInk(art?.color) ?? .primary)
-        .background {
-            DecorationReader(key: art?.art) { skin in
-                if let skin { ArtworkView(art: skin.base, cover: true) }
-                else { Color.softIris }
-            }
-        }
-        .clipShape(.rect(cornerRadius: 21))
     }
 }

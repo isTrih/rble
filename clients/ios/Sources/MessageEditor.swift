@@ -130,6 +130,18 @@ struct MessageEditor: View {
             }.labelStyle(.iconOnly)
         }
         .onChange(of: model.draft.id) { _, _ in selection = nil }
+        .onChange(of: model.composerRequest, initial: true) { _, request in
+            guard !post, let request, request.draft == model.draft.id else { return }
+            model.composerRequest = nil
+            if let id = request.member {
+                guard model.canMention(id) else { return }
+                let alias = model.draft.bind(request.name, to: "@{member:\(id)}")
+                replace(mention ?? span, with: alias + " ")
+            } else {
+                selection = TextSelection(insertionPoint: model.draft.text.endIndex)
+                focused = true
+            }
+        }
         .onChange(of: model.submittedRevision) { _, _ in
             focused = false
             formats = false

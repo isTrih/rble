@@ -39,6 +39,7 @@ struct SliceEditor: View {
     let height: Int
     @Binding var style: String
     var opacity = 1.0
+    var profile = false
     @State private var dragging: Int?
     @State private var initial = 0
     @State private var long = true
@@ -56,7 +57,116 @@ struct SliceEditor: View {
     }
 
     private var edges: [Int] {
-        Self.fitted(Entry.parse(style)?["insets"] as? [Int] ?? [], width: width, height: height)
+        let defaults = Array(repeating: min(width, height) / 8, count: 4)
+        return Self.fitted(Entry.parse(style)?["insets"] as? [Int] ?? defaults, width: width, height: height)
+    }
+
+    private var regions: FixedRegions { .read(Entry.parse(style)) }
+
+    private func update(_ key: String, _ value: Any) {
+        guard var fields = Entry.parse(style) else { return }
+        fields[key] = value
+        // An implicit frame inset becomes explicit the first time the user edits it.
+        if fields["insets"] == nil { fields["insets"] = edges }
+        style = Entry(raw: ["style": fields]).json("style")
+    }
+
+    private func canLock(_ side: Int, _ cuts: [Int]) -> Bool {
+        let span = side.isMultiple(of: 2) ? width - cuts[3] - cuts[1] : height - cuts[0] - cuts[2]
+        return cuts[side] > 0 && span >= 3
+    }
+
+    private func switches(_ regions: FixedRegions) -> some View {
+        let titles = ["左上", "顶部", "右上", "左侧", "固定区", "右侧", "左下", "底部", "右下"]
+        let sides = [0, 0, 1, 3, 0, 1, 3, 2, 2]
+        return Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+            ForEach(0..<3, id: \.self) { row in
+                GridRow {
+                    ForEach(0..<3, id: \.self) { column in
+                        let n = row * 3 + column
+                        let side = sides[n]
+                        let corner = n.isMultiple(of: 2)
+                        let on = corner ? regions.corners[side] : regions.edges[side] != nil
+                        if n == 4 {
+                            Text(titles[n]).font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Button {
+                                var next = regions
+                                if corner { next.corners[side].toggle() }
+                                else { next.edges[side] = on ? nil : [300, 700] }
+                                update("fixed_regions", next.fields)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: on ? "lock.fill" : "lock.open")
+                                    Text(titles[n])
+                                }.font(.caption.weight(.medium)).frame(maxWidth: .infinity, minHeight: 37)
+                                    .foregroundStyle(on ? Color.iris : .secondary)
+                                    .background(on ? Color.softIris : Color(uiColor: .secondarySystemBackground),
+                                                in: .rect(cornerRadius: 10))
+                            }.buttonStyle(.plain).disabled(!corner && !on && !canLock(side, edges))
+                                .accessibilityValue(on ? "固定" : "拉伸")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func handles(_ i: Int, _ pair: [Int], scale: CGFloat, cuts: [Int]) -> some View {
+        let horizontal = i.isMultiple(of: 2)
+        let start = horizontal ? cuts[3] : cuts[0]
+        let span = horizontal ? width - cuts[3] - cuts[1] : height - cuts[0] - cuts[2]
+        let length = CGFloat(max(1, span)) * scale
+        let cross = (i == 1 ? CGFloat(width) : i == 2 ? CGFloat(height) : 0) * scale
+            + CGFloat(cuts[i]) * scale * ((i == 1 || i == 2) ? -0.5 : 0.5)
+        let low = CGFloat(start) * scale + length * CGFloat(pair[0]) / 1000
+        let high = CGFloat(start) * scale + length * CGFloat(pair[1]) / 1000
+        return ZStack(alignment: .topLeading) {
+            Capsule().fill(.orange)
+                .frame(width: horizontal ? high - low : 3, height: horizontal ? 3 : high - low)
+                .position(x: horizontal ? (low + high) / 2 : cross, y: horizontal ? cross : (low + high) / 2)
+            ForEach(0..<2, id: \.self) { end in
+                let at = end == 0 ? low : high
+                let index = 4 + i * 2 + end
+                Circle().fill(.orange).stroke(.white, lineWidth: 2)
+                    .frame(width: 14, height: 14).frame(width: 28, height: 28)
+                    .contentShape(.rect)
+                    .accessibilityLabel(["上边", "右边", "下边", "左边"][i] + (end == 0 ? "固定起点" : "固定终点"))
+                    .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { drag in
+                            if dragging != index { dragging = index; initial = pair[end] }
+                            let offset = horizontal ? drag.translation.width : drag.translation.height
+                            let value = initial + Int((offset * 1000 / max(length, 1)).rounded())
+                            var next = regions
+                            var edge = pair
+                            edge[end] = end == 0 ? min(pair[1] - 1, max(1, value)) : max(pair[0] + 1, min(999, value))
+                            next.edges[i] = edge
+                            update("fixed_regions", next.fields)
+                        }.onEnded { _ in dragging = nil })
+                    .position(x: horizontal ? at : cross, y: horizontal ? cross : at)
+            }
+        }.frame(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
+    }
+
+    private func framePreview(_ fields: Fields?, _ cuts: [Int]) -> some View {
+        let amount = min(48, max(0, fields?["frame_outset"] as? Int ?? 16))
+        return VStack {
+            Stepper("外伸 \(amount) 点", value: Binding(get: { amount }, set: { update("frame_outset", $0) }), in: 0...48)
+                .font(.subheadline)
+            VStack(alignment: .leading, spacing: 10) {
+                ProfileBanner(id: nil)
+                Text("云雀").font(.headline)
+                    .foregroundStyle(Color.titleInk(fields?["text_color"] as? String ?? fields?["color"] as? String) ?? .primary)
+                    .padding(.horizontal)
+                Text("Lv.7").font(.caption).padding(.horizontal)
+                Spacer(minLength: 16)
+            }.frame(maxWidth: .infinity, minHeight: 225)
+                .background(.white).clipShape(.rect(cornerRadius: 16))
+                .overlay {
+                    ThemeArtwork(path: path, cover: false, insets: cuts, sourceWidth: width, sourceHeight: height,
+                                 bubbleScale: 0, regions: regions).opacity(opacity).padding(-CGFloat(amount))
+                }.padding(CGFloat(amount) + 4)
+        }
     }
 
     private func change(_ index: Int, to value: Int) {
@@ -65,6 +175,7 @@ struct SliceEditor: View {
         let limit = max(0, span - next[(index + 2) % 4] - 1)
         next[index] = min(limit, max(0, value))
         guard next != edges, var fields = Entry.parse(style) else { return }
+        for side in 0..<4 where regions.edges[side] != nil && !canLock(side, next) { return }
         fields["insets"] = next
         style = Entry(raw: ["style": fields]).json("style")
     }
@@ -156,7 +267,7 @@ struct SliceEditor: View {
         let legacyScale = min(1, 128 / CGFloat(max(1, edges[3] + edges[1])), 96 / CGFloat(max(1, edges[0] + edges[2])))
         let unit = layout?.unit ?? legacyScale
         let padding = layout?.padding ?? (fields?["padding"] as? [Int] ?? [])
-        let minSize = Decoration.minimum(edges, unit: unit)
+        let minSize = regions.minimum(edges, width: width, height: height, unit: unit)
         return VStack(alignment: .leading, spacing: 1) {
             Text(long ? "周末联赛开始报名啦，今晚八点在主频道集合！" : "字")
                 .foregroundStyle(Color.titleInk(fields?["text_color"] as? String) ?? .primary)
@@ -168,7 +279,7 @@ struct SliceEditor: View {
         .frame(minWidth: minSize.width, minHeight: minSize.height, alignment: .topLeading)
         .background {
             ThemeArtwork(path: path, cover: false, insets: edges, sourceWidth: width, sourceHeight: height,
-                         bubbleScale: unit).opacity(opacity).scaleEffect(x: mine ? 1 : -1, y: 1)
+                         bubbleScale: unit, regions: regions).opacity(opacity).scaleEffect(x: mine ? 1 : -1, y: 1)
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
@@ -180,7 +291,7 @@ struct SliceEditor: View {
         let edges = self.edges
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("九宫格气泡").font(.headline)
+                Text(profile ? "资料卡边框" : "九宫格气泡").font(.headline)
                 Spacer()
                 Text(edges.map(String.init).joined(separator: " · ") + " px").font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary).accessibilityLabel("上、右、下、左边距")
@@ -196,25 +307,33 @@ struct SliceEditor: View {
                         .offset(x: CGFloat(edges[3]) * scale, y: CGFloat(edges[0]) * scale)
                     // Hit-test both grips above the full lines when the center is one pixel wide.
                     ForEach(0..<4, id: \.self) { pass in guide(pass, in: size, scale: max(0.001, scale), edges: edges) }
-                    glyph(reference, scale: max(0.001, scale))
+                    if !profile { glyph(reference, scale: max(0.001, scale)) }
+                    ForEach(0..<4, id: \.self) { i in
+                        if let pair = regions.edges[i] { handles(i, pair, scale: scale, cuts: edges) }
+                    }
                     ForEach(4..<8, id: \.self) { pass in guide(pass, in: size, scale: max(0.001, scale), edges: edges) }
                 }
                 .frame(width: size.width, height: size.height)
                 .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
             }.frame(height: 204).padding(14)
-            HStack {
-                Text("拖动「字」定位，拖绿点缩放").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(stored == nil ? "启用字框" : "重置字框") { put(.centered(width, height)) }.buttonStyle(.borderless)
+            switches(regions)
+            if profile {
+                framePreview(fields, edges)
+            } else {
+                HStack {
+                    Text("拖动「字」定位，拖绿点缩放").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(stored == nil ? "启用字框" : "重置字框") { put(.centered(width, height)) }.buttonStyle(.borderless)
+                }
+                HStack {
+                    Picker("视角", selection: $mine) {
+                        Text("本人").tag(true)
+                        Text("他人").tag(false)
+                    }.pickerStyle(.segmented)
+                    Button(long ? "单字" : "长消息") { long.toggle() }.buttonStyle(.borderless)
+                }
+                preview(fields, edges, stored)
             }
-            HStack {
-                Picker("视角", selection: $mine) {
-                    Text("本人").tag(true)
-                    Text("他人").tag(false)
-                }.pickerStyle(.segmented)
-                Button(long ? "单字" : "长消息") { long.toggle() }.buttonStyle(.borderless)
-            }
-            preview(fields, edges, stored)
         }
     }
 }

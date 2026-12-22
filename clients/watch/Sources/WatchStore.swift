@@ -241,10 +241,10 @@ final class WatchStore {
         } catch { return false }
     }
 
-    func send(_ room: Room, topic: Int64?, text: String, nonce: String) async throws {
+    func send(_ room: Room, topic: Int64?, text: String, nonce: String, reply: Int64? = nil) async throws {
         guard let api, let session else { throw CancellationError() }
         let current = generation
-        _ = try await api.send(session.token, room: room, topic: topic, text: text, nonce: nonce)
+        _ = try await api.send(session.token, room: room, topic: topic, text: text, nonce: nonce, reply: reply)
         guard current == generation else { throw CancellationError() }
     }
 

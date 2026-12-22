@@ -58,6 +58,27 @@ pub unsafe extern "C" fn rble_watch_links(
     }
 }
 
+/// # Safety
+/// The UTF-8 buffer must be valid for length bytes until this call returns.
+/// The callback copies the borrowed, validated URL synchronously.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_invite(
+    context: usize,
+    bytes: *const u8,
+    length: usize,
+    emit: Link,
+) {
+    if bytes.is_null() || !(1..=768).contains(&length) {
+        return;
+    }
+    // SAFETY: immutable borrow for the duration of this call only.
+    if let Ok(text) = str::from_utf8(unsafe { slice::from_raw_parts(bytes, length) })
+        && let Some([_, _, url]) = rble_core::links::uu_invite(text)
+    {
+        emit(context, 0, length, url.as_ptr(), url.len());
+    }
+}
+
 pub struct Call {
     audio: Arc<Device>,
     net: Input,

@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchKit
 
 @main
 struct RbleWatchApp: App {
@@ -129,13 +130,16 @@ private struct Inbox: View {
                                     Circle().fill(.indigo.opacity(0.32))
                                     if room.mode == "direct" {
                                         WatchAvatar(name: room.title, face: preview?.portrait?.key,
-                                                    frame: preview?.portrait?.equipment?.frame, side: 30)
+                                                    frame: preview?.portrait?.equipment?.frame, side: 30, away: preview?.peerAway == true)
                                             .contentShape(Circle())
                                             .highPriorityGesture(TapGesture().onEnded {
                                                 if let id = preview?.peerId { selectedMember = WatchMember(id: id) }
                                             })
                                     } else if room.avatar.isEmpty { Image(systemName: room.symbol).foregroundStyle(.white) }
                                     else { Text(room.avatar) }
+                                    if room.mode != "direct", let id = room.iconUploadId, id > 0 {
+                                        WatchChannelIcon(id: id).id(id)
+                                    }
                                 }.frame(width: 30, height: 30)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Glyphs.label(room.title).font(.headline).lineLimit(1)
@@ -143,7 +147,19 @@ private struct Inbox: View {
                                         HStack(spacing: 4) {
                                             if preview.peerAway == true { Text("暂离").fontWeight(.bold).foregroundStyle(.yellow) }
                                             if !preview.members.isEmpty {
-                                                Label("\(preview.members.count)", systemImage: "waveform").foregroundStyle(.mint)
+                                                let count = preview.members.count
+                                                let limit = WKInterfaceDevice.current().screenBounds.width >= 190 ? 3 : 2
+                                                HStack(spacing: -5) {
+                                                    ForEach(preview.members.prefix(limit)) { member in
+                                                        WatchAvatar(name: member.nickname, face: member.portrait?.key, frame: nil, side: 17)
+                                                            .overlay(Circle().stroke(.black, lineWidth: 1))
+                                                    }
+                                                    if count > limit {
+                                                        Text("+\(count - limit)").font(.system(size: 10, weight: .semibold))
+                                                            .padding(.horizontal, 4).frame(minHeight: 17)
+                                                            .background(.gray, in: .capsule)
+                                                    }
+                                                }.fixedSize().accessibilityLabel("语音中 \(count) 人")
                                             }
                                             Text(excerpt(room, preview))
                                                 .lineLimit(1).foregroundStyle(.secondary)
@@ -190,6 +206,7 @@ private struct Inbox: View {
     }
     private func excerpt(_ room: Room, _ preview: RoomPreview) -> String {
         if !preview.canBrowse { return "仅限频道内成员" }
+        if preview.latest.hasPrefix("【网易UU远程】") { return "[网易 UU 远程协助]" }
         if preview.latest.isEmpty {
             if !preview.announcement.isEmpty { return preview.announcement }
             return room.mode == "voice_only" ? "纯语音" : room.isForum ? "话题" : "暂无消息"
@@ -372,7 +389,22 @@ private struct MessageBody: View {
     @Environment(\.openURL) private var openURL
     let item: WatchMessage
     @State private var rendered = AttributedString()
-    @State private var pending: URL?
+    private func invite(_ message: WatchMessage.Content?) -> URL? {
+        guard let message, message.card == nil, message.attachments?.isEmpty != false,
+              message.text.hasPrefix("【网易UU远程】") else { return nil }
+        var link: URL?
+        var raw = message.text
+        withUnsafeMutablePointer(to: &link) { context in
+            raw.withUTF8 { bytes in
+                rble_watch_invite(UInt(bitPattern: context), bytes.baseAddress, bytes.count) { ctx, _, _, address, length in
+                    guard let result = UnsafeMutablePointer<URL?>(bitPattern: ctx), let address else { return }
+                    result.pointee = URL(string: String(decoding: UnsafeBufferPointer(start: address, count: length), as: UTF8.self),
+                                         encodingInvalidCharacters: false)
+                }
+            }
+        }
+        return link
+    }
     private struct Hit { let start, end: Int; let target: URL }
 
     private func format() -> AttributedString {
@@ -431,18 +463,16 @@ private struct MessageBody: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !item.summary.isEmpty {
+            if let url = invite(item.content) {
+                Label("网易 UU 远程", systemImage: "desktopcomputer").font(.caption.bold())
+                Button("发起远程协助") { openURL(url) }.tint(.teal).font(.caption)
+            } else if !item.summary.isEmpty {
                 Text(rendered)
                     .environment(\.openURL, OpenURLAction { url in
                         guard rendered.runs.contains(where: { $0.link == url }) else { return .discarded }
-                        pending = url
+                        openURL(url)
                         return .handled
                     })
-                    .confirmationDialog("打开此链接？", isPresented: Binding(get: { pending != nil },
-                        set: { if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { url in
-                        Button("打开") { openURL(url) }
-                        Button("取消", role: .cancel) {}
-                    } message: { url in Text(verbatim: url.absoluteString) }
             }
             if let content = item.content, let first = content.photos.first {
                 let photos = content.photos
@@ -453,7 +483,7 @@ private struct MessageBody: View {
                 }
             }
         }
-        .onChange(of: item.content, initial: true) { rendered = format() }
+        .onChange(of: item.content, initial: true) { rendered = invite(item.content) == nil ? format() : AttributedString() }
     }
 }
 
@@ -529,7 +559,8 @@ private struct Conversation: View {
     @State private var history: History?
     @State private var draft = ""
     @State private var sending = false
-    @State private var pending: (text: String, nonce: String)?
+    @State private var pending: (text: String, reply: Int64?, nonce: String)?
+    @State private var reply: (id: Int64, name: String, prefix: String, token: String, inserted: Bool)?
     @State private var serial = 0
     @State private var latestVisible = false
     @State private var showMembers = false
@@ -577,15 +608,40 @@ private struct Conversation: View {
         }
     }
 
+    private func cancelReply() {
+        if let reply, reply.inserted, draft.hasPrefix(reply.prefix) {
+            draft.removeFirst(reply.prefix.count)
+        }
+        reply = nil
+    }
+
+    private func quote(_ item: WatchMessage) {
+        guard canSpeak, !sending else { return }
+        cancelReply()
+        let mention = room.mode != "direct" && item.author > 0 && item.author != store.profile?.id
+        let prefix = mention ? "@\(item.nickname) " : ""
+        let token = mention ? "@{member:\(item.author)} " : ""
+        let inserted = mention && !draft.hasPrefix(prefix)
+        reply = (item.id, item.nickname, prefix, token, inserted)
+        if inserted { draft = prefix + draft }
+        scroll += 1
+    }
+
     private func send(_ text: String) async {
         guard !sending, canSpeak, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         sending = true
         defer { sending = false }
-        let nonce = pending.flatMap { $0.text == text ? $0.nonce : nil } ?? UUID().uuidString
-        pending = (text, nonce)
+        var body = text
+        if let reply, !reply.prefix.isEmpty, text.hasPrefix(reply.prefix) {
+            body = reply.token + String(text.dropFirst(reply.prefix.count))
+        }
+        let target = reply?.id
+        let nonce = pending.flatMap { $0.text == body && $0.reply == target ? $0.nonce : nil } ?? UUID().uuidString
+        pending = (body, target, nonce)
         do {
-            try await store.send(room, topic: topic?.id, text: text, nonce: nonce)
+            try await store.send(room, topic: topic?.id, text: body, nonce: nonce, reply: target)
             pending = nil
+            reply = nil
             if draft == text { draft = "" }
             await refresh(follow: true)
         } catch { store.report(error) }
@@ -662,11 +718,24 @@ private struct Conversation: View {
                             .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
                             .padding(.vertical, 2)
                             .listRowBackground(Color.clear)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                if item.content != nil && canSpeak {
+                                    Button("引用", systemImage: "arrowshape.turn.up.left") { quote(item) }.tint(.indigo)
+                                }
+                            }
                         }
                     }
                     if rows.isEmpty && page.topics.isEmpty { Text(forum ? "还没有话题" : "还没有消息").font(.footnote) }
                 }
                 if canSpeak {
+                    if let reply {
+                        HStack {
+                            Text("回复 \(reply.name)").font(.caption2).lineLimit(1)
+                            Spacer()
+                            Button("取消", systemImage: "xmark.circle") { cancelReply() }
+                                .labelStyle(.iconOnly).buttonStyle(.plain).disabled(sending)
+                        }
+                    }
                     TextField(topic == nil ? "发消息" : "回复", text: $draft).emojiText()
                         .onSubmit { Task { await send(draft) } }.disabled(sending)
                     if !draft.isEmpty {
@@ -724,7 +793,7 @@ private struct Conversation: View {
                     if canBrowse { await refresh() }
                     do { try await Task.sleep(for: .seconds(6)) } catch { return }
                     await store.refresh(quiet: true)
-                    if !canBrowse { serial += 1; history = nil; draft = ""; pending = nil; unread = 0 }
+                    if !canBrowse { serial += 1; history = nil; draft = ""; pending = nil; reply = nil; unread = 0 }
                 }
             }
         }

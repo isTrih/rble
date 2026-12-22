@@ -379,6 +379,8 @@ private struct SwipeReply: ViewModifier {
 // The same two lines are used for received and sent posts. Constrain
 // ornaments before compressing the member's name or wrapping the row.
 private struct AuthorLine: View {
+    @Environment(Model.self) private var model
+    @State private var hovering = false
     let post: Post
     let trailing: Bool
     @State private var badge: Equipment.Item?
@@ -399,8 +401,19 @@ private struct AuthorLine: View {
                         }
                     }.buttonStyle(.plain).font(.caption2)
                 }
-                Glyphs.label(post.nickname).font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary).layoutPriority(1)
+                if model.canMention(post.author) {
+                    Button { model.quickMention(post.author, name: post.nickname) } label: {
+                        HStack(spacing: 2) {
+                            if hovering { Image(systemName: "at") }
+                            Glyphs.label(post.nickname)
+                        }.font(.footnote.weight(.semibold)).foregroundStyle(hovering ? Color.iris : .secondary)
+                            .contentShape(.rect)
+                    }.buttonStyle(.plain).layoutPriority(1).hoverEffect(.highlight)
+                        .onHover { hovering = $0 }.accessibilityLabel("提及\(post.nickname)")
+                } else {
+                    Glyphs.label(post.nickname).font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary).layoutPriority(1)
+                }
                 DeviceMark(post.platform)
                 if post.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
             }.lineLimit(1)
@@ -449,7 +462,11 @@ struct MessageRow: View {
     @State private var withdrawing = false
     @State private var newThread = false
     @State private var threadTitle = ""
-    @State private var external: URL?
+    private func launch(_ url: URL) {
+        openURL(url) { accepted in
+            if !accepted { model.error("无法打开链接，请检查是否已安装对应的应用。") }
+        }
+    }
 
     private var status: Text {
         let receipt = post.author == model.account?.id && model.selected?.direct == true
@@ -526,14 +543,16 @@ struct MessageRow: View {
                                 .overlay(alignment: .leading) { Capsule().fill(Color.iris).frame(width: 3) }
                             }.buttonStyle(.plain).accessibilityHint("跳转到原消息")
                         }
-                        if !content.runs.isEmpty {
+                        if let assist = content.runs.first?.assist {
+                            RemoteAssistCard(invite: assist, open: launch, copy: copyLink)
+                        } else if !content.runs.isEmpty {
                             rich(content.runs)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .environment(\.openURL, OpenURLAction { url in
                                     guard content.runs.contains(where: { $0.url == url.absoluteString }) else {
                                         return .discarded
                                     }
-                                    external = url
+                                    launch(url)
                                     return .handled
                                 })
                         }
@@ -546,14 +565,14 @@ struct MessageRow: View {
                                 if file == photos.first { PhotoAlbum(photos: photos).id(photos) }
                             } else {
                                 MessageAttachment(file: file, thumbnailOnly: photo,
-                                    size: content.imageSizes?.first { $0.uploadId == file.uploadId }) { external = $0 }
+                                    size: content.imageSizes?.first { $0.uploadId == file.uploadId }) { launch($0) }
                             }
                         }
                         if let card = content.card {
-                            CardView(card: card) { raw in external = webLink(raw) }
+                            CardView(card: card) { raw in if let url = webLink(raw) { launch(url) } }
                         }
                     }
-                    .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own, bare: photo))
+                    .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own, bare: photo || content.runs.first?.assist != nil))
                     .contextMenu { actions(content, own: own) }
                     .accessibilityActions { actions(content, own: own) }
                     if !thread && (post.editedAt != nil || (own && model.selected?.direct == true)) {
@@ -597,26 +616,19 @@ struct MessageRow: View {
                 _ = model.messageAction(["kind": "withdraw", "id": post.id])
             }
         }
-        .confirmationDialog("打开此链接？", isPresented: Binding(
-            get: { external != nil }, set: { if !$0 { external = nil } }
-        ), titleVisibility: .visible, presenting: external) { url in
-            Button("打开") {
-                openURL(url) { accepted in
-                    if !accepted { model.error("无法打开链接，请检查是否已安装对应的应用。") }
-                }
-            }
-            Button("复制链接") { UIPasteboard.general.string = url.absoluteString }
-            Button("取消", role: .cancel) {}
-        } message: { url in
-            Text(verbatim: url.absoluteString)
-        }
+    }
+
+    private func copyLink(_ url: String) {
+        UIPasteboard.general.setItems([["public.utf8-plain-text": url]],
+                                     options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(300)])
     }
 
     private func reply() {
         model.closeFind()
         if model.draft.editing != nil { model.draft = Draft() }
-        model.draft.replyingTo = post.id
-        model.draft.reference = post.summary
+        let mention = model.canMention(post.author)
+        model.draft.quote(post, mention: mention)
+        model.composerRequest = Model.ComposerRequest(draft: model.draft.id, member: nil, name: "")
         dismiss?()
     }
 
@@ -648,15 +660,82 @@ struct MessageRow: View {
                 _ = model.messageAction(["kind": "pin", "id": post.id, "pinned": !post.pinned])
             }
         }
+        let links = (content.runs.compactMap(\.url) + [content.card?.url].compactMap { $0 })
+            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        if links.count > 1 {
+            Menu("复制链接", systemImage: "link") {
+                ForEach(links, id: \.self) { url in
+                    Button { copyLink(url) } label: { Text(verbatim: url).lineLimit(2) }
+                }
+            }
+        } else if let url = links.first {
+            Button("复制链接", systemImage: "link") { copyLink(url) }
+        }
         if !content.text.isEmpty {
             Button("复制文本", systemImage: "doc.on.doc") {
-                UIPasteboard.general.setItems([["public.utf8-plain-text": content.runs.map(\.text).joined()]],
+                UIPasteboard.general.setItems([["public.utf8-plain-text": content.runs.first?.assist == nil ? content.runs.map(\.text).joined() : content.text]],
                                               options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(300)])
             }
         }
         if own || access.moderate {
             Button("撤回", systemImage: "trash", role: .destructive) { withdrawing = true }
         }
+    }
+}
+
+private struct RemoteAssistCard: View {
+    let invite: Post.Assist
+    let open: (URL) -> Void
+    let copy: (String) -> Void
+    @State private var copied: String?
+    private let green = Color(red: 0.03, green: 0.45, blue: 0.40)
+
+    private func field(_ title: String, value: String, mask: Bool = false) -> some View {
+        Button {
+            copy(value)
+            copied = title
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 3) {
+                    Text(copied == title ? "已复制" : title).lineLimit(1).minimumScaleFactor(0.7)
+                    Spacer(minLength: 0)
+                    Image(systemName: copied == title ? "checkmark" : "doc.on.doc")
+                }.font(.caption2.weight(.medium)).foregroundStyle(green)
+                Text(verbatim: mask ? "••••••••" : value).monospacedDigit()
+                    .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.55)
+            }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white, in: .rect(cornerRadius: 11))
+        }.buttonStyle(.plain).accessibilityLabel(copied == title ? "已复制" : title)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
+                Image(systemName: "desktopcomputer").font(.body.weight(.medium)).foregroundStyle(.white)
+                    .frame(width: 34, height: 34).background(green, in: .rect(cornerRadius: 10))
+                Text("网易 UU 远程").font(.headline)
+            }
+            HStack(spacing: 7) {
+                field("复制 ID", value: invite.device)
+                field("复制验证码", value: invite.code, mask: true)
+            }
+            Button {
+                if let url = webLink(invite.url) { open(url) }
+            } label: {
+                HStack { Text("发起远程协助"); Image(systemName: "arrow.up.right") }
+                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 42)
+                    .foregroundStyle(.white).background(green, in: .rect(cornerRadius: 11))
+            }.buttonStyle(.plain)
+        }.padding(13).frame(maxWidth: 322)
+            .background(LinearGradient(colors: [Color(red: 0.86, green: 0.97, blue: 0.93),
+                                                 Color(red: 0.93, green: 0.95, blue: 1)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 16))
+            .privacySensitive()
+            .task(id: copied) {
+                guard copied != nil else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                if !Task.isCancelled { copied = nil }
+            }
     }
 }
 
@@ -688,8 +767,7 @@ private struct Composer: View {
                     Spacer()
                     Button("取消", systemImage: "xmark.circle.fill") {
                         if model.draft.editing != nil { model.draft = Draft() }
-                        model.draft.replyingTo = nil
-                        model.draft.reference = ""
+                        model.draft.cancelQuote()
                     }.labelStyle(.iconOnly)
                 }.foregroundStyle(.secondary)
             }

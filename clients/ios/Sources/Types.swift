@@ -21,6 +21,7 @@ struct ServerTheme: Decodable, Equatable {
 }
 
 struct PublicCard: Decodable, Identifiable {
+    var coverAssetId: Int64? = nil
     struct Location: Decodable { let label: String }
     let id: Int64
     let nickname: String
@@ -33,6 +34,7 @@ struct PublicCard: Decodable, Identifiable {
 }
 
 struct Account: Decodable, Identifiable {
+    var coverAssetId: Int64? = nil
     var away: Bool? = nil
     let id: Int64
     let avatarAssetId: Int64?
@@ -126,6 +128,7 @@ struct Portrait: Decodable {
 }
 
 struct Place: Decodable {
+    var iconUploadId: Int64? = nil
     let peerId: Int64?
     var peerAway: Bool? = nil
     let portrait: Portrait?
@@ -180,6 +183,7 @@ struct Topic: Decodable, Identifiable {
 }
 
 struct Lane: Decodable {
+    var iconUploadId: Int64? = nil
     let id: UInt32?
     let name, avatar, instance: String
     let depth: Int
@@ -295,11 +299,12 @@ struct Grant: Decodable, Identifiable {
     var ordered: Bool { kind == "badge" || kind == "title" }
     var category: String {
         ["badge": "徽章", "avatar": "头像", "avatar_frame": "头像框", "title": "头衔",
-         "chat_bubble": "气泡", "profile_background": "资料卡背景", "ui_background": "界面背景"][kind] ?? kind
+         "chat_bubble": "气泡", "profile_background": "资料卡边框", "ui_background": "界面背景"][kind] ?? kind
     }
 }
 
 struct ChannelProfile: Codable {
+    var iconUploadId: Int64? = nil
     var revision: Int64
     var nickname, avatar, announcement, description, mode: String
     var voiceOnly: Bool {
@@ -309,12 +314,14 @@ struct ChannelProfile: Codable {
 }
 
 struct Channel: Decodable {
+    var iconUploadId: Int64? = nil
     let id: UInt32
     let instance: String
     let profile: ChannelProfile
 }
 
 struct Listing: Decodable, Identifiable {
+    var iconUploadId: Int64? = nil
     let id: UInt32
     let instance, name, nickname, avatar, mode: String
     var label: String { nickname.isEmpty ? name : nickname }
@@ -359,7 +366,9 @@ struct Post: Decodable, Identifiable {
             return "@{\(kind):\(id ?? 0)}"
         }
     }
+    struct Assist: Decodable { let device, code, url: String }
     struct Run: Decodable {
+        let assist: Assist?
         let mention: Mention?
         let text: String
         let bold, italic, strike, quote, code: Bool?
@@ -416,6 +425,7 @@ struct Draft {
     let id = UUID()
     var text = ""
     var mentions = [String: String]()
+    var replyPrefix: String?
     var replyingTo: Int64?
     var editing: Int64?
     var reference = ""

@@ -83,6 +83,7 @@ private final class SameServer: NSObject, URLSessionTaskDelegate {
 }
 
 struct WatchCard: Decodable, Identifiable, Sendable {
+    var coverAssetId: Int64? = nil
     struct Location: Decodable, Sendable { let label: String }
     let id, level: Int64
     let nickname: String
@@ -112,6 +113,7 @@ struct AccountSession: Decodable, Sendable {
 }
 
 struct Room: Decodable, Hashable, Identifiable, Sendable {
+    var iconUploadId: Int64? = nil
     let id: UInt32
     let instance, mode, nickname, name, avatar: String
     var title: String { nickname.isEmpty ? name : nickname }
@@ -376,7 +378,9 @@ struct WatchAPI: Sendable {
             file = record.staticFile
             try file.validate(key: objectKey, kind: "primary", maxMiB: 4)
             if case .background = key { edge = 340 } else { edge = 48 }
-        case .photo(let id):
+        case .photo(let id), .channel(let id):
+            let icon = key == .channel(id)
+            let part = icon ? "primary" : "thumbnail"
             struct Media: Decodable {
                 struct Object: Decodable { let kind, key: String; let metadata: WatchImageFile }
                 let id: Int64
@@ -384,12 +388,12 @@ struct WatchAPI: Sendable {
                 let objects: [Object]
             }
             let media: Media = try await request("media/\(id)", token: token)
-            guard media.id == id, id > 0, media.purpose == "image", media.publicBaseUrl == base.absoluteString,
-                  let object = media.objects.first(where: { $0.kind == "thumbnail" }) else { throw WatchFailure.invalid }
+            guard media.id == id, id > 0, media.purpose == (icon ? "channel_icon" : "image"), media.publicBaseUrl == base.absoluteString,
+                  let object = media.objects.first(where: { $0.kind == part }) else { throw WatchFailure.invalid }
             objectKey = object.key
             file = object.metadata
-            try file.validate(key: objectKey, kind: "thumbnail", maxMiB: 2)
-            edge = 288
+            try file.validate(key: objectKey, kind: part, maxMiB: icon ? 4 : 2, privateIcon: icon)
+            edge = icon ? 68 : 288
         }
 
         var data = Data(capacity: file.bytes)
@@ -398,9 +402,15 @@ struct WatchAPI: Sendable {
             let interval: Range<Int>
             var download: URLRequest
             if objectKey.hasPrefix("private/") {
-                guard case .photo(let id) = key else { throw WatchFailure.invalid }
+                let id: Int64
+                let part: String
+                switch key {
+                case .photo(let photo): id = photo; part = "thumbnail"
+                case .channel(let icon): id = icon; part = "primary"
+                default: throw WatchFailure.invalid
+                }
                 interval = data.count..<min(data.count + 1_048_576, file.bytes)
-                let route = "media/\(id)/parts/thumbnail?offset=\(interval.lowerBound)"
+                let route = "media/\(id)/parts/\(part)?offset=\(interval.lowerBound)"
                 let grant: PhotoGrant = try await request(route, token: token)
                 download = URLRequest(url: try grant.validatedURL(for: file, key: objectKey, interval: interval))
                 download.setValue(grant.range, forHTTPHeaderField: "Range")
@@ -486,8 +496,10 @@ struct WatchAPI: Sendable {
         }
         return page
     }
-    func send(_ token: String, room: Room, topic: Int64?, text: String, nonce: String) async throws -> Int64 {
-        let data = try JSONSerialization.data(withJSONObject: ["nonce": nonce, "body": ["text": text]] as [String: Any])
+    func send(_ token: String, room: Room, topic: Int64?, text: String, nonce: String, reply: Int64?) async throws -> Int64 {
+        var message: [String: Any] = ["nonce": nonce, "body": ["text": text]]
+        if let reply { message["reply_to"] = reply }
+        let data = try JSONSerialization.data(withJSONObject: message)
         let result: Sent = try await request(room.path("/messages", topic: topic), method: "POST", token: token, body: data)
         return result.id
     }

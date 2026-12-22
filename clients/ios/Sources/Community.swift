@@ -134,6 +134,7 @@ struct CommunityList: View {
 }
 
 private struct ChannelRow: View {
+    @State private var stackBudget = 88
     @Environment(Model.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     let place: Place
@@ -166,10 +167,10 @@ private struct ChannelRow: View {
         return ZStack {
             Circle().fill(tint.opacity(0.12))
             if place.direct {
-                Avatar(name: place.name, size: 50, asset: place.portrait?.avatarAssetId, equipment: place.portrait?.equipment, recipient: place.peerId)
-            } else if place.avatar.isEmpty {
-                Image(systemName: place.icon).font(.title3.weight(.medium)).foregroundStyle(tint)
-            } else { Glyphs.label(place.avatar).font(.title2).lineLimit(1) }
+                Avatar(name: place.name, size: 50, asset: place.portrait?.avatarAssetId, equipment: place.portrait?.equipment, recipient: place.peerId, away: place.peerAway == true)
+            } else {
+                ChannelMark(id: place.iconUploadId, emoji: place.avatar, size: 50, symbol: place.icon, tint: tint)
+            }
         }
         .frame(width: 50, height: 50)
         .overlay(alignment: .bottomTrailing) {
@@ -203,8 +204,8 @@ private struct ChannelRow: View {
                 Glyphs.label(summary).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
                 if !place.members.isEmpty && !place.direct {
-                    Label("\(place.members.count)", systemImage: "waveform")
-                        .foregroundStyle(Color.leaf).font(.caption).fixedSize()
+                    VoiceStack(members: place.members, budget: stackBudget - (place.unread > 0 ? 27 : 0)
+                               - ((place.mentions ?? 0) > 0 ? 30 : 0))
                 }
                 if let count = place.mentions, count > 0 {
                     Text("@\(count)").font(.caption.bold()).foregroundStyle(Color.iris).fixedSize()
@@ -224,6 +225,7 @@ private struct ChannelRow: View {
             if place.direct { mark }
             else { Button(action: info) { mark }.buttonStyle(.plain).accessibilityLabel("\(place.name)频道信息") }
             details
+                .onGeometryChange(for: Int.self) { Int($0.size.width * 0.42) } action: { stackBudget = $0 }
                 .contentShape(.rect)
                 .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
                     switch result {
@@ -239,6 +241,7 @@ private struct ChannelRow: View {
                     if canCall { Button(live ? "查看当前通话" : "加入语音", action: call) }
                 }
         }
+        .listRowBackground(place.peerAway == true ? Color.orange.opacity(0.12) : nil)
         .contextMenu {
             if !place.direct { Button("频道信息", systemImage: "info.circle", action: info) }
             if canCall { Button(live ? "当前通话" : "加入语音", systemImage: "headphones", action: call) }
@@ -252,6 +255,52 @@ private struct ChannelRow: View {
     }
 }
 
+struct ChannelMark: View {
+    let id: Int64?
+    let emoji: String
+    var size: CGFloat
+    var symbol = "number"
+    var tint: Color = .iris
+
+    var body: some View {
+        ZStack {
+            Circle().fill(tint.opacity(0.10))
+            if emoji.isEmpty {
+                Image(systemName: symbol).font(.system(size: size * 0.42, weight: .medium)).foregroundStyle(tint)
+            } else {
+                Glyphs.label(emoji).font(.system(size: size * 0.5)).lineLimit(1)
+            }
+            if let id, id > 0 {
+                LocalPicture(key: PictureKey(kind: "channel_icon", id: id), fill: true)
+                    .frame(width: size, height: size).clipShape(.circle).id(id)
+            }
+        }.frame(width: size, height: size).accessibilityHidden(true)
+    }
+}
+
+private struct VoiceStack: View {
+    let members: [Place.Occupant]
+    let budget: Int
+    var body: some View {
+        let allFit = members.count * 16 + 7 <= budget
+        let shown = min(8, members.count, allFit ? members.count : max(1, (budget - 29) / 16))
+        HStack(spacing: -7) {
+            ForEach(members.prefix(shown)) { member in
+                Avatar(name: member.nickname, size: 23, asset: member.portrait?.avatarAssetId,
+                       equipment: member.portrait?.equipment, compact: true)
+                    .background(.white, in: .circle).overlay(Circle().stroke(.white, lineWidth: 1.5))
+            }
+            if members.count > shown {
+                Text("+\(members.count - shown)").monospacedDigit().font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .darkGray)).padding(.horizontal, 5)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .background(Color(uiColor: .systemGray5), in: .capsule)
+                    .overlay(Capsule().stroke(.white, lineWidth: 1.5))
+            }
+        }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel("语音中 \(members.count) 人")
+    }
+}
+
 struct PlaceInfo: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -260,6 +309,12 @@ struct PlaceInfo: View {
         NavigationStack {
             if let place = model.places?.first(where: { $0.instance == instance }) {
                 List {
+                    if !place.direct {
+                        HStack(spacing: 14) {
+                            ChannelMark(id: place.iconUploadId, emoji: place.avatar, size: 56, symbol: place.icon)
+                            Glyphs.label(place.name).font(.headline)
+                        }
+                    }
                     if !place.announcement.isEmpty { Section("公告") { Glyphs.label(place.announcement) } }
                     if !place.description.isEmpty { Section("介绍") { Glyphs.label(place.description) } }
                     if !place.direct && !place.forum && place.canBrowse {

@@ -21,7 +21,7 @@ struct ChannelAdmin: View {
                             ChannelEditor(listing: channel)
                         } label: {
                             HStack {
-                                if !channel.avatar.isEmpty { Glyphs.label(channel.avatar) }
+                                ChannelMark(id: channel.iconUploadId, emoji: channel.avatar, size: 30)
                                 Text(channel.label)
                                 Spacer()
                                 if channel.instance == directory.layout.defaultChannel {
@@ -73,7 +73,20 @@ private struct ChannelEditor: View {
             if model.channel?.instance == listing.instance && draft.revision >= 0 {
                 Section("基本信息") {
                     TextField("频道昵称", text: $draft.nickname)
-                    TextField("头像 · 一个表情", text: $draft.avatar)
+                    let icon = draft.iconUploadId ?? model.channel?.iconUploadId
+                    HStack(spacing: 16) {
+                        ChannelMark(id: icon, emoji: draft.avatar, size: 54)
+                        if model.files.changingAvatar {
+                            ProgressView()
+                            Button("取消上传") { model.files.cancel() }
+                        } else if model.files.enabled {
+                            MediaPicker(avatar: true, instance: listing.instance, receive: { draft.iconUploadId = $0 })
+                        }
+                    }
+                    if (icon ?? 0) > 0 {
+                        Button("恢复频道图标") { draft.iconUploadId = 0 }.disabled(model.files.busy)
+                    }
+                    TextField("备用图标 · 一个表情", text: $draft.avatar)
                     if listing.mode != "forum" { Toggle("纯语音", isOn: $draft.voiceOnly) }
                 }
                 Section("公告") { TextField("频道公告", text: $draft.announcement, axis: .vertical).lineLimit(2...8) }
@@ -86,7 +99,7 @@ private struct ChannelEditor: View {
                 do {
                     model.send("configure_channel", ["instance": listing.instance, "profile": try model.object(draft)])
                 } catch { model.error("无法保存频道。") }
-            }.disabled(draft.revision < 0 || draft.avatar.count > 1 || model.channel?.instance != listing.instance)
+            }.disabled(model.files.changingAvatar || draft.revision < 0 || draft.avatar.count > 1 || model.channel?.instance != listing.instance)
         }
         .task {
             model.channel = nil

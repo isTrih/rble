@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private let categories = ["avatar": "头像", "avatar_frame": "头像框", "title": "头衔", "badge": "徽章",
-                          "chat_bubble": "聊天气泡", "profile_background": "资料卡背景", "ui_background": "界面背景"]
+                          "chat_bubble": "聊天气泡", "profile_background": "资料卡边框", "ui_background": "界面背景"]
 
 struct MemberGrants: View {
     @Environment(Model.self) private var model
@@ -183,17 +183,6 @@ private struct AssetEditor: View {
         })
     }
 
-    private func profilePreview(_ path: String) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Glyphs.label(model.account?.nickname ?? "成员").font(.headline)
-            Text("Lv.8  ·  win-0.2.0(19)").font(.subheadline)
-        }
-        .foregroundStyle(titleColor(false, bubble: "text_color").wrappedValue)
-        .padding(18).frame(maxWidth: .infinity, minHeight: 152, alignment: .leading)
-        .background { ThemeArtwork(path: path) }
-        .clipShape(.rect(cornerRadius: 16))
-    }
-
     @ViewBuilder private func titlePreview(_ path: String?) -> some View {
         let opacity = Entry.parse(render)?["opacity"] as? Double ?? 1
         if titleMode == .image {
@@ -253,6 +242,13 @@ private struct AssetEditor: View {
                   edges.allSatisfy({ (0...8191).contains($0) }),
                   edges[0] + edges[2] < h, edges[1] + edges[3] < w else {
                 model.error("九宫格中心至少要保留一个像素。")
+                return nil
+            }
+        }
+        if ["chat_bubble", "profile_background"].contains(kind) {
+            let cuts = style["insets"] as? [Int] ?? Array(repeating: min(w, h) / 8, count: 4)
+            if FixedRegions.read(style).layout(cuts, width: w, height: h, unit: kind == "chat_bubble" ? 1 : 0).isEmpty {
+                model.error("请检查切线。固定边需要正的厚度，切线间至少保留 3 像素。")
                 return nil
             }
         }
@@ -335,25 +331,18 @@ private struct AssetEditor: View {
                         Text("\(width) × \(height) · \(animation.isEmpty ? format.uppercased() : animationFormat)")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if kind == "profile_background" {
-                        ColorPicker("文字颜色", selection: titleColor(false, bubble: "text_color"), supportsOpacity: false)
-                        if let thumbnail, thumbnailKey == key {
-                            profilePreview(thumbnail)
-                        } else if let original, original.flag("active"), key == Entry(raw: original.object("asset")).text("static_key") {
-                            DecorationReader(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision"))) { skin in
-                                if let skin { profilePreview(skin.base.path) }
-                            }
-                        }
-                    }
-                    if kind == "chat_bubble", !key.isEmpty, let w = Int(width), let h = Int(height),
+                    if ["profile_background", "chat_bubble"].contains(kind), !key.isEmpty, let w = Int(width), let h = Int(height),
                        (1...8192).contains(w), (1...8192).contains(h) {
-                        ColorPicker("文字颜色", selection: titleColor(false, bubble: "text_color"), supportsOpacity: false)
-                        ColorPicker("链接颜色", selection: titleColor(false, bubble: "link_color"), supportsOpacity: false)
+                        let profile = kind == "profile_background"
+                        ColorPicker(profile ? "昵称颜色" : "文字颜色", selection: titleColor(false, bubble: "text_color"), supportsOpacity: false)
+                        if !profile {
+                            ColorPicker("链接颜色", selection: titleColor(false, bubble: "link_color"), supportsOpacity: false)
+                        }
                         if let thumbnail, thumbnailKey == key {
-                            SliceEditor(path: thumbnail, width: w, height: h, style: $style, opacity: Entry.parse(render)?["opacity"] as? Double ?? 1)
+                            SliceEditor(path: thumbnail, width: w, height: h, style: $style, opacity: Entry.parse(render)?["opacity"] as? Double ?? 1, profile: profile)
                         } else if let original, original.flag("active"), key == Entry(raw: original.object("asset")).text("static_key") {
                             DecorationReader(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision"))) { skin in
-                                if let skin { SliceEditor(path: skin.base.path, width: w, height: h, style: $style, opacity: Entry.parse(render)?["opacity"] as? Double ?? 1) }
+                                if let skin { SliceEditor(path: skin.base.path, width: w, height: h, style: $style, opacity: Entry.parse(render)?["opacity"] as? Double ?? 1, profile: profile) }
                             }
                         }
                     }

@@ -111,6 +111,25 @@ extension Draft {
         mentions[alias] = token
         return alias
     }
+    mutating func cancelQuote() {
+        if let prefix = replyPrefix, text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
+        replyPrefix = nil
+        replyingTo = nil
+        reference = ""
+    }
+
+    mutating func quote(_ post: Post, mention: Bool) {
+        cancelQuote()
+        replyingTo = post.id
+        reference = post.summary
+        guard mention else { return }
+        let token = "@{member:\(post.author)}"
+        guard !wire.contains(token) else { return }
+        let prefix = bind(post.nickname, to: token) + " "
+        text = prefix + text
+        replyPrefix = prefix
+    }
+
     var wire: String {
         var result = text
         for (label, token) in mentions.sorted(by: { $0.key.count > $1.key.count }) {

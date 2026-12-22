@@ -22,6 +22,88 @@ struct BubbleSlices {
     }
 }
 
+/// Fixed regions are ordered clockwise from top-left (corners) and top (edges).
+/// The 0…1000 intervals are relative to the strip between the two guides.
+struct FixedRegions: Codable, Equatable {
+    var corners = [true, true, true, true]
+    var edges: [[Int]?] = [nil, nil, nil, nil]
+
+    init() {}
+
+    static func read(_ fields: Fields?) -> Self {
+        guard let value = fields?["fixed_regions"] as? Fields,
+              let bytes = try? JSONSerialization.data(withJSONObject: value),
+              let result = try? JSONDecoder().decode(Self.self, from: bytes),
+              result.corners.count == 4, result.edges.count == 4,
+              result.edges.compactMap({ $0 }).allSatisfy({ $0.count == 2 && 0 < $0[0] && $0[0] < $0[1] && $0[1] < 1000 })
+        else { return Self() }
+        return result
+    }
+
+    var fields: Fields {
+        ["corners": corners, "edges": edges.map { ($0 as Any?) ?? NSNull() }]
+    }
+
+    func layout(_ insets: [Int], width: Int, height: Int, unit: CGFloat,
+                target: CGSize = .zero, image: CGImage? = nil) -> [Float] {
+        guard corners.count == 4, edges.count == 4, insets.count == 4 else { return [] }
+        var data = [width, height] + insets
+        data += corners.map { $0 ? 1 : 0 }
+        for pair in edges { data += pair ?? [0, 0] }
+        data += [image?.width ?? 0, image?.height ?? 0]
+        guard data.count == 20, data.allSatisfy({ (0...8192).contains($0) }) else { return [] }
+        let input = data.map(Int32.init)
+        var output = Array(repeating: Float.zero, count: 138)
+        let count = rble_slices(input, input.count, Float(unit), Float(target.width), Float(target.height), &output, 138)
+        guard count >= 2, count <= output.count else { return [] }
+        output.removeLast(output.count - count)
+        return output
+    }
+
+    func minimum(_ insets: [Int], width: Int, height: Int, unit: CGFloat) -> CGSize {
+        let values = layout(insets, width: width, height: height, unit: unit)
+        return values.count == 2 ? CGSize(width: CGFloat(values[0]), height: CGFloat(values[1])) : .zero
+    }
+}
+
+private struct SliceImage: View {
+    let image: CGImage
+    let plan: [Float]
+    let frame: Bool
+    @Environment(\.displayScale) private var displayScale
+
+    /// A legacy opaque cover must never paint over the member's name/actions.
+    private var opaqueCenter: Bool {
+        guard frame, let test = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        test.draw(image, in: CGRect(x: -1, y: -1, width: 3, height: 3))
+        return (test.data?.assumingMemoryBound(to: UInt8.self)[3] ?? 0) > 100
+    }
+
+    var body: some View {
+        let opaque = opaqueCenter
+        let scale = displayScale
+        Canvas { context, size in
+            if opaque {
+                let bounds = CGRect(origin: .zero, size: size)
+                var mask = Path(bounds)
+                mask.addRoundedRect(in: bounds.insetBy(dx: 10, dy: 10), cornerSize: CGSize(width: 18, height: 18))
+                context.clip(to: mask, style: FillStyle(eoFill: true))
+            }
+            func point(_ i: Int) -> CGFloat { (CGFloat(plan[i]) * scale).rounded() / scale }
+            for i in stride(from: 2, to: plan.count, by: 8) {
+                let crop = CGRect(x: CGFloat(plan[i]), y: CGFloat(plan[i+1]),
+                                  width: CGFloat(plan[i+2] - plan[i]), height: CGFloat(plan[i+3] - plan[i+1]))
+                let target = CGRect(x: point(i+4), y: point(i+5), width: point(i+6) - point(i+4), height: point(i+7) - point(i+5))
+                if !target.isEmpty, let tile = image.cropping(to: crop) {
+                    context.draw(Image(decorative: tile, scale: 1), in: target)
+                }
+            }
+        }
+    }
+}
+
 /// The shared Rust layer supplies bounded local PNGs only. A sheet has a
 /// single decoded buffer. No display link runs while the scene is inactive.
 struct ThemeArtwork: View {
@@ -33,6 +115,7 @@ struct ThemeArtwork: View {
     var sourceWidth = 1
     var sourceHeight = 1
     var bubbleScale: CGFloat = 1
+    var regions: FixedRegions?
     @State private var loadedPath = ""
     @State private var still: CGImage?
     @State private var frame: CGImage?
@@ -82,6 +165,10 @@ struct ThemeArtwork: View {
                 if cover {
                     paint.resizable().scaledToFill()
                         .frame(width: box.size.width, height: box.size.height).clipped()
+                } else if let insets, let regions {
+                    let plan = regions.layout(insets, width: sourceWidth, height: sourceHeight, unit: bubbleScale,
+                                              target: box.size, image: image)
+                    SliceImage(image: image, plan: plan, frame: bubbleScale == 0)
                 } else if let insets, insets.count == 4 {
                     let slice = BubbleSlices(edges: insets, source: CGSize(width: sourceWidth, height: sourceHeight),
                                              pixels: CGSize(width: image.width, height: image.height), unit: bubbleScale)
@@ -142,11 +229,18 @@ struct Decoration: Decodable {
     let corner: Artwork?
     let canAnimate: Bool
     let insets, padding: [Int]?
+    let fixedRegions: FixedRegions?
+    let frameOutset: Int?
     let bubbleScale: CGFloat?
     let textColor, linkColor: UInt32?
     let gradient: [UInt32]
 
-    var minimum: CGSize { Self.minimum(insets ?? [], unit: bubbleScale ?? 1) }
+    var minimum: CGSize {
+        if let fixedRegions, let insets {
+            return fixedRegions.minimum(insets, width: base.width, height: base.height, unit: bubbleScale ?? 1)
+        }
+        return Self.minimum(insets ?? [], unit: bubbleScale ?? 1)
+    }
     static func minimum(_ cuts: [Int], unit: CGFloat) -> CGSize {
         guard cuts.count == 4 else { return .zero }
         return CGSize(width: ceil(CGFloat(cuts[3] + cuts[1]) * unit) + 2,
@@ -202,12 +296,13 @@ struct ArtworkView: View {
     var natural = false
     var insets: [Int]?
     var bubbleScale: CGFloat = 1
+    var regions: FixedRegions?
 
     var body: some View {
         GeometryReader { box in
             ThemeArtwork(path: art.path, animation: model.theme.animations ? art.motion : nil,
                          looping: art.looping, cover: cover, insets: insets,
-                         sourceWidth: art.width, sourceHeight: art.height, bubbleScale: bubbleScale)
+                         sourceWidth: art.width, sourceHeight: art.height, bubbleScale: bubbleScale, regions: regions)
                 .scaleEffect(natural || insets != nil ? 1 : art.scale)
                 .offset(x: natural || insets != nil ? 0 : box.size.width * art.dx,
                         y: natural || insets != nil ? 0 : box.size.height * art.dy)
@@ -332,7 +427,7 @@ struct ChatSkin: ViewModifier {
                        minHeight: skin?.minimum.height, alignment: .topLeading)
                 .background {
                     if let skin {
-                        ArtworkView(art: skin.base, insets: skin.insets, bubbleScale: skin.bubbleScale ?? 1)
+                        ArtworkView(art: skin.base, insets: skin.insets, bubbleScale: skin.bubbleScale ?? 1, regions: skin.fixedRegions)
                             .scaleEffect(x: mine ? 1 : -1, y: 1)
                     } else if !forum {
                         Color.white

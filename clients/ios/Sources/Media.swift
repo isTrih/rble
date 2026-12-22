@@ -46,6 +46,7 @@ struct ImportedCosmetic: Decodable {
 }
 
 struct MediaUpdate: Decodable {
+    let iconUploadId: Int64?
     let cosmetic: ImportedCosmetic?
     let kind: String
     let enabled, success: Bool?
@@ -134,6 +135,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
     var canAvatar: Bool { enabled && model.account?.has(11) == true }
     private(set) var uploading = false
     private(set) var changingAvatar = false
+    @ObservationIgnored private var receivedIcon: ((Int64) -> Void)?
     @ObservationIgnored private var imported: ((ImportedCosmetic) -> Void)?
     private(set) var importingArt = false
     var busy: Bool { uploading || changingAvatar || importingArt }
@@ -166,6 +168,9 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             enabled = event.enabled == true
         case "done":
             guard let request, request == event.request else { return }
+            if event.success == true, let id = event.iconUploadId, id > 0, model.account?.canManageChannels == true {
+                receivedIcon?(id)
+            }
             if importingArt, model.account?.has(5) == true, event.success == true, let art = event.cosmetic {
                 imported?(art)
             }
@@ -283,6 +288,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         request = nil
         changingAvatar = false
         uploading = false
+        receivedIcon = nil
         imported = nil
         importingArt = false
     }
@@ -308,10 +314,10 @@ nonisolated final class PickedMedia: Transferable, Sendable {
             }
         }
     }
-    func clearAvatar() {
+    func clearAvatar(cover: Bool = false) {
         guard canAvatar, !busy else { return }
         let id = UUID().uuidString
-        if action(["kind": "avatar", "request": id]) {
+        if action(["kind": cover ? "cover" : "avatar", "request": id]) {
             request = id
             changingAvatar = true
         }
@@ -331,18 +337,29 @@ nonisolated final class PickedMedia: Transferable, Sendable {
 
     // Load only one asset from Photos at a time. Changing draft, cancelling
     // or signing out discards the rest of the selection along with this item.
-    func pick(_ items: [PhotosPickerItem], avatar: Bool) {
-        guard enabled, !busy, let first = items.first, avatar ? canAvatar : allowFile else { return }
+    private func canPick(_ avatar: Bool, _ instance: String?) -> Bool {
+        if let instance {
+            return avatar && model.account?.canManageChannels == true && model.channel?.instance == instance
+        }
+        return avatar ? canAvatar : allowFile
+    }
+    func pick(_ items: [PhotosPickerItem], avatar: Bool, cover: Bool = false,
+              instance: String? = nil, receive: ((Int64) -> Void)? = nil) {
+        guard enabled, !busy, let first = items.first, canPick(avatar, instance) else { return }
         guard items.count <= (avatar ? 1 : 4 - model.draft.attachments.count) else {
             model.error("每条消息最多 4 个附件。")
             return
         }
         remaining = Array(items.dropFirst())
-        pick(avatar: avatar) { try await first.loadTransferable(type: PickedMedia.self) }
+        pick(avatar: avatar, cover: cover, instance: instance, receive: receive) {
+            try await first.loadTransferable(type: PickedMedia.self)
+        }
     }
 
-    func pick(avatar: Bool, load: @escaping @MainActor () async throws -> PickedMedia?) {
-        guard enabled, !busy, avatar ? canAvatar : allowFile else { return }
+    func pick(avatar: Bool, cover: Bool = false, instance: String? = nil, receive: ((Int64) -> Void)? = nil,
+              load: @escaping @MainActor () async throws -> PickedMedia?) {
+        guard enabled, !busy, canPick(avatar, instance) else { return }
+        receivedIcon = receive
         model.clearMessage()
         let id = UUID().uuidString
         let channel = model.timeline?.channel
@@ -355,7 +372,12 @@ nonisolated final class PickedMedia: Transferable, Sendable {
                 guard let file = try await load(), !(avatar && file.movie) else { throw CocoaError(.fileReadCorruptFile) }
                 let result = try await file.prepare()
                 guard request == id, !Task.isCancelled else { return }
-                var command: [String: Any] = ["kind": avatar ? "avatar" : "attach", "request": id, "path": result.path]
+                let kind = instance != nil ? "channel_icon" : cover ? "cover" : avatar ? "avatar" : "attach"
+                var command: [String: Any] = ["kind": kind, "request": id, "path": result.path]
+                if let instance {
+                    guard canPick(avatar, instance) else { finish(); return }
+                    command["instance"] = instance
+                }
                 if !avatar {
                     guard let channel, model.timeline?.channel.instance == channel.instance, model.draft.id == draft,
                           model.timeline?.access.upload == true else { finish(); return }
@@ -381,12 +403,16 @@ nonisolated final class PickedMedia: Transferable, Sendable {
 struct MediaPicker: View {
     @Environment(Model.self) private var model
     let avatar: Bool
+    var cover = false
+    var instance: String?
+    var receive: ((Int64) -> Void)?
     @State private var showing = false
     @State private var selection = [PhotosPickerItem]()
     @State private var draft: UUID?
     @State private var user: Int64?
     var body: some View {
-        Button(avatar ? "更换头像" : "照片或视频", systemImage: avatar ? "person.crop.circle" : "photo.on.rectangle") {
+        let label = instance != nil ? "选择频道图片" : cover ? "更换封面" : avatar ? "更换头像" : "照片或视频"
+        Button(label, systemImage: avatar && !cover && instance == nil ? "person.crop.circle" : "photo.on.rectangle") {
             draft = model.draft.id
             user = model.account?.id
             showing = true
@@ -400,7 +426,7 @@ struct MediaPicker: View {
             guard !chosen.isEmpty else { return }
             selection = []
             guard user == model.account?.id, avatar || draft == model.draft.id else { return }
-            model.files.pick(chosen, avatar: avatar)
+            model.files.pick(chosen, avatar: avatar, cover: cover, instance: instance, receive: receive)
         }
     }
 }

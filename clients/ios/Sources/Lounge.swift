@@ -124,12 +124,17 @@ private struct ChannelScreen: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button { info = true } label: {
-                    VStack(spacing: 1) {
+                    HStack(spacing: 7) {
+                        if let place, !place.direct, destination.topic == nil, place.iconUploadId != nil {
+                            ChannelMark(id: place.iconUploadId, emoji: place.avatar, size: 31, symbol: place.icon)
+                        }
+                        VStack(spacing: 1) {
                         Glyphs.label(destination.topic == nil ? place?.name ?? "频道" : "帖子详情")
                             .font(.headline).lineLimit(1)
                         if let place, let subtitle = subtitle(place) {
                             Text(subtitle).font(.caption).lineLimit(1)
                                 .foregroundStyle(model.room?.current == place.id ? Color.leaf : .secondary)
+                        }
                         }
                     }
                     .frame(maxHeight: 44).contentShape(.rect)
@@ -255,7 +260,7 @@ struct OccupantRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Avatar(name: peer.nickname, size: 36, asset: peer.portrait?.avatarAssetId,
-                       equipment: peer.portrait?.equipment, recipient: peer.id)
+                       equipment: peer.portrait?.equipment, recipient: peer.id, away: peer.away == true)
                 Button { expanded.toggle() } label: {
                     HStack {
                         Glyphs.label(peer.nickname).lineLimit(1)
@@ -268,7 +273,7 @@ struct OccupantRow: View {
                 ParticipantActions(member: peer)
             }
             if expanded, let q = peer.quality { Text(q.detail).font(.caption).foregroundStyle(.secondary) }
-        }
+        }.listRowBackground(peer.away == true ? Color.orange.opacity(0.13) : nil)
     }
 }
 
@@ -283,7 +288,7 @@ struct MemberList: View {
             HStack(spacing: 10) {
                 Avatar(name: peer.display, talking: model.talking.contains(peer.id),
                        asset: occupant?.portrait?.avatarAssetId ?? peer.avatarAssetId,
-                       equipment: occupant?.portrait?.equipment ?? peer.equipment, recipient: peer.userId)
+                       equipment: occupant?.portrait?.equipment ?? peer.equipment, recipient: peer.userId, away: occupant?.away == true)
                 NavigationLink {
                     PeerPage(session: peer.id)
                 } label: {
@@ -312,7 +317,7 @@ struct MemberList: View {
                     }.padding(.vertical, 5)
                 }.buttonStyle(.plain)
                 if let occupant { ParticipantActions(member: occupant) }
-            }
+            }.listRowBackground(occupant?.away == true ? Color.orange.opacity(0.13) : nil)
         }.listStyle(.plain)
     }
 }
@@ -333,13 +338,6 @@ private struct PeerPage: View {
                             if !member.location.isEmpty { Glyphs.label(member.location).font(.subheadline) }
                         }
                     }
-                    .foregroundStyle(Color.titleInk(member.equipment?.profileBackground?.first?.color) ?? .primary)
-                    .listRowBackground(DecorationReader(key: member.equipment?.profileBackground?.first?.art) { skin in
-                        ZStack {
-                            Color(uiColor: .secondarySystemGroupedBackground)
-                            if let skin { ArtworkView(art: skin.base, cover: true) }
-                        }
-                    })
                     if let title = member.equipment?.title?.first, title.text != nil {
                         LabeledContent("头衔") { TitlePlate(item: title) }
                     }
@@ -350,15 +348,7 @@ private struct PeerPage: View {
                     }
                 }
                 if let badges = member.equipment?.badges, !badges.isEmpty {
-                    Section("徽章") {
-                        ForEach(badges) { badge in
-                            if let text = badge.text {
-                                Label { Glyphs.label(text) } icon: {
-                                    Emblem(key: badge.art, size: 24)
-                                }
-                            }
-                        }
-                    }
+                    Section("徽章") { BadgeStrip(badges: badges) }
                 }
                 if let id = member.userId {
                     if member.id != room.session {
