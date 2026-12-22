@@ -230,6 +230,8 @@ impl Trace {
                 MediaAction::Attach { .. } => "upload_image",
                 MediaAction::Paste { .. } => "paste_image",
                 MediaAction::Avatar { .. } => "avatar",
+                MediaAction::ChannelIcon { .. } => "channel_icon",
+                MediaAction::Cover { .. } => "profile_cover",
                 MediaAction::Cosmetic { .. } => "upload_cosmetic",
                 MediaAction::Cancel { .. } => "cancel_upload",
                 MediaAction::Open { .. } => "preview",

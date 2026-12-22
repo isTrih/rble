@@ -38,6 +38,15 @@ pub enum MediaAction {
     Close {
         upload_id: i64,
     },
+    ChannelIcon {
+        request: String,
+        path: PathBuf,
+        instance: String,
+    },
+    Cover {
+        request: String,
+        path: Option<PathBuf>,
+    },
     Avatar {
         request: String,
         path: Option<PathBuf>,
@@ -101,6 +110,8 @@ pub enum MediaEvent {
         attachment: Option<Attachment>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cosmetic: Option<Box<ImportedCosmetic>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        icon_upload_id: Option<i64>,
     },
 }
 fn send(emit: &Emit, event: MediaEvent) {
@@ -110,7 +121,9 @@ fn done(emit: &Emit, request: String, result: Option<Output>) {
     let success = result.is_some();
     let mut attachment = None;
     let mut cosmetic = None;
+    let mut icon_upload_id = None;
     match result {
+        Some(Output::ChannelIcon(id)) => icon_upload_id = Some(id),
         Some(Output::Attachment(value)) => attachment = Some(value),
         Some(Output::Profile(user)) => emit(Update::Account { user }),
         Some(Output::Cosmetic(value)) => cosmetic = Some(value),
@@ -123,6 +136,7 @@ fn done(emit: &Emit, request: String, result: Option<Output>) {
             success,
             attachment,
             cosmetic,
+            icon_upload_id,
         },
     );
 }
@@ -143,6 +157,8 @@ pub(super) fn refused(action: MediaAction, emit: &Emit) {
         ),
         MediaAction::Attach { request, .. }
         | MediaAction::Paste { request, .. }
+        | MediaAction::ChannelIcon { request, .. }
+        | MediaAction::Cover { request, .. }
         | MediaAction::Avatar { request, .. }
         | MediaAction::Cosmetic { request, .. } => {
             done(emit, request, None);
@@ -182,6 +198,7 @@ impl Read {
 enum Output {
     Profile(Box<Identity>),
     Cosmetic(Box<ImportedCosmetic>),
+    ChannelIcon(i64),
     Attachment(Attachment),
 }
 async fn transfer(session: &Session, action: MediaAction) -> Result<Output> {
@@ -189,6 +206,18 @@ async fn transfer(session: &Session, action: MediaAction) -> Result<Output> {
         MediaAction::Cosmetic { path, .. } => Ok(Output::Cosmetic(Box::new(
             session.upload_cosmetic(path).await?,
         ))),
+        MediaAction::ChannelIcon { path, instance, .. } => Ok(Output::ChannelIcon(
+            session.upload_channel_icon(path, instance).await?.id,
+        )),
+        MediaAction::Cover { path, .. } => {
+            let upload = match path {
+                Some(path) => Some(session.upload_cover(path).await?.id),
+                None => None,
+            };
+            Ok(Output::Profile(Box::new(
+                session.select_cover(upload).await?,
+            )))
+        }
         MediaAction::Avatar { path, .. } => {
             let upload = match path {
                 Some(path) => Some(session.upload_picture(path, None).await?.id),
@@ -405,7 +434,7 @@ pub(super) async fn run(
                                 }
                                 (request,active)
                             },
-                            MediaAction::Avatar{request,..}|MediaAction::Cosmetic{request,..}=>(request,None),
+                            MediaAction::ChannelIcon{request,..}|MediaAction::Avatar{request,..}|MediaAction::Cover{request,..}|MediaAction::Cosmetic{request,..}=>(request,None),
                             _=>unreachable!(),
                         };
                         if pending.is_some() || request.is_empty() || request.len()>64 ||

@@ -85,6 +85,12 @@ fn step(app: MainWindow, dir: PathBuf, gallery: Gallery, index: u8, tries: u8) {
         let panel = gallery.borrow().as_ref().map(ComponentHandle::clone_strong);
         if matches!(index, 3 | 5 | 7 | 9) {
             assert!(!ui.get_viewer());
+            // Closing is posted after the native callback returns. A busy
+            // build machine may deliver the timer first on a throttled tick.
+            if panel.is_some() && tries > 0 {
+                step(app, dir, gallery, index, tries - 1);
+                return;
+            }
             assert!(
                 panel.is_none(),
                 "the closed viewer must release its surface"

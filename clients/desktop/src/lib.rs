@@ -24,8 +24,8 @@ pub use rble_core::admin::{
     plugin_file,
 };
 pub use rble_core::pictures::{
-    Artwork, BubbleTextBox, Decoration, DecorationKey, ImportedCosmetic, Motion, PastedPhoto,
-    Preview, bubble_layout,
+    Artwork, BubbleTextBox, Decoration, DecorationKey, FixedRegions, ImportedCosmetic, Motion,
+    PastedPhoto, Preview, SliceGrid, bubble_layout, frame_insets,
 };
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;
@@ -37,6 +37,8 @@ mod security;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use return_call::ReturnCall;
 mod session;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+mod slices;
 mod timeline;
 pub use find::MessageMatch;
 

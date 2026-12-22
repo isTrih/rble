@@ -50,6 +50,8 @@ pub struct Identity {
     pub profile_revision: i64,
     pub equipment: Value,
     pub avatar_asset_id: Option<i64>,
+    #[serde(default)]
+    pub cover_asset_id: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ConnectionRecord {
@@ -100,6 +102,8 @@ pub struct MemberCard {
     pub equipment: crate::Equipment,
     #[serde(default)]
     pub avatar_asset_id: Option<i64>,
+    #[serde(default)]
+    pub cover_asset_id: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Location {

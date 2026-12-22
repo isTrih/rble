@@ -26,8 +26,10 @@ export global Colors {
     out property <color> lilac: State.tint;
     out property <color> leaf: #107752;
     out property <color> base: #f3f5fb;
-    out property <color> rule: #e6eaf3;
-    out property <color> chat: #edf1fc;
+    out property <color> rule: #e1e6ee;
+    out property <color> chat: #f2f5f8;
+    out property <color> navigation: #edf1f7;
+    out property <color> directory: #ffffff;
     out property <color> outgoing: #d9e1ff;
     out property <color> warning: #c3394e;
 }
@@ -301,7 +303,18 @@ export component Preview inherits Image {
     init => { if self.wanted!="" { State.fetch(self.wanted); } }
     changed wanted => { if self.wanted!="" { State.fetch(self.wanted); } }
 }
+export component ChannelImage inherits Rectangle {
+    in property <string> upload;
+    in property <length> side:30px;
+    out property <bool> ready:thumb.source.width>0;
+    width:side;height:side;clip:true;border-radius:side*0.32;
+    thumb:=Preview {
+        key:root.upload!=""?"channel/"+root.upload:"";
+        width:parent.width;height:parent.height;image-fit:cover;
+    }
+}
 export component Avatar inherits Rectangle {
+    in property <bool> compact;
     in property <string> target;
     in property <bool> frozen;
     in property <string> picture;
@@ -310,6 +323,7 @@ export component Avatar inherits Rectangle {
     in property <length> side: 36px;
     in property <bool> mine;
     in property <bool> talking;
+    in property <bool> away;
     width: root.side; height: root.side;
     border-radius: root.side * 0.5;
     border-color: root.talking ? Colors.leaf : transparent;
@@ -320,11 +334,23 @@ export component Avatar inherits Rectangle {
         preview:=Ornament {frozen:root.frozen;key:root.worn.avatar!=""?root.worn.avatar:root.picture;cover:true;}
     }
     if !preview.ready: Rich {value:root.letter;size:root.side*0.44;width:root.side - 4px;centered:true;weight:650;ink:root.mine?Colors.iris:#177761;}
-    if root.worn.frame!="": Ornament {
+    if !root.compact && root.worn.frame!="": Ornament {
         key:root.worn.frame;contain:true;overflow:true;frozen:root.frozen;
         width:root.side*1.38;height:root.side*1.38;x:(root.side - self.width)/2;y:(root.side - self.height)/2;
     }
-    if !root.mine && root.target!="" && root.target!="0": TouchArea {
+    // Keep the portrait and frame visible. A separate crescent stays put during speech.
+    if root.away: Rectangle {
+        width:clamp(root.side*0.45,13px,24px);height:self.width;
+        x:root.width - self.width*0.86;y:root.height - self.height*0.88;
+        border-width:1.5px;border-color:white;border-radius:self.width/2;background:#ffb534;
+        Rectangle {
+            width:parent.width*0.51;height:self.width;border-radius:self.width/2;background:#632f06;
+            Rectangle {x:self.width*0.44;y:-1px;width:parent.width*0.87;height:self.width;border-radius:self.width/2;background:#ffb534;}
+        }
+    }
+    out property <bool> hovered:hit.has-hover;
+    hit:=TouchArea {
+        enabled:root.target!="" && root.target!="0";
         mouse-cursor:pointer;
         accessible-role:button;accessible-label:"查看成员资料";
         accessible-action-default=>{State.contact("card/"+root.target);}

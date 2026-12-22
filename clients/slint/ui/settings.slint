@@ -1,14 +1,14 @@
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { PreferencesNav, AudioSettings, DisplaySettings, Diagnostics } from "preferences.slint";
 import { Colors, Caption, Action, Field, H1, Rich, Tool, Avatar, Splitter } from "controls.slint";
-import { Identity, ProfileTip } from "identity.slint";
+import { Identity, ProfileAnchor, ProfileBanner } from "identity.slint";
 import { Ornament, BubbleCorner } from "ornaments.slint";
 import { State, ListRow } from "state.slint";
 
 component Profile inherits VerticalLayout {
     horizontal-stretch: 1;
     alignment: start;
-    spacing: 18px;
+    spacing: 14px;
     HorizontalLayout {
         height: 72px;
         spacing: 16px;
@@ -24,6 +24,18 @@ component Profile inherits VerticalLayout {
         Action {label:State.avatar-busy?"处理中…":"更换头像";enabled:!State.uploading && !State.avatar-busy;clicked=>{State.choose("avatar");}}
         if State.avatar!="": Action {label:"恢复默认";light:true;enabled:!State.avatar-busy && !State.uploading;clicked=>{State.file("clear-avatar","");}}
         if State.avatar-busy: Action {label:"取消";light:true;clicked=>{State.file("cancel","");}}
+    }
+    if State.media-ready: HorizontalLayout {
+        height:82px;spacing:16px;
+        ProfileBanner {width:205px;height:82px;border-radius:12px;banner:State.cover;}
+        VerticalLayout {
+            alignment:center;spacing:6px;
+            Caption {height:23px;text:"资料卡封面";font-weight:660;color:Colors.ink;}
+            HorizontalLayout {height:36px;spacing:6px;alignment:start;
+                if State.can-avatar: Action {label:"更换封面";enabled:!State.uploading && !State.avatar-busy;clicked=>{State.choose("cover");}}
+                if State.cover!="": Action {label:"恢复默认";light:true;enabled:!State.uploading && !State.avatar-busy;clicked=>{State.file("clear-cover","");}}
+            }
+        }
     }
     nick := Field { caption: "昵称"; value: State.nickname; }
     bio := Field { caption: "个人简介"; value: State.bio; placeholder: "写一句自我介绍"; }
@@ -78,9 +90,12 @@ component FittingRoom inherits Rectangle {
         Rectangle {
             width:272px;background:@linear-gradient(128deg,#dbe1ff,#eeeafd,#dcf4ef);
             clip:true;border-radius:15px;
-            if State.outfit.profile!="": Ornament {key:State.outfit.profile;cover:true;}
-            Avatar {x:13px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;
-                Tooltip {ProfileTip {labels:State.outfit;letter:State.initial;picture:State.avatar;name:State.nickname;detail:"@"+State.username+"  "+State.level;}}
+            if State.outfit.profile!="": Ornament {key:State.outfit.profile;}
+            Rectangle {width:parent.width - 18px;height:parent.height - 18px;clip:true;border-radius:9px;
+                background:State.outfit.profile-light-ink?#172134:white;
+                ProfileBanner {banner:State.cover;x:0px;width:71px;}}
+            Avatar {target:"self";x:13px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;
+                ProfileAnchor {active:parent.hovered;banner:State.cover;labels:State.outfit;letter:State.initial;picture:State.avatar;name:State.nickname;detail:"@"+State.username+"  "+State.level;}
             }
             Identity {x:87px;width:parent.width - 94px;name:State.nickname;labels:State.outfit;ink:State.outfit.profile!=""?State.outfit.profile-ink:#364964;}
         }
@@ -142,7 +157,7 @@ export component Settings inherits Rectangle {
             }
             if (State.panel!=2 || !State.fitting) && (State.panel!=5 || State.preferences-section!=1): Action {label:"刷新";light:true;enabled:State.panel!=2 || !State.applying;clicked=>{State.action("reload");}}
         }
-        if State.panel == 1: Profile {}
+        if State.panel == 1: ScrollView {horizontal-scrollbar-policy:always-off;Profile {}}
         if State.panel == 2 && State.wardrobe.length == 0: Caption { text: "暂时没有装扮，管理员发放的装扮会出现在这里。"; }
         if State.panel==2 && State.wardrobe.length>0: FittingRoom {}
         if State.panel == 2: ListView { for row in State.wardrobe: Item { data: row.item; art:row.art; earlier:row.earlier; later:row.later; } }

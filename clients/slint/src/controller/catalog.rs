@@ -29,7 +29,7 @@ const KINDS: [(&str, &str); 7] = [
     ("avatar", "头像"),
     ("avatar_frame", "头像框"),
     ("chat_bubble", "聊天气泡"),
-    ("profile_background", "资料卡背景"),
+    ("profile_background", "资料卡边框"),
     ("ui_background", "界面背景"),
 ];
 
@@ -394,8 +394,8 @@ impl Controller {
             return self.admin_error("请先修正样式 JSON");
         };
         if index == 0 {
-            if ui.get_catalog_kind() == 4 {
-                studio::fit_guides(&asset, &mut style);
+            if matches!(ui.get_catalog_kind(), 4 | 5) {
+                studio::fit_guides(&asset, &mut style, ui.get_catalog_kind() == 5);
                 ui.set_catalog_style(pretty(&style));
             }
             Catalog::picture(&ui, &asset);
@@ -552,7 +552,7 @@ impl Controller {
                     if *kind == "chat_bubble"
                         && let Some(asset) = json_object(&ui.get_catalog_asset())
                     {
-                        studio::fit_guides(&asset, &mut options);
+                        studio::fit_guides(&asset, &mut options, false);
                     }
                     ui.set_catalog_style(pretty(&options));
                     ui.set_catalog_title("".into());

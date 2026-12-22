@@ -206,3 +206,29 @@ pub fn store(server: &ServerAddress, token: Option<&str>) -> Result<()> {
         .map_err(|_| Error::Cache)?;
     ok.then_some(()).ok_or(Error::Cache)
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_chaozj_rble_Native_slices<'local>(
+    mut caller: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    data: jni::objects::JIntArray<'local>,
+    unit: f32,
+    width: f32,
+    height: f32,
+    output: jni::objects::JFloatArray<'local>,
+) -> i32 {
+    use crate::slices::{INPUT, OUTPUT, plan};
+    caller
+        .with_env(|env| -> JResult<i32> {
+            if data.len(env)? != INPUT || output.len(env)? < OUTPUT {
+                return Ok(0);
+            }
+            let mut buffer = [0; INPUT];
+            let mut result = [0.; OUTPUT];
+            env.get_int_array_region(&data, 0, &mut buffer)?;
+            let n = plan(&buffer, unit, width, height, &mut result);
+            env.set_float_array_region(&output, 0, &result[..n])?;
+            Ok(n as i32)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}

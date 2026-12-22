@@ -201,6 +201,36 @@ fn project(item: &Message, me: i64, at: &str) -> Post {
     if !post.simple {
         post.body = styled(&content.runs, &text);
     }
+    if let Some(invite) = content.runs.first().and_then(|r| r.assist.as_ref()) {
+        post.assist_id = invite.device.as_str().into();
+        post.assist_url = invite.url.as_str().into();
+    }
+    // Copy server-validated targets before presentation adds break points,
+    // substitutes a player caption, or escapes Markdown.
+    let mut urls = std::collections::HashSet::new();
+    let mut links = Vec::new();
+    for url in content
+        .runs
+        .iter()
+        .filter_map(|r| r.url.as_deref())
+        .chain(content.card.iter().filter_map(|c| c.url.as_deref()))
+    {
+        if url.is_empty() || !urls.insert(url) {
+            continue;
+        }
+        let mut label = url.chars().take(44).collect::<String>();
+        if label.len() < url.len() {
+            label.push('…');
+        }
+        links.push(ListRow {
+            key: url.into(),
+            title: format!("{}  {label}", links.len() + 1).into(),
+            ..Default::default()
+        });
+    }
+    if !links.is_empty() {
+        post.links = ModelRc::new(VecModel::from(links));
+    }
     post.plain = text.into();
     if let Some(card) = &content.card {
         post.card_title = format!(
@@ -472,7 +502,6 @@ pub fn clear(ui: &State) {
     ui.set_can_moderate(false);
     ui.set_pins_visible(false);
     ui.set_discard("".into());
-    ui.set_pending_link("".into());
     ui.set_older_cursor("".into());
     clear_position(ui);
     ui.set_voice_only(false);
@@ -558,6 +587,30 @@ mod tests {
             styled(&runs, "一起 出发吧\n正文"),
             StyledText::from_markdown("**一起 出发吧**  \n正文").unwrap()
         );
+    }
+
+    #[test]
+    fn copy_targets_are_verbatim_ordered_and_unique() {
+        let mut msg = plain();
+        let urls = [
+            "https://rble.example/aabcdefghijklm?x=1&n=2#p",
+            "tg://resolve?domain=rble",
+        ];
+        let c = msg.content.as_mut().unwrap();
+        c.runs = [urls[0], urls[0], urls[1]]
+            .into_iter()
+            .map(|url| Run {
+                text: "打开".into(),
+                url: Some(url.into()),
+                ..Default::default()
+            })
+            .collect();
+        let post = project(&msg, 2, "");
+        assert_eq!(post.plain, "打开打开打开");
+        assert_eq!(post.links.row_count(), 2);
+        for (i, target) in urls.into_iter().enumerate() {
+            assert_eq!(post.links.row_data(i).unwrap().key, target);
+        }
     }
 
     #[test]

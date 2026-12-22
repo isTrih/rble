@@ -98,16 +98,7 @@ fn paint_color(hex: &str) -> Option<slint::Color> {
 }
 pub fn title_paint(hex: &str) -> crate::TitlePaint {
     let ink = paint_color(hex).unwrap_or_else(|| slint::Color::from_argb_encoded(0xff383b8c));
-    let rgb = ink.as_argb_encoded();
-    let [r, g, b] = [16, 8, 0].map(|shift| {
-        let x = ((rgb >> shift) & 255) as f32 / 255.;
-        if x <= 0.04045 {
-            x / 12.92
-        } else {
-            ((x + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let luminance = relative_luminance(ink);
     let bg = if luminance >= 0.18 {
         0x000000
     } else if luminance <= 0.13 {
@@ -119,6 +110,18 @@ pub fn title_paint(hex: &str) -> crate::TitlePaint {
         ink,
         surface: slint::Color::from_argb_encoded(0xff00_0000 | bg),
     }
+}
+fn relative_luminance(ink: slint::Color) -> f32 {
+    let rgb = ink.as_argb_encoded();
+    let [r, g, b] = [16, 8, 0].map(|shift| {
+        let x = ((rgb >> shift) & 255) as f32 / 255.;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Prefer the exact catalog revision of a worn avatar. Only personal
@@ -178,6 +181,11 @@ pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
             },
         })
         .collect::<Vec<_>>();
+    let profile_ink = equipment
+        .get("profile_background")
+        .and_then(|v| v.first()?.color.as_deref())
+        .and_then(paint_color)
+        .unwrap_or(slint::Color::from_rgb_u8(54, 73, 100));
     Labels {
         all_titles: titles
             .iter()
@@ -190,11 +198,8 @@ pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
         avatar: first("avatar"),
         bubble: first("chat_bubble"),
         profile: first("profile_background"),
-        profile_ink: equipment
-            .get("profile_background")
-            .and_then(|v| v.first()?.color.as_deref())
-            .and_then(paint_color)
-            .unwrap_or(slint::Color::from_rgb_u8(54, 73, 100)),
+        profile_ink,
+        profile_light_ink: relative_luminance(profile_ink) >= 0.18,
         backdrop: first("ui_background"),
         all_badges: badges.join("  ·  ").into(),
         badge_art: ModelRc::new(VecModel::from(images)),
@@ -399,7 +404,7 @@ pub fn wardrobe(ui: &State, items: &[Grant], equipped: &[i64]) {
                 "title" => "头衔",
                 "badge" => "徽章",
                 "chat_bubble" => "聊天气泡",
-                "profile_background" => "资料卡背景",
+                "profile_background" => "资料卡边框",
                 "ui_background" => "界面背景",
                 _ => "装扮",
             };

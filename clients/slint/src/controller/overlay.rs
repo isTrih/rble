@@ -290,6 +290,7 @@ mod tests {
                 id: Some(4),
                 name: "A".into(),
                 avatar: String::new(),
+                icon_upload_id: None,
                 instance: instance.clone(),
                 depth: 0,
                 voice_only: false,
@@ -301,6 +302,7 @@ mod tests {
             name: "A".into(),
             instance: instance.clone(),
             avatar: String::new(),
+            icon_upload_id: None,
             mode: chat::Mode::Mixed,
             preview: chat::Preview {
                 can_browse: true,

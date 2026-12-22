@@ -3,8 +3,8 @@ import { TipBubble } from "hints.slint";
 import { Rail, MenuRow } from "sidebar.slint";
 import { Ornament, BadgeIcon } from "ornaments.slint";
 import { ListView, Slider, ScrollView } from "std-widgets.slint";
-import { Identity, ProfileTip } from "identity.slint";
-import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint, Splitter } from "controls.slint";
+import { Identity, ProfileAnchor } from "identity.slint";
+import { Colors, Caption, Action, Avatar, Rich, H1, Banner, Tool, Term, Hint, Splitter, ChannelImage } from "controls.slint";
 import { State, Member } from "state.slint";
 import { Library } from "library.slint";
 import { Settings } from "settings.slint";
@@ -22,11 +22,12 @@ component ConversationMark inherits Rectangle {
     width:side;height:side;border-radius:side/2;
     private property <int> tone:mod(abs(key),5);
     background:root.tone==0?#d8edff:root.tone==1?#e2e1fc:root.tone==2?#cbeee7:root.tone==3?#ffead5:#fae1ec;
-    if root.direct: Avatar {target:State.peer-id;side:root.side;letter:State.peer-initial;worn:State.peer-portrait;}
-    if !root.direct && root.avatar!="": Rich {
+    picture:=ChannelImage {upload:root.direct?"":State.destination-icon;side:root.side;border-radius:root.side/2;}
+    if root.direct: Avatar {away:State.peer-away;target:State.peer-id;side:root.side;letter:State.peer-initial;worn:State.peer-portrait;}
+    if !root.direct && !picture.ready && root.avatar!="": Rich {
         value:root.avatar;size:root.side*0.53;centered:true;width:root.width;height:root.height;
     }
-    if !root.direct && root.avatar=="": Image {
+    if !root.direct && !picture.ready && root.avatar=="": Image {
         width:root.side*0.49;height:self.width;image-fit:contain;
         colorize:root.tone==0?#1967a4:root.tone==1?#5351a0:root.tone==2?#157561:root.tone==3?#975616:#ad476e;
         source:root.restricted?@image-url("../../assets/lucide/lock-keyhole.svg"):
@@ -44,14 +45,14 @@ component AccountMenu inherits Rectangle {
     content:=VerticalLayout {
         padding:9px;spacing:2px;
         Rectangle {
-            height:84px;border-radius:13px;background:profile.has-hover?Colors.base:transparent;clip:true;
-            if State.own-style.backdrop!="": Ornament {key:State.own-style.backdrop;opacity:0.14;cover:true;}
-            Avatar {x:12px;side:51px;picture:State.avatar;letter:State.initial;worn:State.own-style;mine:true;}
-            Rectangle {x:49px;y:54px;width:14px;height:14px;border-radius:7px;border-width:2px;border-color:white;
+            height:84px;border-radius:13px;background:profile.has-hover?Colors.base:transparent;
+            if State.own-style.backdrop!="": Rectangle {clip:true;border-radius:13px;Ornament {key:State.own-style.backdrop;opacity:0.14;cover:true;}}
+            Avatar {x:12px;side:51px;picture:State.avatar;letter:State.initial;worn:State.own-style;mine:true;away:State.away;}
+            if !State.away: Rectangle {x:49px;y:54px;width:14px;height:14px;border-radius:7px;border-width:2px;border-color:white;
                 background:State.online?#1cb783:#d39a3b;}
             VerticalLayout {
                 x:76px;width:parent.width - 104px;alignment:center;spacing:4px;
-                Rich {height:24px;size:17px;weight:680;value:State.nickname;}
+                HorizontalLayout {height:24px;spacing:4px;Rich {size:17px;weight:680;value:State.nickname;horizontal-stretch:1;} if State.away: AwayTag {}}
                 Caption {height:20px;text:"@"+State.username+"  "+State.level;}
             }
             Image {x:parent.width - 25px;width:16px;height:16px;source:@image-url("../../assets/lucide/chevron-right.svg");colorize:Colors.subtle;}
@@ -79,7 +80,7 @@ component Person inherits Rectangle {
     private property <length> header-height:decorated?85px:65px;
     private property <length> badge-height:member.labels.badges.length * 22px;
     height:root.header-height + (expanded?73px+badge-height:1px);
-    background:expanded||touch.has-hover?#f1f3fc:transparent;
+    background:root.member.away?(expanded || touch.has-hover?#ffebbc:#fff3d9):expanded||touch.has-hover?#f1f3fc:transparent;
     border-radius:12px;
     touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:root.member.id>0?pointer:default;
         clicked=>{if root.member.id>0 {root.expanded=!root.expanded;}}
@@ -87,15 +88,15 @@ component Person inherits Rectangle {
     HorizontalLayout {
         y:0px;height:root.header-height;padding-left:10px;padding-right:10px;spacing:9px;
         Rectangle {width:35px;
-            Avatar {target:root.member.user-id+"";picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;
-                Tooltip {ProfileTip {labels:root.member.labels;name:root.member.name;letter:root.member.letter;picture:root.member.picture;
-                    detail:"@"+root.member.username+root.member.level;platform:root.member.platform;away:root.member.away;}}
+            Avatar {target:root.member.user-id+"";picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;away:root.member.away;
+                ProfileAnchor {active:parent.hovered;banner:root.member.mine?State.cover:"";labels:root.member.labels;name:root.member.name;letter:root.member.letter;picture:root.member.picture;
+                    detail:"@"+root.member.username+root.member.level;platform:root.member.platform;away:root.member.away;}
             }
         }
         VerticalLayout {
             horizontal-stretch:1;alignment:center;spacing:3px;
-            Identity {name:root.member.name;labels:root.member.labels;platform:root.member.platform;}
-            HorizontalLayout {height:18px;spacing:4px;
+            Identity {mention-id:root.member.mine?"":(root.member.user-id+"");name:root.member.name;labels:root.member.labels;platform:root.member.platform;}
+            HorizontalLayout {height:21px;spacing:4px;
                 if root.member.away: AwayTag {}
                 Rich {horizontal-stretch:1;value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;}
                 if State.member-quality && root.member.connection.grade>0: Text {
@@ -333,8 +334,8 @@ export component Lounge inherits Rectangle {
         background:#0d1e3014;
         TouchArea {clicked=>{State.account-menu=false;}}
         AccountMenu {
-            x:root.dock + 8px;
-            y:State.menu-from-top?11px:parent.height - self.height - 12px;
+            x:clamp(root.dock + 8px,12px,parent.width - self.width - 12px);
+            y:11px;
         }
     }
 }

@@ -1,7 +1,7 @@
 import { TextEdit, ListView, ScrollView } from "std-widgets.slint";
 import { LineEdit, CheckBox } from "inputs.slint";
 import { State, ListRow } from "state.slint";
-import { Action, Caption, Field, Colors, Tool, Hint, Rich } from "controls.slint";
+import { Action, Caption, Field, Colors, Tool, Hint, Rich, ChannelImage } from "controls.slint";
 
 component ChannelRow inherits Rectangle {
     in property <ListRow> entry;
@@ -57,8 +57,22 @@ export component ChannelAdmin inherits HorizontalLayout {
     if State.managed!="": ScrollView {
         VerticalLayout {
             padding-right:8px;spacing:13px;alignment:start;
+            HorizontalLayout {
+                height:54px;spacing:10px;alignment:start;
+                Rectangle {
+                    width:54px;border-radius:17px;background:#edf1fc;
+                    channel-image:=ChannelImage {side:54px;upload:State.channel-icon;}
+                    if !channel-image.ready: Rich {value:State.channel-avatar==""?"#":State.channel-avatar;size:22px;centered:true;}
+                    TouchArea {enabled:State.media-ready && !State.channel-icon-busy;mouse-cursor:pointer;clicked=>{State.choose("channel-icon");}}
+                }
+                Action {light:true;label:State.channel-icon-busy?"上传中…":State.channel-icon==""?"上传频道头像":"更换头像";
+                    enabled:State.media-ready && !State.channel-icon-busy && !State.uploading && !State.avatar-busy;
+                    clicked=>{State.choose("channel-icon");}}
+                if State.channel-icon!="": Action {label:"恢复图标";light:true;
+                    enabled:!State.channel-icon-busy;clicked=>{State.channel-icon="";}}
+            }
             HorizontalLayout {spacing:10px;
-                Field {caption:"头像";placeholder:"🎧";width:74px;value<=>State.channel-avatar;}
+                Field {caption:"备用图标";placeholder:"🎧";width:88px;value<=>State.channel-avatar;}
                 Field {caption:"频道昵称";value<=>State.channel-nick;placeholder:"留空使用原名";horizontal-stretch:1;}
             }
             Caption {text:"公告";}
@@ -69,7 +83,7 @@ export component ChannelAdmin inherits HorizontalLayout {
             HorizontalLayout {height:40px;
                 Action {label:"归档";danger:true;light:true;clicked=>{State.archive=State.managed;}}
                 Rectangle {horizontal-stretch:1;}
-                Action {label:"保存设置";primary:true;clicked=>{State.manage("save",State.managed);}}
+                Action {label:"保存设置";primary:true;enabled:!State.channel-icon-busy;clicked=>{State.manage("save",State.managed);}}
             }
         }
     }

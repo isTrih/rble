@@ -400,7 +400,6 @@ fn capture_when_ready(
                     username: "lark".into(),
                     location: "🇨🇳 广东·广州".into(),
                     muted: true,
-                    away: true,
                     mine: true,
                     level: "    Lv.7".into(),
                     ..Member::default()
@@ -418,6 +417,19 @@ fn capture_when_ready(
                     location: "🇨🇳 北京市".into(),
                     talking: true,
                     level: "    Lv.4".into(),
+                    ..Member::default()
+                },
+                Member {
+                    id: 3,
+                    user_id: 3,
+                    name: "远山".into(),
+                    letter: "远".into(),
+                    username: "hill".into(),
+                    location: "🇨🇳 广东·广州".into(),
+                    level: "    Lv.8".into(),
+                    away: true,
+                    muted: true,
+                    platform: "windows".into(),
                     ..Member::default()
                 },
             ])));
@@ -449,6 +461,53 @@ fn capture_when_ready(
             sample_chat(&ui);
             snapshot(&app, &directory.join("windows-room.png"))?;
             if std::env::var_os("RBLE_PREVIEW_LAYOUT").is_some() {
+                use slint::Model;
+                let lanes = ui.get_lanes();
+                let mut live = lanes.row_data(3).unwrap();
+                live.folded = true;
+                lanes.set_row_data(3, live.clone());
+                let mut other = lanes.row_data(5).unwrap();
+                let saved = other.clone();
+                other.folded = true;
+                other.count = 7;
+                other.people = ModelRc::new(VecModel::from(vec![
+                    Member {
+                        picture: "8/1".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        picture: "9/1".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        letter: "辰".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        picture: "7/1".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        picture: "6/1".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        letter: "禾".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        letter: "夜".into(),
+                        ..Default::default()
+                    },
+                ]));
+                lanes.set_row_data(5, other);
+                snapshot(&app, &directory.join("windows-folded.png"))?;
+                ui.set_channels_width(368);
+                snapshot(&app, &directory.join("windows-folded-wide.png"))?;
+                ui.set_channels_width(266);
+                live.folded = false;
+                lanes.set_row_data(3, live);
+                lanes.set_row_data(5, saved);
                 let apple = ui.get_apple();
                 ui.set_apple(true);
                 ui.set_dock_width(162);
@@ -457,10 +516,37 @@ fn capture_when_ready(
                 ui.set_dock_width(68);
                 ui.set_channels_width(266);
                 ui.set_apple(apple);
+                let hover = slint::LogicalPosition::new(515., 156.);
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerMoved { position: hover });
+                snapshot(&app, &directory.join("windows-mention-name.png"))?;
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
+                // Local synthetic values only. Never hand a demo action to the OS.
+                sample_links(&ui);
+                snapshot(&app, &directory.join("windows-links.png"))?;
+                preview_link(&app, &directory)?;
+                let mut example = sample_chat(&ui);
+                let content = example.messages[0].content.as_mut().unwrap();
+                content.runs[0].text = rble_desktop::links::UU_LABEL.into();
+                content.runs[0].assist = Some(rble_desktop::chat::RemoteInvite {
+                    device: "000000000".into(),
+                    code: String::new(),
+                    url: "https://rble.example/".into(),
+                });
+                example.pins.clear();
+                example.messages[0].pinned = false;
+                example.messages[1].quote = None;
+                example.channel.profile.announcement.clear();
+                crate::messages::display(&ui, &example, 1, &[]);
+                snapshot(&app, &directory.join("windows-assist.png"))?;
+                sample_chat(&ui);
+                ui.set_panel(1);
+                snapshot(&app, &directory.join("windows-profile.png"))?;
+                ui.set_panel(0);
                 ui.set_details(true);
                 snapshot(&app, &directory.join("windows-details.png"))?;
                 ui.set_details(false);
-                ui.set_away(true);
                 ui.set_card(crate::Member {
                     name: "远山".into(),
                     letter: "远".into(),
@@ -475,15 +561,37 @@ fn capture_when_ready(
                 ui.set_card_version("win-0.2.0(19)".into());
                 ui.set_card_open(true);
                 snapshot(&app, &directory.join("windows-member-card.png"))?;
+                let other = ui.get_card();
+                ui.set_card(crate::Member {
+                    name: ui.get_nickname(),
+                    letter: ui.get_initial(),
+                    mine: true,
+                    level: "Lv.7".into(),
+                    location: "广东·广州".into(),
+                    platform: "windows".into(),
+                    labels: crate::view::labels(&sample_equipment(1)),
+                    ..Default::default()
+                });
+                snapshot(&app, &directory.join("windows-own-card.png"))?;
+                ui.set_card(other);
+                let mut sample = ui.get_card();
+                sample.labels.profile = "45/1".into();
+                sample.labels.profile_ink = slint::Color::from_rgb_u8(61, 65, 164);
+                sample.picture = "9/1".into();
+                ui.set_card(sample);
+                snapshot(&app, &directory.join("windows-frame.png"))?;
+                ui.set_card_badges(true);
+                snapshot(&app, &directory.join("windows-badges.png"))?;
+                ui.set_card_badges(false);
                 ui.set_card_open(false);
-                ui.set_away(false);
+                ui.set_away(true);
                 ui.set_draft("周末见 👋 🥰 🎮 ❤️".into());
                 snapshot(&app, &directory.join("windows-editor.png"))?;
                 ui.set_draft("".into());
-                ui.set_menu_from_top(true);
                 ui.set_account_menu(true);
                 snapshot(&app, &directory.join("windows-menu.png"))?;
                 ui.set_account_menu(false);
+                ui.set_away(false);
                 let floating = overlay.global::<State>();
                 floating.set_painting(true);
                 floating.set_media_ready(true);
@@ -562,7 +670,7 @@ fn capture_when_ready(
                 println!("PASS floating participant avatar, member card and menu");
                 return Ok(());
             }
-            ui.set_update_version("0.2.0 · 预览版 18".into());
+            ui.set_update_version("0.2.0 · 预览版 19".into());
             ui.set_update_remembered(true);
             ui.set_update_note("下载和校验已完成。".into());
             ui.set_update_ready(true);
@@ -587,26 +695,7 @@ fn capture_when_ready(
             ui.set_details(true);
             snapshot(&app, &directory.join("windows-links-narrow.png"))?;
             ui.set_details(false);
-            // Route a real click through the message context menu and StyledText.
-            // This stops at the preview dialog and never calls an OS URL handler.
-            if std::env::var_os("RBLE_PREVIEW_POINTER").is_some() {
-                use slint::platform::{PointerEventButton, WindowEvent};
-                let position = slint::LogicalPosition::new(472., 193.);
-                let button = PointerEventButton::Left;
-                app.window()
-                    .dispatch_event(WindowEvent::PointerMoved { position });
-                app.window()
-                    .dispatch_event(WindowEvent::PointerPressed { position, button });
-                app.window()
-                    .dispatch_event(WindowEvent::PointerReleased { position, button });
-                assert_eq!(
-                    ui.get_pending_link(),
-                    "https://rble.example/guide?lang=zh&section=voice"
-                );
-                snapshot(&app, &directory.join("windows-confirm.png"))?;
-                ui.set_pending_link("".into());
-                app.window().dispatch_event(WindowEvent::PointerExited);
-            }
+            preview_link(&app, &directory)?;
             sample_images(&app, &directory)?;
             if std::env::var_os("RBLE_PREVIEW_CHAT_ONLY").is_some() {
                 return Ok(());
@@ -840,9 +929,8 @@ fn settings_navigation(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     let window = app.window();
-    let size = window.size().to_logical(window.scale_factor());
     let ui = app.global::<State>();
-    let rail = (ui.get_dock_width() + ui.get_channels_width()) as f32;
+    let dock = ui.get_dock_width() as f32;
     let weak = app.as_weak();
     ui.on_open(move |panel| {
         if let Some(app) = weak.upgrade() {
@@ -872,8 +960,12 @@ fn settings_navigation(
     for connected in [false, true] {
         ui.set_connected(connected);
         window.take_snapshot()?;
-        click(rail - 32., size.height - 36.);
-        assert_eq!(ui.get_panel(), 5, "settings gear");
+        click(dock / 2., if ui.get_apple() { 75. } else { 39. });
+        assert!(ui.get_account_menu());
+        let extra = u8::from(ui.get_media_ready()) + u8::from(ui.get_can_admin());
+        click(dock + 88., 204. + f32::from(extra) * 45.);
+        assert!(!ui.get_account_menu());
+        assert_eq!(ui.get_panel(), 5, "settings from avatar menu");
         for (y, panel) in [(87., 1), (132., 2), (350., 3), (395., 4), (196., 5)] {
             click(148., y);
             assert_eq!(ui.get_panel(), panel, "settings tab");
@@ -881,13 +973,6 @@ fn settings_navigation(
         let back = if ui.get_apple() { 86. } else { 30. };
         click(back, 30.);
         assert_eq!(ui.get_panel(), 0, "return arrow");
-        click(100., size.height - 36.);
-        assert!(ui.get_account_menu());
-        click(140., size.height - 150.);
-        assert!(!ui.get_account_menu());
-        assert_eq!(ui.get_panel(), 5, "account menu");
-        click(back, 30.);
-        assert_eq!(ui.get_panel(), 0);
         window.dispatch_event(WindowEvent::KeyPressed {
             text: Key::Control.into(),
         });
@@ -915,7 +1000,7 @@ fn settings_navigation(
     }
     ui.set_draft(old);
     window.dispatch_event(WindowEvent::PointerExited);
-    println!("PASS settings gear, menu, shortcuts and tabs with and without voice");
+    println!("PASS avatar menu, settings shortcuts and tabs with and without voice");
     Ok(())
 }
 
@@ -1336,7 +1421,6 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
                 ui.invoke_file("open".into(),post.files.row_data(1).unwrap().key);
             }
             34 if ui.get_viewer() && ui.get_viewing() && ui.get_video()=>{
-                assert!(ui.get_pending_link().is_empty());
                 ui.invoke_file("play".into(),"".into());
                 ui.invoke_file("close".into(),"".into());
                 ui.invoke_file("open".into(),last().unwrap().files.row_data(1).unwrap().key);
@@ -1360,7 +1444,7 @@ pub fn smoke(app: &MainWindow, login: &LoginWindow) -> std::io::Result<Option<Ti
             }
             50 if ui.get_viewer() && ui.get_viewing() && ui.get_full_image().size().width>0=>{
                 capture("image");
-                assert!(!ui.get_video() && ui.get_pending_link().is_empty());
+                assert!(!ui.get_video());
                 ui.invoke_file("choose".into(),"".into());
                 let place=ui.get_destinations().iter().find(|p|p.subtitle=="频道").unwrap();
                 ui.invoke_file("forward".into(),place.key);
@@ -2111,6 +2195,22 @@ fn sample_badges(ui: &State) -> Result<(), Box<dyn std::error::Error>> {
         <rect x="1" y="2" width="92" height="28" rx="14" fill="#fbe3a0"/>
         <path fill="#d88e20" d="M22 4l4 8h9l-7 6 2 9-8-5-8 5 2-9-7-6h9zM43 10h39v4H43zm0 8h26v4H43z"/>
         </svg>"##)?;
+    let frame = slint::Image::load_from_svg_data(br##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="480">
+        <rect x="23" y="23" width="354" height="434" rx="32" fill="none" stroke="#7876d8" stroke-width="13"/>
+        <rect x="23" y="23" width="354" height="434" rx="32" fill="none" stroke="#b4b7ff" stroke-width="6"/>
+        <g fill="#ffde8a" stroke="#655bad" stroke-width="4">
+          <path d="M40 8L49 29L70 38L49 47L40 68L31 47L10 38L31 29Z"/>
+          <path d="M360 412L369 433L390 442L369 451L360 472L351 451L330 442L351 433Z"/>
+          <path d="M157 9L182 23L200 4L218 23L243 9L233 46L167 46Z"/>
+          <path d="M187 456Q153 432 150 452T189 466Q200 479 211 466Q252 475 250 452T213 456Q199 440 187 456Z"/>
+        </g>
+        <g fill="#9380ea" stroke="white" stroke-width="4">
+          <circle cx="23" cy="240" r="14"/><circle cx="377" cy="240" r="14"/>
+          <circle cx="352" cy="34" r="12"/><circle cx="46" cy="447" r="12"/>
+        </g>
+        </svg>"##)?;
+    // Production artwork is decoded RGBA. Rasterize this SVG once before sampling patches.
+    let frame = slint::Image::from_rgba8_premultiplied(frame.to_rgba8_premultiplied().unwrap());
     let images = ["🏆", "🌟", "🎧", "💎", "🪐"].map(|emoji| {
         crate::view::pieces(emoji.into())
             .row_data(0)
@@ -2121,6 +2221,7 @@ fn sample_badges(ui: &State) -> Result<(), Box<dyn std::error::Error>> {
     ui.on_skin(move |key, _| {
         let still = match key.as_str() {
             "1/1" => wide.clone(),
+            "45/1" => frame.clone(),
             "3/1" => images[0].clone(),
             "6/1" => images[1].clone(),
             "7/1" => images[2].clone(),
@@ -2129,7 +2230,27 @@ fn sample_badges(ui: &State) -> Result<(), Box<dyn std::error::Error>> {
             _ => return Default::default(),
         };
         crate::Skin {
+            frame_outset: 16,
             base: crate::ArtworkLayer {
+                hollow: key == "45/1",
+                cuts: if key == "45/1" {
+                    crate::media::ornaments::grid_cuts(
+                        [72; 4],
+                        [400, 480],
+                        None,
+                        rble_desktop::FixedRegions {
+                            corners: [true; 4],
+                            edges: [
+                                Some([300, 700]),
+                                Some([400, 600]),
+                                Some([280, 720]),
+                                Some([400, 600]),
+                            ],
+                        },
+                    )
+                } else {
+                    Default::default()
+                },
                 still,
                 zoom: 1.,
                 alpha: 1.,
@@ -2368,6 +2489,36 @@ fn sample_images(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::
     Ok(())
 }
 
+fn preview_link(app: &MainWindow, directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var_os("RBLE_PREVIEW_POINTER").is_none() {
+        return Ok(());
+    }
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let ui = app.global::<State>();
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(slint::SharedString::default()));
+    let callback = opened.clone();
+    ui.on_launch(move |target| *callback.borrow_mut() = target);
+    let position = slint::LogicalPosition::new(475., 165.);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    for button in [PointerEventButton::Left, PointerEventButton::Right] {
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(
+            opened.borrow().as_str(),
+            "https://rble.example/guide?lang=zh&section=voice"
+        );
+    }
+    snapshot(app, &directory.join("windows-link-menu.png"))?;
+    let text = slint::platform::Key::Escape.into();
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text });
+    app.window().dispatch_event(WindowEvent::PointerExited);
+    Ok(())
+}
+
 fn sample_links(ui: &State) {
     use rble_desktop::chat::{Content, Run};
     let mut page = sample_chat(ui);
@@ -2507,6 +2658,7 @@ fn sample_chat(ui: &State) -> rble_desktop::chat::Snapshot {
     ];
     let snapshot = Snapshot {
         channel: Channel {
+            icon_upload_id: None,
             id: 1,
             instance: String::new(),
             profile: Profile {

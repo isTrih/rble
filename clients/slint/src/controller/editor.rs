@@ -100,6 +100,7 @@ fn format(text: &mut String, mut range: Range<usize>, op: &str) -> Option<EditRa
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) aliases: Aliases,
+    pub(super) reply_prefix: Option<String>,
     sequence: u32,
     query: Option<String>,
     people: Vec<Choice>,
@@ -123,8 +124,37 @@ impl Editor {
         ui.set_recipient_query("".into());
     }
     pub(super) fn reset(&mut self, ui: &State) {
+        self.reply_prefix = None;
         self.aliases = Aliases::default();
         self.dismiss(ui);
+    }
+    pub(super) fn reply_to(&mut self, ui: &State, target: Option<(i64, &str)>) {
+        let mut draft = ui.get_draft().to_string();
+        if let Some(prefix) = self.reply_prefix.take()
+            && draft.starts_with(&prefix)
+        {
+            draft.drain(..prefix.len());
+        }
+        if let Some((id, name)) = target
+            && id > 0
+            && !name.is_empty()
+            && !ui.get_direct()
+        {
+            let token = chat::Mention::Member(id).token();
+            if !self.aliases.wire(draft.clone()).contains(&token) {
+                let alias = self.aliases.bind(name, &token);
+                let prefix = format!("{alias} ");
+                if prefix.chars().count() + draft.chars().count() <= 4000 {
+                    draft.insert_str(0, &prefix);
+                    self.reply_prefix = Some(prefix);
+                }
+            }
+        }
+        if let Ok(end) = i32::try_from(draft.len()) {
+            ui.set_draft(draft.into());
+            ui.set_reply_cursor(end);
+            ui.set_reply_focus(ui.get_reply_focus().wrapping_add(1));
+        }
     }
     pub(super) fn restore(&mut self, ui: &State, content: &chat::Content) {
         self.reset(ui);
@@ -224,8 +254,10 @@ impl Controller {
         }
         self.editor.dismiss(&ui);
         self.card_request = self.card_request.wrapping_add(1);
+        ui.set_card_badges(false);
         ui.set_card_id(member.to_string().into());
         ui.set_card_version("".into());
+        ui.set_card_cover("".into());
         ui.set_card(Default::default());
         ui.set_card_open(true);
         ui.set_card_loading(self.desktop.dispatch(Command::MemberCard {
@@ -235,6 +267,10 @@ impl Controller {
     }
 
     pub fn contact(&mut self, key: &str) {
+        if key == "card/self" {
+            self.show_card(self.account_id);
+            return;
+        }
         if let Some(member) = key
             .strip_prefix("card/")
             .and_then(|s| s.parse::<i64>().ok())
@@ -337,6 +373,33 @@ impl Controller {
         let mut text = ui.get_draft().to_string();
         let mut range = span(&text, selection.anchor, selection.cursor);
         let changed = match op {
+            "member" if ui.get_can_mention() => {
+                let Some(id) = value
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|&n| n > 0 && n != self.account_id)
+                else {
+                    return;
+                };
+                let name = ui.get_mention_name();
+                if name.is_empty() {
+                    return;
+                }
+                // Reuse the exact same aliases and server-side ACLs as the @ picker.
+                // A slash, emoji or a second user with the same name cannot change the ID.
+                let token = chat::Mention::Member(id).token();
+                let alias = self.editor.aliases.bind(&name, &token);
+                if let Some(term) = tag(&text, &range) {
+                    range.start -= term.len() + 1;
+                }
+                let space = if text[..range.start].ends_with(|c: char| c.is_ascii_alphanumeric()) {
+                    " "
+                } else {
+                    ""
+                };
+                self.editor.dismiss(&ui);
+                replace(&mut text, range, &format!("{space}{alias} "))
+            }
             "choose" => {
                 let Some(term) = tag(&text, &range) else {
                     return;

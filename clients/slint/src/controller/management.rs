@@ -100,8 +100,10 @@ fn bind(window: &AdminWindow) {
     super::catalog::bind_editor(&ui);
     ui.on_skin(media::ornaments::get);
     ui.on_load_skin(media::ornaments::request);
+    ui.on_picture(media::picture);
+    ui.on_fetch(media::fetch);
     ui.on_choose(|kind| {
-        if kind == "cosmetic" {
+        if matches!(kind.as_str(), "cosmetic" | "channel-icon") {
             media::choose(kind)
         }
     });
@@ -149,6 +151,7 @@ impl Controller {
         let dst = window.global::<State>();
         dst.set_host(src.get_host());
         dst.set_nickname(src.get_nickname());
+        dst.set_cover(src.get_cover());
         dst.set_media_ready(src.get_media_ready());
         dst.set_avatar_busy(src.get_avatar_busy());
         dst.set_uploading(src.get_uploading());
@@ -266,6 +269,8 @@ impl Controller {
             let p = &c.profile;
             p.nickname != ui.get_channel_nick().as_str()
                 || p.avatar != ui.get_channel_avatar().as_str()
+                || ui.get_channel_icon_busy()
+                || c.icon_upload_id != ui.get_channel_icon().parse::<i64>().ok()
                 || p.announcement != ui.get_channel_notice().as_str()
                 || p.description != ui.get_channel_description().as_str()
                 || (p.mode == rble_desktop::chat::Mode::VoiceOnly) != ui.get_channel_voice_only()

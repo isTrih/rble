@@ -196,3 +196,80 @@ export component GlyphGuide inherits Rectangle {
         }
     }
 }
+
+// Each edge has its own pair of orange handles. Store positions relative
+// to the perpendicular guides so a replacement image keeps the same motif.
+component LockedEdge inherits Rectangle {
+    in property <StudioDesign> design;
+    in property <float> scale;
+    in property <int> side;
+    private property <bool> vertical:mod(side,2)==1;
+    private property <int> first:design.fixed[4+2*side];
+    private property <int> last:design.fixed[5+2*side];
+    private property <length> inset:design.insets[side]*scale*1px;
+    private property <length> offset:design.insets[vertical?0:3]*scale*1px;
+    private property <length> span:max(1px,(vertical?self.height:self.width) - offset - design.insets[vertical?2:1]*scale*1px);
+    private property <length> cross:side<2?(side==0?0px:self.width - inset):(side==2?self.height - inset:0px);
+    if root.first>0: Rectangle {
+        x:root.vertical?root.cross:root.offset+root.span*root.first/1000;
+        y:root.vertical?root.offset+root.span*root.first/1000:root.cross;
+        width:root.vertical?root.inset:root.span*(root.last - root.first)/1000;
+        height:root.vertical?root.span*(root.last - root.first)/1000:root.inset;
+        background:#ffa12665;border-width:1px;border-color:#db7700;
+    }
+    for i in 2: Rectangle {
+        visible:root.first>0;
+        private property <int> pos:i==0?root.first:root.last;
+        private property <length> along:root.offset+root.span*self.pos/1000;
+        x:(root.vertical?root.cross+root.inset/2:self.along) - 9px;
+        y:(root.vertical?self.along:root.cross+root.inset/2) - 9px;
+        width:18px;height:18px;
+        Rectangle {
+            width:handle.has-hover || handle.pressed?14px:11px;height:self.width;
+            background:#e37508;border-radius:self.width/2;border-width:2px;border-color:white;
+        }
+        if handle.has-hover || handle.pressed: Rectangle {
+            width:54px;height:22px;border-radius:6px;background:#4b300a;
+            x:root.vertical?(root.side==3?20px:-56px):-18px;
+            y:root.vertical?-2px:root.side==0?20px:-24px;
+            Text {text:(i==0?root.first:root.last)/10+"%";color:white;horizontal-alignment:center;vertical-alignment:center;font-size:12px;}
+        }
+        handle:=TouchArea {
+            enabled:root.first>0 && !State.catalog-busy && !State.catalog-uploading && State.catalog-confirm=="";
+            mouse-cursor:root.vertical?MouseCursor.ns-resize:MouseCursor.ew-resize;
+            private property <length> anchor;
+            private property <int> initial;
+            pure function point()->length {
+                return root.vertical?self.absolute-position.y+self.mouse-y:self.absolute-position.x+self.mouse-x;
+            }
+            pointer-event(e)=>{
+                if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                    self.anchor=self.point();self.initial=parent.pos;
+                }
+            }
+            moved=>{
+                if self.pressed {
+                    let n=round(self.initial + (self.point() - self.anchor)*1000/root.span);
+                    let lo=i==0?clamp(n,1,root.last - 1):root.first;
+                    let hi=i==1?clamp(n,root.first+1,999):root.last;
+                    if lo!=root.first || hi!=root.last {State.catalog-action("tune:lock."+(4+root.side),"["+lo+","+hi+"]");}
+                }
+            }
+        }
+    }
+}
+
+export component RegionGuides inherits Rectangle {
+    in property <StudioDesign> design;
+    in property <float> scale;
+    for i in 4: Rectangle {
+        visible:root.design.fixed[i]==1;
+        private property <bool> left:i==0 || i==3;
+        width:root.design.insets[self.left?3:1]*root.scale*1px;
+        height:root.design.insets[i<2?0:2]*root.scale*1px;
+        x:self.left?0px:root.width - self.width;
+        y:i<2?0px:root.height - self.height;
+        background:#00b79845;
+    }
+    for i in 4: LockedEdge {side:i;design:root.design;scale:root.scale;}
+}

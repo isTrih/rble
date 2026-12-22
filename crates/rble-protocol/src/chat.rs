@@ -154,6 +154,15 @@ pub struct VideoLink {
     pub label: String,
 }
 
+/// Derived locally from a complete, literal remote assistance invitation.
+/// Never deserialize these actions from messages or bots.
+#[derive(Clone, Serialize, PartialEq, Eq)]
+pub struct RemoteInvite {
+    pub device: String,
+    pub code: String,
+    pub url: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Run {
@@ -174,6 +183,8 @@ pub struct Run {
     pub url: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub player: Option<VideoLink>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub assist: Option<RemoteInvite>,
 }
 
 /// Pixel dimensions of the confirmed image, after orientation and compression.

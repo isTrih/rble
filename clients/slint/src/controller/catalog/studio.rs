@@ -2,9 +2,11 @@
 //! rules. A changed key cannot display an unrelated cached or local layer.
 use super::{json_object, text};
 use crate::{
-    ArtworkLayer, Skin, State, StudioArt, StudioDesign, StudioInput, media::ornaments::cuts, view,
+    ArtworkLayer, Skin, State, StudioArt, StudioDesign, StudioInput,
+    media::ornaments::{grid_cuts, region_values},
+    view,
 };
-use rble_desktop::{Artwork, BubbleTextBox, bubble_layout};
+use rble_desktop::{Artwork, BubbleTextBox, FixedRegions, bubble_layout, frame_insets};
 use serde_json::Value;
 use slint::{Model, ModelRc, SharedString, VecModel};
 
@@ -119,7 +121,23 @@ pub(super) fn set_glyph(
 
 // A replacement image can be smaller than the old caps. Keep the valid
 // axis and all unrelated metadata (including the independent text padding).
-pub(super) fn fit_guides(asset: &Value, style: &mut Value) {
+pub(super) fn guides(asset: &Value, style: &Value, profile: bool) -> [u16; 4] {
+    edges(&style["insets"]).unwrap_or_else(|| {
+        if profile {
+            frame_insets([dimension(asset, "width"), dimension(asset, "height")])
+        } else {
+            [0; 4]
+        }
+    })
+}
+pub(super) fn locks(style: &Value) -> Result<FixedRegions, &'static str> {
+    if style["fixed_regions"].is_null() {
+        return Ok(FixedRegions::default());
+    }
+    serde_json::from_value(style["fixed_regions"].clone())
+        .map_err(|_| "请检查四角和四条边的固定范围")
+}
+pub(super) fn fit_guides(asset: &Value, style: &mut Value, profile: bool) {
     let Some(mut caps) = edges(&style["insets"]) else {
         return;
     };
@@ -131,6 +149,9 @@ pub(super) fn fit_guides(asset: &Value, style: &mut Value) {
         }
     }
     style["insets"] = serde_json::json!(caps);
+    if profile {
+        return;
+    }
     let cell = glyph(asset, style);
     let _ = set_glyph(asset, style, cell);
 }
@@ -146,15 +167,26 @@ pub(super) fn validate(asset: &Value, style: &Value, kind: i32) -> Result<(), &'
     if kind == 5 && style.get("text_color").is_some() && !hex(text(style, "text_color")) {
         return Err("资料卡文字色请使用 #RRGGBB 或 #RRGGBBAA");
     }
-    if kind == 4 {
-        let [t, r, b, l] = edges(&style["insets"])
-            .ok_or("九宫格需要上、右、下、左四个非负整数")?
-            .map(u32::from);
-        if !asset.is_null()
-            && (t + b >= dimension(asset, "height") || l + r >= dimension(asset, "width"))
-        {
-            return Err("九宫格边距超出原图，请给中心保留至少 1 像素");
+    if matches!(kind, 4 | 5) && !asset.is_null() {
+        let size = [dimension(asset, "width"), dimension(asset, "height")];
+        if (kind == 4 || !style["insets"].is_null()) && edges(&style["insets"]).is_none() {
+            return Err("请填写上、右、下、左四个非负整数");
         }
+        let caps = guides(asset, style, kind == 5);
+        if !FixedRegions::default().fits(size, caps) {
+            return Err("切线超出原图，请给中心保留至少 1 像素");
+        }
+        if !locks(style)?.fits(size, caps) {
+            return Err("开启的边要有厚度，固定段两端各留至少 1 像素可拉伸区域");
+        }
+        if kind == 5
+            && !style["frame_outset"].is_null()
+            && !style["frame_outset"].as_u64().is_some_and(|n| n <= 48)
+        {
+            return Err("边框外伸范围为 0 到 48 像素");
+        }
+    }
+    if kind == 4 {
         if !style["text_box"].is_null() && glyph(asset, style).is_none() {
             return Err("请把「字」放在气泡原图内");
         }
@@ -233,7 +265,8 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
     let focus = slot(&asset, &style, input.slot);
     let w = dimension(focus, "width") as i32;
     let h = dimension(focus, "height") as i32;
-    let guides = edges(&style["insets"]).unwrap_or_default();
+    let guides = guides(&asset, &style, input.kind == 5);
+    let fixed = locks(&style).unwrap_or_default();
     let padding = edges(&style["padding"]).unwrap_or_default();
     let size = [dimension(&asset, "width"), dimension(&asset, "height")];
     let cell = glyph(&asset, &style);
@@ -253,8 +286,8 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
     };
     let colors = style["gradient"].as_array();
     let layers = style["layers"].as_array().map_or(0, |v| v.len().min(4));
-    let slices = if input.kind == 4 {
-        cuts(guides, size, scale)
+    let slices = if matches!(input.kind, 4 | 5) {
+        grid_cuts(guides, size, (input.kind == 4).then_some(scale), fixed)
     } else {
         Default::default()
     };
@@ -280,6 +313,7 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
         fade_to: shade(colors.and_then(|c| c.last())),
         playable,
         loaded_motion: playable,
+        frame_outset: style["frame_outset"].as_u64().unwrap_or(16).min(48) as i32,
     };
     let render = &focus["render"];
     let mut raw = raw(&input, focus);
@@ -306,6 +340,9 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
         dx: render["offset_x"].as_f64().unwrap_or_default().round() as i32,
         dy: render["offset_y"].as_f64().unwrap_or_default().round() as i32,
         insets: list(guides.map(i32::from).to_vec()),
+        fixed: region_values(fixed),
+        lock_count: (fixed.corners.iter().filter(|v| **v).count()
+            + fixed.edges.iter().flatten().count()) as i32,
         padding: list(padding.map(i32::from).to_vec()),
         ink: ink.into(),
         link: link.into(),

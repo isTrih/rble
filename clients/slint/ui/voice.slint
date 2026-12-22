@@ -9,17 +9,17 @@ component Participant inherits Rectangle {
     in property <Member> person;
     height:34px;
     Rectangle {
-        height:32px;
+        height:32px;border-radius:9px;background:root.person.away?#fff0ce:transparent;
         HorizontalLayout {
             padding-left:5px;padding-right:4px;spacing:5px;
             Rectangle {
                 width:28px;
                 Avatar {side:28px;mine:root.person.mine;letter:root.person.letter;
                     target:root.person.user-id+"";picture:root.person.picture;worn:root.person.labels;
-                    talking:root.person.talking;frozen:true;}
+                    talking:root.person.talking;away:root.person.away;frozen:true;}
             }
             Rich {value:root.person.name;size:14px;weight:580;horizontal-stretch:1;}
-            if root.person.away: AwayTag {}
+            if root.person.away: AwayTag {compact:root.person.can-moderate;}
             if root.person.mine && !root.person.away: Caption {text:"我";font-size:11px;}
             if root.person.platform!="": DeviceMark {platform:root.person.platform;}
             VoiceSignal {person:root.person;}

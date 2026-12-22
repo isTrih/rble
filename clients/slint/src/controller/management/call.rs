@@ -253,6 +253,7 @@ mod tests {
             id: Some(1),
             name: "Test".into(),
             avatar: String::new(),
+            icon_upload_id: None,
             instance: "one".into(),
             mode: rble_desktop::chat::Mode::Mixed,
             preview: Default::default(),

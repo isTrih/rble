@@ -43,6 +43,7 @@ pub struct Navigation {
     pub id: Option<u32>,
     pub name: String,
     pub avatar: String,
+    pub icon_upload_id: Option<i64>,
     pub instance: String,
     pub depth: u8,
     pub voice_only: bool,
@@ -73,6 +74,7 @@ fn navigation(lanes: &[Lane], directory: Option<&Directory>) -> Vec<Navigation> 
                     .filter(|n| !n.is_empty())
                     .unwrap_or(&c.name)
                     .clone(),
+                icon_upload_id: info.and_then(|v| v.icon_upload_id),
                 avatar: info.map(|v| v.avatar.clone()).unwrap_or_default(),
                 instance: info.map(|v| v.instance.clone()).unwrap_or_default(),
                 voice_only: info.is_some_and(|v| v.mode == Mode::VoiceOnly),
@@ -87,6 +89,7 @@ fn navigation(lanes: &[Lane], directory: Option<&Directory>) -> Vec<Navigation> 
                 id: None,
                 name: section.title.clone(),
                 avatar: String::new(),
+                icon_upload_id: None,
                 instance: String::new(),
                 depth: 0,
                 voice_only: false,
@@ -809,6 +812,7 @@ mod tests {
                     name: String::new(),
                     instance: id.to_string(),
                     avatar: "🎙️".into(),
+                    icon_upload_id: None,
                     nickname: format!("房间 {id}"),
                     mode: Mode::VoiceOnly,
                 })

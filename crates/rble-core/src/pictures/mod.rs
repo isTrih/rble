@@ -1,6 +1,9 @@
 //! Local file preparation and verified, bounded previews. The relay and the
 //! account API are never in the media byte path. All decoding runs off audio.
 mod cache;
+
+mod slices;
+pub use slices::{FixedRegions, SliceGrid, frame_insets};
 mod cosmetic;
 pub use cosmetic::ImportedCosmetic;
 pub use rble_protocol::bubble::{BubbleTextBox, bubble_layout};
@@ -123,35 +126,49 @@ fn workspace(_path: &Path) -> Result<TempDir> {
     Ok(tempfile::tempdir()?)
 }
 
-fn prepare(path: &Path, avatar: bool) -> Result<Picture> {
+fn prepare(path: &Path, purpose: Purpose) -> Result<Picture> {
     let file = File::open(path)?;
     let info = file.metadata()?;
     if !info.is_file() || !(1..=32 * MIB).contains(&info.len()) {
         return Err(invalid());
     }
     let picture = decode(BufReader::new(file), None)?;
-    prepare_image(picture, workspace(path)?, avatar)
+    prepare_image(picture, workspace(path)?, purpose)
 }
 
-fn prepare_image(picture: DynamicImage, dir: TempDir, avatar: bool) -> Result<Picture> {
-    let (main, preview) = if avatar {
+fn prepare_image(picture: DynamicImage, dir: TempDir, purpose: Purpose) -> Result<Picture> {
+    let (main, preview) = if matches!(
+        purpose,
+        Purpose::Avatar | Purpose::ProfileCover | Purpose::ChannelIcon
+    ) {
         let (w, h) = picture.dimensions();
-        let side = w.min(h);
-        // View the center crop in place. Never allocate another full-size
-        // image to produce a small avatar.
-        let square = picture.view((w - side) / 2, (h - side) / 2, side, side);
-        let face = DynamicImage::ImageRgba8(image::imageops::resize(
-            &*square,
-            side.min(512),
-            side.min(512),
+        // Crop the oriented input in place, before allocating the much smaller
+        // output. A 5:2 cover must never go through the square avatar crop.
+        let (cw, ch, edge) = if purpose == Purpose::ProfileCover {
+            (
+                w.min(h.saturating_mul(5) / 2),
+                h.min((w.saturating_mul(2) / 5).max(1)),
+                1280,
+            )
+        } else {
+            (w.min(h), w.min(h), 512)
+        };
+        let crop = picture.view((w - cw) / 2, (h - ch) / 2, cw, ch);
+        let width = cw.min(edge);
+        let height =
+            ((u64::from(ch) * u64::from(width) + u64::from(cw / 2)) / u64::from(cw)).max(1) as u32;
+        let output = DynamicImage::ImageRgba8(image::imageops::resize(
+            &*crop,
+            width,
+            height,
             FilterType::Triangle,
         ));
         drop(picture);
         (
-            encode(&face, dir.path().join("avatar.webp"), 4 * MIB)?,
+            encode(&output, dir.path().join("profile.webp"), 4 * MIB)?,
             None,
         )
-    } else {
+    } else if purpose == Purpose::Image {
         // Re-encoding after applying orientation strips geotags, embedded
         // profiles and thumbnails rather than forwarding the original file.
         let picture = fit(picture, PHOTO_EDGE);
@@ -162,6 +179,8 @@ fn prepare_image(picture: DynamicImage, dir: TempDir, avatar: bool) -> Result<Pi
             2 * MIB,
         )?;
         (main, Some(small))
+    } else {
+        return Err(invalid());
     };
     Ok(Picture {
         _directory: dir,
@@ -181,7 +200,11 @@ impl PastedPhoto {
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 24_000_000 {
             return Err(invalid());
         }
-        Ok(Self(prepare_image(image, tempfile::tempdir()?, false)?))
+        Ok(Self(prepare_image(
+            image,
+            tempfile::tempdir()?,
+            Purpose::Image,
+        )?))
     }
 }
 
@@ -189,29 +212,48 @@ impl Session {
     /// Picked paths come only from the local file chooser. A fetched message
     /// cannot trigger a read of a device path.
     pub async fn upload_picture(&self, path: PathBuf, channel: Option<String>) -> Result<Media> {
-        let avatar = channel.is_none();
-        let picture = tokio::task::spawn_blocking(move || prepare(&path, avatar))
+        let purpose = if channel.is_none() {
+            Purpose::Avatar
+        } else {
+            Purpose::Image
+        };
+        self.upload_photo(path, purpose, channel).await
+    }
+
+    pub async fn upload_cover(&self, path: PathBuf) -> Result<Media> {
+        self.upload_photo(path, Purpose::ProfileCover, None).await
+    }
+
+    pub async fn upload_channel_icon(&self, path: PathBuf, instance: String) -> Result<Media> {
+        self.upload_photo(path, Purpose::ChannelIcon, Some(instance))
+            .await
+    }
+
+    async fn upload_photo(
+        &self,
+        path: PathBuf,
+        purpose: Purpose,
+        channel: Option<String>,
+    ) -> Result<Media> {
+        let picture = tokio::task::spawn_blocking(move || prepare(&path, purpose))
             .await
             .map_err(|_| invalid())??;
-        self.upload_still(picture, channel).await
+        self.upload_still(picture, purpose, channel).await
     }
 
     pub async fn upload_paste(&self, photo: PastedPhoto, channel: String) -> Result<Media> {
-        self.upload_still(photo.0, Some(channel)).await
+        self.upload_still(photo.0, Purpose::Image, Some(channel))
+            .await
     }
 
-    async fn upload_still(&self, picture: Picture, channel: Option<String>) -> Result<Media> {
-        self.upload_prepared(
-            if channel.is_none() {
-                Purpose::Avatar
-            } else {
-                Purpose::Image
-            },
-            channel,
-            picture.main,
-            picture.preview,
-        )
-        .await
+    async fn upload_still(
+        &self,
+        picture: Picture,
+        purpose: Purpose,
+        channel: Option<String>,
+    ) -> Result<Media> {
+        self.upload_prepared(purpose, channel, picture.main, picture.preview)
+            .await
     }
 }
 
@@ -231,7 +273,7 @@ mod tests {
             };
         }
         raw.save_with_format(&source, ImageFormat::Png).unwrap();
-        let face = prepare(&source, true).unwrap();
+        let face = prepare(&source, Purpose::Avatar).unwrap();
         assert_eq!((face.main.width, face.main.height), (512, 512));
         assert_eq!(face.main.mime, "image/webp");
         assert!(face.preview.is_none());
@@ -247,7 +289,11 @@ mod tests {
         let saved = face.main.path.clone();
         drop(face);
         assert!(!saved.exists());
-        let image = prepare(&source, false).unwrap();
+        let banner = prepare(&source, Purpose::ProfileCover).unwrap();
+        assert_eq!((banner.main.width, banner.main.height), (960, 384));
+        assert_eq!(banner.main.mime, "image/webp");
+        assert!(banner.preview.is_none());
+        let image = prepare(&source, Purpose::Image).unwrap();
         let preview = image.preview.unwrap();
         assert_eq!((preview.width, preview.height), (480, 320));
         assert_eq!(preview.mime, "image/webp");
@@ -268,8 +314,8 @@ mod tests {
         });
         raw.save(&source).unwrap();
         let original = std::fs::read(&source).unwrap();
-        let first = prepare(&source, false).unwrap();
-        let repeated = prepare(&source, false).unwrap();
+        let first = prepare(&source, Purpose::Image).unwrap();
+        let repeated = prepare(&source, Purpose::Image).unwrap();
         let pasted = PastedPhoto::prepare(DynamicImage::ImageRgba8(raw)).unwrap();
         for (picked, copied) in [
             (&first.main, &pasted.0.main),
@@ -301,9 +347,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("not-a-picture.jpg");
         std::fs::write(&file, b"GIF89a").unwrap();
-        assert!(prepare(&file, true).is_err());
+        assert!(prepare(&file, Purpose::Avatar).is_err());
         File::create(&file).unwrap().set_len(32 * MIB + 1).unwrap();
-        assert!(prepare(&file, false).is_err());
-        assert!(prepare(dir.path(), true).is_err());
+        assert!(prepare(&file, Purpose::Image).is_err());
+        assert!(prepare(dir.path(), Purpose::Avatar).is_err());
     }
 }

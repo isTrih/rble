@@ -157,6 +157,7 @@ mod tests {
             instance: call.destination.instance.clone(),
             name: "Voice".into(),
             avatar: String::new(),
+            icon_upload_id: None,
             mode: chat::Mode::Mixed,
             preview: chat::Preview {
                 can_join: true,

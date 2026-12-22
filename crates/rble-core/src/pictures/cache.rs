@@ -66,6 +66,7 @@ impl Renders {
 )]
 pub enum Preview {
     Avatar(i64),
+    ChannelIcon(i64),
     Image(i64),
     Video(i64),
 }
@@ -508,7 +509,12 @@ fn seed_upload(
     ensure_account(directory, true)?;
     if !matches!(
         purpose,
-        Purpose::Cosmetic | Purpose::Avatar | Purpose::Image | Purpose::Video
+        Purpose::Cosmetic
+            | Purpose::Avatar
+            | Purpose::ProfileCover
+            | Purpose::ChannelIcon
+            | Purpose::Image
+            | Purpose::Video
     ) {
         return Err(Error::Protocol);
     }
@@ -558,9 +564,11 @@ impl PreviewStore {
                     .to_owned();
                 (key, "primary", asset.static_file.ok_or(Error::Protocol)?)
             }
-            Preview::Image(id) | Preview::Video(id) => {
+            Preview::Image(id) | Preview::Video(id) | Preview::ChannelIcon(id) => {
                 let media = session.media(id).await?;
-                let (purpose, kind) = if matches!(preview, Preview::Image(_)) {
+                let (purpose, kind) = if matches!(preview, Preview::ChannelIcon(_)) {
+                    (Purpose::ChannelIcon, "primary")
+                } else if matches!(preview, Preview::Image(_)) {
                     (Purpose::Image, "thumbnail")
                 } else {
                     (Purpose::Video, "poster")
@@ -573,13 +581,22 @@ impl PreviewStore {
                     .into_iter()
                     .find(|v| v.kind == kind)
                     .ok_or(Error::Protocol)?;
+                if purpose == Purpose::ChannelIcon
+                    && (!part.key.starts_with("private/")
+                        || part.metadata.width != part.metadata.height)
+                {
+                    return Err(Error::Protocol);
+                }
                 (part.key, kind, part.metadata)
             }
         };
-        validate_meta(&metadata, matches!(preview, Preview::Avatar(_)))?;
+        validate_meta(
+            &metadata,
+            matches!(preview, Preview::Avatar(_) | Preview::ChannelIcon(_)),
+        )?;
         let id = match preview {
             Preview::Avatar(_) => None,
-            Preview::Image(id) | Preview::Video(id) => Some(id),
+            Preview::Image(id) | Preview::Video(id) | Preview::ChannelIcon(id) => Some(id),
         };
         Ok((origin(&self.base, &key, kind, id)?, metadata))
     }
@@ -587,7 +604,7 @@ impl PreviewStore {
     pub async fn preview(&self, session: &Session, preview: Preview) -> Result<PathBuf> {
         self.check_account(session)?;
         let (source, meta) = self.source(session, preview).await?;
-        let edge = if matches!(preview, Preview::Avatar(_)) {
+        let edge = if matches!(preview, Preview::Avatar(_) | Preview::ChannelIcon(_)) {
             160
         } else {
             640

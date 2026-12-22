@@ -2,6 +2,7 @@
 //! The first request is static. A visible renderer can ask for animation after
 //! displaying the still. Unsupported formats never replace a working still.
 use super::*;
+use crate::pictures::{FixedRegions, SliceGrid, frame_insets};
 use crate::{config::Resources, upload::Asset};
 use rble_protocol::bubble::{BubbleTextBox, bubble_layout};
 use serde_json::Value;
@@ -10,7 +11,7 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 pub struct DecorationKey {
     pub asset_id: i64,
-    /// Zero only for a direct member avatar reference.
+    /// Zero only for a personal avatar or profile cover.
     pub revision: i64,
     #[serde(default)]
     pub motion: bool,
@@ -39,6 +40,8 @@ pub struct Decoration {
     pub corner: Option<Artwork>,
     /// Top, right, bottom, left in original pixels. Never platform font units.
     pub insets: Option<[u16; 4]>,
+    pub fixed_regions: Option<FixedRegions>,
+    pub frame_outset: Option<u16>,
     pub padding: Option<[u16; 4]>,
     /// Logical units per original pixel for the fixed nine-slice edges.
     pub bubble_scale: f32,
@@ -76,6 +79,8 @@ struct Style {
     layers: Vec<Layer>,
     corner: Option<Layer>,
     insets: Option<[u16; 4]>,
+    fixed_regions: Option<FixedRegions>,
+    frame_outset: Option<u16>,
     padding: Option<[u16; 4]>,
     text_box: Option<BubbleTextBox>,
     color: Option<String>,
@@ -99,6 +104,7 @@ impl Style {
         if !matches!(
             kind,
             "avatar"
+                | "profile_cover"
                 | "avatar_frame"
                 | "badge"
                 | "title"
@@ -115,10 +121,16 @@ impl Style {
         {
             return Err(invalid());
         }
+        if self
+            .frame_outset
+            .is_some_and(|v| kind != "profile_background" || v > 48)
+            || (!matches!(kind, "chat_bubble" | "profile_background")
+                && (self.insets.is_some() || self.fixed_regions.is_some()))
+        {
+            return Err(invalid());
+        }
         if kind == "chat_bubble" {
-            let [t, r, b, l] = self.insets.ok_or_else(invalid)?.map(u32::from);
-            if l + r >= base.width
-                || t + b >= base.height
+            if self.insets.is_none()
                 || self
                     .text_box
                     .is_some_and(|cell| !cell.fits(base.width, base.height))
@@ -126,11 +138,7 @@ impl Style {
             {
                 return Err(invalid());
             }
-        } else if self.text_box.is_some()
-            || self.corner.is_some()
-            || self.insets.is_some()
-            || self.padding.is_some()
-        {
+        } else if self.text_box.is_some() || self.corner.is_some() || self.padding.is_some() {
             return Err(invalid());
         }
         Ok(())
@@ -269,6 +277,9 @@ impl PreviewStore {
                 }
                 (c.kind, c.style)
             }
+            None if key.revision == 0 && asset.profile_cover => {
+                ("profile_cover".into(), Style::default())
+            }
             None if key.revision == 0 => ("avatar".into(), Style::default()),
             _ => return Err(invalid()),
         };
@@ -286,7 +297,7 @@ impl PreviewStore {
             motion: key.motion,
         };
         let edge = match kind.as_str() {
-            "profile_background" | "ui_background" => 1280,
+            "profile_cover" | "profile_background" | "ui_background" => 1280,
             "title" | "chat_bubble" => 640,
             _ => 160,
         };
@@ -303,19 +314,34 @@ impl PreviewStore {
             None
         };
         let can_animate = base.can_animate || layers.iter().chain(&corner).any(|l| l.can_animate);
-        let (padding, bubble_scale) = bubble_layout(
+        let (padding, mut bubble_scale) = bubble_layout(
             style.text_box,
             [base.width, base.height],
             style.insets.unwrap_or_default(),
             style.padding.unwrap_or_default(),
         );
+        let profile = kind == "profile_background";
+        let size = [base.width, base.height];
+        let insets = style.insets.or_else(|| profile.then(|| frame_insets(size)));
+        if let Some(cuts) = insets {
+            let grid = SliceGrid::new(
+                size,
+                cuts,
+                style.fixed_regions.unwrap_or_default(),
+                (!profile).then_some(bubble_scale),
+            )
+            .ok_or_else(invalid)?;
+            bubble_scale = grid.unit;
+        }
         Ok(Decoration {
             kind,
             base,
             layers,
             corner,
             can_animate,
-            insets: style.insets,
+            insets,
+            fixed_regions: style.fixed_regions,
+            frame_outset: profile.then_some(style.frame_outset.unwrap_or(16)),
             padding: style.padding.map(|_| padding),
             bubble_scale,
             text_color: style.text_color.or(style.color).as_deref().and_then(color),

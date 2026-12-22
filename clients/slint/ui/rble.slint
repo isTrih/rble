@@ -1,4 +1,4 @@
-import { MemberCard } from "identity.slint";
+import { MemberCard, ProfileLayer } from "identity.slint";
 import { CallMenu } from "call.slint";
 import { WindowFrame } from "chrome.slint";
 import { NewChat } from "editor.slint";
@@ -41,9 +41,9 @@ export component MainWindow inherits Window {
             // restoring the tray window. Keep the global shortcuts reachable.
             private property <bool> overlay-open:State.card-open || !State.painting || State.inline-viewer || State.new-chat ||
                 State.about || State.confirm-logout || State.removing!="" || State.discard!="" ||
-                State.pending-link!="" || State.update-open;
+                State.update-open;
             private property <bool> covered:self.overlay-open || State.panel!=0;
-            changed covered=>{if !self.covered {self.focus();}}
+            changed covered=>{if !self.covered && State.mention-target=="" {self.focus();}}
             capture-key-pressed(e)=>{
                 if !self.covered && !State.account-menu && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="," {
                     State.open(5);return accept;
@@ -52,7 +52,7 @@ export component MainWindow inherits Window {
                     State.open(0);return accept;
                 }
                 if e.text==Key.Escape && State.account-menu {State.account-menu=false;return accept;}
-                if e.text==Key.Escape && State.details && !State.finding && State.panel==0 && !State.inline-viewer && !State.new-chat && !State.about && !State.picker && State.pending-link=="" {
+                if e.text==Key.Escape && State.details && !State.finding && State.panel==0 && !State.inline-viewer && !State.new-chat && !State.about && !State.picker {
                     State.show-details(false);return accept;
                 }
                 if !State.account-menu && State.can-find && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text=="f" {
@@ -67,13 +67,14 @@ export component MainWindow inherits Window {
                 return reject;
             }
             Lounge {}
+            ProfileLayer {}
         }
         if State.new-chat: NewChat {}
         if State.call-name!="": CallMenu {}
         if State.card-open: MemberCard {}
         if State.inline-viewer: MediaViewer {data:State.viewer-data;}
         if State.about: About {}
-        if State.confirm-logout || State.removing!="" || State.discard!="" || State.pending-link!="": Confirm {}
-        if State.update-open && !State.card-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="" && State.pending-link=="": UpdateDialog {}
+        if State.confirm-logout || State.removing!="" || State.discard!="": Confirm {}
+        if State.update-open && !State.card-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="": UpdateDialog {}
     }
 }

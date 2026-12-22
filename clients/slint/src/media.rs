@@ -52,6 +52,9 @@ pub(super) fn clear_previews() {
     SURFACES.with_borrow_mut(TexturePool::clear);
 }
 
+pub fn cover(id: Option<i64>) -> SharedString {
+    id.map_or_else(SharedString::new, |id| format!("cover/{id}").into())
+}
 pub fn avatar(id: Option<i64>) -> SharedString {
     id.map_or_else(SharedString::new, |id| format!("avatar/{id}").into())
 }
@@ -124,6 +127,7 @@ fn parse(key: &str) -> Option<Preview> {
         "image" => Some(Preview::Image(id)),
         "video" => Some(Preview::Video(id)),
         "avatar" => Some(Preview::Avatar(id)),
+        "channel" => Some(Preview::ChannelIcon(id)),
         _ => None,
     }
 }
@@ -157,7 +161,7 @@ pub fn choose(kind: SharedString) {
         let Some(context) = context else { return };
         let dialog = rfd::FileDialog::new();
         let selected = match kind.as_str() {
-            "image" | "avatar" | "cosmetic" => {
+            "image" | "avatar" | "cover" | "channel-icon" | "cosmetic" => {
                 dialog.add_filter("图片", &["jpg", "jpeg", "png", "webp"])
             }
             "video" => dialog.add_filter("视频", &["mp4", "mov", "m4v", "webm", "mkv"]),
@@ -481,14 +485,21 @@ impl Files {
             return;
         }
         let request = chat::nonce();
-        let avatar = kind == "avatar";
-        let action = if avatar {
-            if !ui.get_can_avatar() {
+        let personal = matches!(kind, "avatar" | "cover");
+        let action = if personal {
+            if path.is_some() && !ui.get_can_avatar() {
                 return;
             }
-            MediaAction::Avatar {
-                request: request.clone(),
-                path,
+            if kind == "cover" {
+                MediaAction::Cover {
+                    request: request.clone(),
+                    path,
+                }
+            } else {
+                MediaAction::Avatar {
+                    request: request.clone(),
+                    path,
+                }
             }
         } else {
             let (Some(path), Some(channel)) = (path, channel) else {
@@ -506,7 +517,7 @@ impl Files {
                 info: None,
             }
         };
-        self.enqueue(desktop, ui, action, request, avatar);
+        self.enqueue(desktop, ui, action, request, personal);
     }
     #[cfg(any(target_os = "macos", windows))]
     pub fn start_paste(
@@ -560,6 +571,7 @@ impl Files {
                 }
             }
             "cancel" => self.cancel(desktop, ui),
+            "clear-cover" => self.start(desktop, ui, "cover", None, None),
             "clear-avatar" => self.start(desktop, ui, "avatar", None, None),
             "close" => self.close(desktop, ui),
             "back" => self.choosing(ui, false),

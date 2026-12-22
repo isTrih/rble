@@ -139,3 +139,27 @@ pub unsafe extern "C" fn rble_emoji(
 pub extern "C" fn rble_discard_images() {
     FONT.with_borrow_mut(Renderer::clear);
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_slices(
+    input: *const i32,
+    len: usize,
+    unit: f32,
+    width: f32,
+    height: f32,
+    output: *mut f32,
+    capacity: usize,
+) -> usize {
+    use crate::slices::{INPUT, OUTPUT, plan};
+    if input.is_null() || output.is_null() || len != INPUT || capacity < OUTPUT {
+        return 0;
+    }
+    // SAFETY: Rble.h specifies non-overlapping typed buffers for this call.
+    let data = unsafe { &*input.cast::<[i32; INPUT]>() };
+    let mut result = [0.; OUTPUT];
+    let n = plan(data, unit, width, height, &mut result);
+    unsafe {
+        std::ptr::copy_nonoverlapping(result.as_ptr(), output, n);
+    }
+    n
+}

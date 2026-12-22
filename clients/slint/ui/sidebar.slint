@@ -1,8 +1,8 @@
 import { VoiceSignal, AwayTag, CallButton } from "call.slint";
 import { HintAnchor, TipBubble } from "hints.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { ProfileTip } from "identity.slint";
-import { DeviceMark, Colors, Caption, Action, Avatar, Rich, Tool, Splitter } from "controls.slint";
+import { ProfileAnchor } from "identity.slint";
+import { DeviceMark, Colors, Caption, Action, Avatar, Rich, Tool, Splitter, ChannelImage } from "controls.slint";
 import { State, Lane, Member } from "state.slint";
 import { Ornament } from "ornaments.slint";
 
@@ -15,12 +15,13 @@ component DockItem inherits Rectangle {
     in property <bool> current;
     in property <bool> show-label;
     callback clicked;
-    height:show-label && !wide?62px:48px;
+    height:52px;
     private property <bool> wide:root.width>=125px;
     accessible-role:button;accessible-label:label;accessible-action-default=>{root.clicked();}
     Rectangle {
-        x:root.wide?8px:(parent.width - 44px)/2;
-        width:root.wide?parent.width - 16px:44px;height:root.show-label && !root.wide?58px:42px;
+        x:(parent.width - self.width)/2;
+        width:root.wide?parent.width - 16px:clamp(parent.width - 16px,46px,88px);
+        height:root.wide?42px:46px;
         border-radius:11px;
         background:hit.pressed?#c8d6fc:root.current?#dbe4ff:hit.has-hover?#dfe7f7:transparent;
         border-width:focus.has-focus?1.5px:0px;border-color:Colors.iris;
@@ -29,12 +30,12 @@ component DockItem inherits Rectangle {
         }
         Image {
             x:root.wide?16px - self.width/2 + 5px:(parent.width - self.width)/2;
-            y:root.show-label && !root.wide?8px:(parent.height - self.height)/2;
+            y:root.show-label && !root.wide?5px:(parent.height - self.height)/2;
             source:root.icon;width:21px;height:self.width;image-fit:contain;
             colorize:root.current || hit.has-hover?Colors.iris:#536586;
         }
         if root.show-label && !root.wide: Caption {
-            y:32px;height:19px;text:root.label;horizontal-alignment:center;
+            y:26px;height:17px;text:root.label;horizontal-alignment:center;
             font-size:12px;font-weight:620;color:root.current?Colors.iris:#536586;
         }
         if root.wide: Caption {
@@ -55,7 +56,7 @@ component DockItem inherits Rectangle {
 component ServerBar inherits Rectangle {
     in property <int> scope;
     callback select(int);
-    background:@linear-gradient(170deg,#edf2ff,#f2f5fb 68%,#ebf4fc);
+    background:Colors.navigation;
     VerticalLayout {
         padding-top:State.apple?43px:6px;padding-bottom:10px;spacing:3px;
         Rectangle {
@@ -63,17 +64,17 @@ component ServerBar inherits Rectangle {
             private property <bool> wide:self.width>=125px;
             head:=Avatar {
                 x:parent.wide?13px:(parent.width - self.width)/2;side:38px;picture:State.avatar;
-                letter:State.initial;mine:true;worn:State.own-style;
+                letter:State.initial;mine:true;worn:State.own-style;away:State.away;
             }
-            Rectangle {
+            if !State.away: Rectangle {
                 x:head.x + 26px;y:34px;width:13px;height:13px;border-radius:7px;
-                border-width:2px;border-color:#edf2ff;background:!State.online?#9aa7bb:State.away?#e79d27:#0aad79;
+                border-width:2px;border-color:Colors.navigation;background:!State.online?#9aa7bb:#0aad79;
             }
             if self.wide: Rich {x:60px;width:parent.width - 68px;value:State.nickname;weight:660;size:14px;}
             TouchArea {
                 mouse-cursor:pointer;accessible-role:button;accessible-label:"我的资料和设置";
-                clicked=>{State.menu-from-top=true;State.account-menu=true;}
-                accessible-action-default=>{State.menu-from-top=true;State.account-menu=true;}
+                clicked=>{State.account-menu=true;}
+                accessible-action-default=>{State.account-menu=true;}
             }
         }
         DockItem {label:"消息";show-label:true;icon:@image-url("../../assets/lucide/messages-square.svg");
@@ -94,22 +95,22 @@ component MemberLine inherits Rectangle {
     in property <bool> live;
     callback details();
     height:31px;
-    accessible-role:button;accessible-label:person.name+(person.talking?"，正在说话":"");
+    accessible-role:button;accessible-label:person.name+(person.away?"，暂离":"")+(person.talking?"，正在说话":"");
     accessible-action-default=>{root.details();}
     Rectangle {
         x:root.width<252px?18px:27px;width:parent.width - self.x - 9px;height:29px;border-radius:10px;
-        background:hit.has-hover?Colors.lilac:transparent;
+        background:root.person.away?(hit.has-hover?#ffdf9e:#fff0ce):hit.has-hover?Colors.lilac:transparent;
         hit:=TouchArea {mouse-cursor:pointer;clicked=>{root.details();}}
         HorizontalLayout {
             padding-left:6px;padding-right:7px;spacing:root.width<260px?5px:7px;
             Rectangle {width:24px;
-                Avatar {target:root.person.user-id+"";side:24px;mine:root.person.mine;picture:root.person.picture;letter:root.person.letter;talking:root.person.talking;worn:root.person.labels;
-                    Tooltip {ProfileTip {name:root.person.name;letter:root.person.letter;picture:root.person.picture;labels:root.person.labels;
+                Avatar {target:root.person.user-id+"";side:24px;mine:root.person.mine;picture:root.person.picture;letter:root.person.letter;talking:root.person.talking;away:root.person.away;worn:root.person.labels;
+                    ProfileAnchor {active:parent.hovered;banner:root.person.mine?State.cover:"";name:root.person.name;letter:root.person.letter;picture:root.person.picture;labels:root.person.labels;
                         detail:root.person.username!=""?"@"+root.person.username+root.person.level:"成员 #"+root.person.user-id;
-                        platform:root.person.platform;away:root.person.away;}}
+                        platform:root.person.platform;away:root.person.away;}
                 }}
             Rich {value:root.person.name;weight:540;size:13px;ink:#44526e;horizontal-stretch:1;}
-            if root.person.away: AwayTag {}
+            if root.person.away: AwayTag {compact:root.width<285px || root.person.can-moderate;}
             if root.person.mine && !root.person.away: Caption {text:"我";font-size:11px;}
             if root.person.platform!="" && (!root.person.can-moderate || root.width>=(root.person.away?310px:258px)): DeviceMark {platform:root.person.platform;}
             if root.live: VoiceSignal {person:root.person;}
@@ -137,6 +138,34 @@ component SectionLabel inherits Rectangle {
     }
 }
 
+// Keep the same order as the expanded list. Talking changes only the ring.
+component VoiceStack inherits Rectangle {
+    in property <[Member]> people;
+    in property <int> count;
+    in property <length> available;
+    private property <length> reserve:count>100?43px:count>10?34px:26px;
+    private property <int> capacity:max(1,floor((available - reserve)/stride));
+    private property <int> shown:min(8,people.length,count,
+        count*stride + 8px<=available?count:capacity);
+    private property <length> stride:17px;
+    private property <length> tail:max(25px,number.preferred-width + 9px);
+    width:shown*stride + (count>shown?tail:8px);height:25px;
+    accessible-role:image;accessible-label:count+" 人在语音中";
+    for i in root.shown: Rectangle {
+        x:i*root.stride;width:25px;height:25px;border-radius:13px;background:white;
+        Avatar {
+            side:22px;compact:true;frozen:true;
+            picture:root.people[i].picture;worn:root.people[i].labels;mine:root.people[i].mine;
+            letter:root.people[i].letter;talking:root.people[i].talking;
+        }
+    }
+    Rectangle {
+        visible:root.count>root.shown;x:root.shown*root.stride;width:root.tail;
+        border-radius:13px;background:#e0e5ef;border-color:white;border-width:1.5px;
+        number:=Caption {text:"+"+(root.count - root.shown);font-size:11px;font-weight:650;color:#475570;horizontal-alignment:center;}
+    }
+}
+
 component ChannelRow inherits Rectangle {
     in property <Lane> lane;
     in property <bool> summary;
@@ -146,6 +175,7 @@ component ChannelRow inherits Rectangle {
     private property <[Member]> participants:live?State.voice-people:lane.people;
     private property <int> count:live?participants.length:lane.count;
     private property <bool> foldable:!summary && !lane.heading && !lane.forum && !lane.direct && count>0;
+    private property <bool> stacked:foldable && lane.folded && participants.length>0;
     private property <int> shown:!foldable || lane.folded?0:min(8,participants.length);
     private property <length> row-height:root.summary?59px:41px;
     private property <bool> overflow-list:foldable && !lane.folded && count>shown;
@@ -156,7 +186,7 @@ component ChannelRow inherits Rectangle {
     if root.lane.heading: SectionLabel {label:root.lane.label;}
     if !root.lane.heading: Rectangle {
         width:parent.width - 16px;height:root.row-height - 3px;y:1px;border-radius:12px;
-        background:touch.pressed?Colors.lilac.darker(4%):root.current?Colors.lilac:touch.has-hover || focus.has-focus?#edf0f8:transparent;
+        background:touch.pressed?Colors.lilac.darker(4%):root.current?Colors.lilac:touch.has-hover || focus.has-focus?#edf0f8:root.lane.direct && root.lane.peer-away?#fff7e8:transparent;
         accessible-role:button;accessible-label:root.lane.label+(root.lane.draft?"，有草稿":"")+"，"+root.lane.hint;
         accessible-action-default=>{root.visit();}
         if root.unread && !root.current: Rectangle {
@@ -165,10 +195,11 @@ component ChannelRow inherits Rectangle {
         HorizontalLayout {
             spacing:8px;padding-left:10px;padding-right:root.foldable?34px:9px;
             Rectangle {
-                width:root.lane.direct?32px:22px;
-                if root.lane.direct: Avatar {side:32px;letter:root.lane.initial;worn:root.lane.portrait;}
-                if !root.lane.direct && root.lane.avatar!="": Rich {value:root.lane.avatar;size:17px;centered:true;}
-                if !root.lane.direct && root.lane.avatar=="": Image {
+                width:root.lane.direct?32px:root.lane.icon-id!=""?28px:22px;
+                picture:=ChannelImage {upload:root.lane.icon-id;side:28px;}
+                if root.lane.direct: Avatar {side:32px;away:root.lane.peer-away;letter:root.lane.initial;worn:root.lane.portrait;}
+                if !root.lane.direct && !picture.ready && root.lane.avatar!="": Rich {value:root.lane.avatar;size:17px;centered:true;}
+                if !root.lane.direct && !picture.ready && root.lane.avatar=="": Image {
                     width:19px;height:19px;image-fit:contain;colorize:root.live?Colors.leaf:root.current?Colors.iris:#75839d;
                     source:!root.lane.browse?@image-url("../../assets/lucide/lock-keyhole.svg"):
                         root.lane.forum?@image-url("../../assets/lucide/messages-square.svg"):
@@ -181,12 +212,17 @@ component ChannelRow inherits Rectangle {
                     height:22px;spacing:5px;
                     Rich {value:root.lane.label;size:14.5px;weight:root.current || root.unread?680:530;
                         ink:root.current?Colors.iris:root.unread?Colors.ink:#3c4965;horizontal-stretch:1;}
-                    if root.lane.direct && root.lane.peer-away: AwayTag {}
+                    if root.lane.direct && root.lane.peer-away: AwayTag {compact:root.width<285px;}
                     if root.summary && root.lane.activity!="": Caption {text:root.lane.activity;font-size:11px;}
                     if !root.summary && root.lane.draft: Caption {text:"草稿";color:Colors.warning;font-size:11px;}
-                    if !root.summary && root.count>0: Image {width:14px;image-fit:contain;
+                    if root.stacked: VoiceStack {
+                        people:root.participants;count:root.count;
+                        available:root.width - 175px - (root.unread?38px:0px) - (root.lane.draft?29px:0px)
+                            - (root.lane.icon-id!=""?6px:0px);
+                    }
+                    if !root.summary && !root.stacked && root.count>0: Image {width:14px;image-fit:contain;
                         colorize:root.live?Colors.leaf:Colors.subtle;source:@image-url("../../assets/lucide/audio-lines.svg");}
-                    if !root.summary && root.count>0: Caption {text:root.count;font-size:12px;color:root.live?Colors.leaf:Colors.subtle;}
+                    if !root.summary && !root.stacked && root.count>0: Caption {text:root.count;font-size:12px;color:root.live?Colors.leaf:Colors.subtle;}
                 }
                 if root.summary: HorizontalLayout {
                     height:19px;spacing:5px;
@@ -218,7 +254,7 @@ component ChannelRow inherits Rectangle {
         }
         if root.foldable: Tool {
             x:parent.width - self.width - 3px;width:28px;height:28px;size:15px;
-            label:(root.lane.folded?"展开":"收起")+root.lane.label+"的语音成员";
+            label:(root.lane.folded?"展开":"收起")+root.lane.label+"的语音成员，共 "+root.count+" 人";
             icon:root.lane.folded?@image-url("../../assets/lucide/chevron-right.svg"):@image-url("../../assets/lucide/chevron-down.svg");
             clicked=>{State.member-list(root.lane.instance,root.lane.folded);}
         }
@@ -310,7 +346,6 @@ component Footer inherits Rectangle {
                 if !State.connected: Rectangle {width:33px;Tool {explain:true;label:State.phase=="offline"?"加入默认语音":"取消连接";ink:Colors.iris;
                     icon:State.phase=="offline"?@image-url("../../assets/lucide/headset.svg"):@image-url("../../assets/lucide/phone-off.svg");
                     clicked=>{if State.phase=="offline" {State.join(-1);}else{State.action("leave");}}}}
-                Rectangle {width:31px;Tool {width:31px;height:31px;label:State.settings-open?"返回聊天":"设置";selected:State.settings-open;icon:@image-url("../../assets/lucide/settings.svg");clicked=>{State.open(State.settings-open?0:5);}}}
             }
         }
     }
@@ -377,7 +412,7 @@ export component Rail inherits Rectangle {
         z:2;x:root.dock - self.width/2;column:root.dock;reset-to:68;label:"导航栏宽度";
         resize(px)=>{State.dock-width=clamp(px,60,min(208,round(root.budget/1px) - 230));}
     }
-    background:#fafbff;
+    background:Colors.directory;
     // Keep the filters in place while moving focus between them and the text field.
     private property <bool> searching;
     private property <int> scope:0;
@@ -409,27 +444,14 @@ export component Rail inherits Rectangle {
             Rectangle {
                 vertical-stretch:1;
                 VerticalLayout {
-                    Rectangle {
-                        height:58px;
-                        HorizontalLayout {
-                            padding-left:16px;padding-right:12px;spacing:6px;
-                            Rich {value:State.inbox-filter==3?"私聊":State.inbox-filter==1?"未读和提及":
-                                State.host=="chat.trih.top"?"Rble 社区":State.host;size:16px;weight:720;horizontal-stretch:1;}
-                            Image {source:@image-url("../../assets/lucide/chevron-down.svg");colorize:Colors.subtle;image-fit:contain;width:17px;}
-                        }
-                        WindowMoveArea {
-                            TouchArea {mouse-cursor:pointer;clicked=>{State.menu-from-top=true;State.account-menu=true;}
-                                accessible-role:button;accessible-label:"打开社区与账号菜单";}
-                        }
-                    }
                     HorizontalLayout {
-                        height:39px;padding-left:11px;padding-right:9px;spacing:4px;padding-bottom:5px;
+                        height:60px;padding-top:13px;padding-bottom:13px;padding-left:11px;padding-right:9px;spacing:4px;
                         Rectangle {
-                            horizontal-stretch:1;border-radius:18px;background:#ecf0f8;
+                            horizontal-stretch:1;border-radius:18px;background:#f0f3f7;
                             border-width:1px;border-color:query.has-focus?Colors.iris:transparent;
                             Image {x:12px;width:16px;height:16px;source:@image-url("../../assets/lucide/search.svg");colorize:Colors.subtle;}
                             if State.inbox-query=="" && query.preedit-text=="": Caption {
-                                x:35px;width:parent.width - 44px;text:"搜索";font-size:14px;
+                                x:35px;width:parent.width - 44px;text:State.inbox-filter==1?"搜索未读和提及":State.inbox-filter==3?"搜索私聊":"搜索";font-size:14px;
                             }
                             query:=TextInput {
                                 x:35px;width:max(0px,parent.width - 65px);height:parent.height;

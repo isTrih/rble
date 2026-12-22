@@ -4,7 +4,9 @@ use crate::{
     ArtworkLayer, CutLines, Patch, Skin, State,
     controller::{artwork::decode, with_app},
 };
-use rble_desktop::{Artwork, Decoration, DecorationKey, render::TexturePool};
+use rble_desktop::{
+    Artwork, Decoration, DecorationKey, FixedRegions, SliceGrid, render::TexturePool,
+};
 use slint::{Color, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -28,7 +30,7 @@ thread_local! {
 }
 fn key(value: &str) -> Option<DecorationKey> {
     let (a, r) = value.split_once('/')?;
-    let (asset_id, revision) = if a == "avatar" {
+    let (asset_id, revision) = if matches!(a, "avatar" | "cover") {
         (r.parse().ok()?, 0)
     } else {
         (a.parse().ok()?, r.parse().ok()?)
@@ -79,6 +81,7 @@ fn pixels(image: &image::RgbaImage) -> Pixels {
 }
 struct Surface {
     still: Pixels,
+    hollow: bool,
     frames: Vec<Pixels>,
 }
 impl Surface {
@@ -110,7 +113,16 @@ impl Surface {
                 *used += size;
             }
         }
-        Some(Self { still, frames })
+        // Flat legacy backgrounds go under the paper. Transparent frames
+        // float above it and do not inherit its rounded clipping mask.
+        let hollow = (2..=6).all(|y| {
+            (2..=6).all(|x| image.get_pixel(x * image.width() / 8, y * image.height() / 8)[3] < 64)
+        });
+        Some(Self {
+            still,
+            frames,
+            hollow,
+        })
     }
     fn layer(self, item: &Artwork, cuts: CutLines) -> ArtworkLayer {
         let delays = item
@@ -120,6 +132,7 @@ impl Surface {
             .unwrap_or_default();
         ArtworkLayer {
             cuts,
+            hollow: self.hollow,
             still: Image::from_rgba8(self.still),
             frames: model(self.frames.into_iter().map(Image::from_rgba8).collect()),
             delays: model(delays),
@@ -132,77 +145,85 @@ impl Surface {
     }
 }
 
-pub(crate) fn cuts([top, right, bottom, left]: [u16; 4], [w, h]: [u32; 2], scale: f32) -> CutLines {
-    if u32::from(left) + u32::from(right) >= w || u32::from(top) + u32::from(bottom) >= h {
-        return CutLines::default();
+pub(crate) fn region_values(fixed: FixedRegions) -> ModelRc<i32> {
+    let mut values = Vec::with_capacity(12);
+    values.extend(fixed.corners.map(i32::from));
+    for interval in fixed.edges {
+        values.extend(interval.unwrap_or_default().map(i32::from));
     }
-    let minimum = |a: u16, b: u16| ((f32::from(a) + f32::from(b)) * scale).ceil() as i32 + 2;
+    model(values)
+}
+#[cfg(test)]
+fn cuts(edges: [u16; 4], size: [u32; 2], scale: f32) -> CutLines {
+    grid_cuts(edges, size, Some(scale), FixedRegions::default())
+}
+
+pub(crate) fn grid_cuts(
+    edges: [u16; 4],
+    [w, h]: [u32; 2],
+    unit: Option<f32>,
+    fixed: FixedRegions,
+) -> CutLines {
+    let Some(grid) = SliceGrid::new([w, h], edges, fixed, unit) else {
+        return CutLines::default();
+    };
+    let [top, right, bottom, left] = edges.map(i32::from);
     CutLines {
-        scale,
-        min_w: minimum(left, right),
-        min_h: minimum(top, bottom),
+        scale: grid.unit,
+        min_w: grid.minimum[0] as i32,
+        min_h: grid.minimum[1] as i32,
         width: w as i32,
         height: h as i32,
-        top: top.into(),
-        right: right.into(),
-        bottom: bottom.into(),
-        left: left.into(),
+        top,
+        right,
+        bottom,
+        left,
+        fixed: region_values(fixed),
+        frame: unit.is_none(),
     }
 }
 
-// Reserve the caps before measuring text. Even an undersized host temporarily
-// clipping its children must not shrink caps and grow them back on the next frame.
 pub(crate) fn patches(c: CutLines, w: i32, h: i32, width: f32, height: f32) -> ModelRc<Patch> {
+    use slint::Model;
     if w <= 0 || h <= 0 || width <= 0. || height <= 0. {
         return ModelRc::default();
     }
-    let [t, r, b, l] = slices(
-        [c.top, c.right, c.bottom, c.left].map(|n| n as u16),
-        [c.width as u32, c.height as u32],
-        [w as u32, h as u32],
-    )
-    .map(i32::from);
-    let scale = c.scale;
-    let width = width.max(c.min_w as f32);
-    let height = height.max(c.min_h as f32);
-    let edge = |size: i32, cap: i32| if size == 0 { 0. } else { cap as f32 * scale };
-    let xs = [0, l, w - r, w];
-    let ys = [0, t, h - b, h];
-    let dx = [0., edge(l, c.left), width - edge(r, c.right), width];
-    let dy = [0., edge(t, c.top), height - edge(b, c.bottom), height];
-    let mut out = Vec::with_capacity(9);
-    for row in 0..3 {
-        for col in 0..3 {
-            let patch = Patch {
-                sx: xs[col],
-                sy: ys[row],
-                sw: xs[col + 1] - xs[col],
-                sh: ys[row + 1] - ys[row],
-                x: dx[col],
-                y: dy[row],
-                w: dx[col + 1] - dx[col],
-                h: dy[row + 1] - dy[row],
-            };
-            if patch.sw > 0 && patch.sh > 0 && patch.w > 0. && patch.h > 0. {
-                out.push(patch);
-            }
-        }
-    }
-    model(out)
-}
-fn slices(edges: [u16; 4], source: [u32; 2], target: [u32; 2]) -> [u16; 4] {
-    let axis = |a: u16, b: u16, src: u32, dst: u32| {
-        if src == 0 || dst == 0 {
-            return [0, 0];
-        }
-        let scale =
-            |v| ((u64::from(v) * u64::from(dst) + u64::from(src / 2)) / u64::from(src)) as u32;
-        let left = scale(a).min(dst - 1);
-        [left as u16, scale(b).min(dst - 1 - left) as u16]
+    let at = |i| c.fixed.row_data(i).unwrap_or_default() as u16;
+    let fixed = FixedRegions {
+        corners: std::array::from_fn(|i| at(i) != 0),
+        edges: std::array::from_fn(|i| {
+            let a = at(4 + i * 2);
+            (a != 0).then(|| [a, at(5 + i * 2)])
+        }),
     };
-    let [top, bottom] = axis(edges[0], edges[2], source[1], target[1]);
-    let [left, right] = axis(edges[3], edges[1], source[0], target[0]);
-    [top, right, bottom, left]
+    let Some(grid) = SliceGrid::new(
+        [c.width as u32, c.height as u32],
+        [c.top, c.right, c.bottom, c.left].map(|n| n as u16),
+        fixed,
+        (!c.frame).then_some(c.scale),
+    ) else {
+        return ModelRc::default();
+    };
+    let mut out = Vec::with_capacity(if fixed.edges.iter().any(Option::is_some) {
+        17
+    } else {
+        9
+    });
+    grid.draw([width, height], |x, y| {
+        let [sx, ex] = grid.pixels(x, 0, w as u32).map(|n| n as i32);
+        let [sy, ey] = grid.pixels(y, 1, h as u32).map(|n| n as i32);
+        out.push(Patch {
+            sx,
+            sy,
+            sw: ex - sx,
+            sh: ey - sy,
+            x: x[2],
+            y: y[2],
+            w: x[3] - x[2],
+            h: y[3] - y[2],
+        });
+    });
+    model(out)
 }
 fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
@@ -249,7 +270,14 @@ impl Prepared {
             base: self.base.layer(
                 &d.base,
                 d.insets
-                    .map(|insets| cuts(insets, [d.base.width, d.base.height], d.bubble_scale))
+                    .map(|insets| {
+                        grid_cuts(
+                            insets,
+                            [d.base.width, d.base.height],
+                            d.frame_outset.is_none().then_some(d.bubble_scale),
+                            d.fixed_regions.unwrap_or_default(),
+                        )
+                    })
                     .unwrap_or_default(),
             ),
             layers: model(
@@ -269,6 +297,7 @@ impl Prepared {
                 .map(|(p, i)| p.layer(i, Default::default()))
                 .unwrap_or_default(),
             playable: d.can_animate,
+            frame_outset: i32::from(d.frame_outset.unwrap_or_default()),
             loaded_motion: motion,
             ink: color(ink),
             link: color(d.link_color.unwrap_or(0x424cb9)),
@@ -408,8 +437,13 @@ mod tests {
     }
     #[test]
     fn slice_caps_preserve_a_center_even_in_small_animated_tiles() {
-        assert_eq!(slices([8, 12, 8, 6], [160, 80], [80, 40]), [4, 6, 4, 3]);
-        assert_eq!(slices([7, 5, 8, 4], [10, 16], [1, 1]), [0; 4]);
+        use slint::Model;
+        let grid = cuts([7, 5, 8, 4], [10, 16], 1.);
+        assert!(
+            patches(grid, 1, 1, 35., 28.)
+                .iter()
+                .all(|p| (p.sx, p.sy, p.sw, p.sh) == (0, 0, 1, 1))
+        );
         assert_eq!(key("avatar/12").unwrap().revision, 0);
         assert_eq!(key("42/7").unwrap().revision, 7);
         assert!(key("no/such/key").is_none());

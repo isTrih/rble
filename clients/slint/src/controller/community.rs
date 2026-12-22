@@ -40,6 +40,7 @@ struct Saved {
     text: SharedString,
     aliases: super::editor::Aliases,
     reply: Option<i64>,
+    reply_prefix: Option<String>,
     quote: SharedString,
     editing: SharedString,
     title: SharedString,
@@ -101,6 +102,7 @@ fn inbox_order_preserves_the_directory_and_keeps_empty_sections_out_of_search() 
         name: name.into(),
         instance: name.into(),
         avatar: String::new(),
+        icon_upload_id: None,
         mode,
         preview: chat::Preview {
             can_browse: id.is_some(),
@@ -210,8 +212,7 @@ fn lane(p: &Place, draft: bool, now: OffsetDateTime, account: i64, folded: bool)
             .map(|id| id.to_string().into())
             .unwrap_or_default(),
         folded,
-        people: if !folded
-            && matches!(p.mode, chat::Mode::Mixed | chat::Mode::VoiceOnly)
+        people: if matches!(p.mode, chat::Mode::Mixed | chat::Mode::VoiceOnly)
             && !view.members.is_empty()
         {
             ModelRc::new(VecModel::from(
@@ -229,6 +230,10 @@ fn lane(p: &Place, draft: bool, now: OffsetDateTime, account: i64, folded: bool)
         draft,
         heading: p.id.is_none(),
         avatar: p.avatar.as_str().into(),
+        icon_id: p
+            .icon_upload_id
+            .map(|id| id.to_string().into())
+            .unwrap_or_default(),
         enter: view.can_join,
         browse: view.can_browse,
         forum: p.mode == chat::Mode::Forum,
@@ -398,6 +403,12 @@ impl Controller {
         if let Some(place) = self.selected_place() {
             ui.set_destination(place.name.as_str().into());
             ui.set_destination_avatar(place.avatar.as_str().into());
+            ui.set_destination_icon(
+                place
+                    .icon_upload_id
+                    .map(|id| id.to_string().into())
+                    .unwrap_or_default(),
+            );
             ui.set_peer_initial(emoji::initial(&place.name).into());
             ui.set_peer_portrait(view::portrait(place.preview.portrait.as_ref()));
             ui.set_peer_id(
@@ -514,6 +525,7 @@ impl Controller {
                 text: ui.get_draft(),
                 aliases: std::mem::take(&mut self.editor.aliases),
                 reply: self.reply,
+                reply_prefix: self.editor.reply_prefix.take(),
                 quote: ui.get_reply(),
                 editing: ui.get_editing(),
                 title: ui.get_topic_title(),
@@ -529,6 +541,7 @@ impl Controller {
             ui.set_draft(d.text);
             self.editor.aliases = d.aliases;
             self.reply = d.reply;
+            self.editor.reply_prefix = d.reply_prefix;
             ui.set_reply(d.quote);
             ui.set_editing(d.editing);
             ui.set_topic_title(d.title);

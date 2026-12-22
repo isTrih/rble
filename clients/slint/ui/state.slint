@@ -10,19 +10,19 @@ export struct Discussion {
     pinned: bool, locked: bool, archived: bool, draft: bool,
 }
 // The same original-pixel cuts drive the editor, stills and animation frames.
-export struct CutLines { width: int, height: int, scale: float, min-w: int, min-h: int, top: int, right: int, bottom: int, left: int }
+export struct CutLines { width: int, height: int, scale: float, min-w: int, min-h: int, fixed: [int], frame: bool, top: int, right: int, bottom: int, left: int }
 export struct Patch {
     sx: int, sy: int, sw: int, sh: int,
     x: float, y: float, w: float, h: float,
 }
 export struct ArtworkLayer {
-    cuts: CutLines,
+    cuts: CutLines, hollow: bool,
     still: image, frames: [image], delays: [int], looping: bool,
     zoom: float, dx: float, dy: float, alpha: float,
 }
 export struct Skin {
     base: ArtworkLayer, layers: [ArtworkLayer], corner: ArtworkLayer,
-    playable: bool, loaded-motion: bool,
+    playable: bool, loaded-motion: bool, frame-outset: int,
     top: int, right: int, bottom: int, left: int,
     ink: color, link: color, fade-from: color, fade-to: color,
 }
@@ -37,7 +37,7 @@ export struct StudioDesign {
     skin: Skin, raw: ArtworkLayer, w: int, h: int,
     glyph-x: int, glyph-y: int, glyph-size: int, calibrated: bool,
     opacity: int, scale: int, dx: int, dy: int, looping: bool, animated: bool,
-    layers: int, corner: bool, insets: [int], padding: [int],
+    layers: int, corner: bool, insets: [int], padding: [int], fixed: [int], lock-count: int,
     ink: string, link: string, issue: string,
 }
 export struct TitlePaint { ink: color, surface: color }
@@ -45,7 +45,7 @@ export struct WornTitle { caption: string, art: string, image-only: bool, paint:
 export struct Labels {
     titles: [WornTitle], all-titles: string,
     badge-art: [string], frame: string, bubble: string,
-    avatar: string, profile: string, profile-ink:color, backdrop: string,
+    avatar: string, profile: string, profile-ink:color, profile-light-ink:bool, backdrop: string,
     badges: [string],
     all-badges: string,
 }
@@ -82,7 +82,7 @@ export struct Member {
     volume: int,
 }
 export struct Lane {
-    portrait:Labels, peer:string, peer-away:bool,
+    icon-id:string, portrait:Labels, peer:string, peer-away:bool,
     id: int, instance: string, people: [Member], initial: string,
     label: string,
     activity: string,
@@ -134,6 +134,8 @@ export struct Post {
     owner: bool,
     read: string,
     body: styled-text,
+    links: [ListRow],
+    assist-id: string, assist-url: string,
     players: [string],
     emoji-line: string,
     simple: bool,
@@ -171,7 +173,6 @@ export global State {
     in-out property <string> message;
     in-out property <bool> error;
     // Physical window resizing only clamps these saved logical widths for display.
-    in-out property <bool> menu-from-top;
     in-out property <int> dock-width:68;
     in-out property <int> channels-width:266;
     in-out property <int> people-width:274;
@@ -369,9 +370,12 @@ export global State {
     in-out property <bool> away;
     in-out property <bool> away-busy;
     in-out property <bool> card-open;
+    in-out property <bool> card-badges;
     in-out property <bool> card-loading;
     in-out property <Member> card;
     in-out property <string> card-version;
+    in-out property <string> card-cover;
+    in-out property <string> cover;
     in-out property <string> card-id;
     callback call-menu(string,string);
     in-out property <string> call-name;
@@ -379,6 +383,19 @@ export global State {
     in-out property <bool> muting;
     in-out property <bool> call-busy;
     in-out property <[ListRow]> call-choices;
+    // Only an active, writable channel composer may accept a name click.
+    out property <bool> can-mention: signed-in && panel==0 && loaded && can-send && !pending &&
+        !direct && !voice-only && !pins-visible && !show-topics && (!forum || topic.key!="");
+    in-out property <string> mention-target;
+    in-out property <string> mention-name;
+    public function mention-member(id:string, name:string) {
+        if can-mention && id!="" && id!="0" && name!="" {
+            picker=false;
+            card-open=false;
+            mention-name=name;
+            mention-target=id;
+        }
+    }
     callback typing(int,int);
     callback mark(string,string,int,int) -> EditRange;
     callback paste-image() -> bool;
@@ -485,10 +502,11 @@ export global State {
     in-out property <[Post]> pins;
     in-out property <string> draft;
     in-out property <string> reply;
+    in-out property <int> reply-cursor;
+    in-out property <int> reply-focus;
     in-out property <string> editing;
     in-out property <string> discard;
     in-out property <bool> pending;
-    in-out property <string> pending-link;
     in-out property <string> emoji-filter;
     in-out property <[string]> emojis;
     in-out property <bool> picker;
@@ -501,6 +519,9 @@ export global State {
     in-out property <[ListRow]> admin-rows;
     in-out property <string> managed;
     in-out property <string> channel-nick;
+    in-out property <string> destination-icon;
+    in-out property <string> channel-icon;
+    in-out property <bool> channel-icon-busy;
     in-out property <string> channel-avatar;
     in-out property <string> channel-notice;
     in-out property <string> channel-description;
@@ -520,7 +541,7 @@ export global State {
     in-out property <string> highlight-key;
     out property <bool> can-find: call-name=="" && signed-in && panel==0 && loaded && may-browse && !voice-only &&
         !show-topics && (!forum || topic.key!="") && !inline-viewer && !new-chat && !about && !confirm-logout &&
-        discard=="" && pending-link=="" && removing=="";
+        discard=="" && removing=="";
     in-out property <bool> finding;
     in-out property <string> find-text;
     in-out property <int> find-request;
@@ -550,6 +571,7 @@ export global State {
     callback post(string,string);
     callback volume(int,int);
     callback launch(string);
+    callback copy-link(string);
     callback manage(string,string);
     callback shortcut(int);
     callback emoji(string);

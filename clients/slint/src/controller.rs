@@ -108,6 +108,7 @@ pub struct Controller {
     pending: Option<String>,
     directory: Option<Box<chat::Directory>>,
     channel: Option<Box<chat::Channel>>,
+    icon_upload: Option<(String, String)>,
     tray: RbleTray,
     account_id: i64,
     audio: Options,
@@ -163,6 +164,7 @@ impl Controller {
             pending: None,
             directory: None,
             channel: None,
+            icon_upload: None,
             tray: tray.clone_strong(),
             account_id: 0,
             audio: Options::listen_only(),
@@ -284,7 +286,6 @@ impl Controller {
         }
         self.open(0, None);
         let ui = self.window.global::<State>();
-        ui.set_pending_link("".into());
         ui.set_about(false);
         ui.set_confirm_logout(false);
         ui.set_removing("".into());
@@ -430,8 +431,15 @@ impl Controller {
     fn clear_admin(&mut self) {
         self.directory = None;
         self.channel = None;
+        if let Some((request, _)) = self.icon_upload.take() {
+            self.dispatch(Command::Media {
+                action: Box::new(rble_desktop::MediaAction::Cancel { request }),
+            });
+        }
         let Some(window) = &self.admin else { return };
         let ui = window.global::<State>();
+        ui.set_channel_icon_busy(false);
+        ui.set_channel_icon("".into());
         ui.set_admin_rows(ModelRc::default());
         ui.set_managed("".into());
         ui.set_new_channel("".into());
@@ -605,6 +613,7 @@ impl Controller {
                 messages::reset(&ui);
             }
             "cancel-quote" => {
+                self.editor.reply_to(&ui, None);
                 self.reply = None;
                 ui.set_reply("".into());
             }
@@ -693,6 +702,33 @@ impl Controller {
             Update::Media {
                 event:
                     rble_desktop::MediaEvent::Done {
+                        request,
+                        icon_upload_id,
+                        ..
+                    },
+            } if self
+                .icon_upload
+                .as_ref()
+                .is_some_and(|(key, _)| key == &request) =>
+            {
+                let Some((_, instance)) = self.icon_upload.take() else {
+                    return;
+                };
+                if let Some(window) = &self.admin {
+                    let admin = window.global::<State>();
+                    admin.set_channel_icon_busy(false);
+                    if admin.get_panel() == 6 && admin.get_managed() == instance.as_str() {
+                        if let Some(id) = icon_upload_id {
+                            admin.set_channel_icon(id.to_string().into());
+                        } else {
+                            self.admin_error("频道头像上传失败，原头像仍然保留。");
+                        }
+                    }
+                }
+            }
+            Update::Media {
+                event:
+                    rble_desktop::MediaEvent::Done {
                         request, cosmetic, ..
                     },
             } if self.catalog.upload.as_deref() == Some(request.as_str()) => {
@@ -763,6 +799,7 @@ impl Controller {
                             ..Default::default()
                         });
                         ui.set_card_version(version.into());
+                        ui.set_card_cover(crate::media::cover(card.cover_asset_id));
                     }
                 }
             }
@@ -783,6 +820,7 @@ impl Controller {
                 }
                 self.account_id = user.id;
                 ui.set_avatar(crate::media::avatar(user.avatar_asset_id));
+                ui.set_cover(crate::media::cover(user.cover_asset_id));
                 let equipped = serde_json::from_value(user.equipment).unwrap_or_default();
                 ui.set_own_style(view::labels(&equipped));
                 ui.set_initial(rble_desktop::emoji::initial(&user.nickname).into());
@@ -861,6 +899,8 @@ impl Controller {
                 ui.set_avatar_busy(false);
                 ui.set_upload_avatar(false);
                 ui.set_avatar("".into());
+                ui.set_cover("".into());
+                ui.set_card_cover("".into());
                 ui.set_initial("".into());
                 self.files = Default::default();
                 self.library = Default::default();
@@ -1225,6 +1265,12 @@ impl Controller {
                 {
                     ui.set_channel_nick(channel.profile.nickname.as_str().into());
                     ui.set_channel_avatar(channel.profile.avatar.as_str().into());
+                    ui.set_channel_icon(
+                        channel
+                            .icon_upload_id
+                            .map(|n| n.to_string().into())
+                            .unwrap_or_default(),
+                    );
                     ui.set_channel_notice(channel.profile.announcement.as_str().into());
                     ui.set_channel_description(channel.profile.description.as_str().into());
                     ui.set_channel_forum(channel.profile.mode == chat::Mode::Forum);
@@ -1371,14 +1417,22 @@ impl Controller {
                     && ui.get_catalog_confirm().is_empty()
                     && !ui.get_uploading()
                     && !ui.get_avatar_busy()
-            } else if kind == "avatar" {
+            } else if kind == "channel-icon" {
+                let ui = self.admin.as_ref()?.global::<State>();
+                ui.get_panel() == 6
+                    && ui.get_can_manage()
+                    && self.icon_upload.is_none()
+                    && !ui.get_uploading()
+                    && !ui.get_avatar_busy()
+                    && self.channel.as_ref()?.instance == ui.get_managed().as_str()
+            } else if matches!(kind, "avatar" | "cover") {
                 ui.get_can_avatar() && ui.get_panel() == 1
             } else {
                 ui.get_allow_file() && ui.get_panel() == 0
             }))
         .then_some((
             self.account_id,
-            if kind == "cosmetic" {
+            if matches!(kind, "cosmetic" | "channel-icon") {
                 u64::from(self.admin_serial)
             } else {
                 self.files.generation
@@ -1401,6 +1455,27 @@ impl Controller {
         if self.selection(kind) == Some(context) {
             if kind == "cosmetic" {
                 return self.upload_art(path);
+            }
+            if kind == "channel-icon" {
+                let (Some(c), Some(window)) = (&self.channel, &self.admin) else {
+                    return;
+                };
+                let request = chat::nonce();
+                let instance = c.instance.clone();
+                let action = rble_desktop::MediaAction::ChannelIcon {
+                    request: request.clone(),
+                    instance: instance.clone(),
+                    path,
+                };
+                if self.desktop.dispatch(Command::Media {
+                    action: Box::new(action),
+                }) {
+                    self.icon_upload = Some((request, instance));
+                    window.global::<State>().set_channel_icon_busy(true);
+                } else {
+                    self.admin_error("当前有其他上传任务，请稍后重试。");
+                }
+                return;
             }
             self.files.start(
                 &self.desktop,
@@ -1635,6 +1710,24 @@ impl Controller {
         }
         let Some(content) = &item.content else { return };
         match op {
+            "copy-code" | "copy-device" | "copy"
+                if content.runs.first().is_some_and(|r| r.assist.is_some()) =>
+            {
+                let Some(invite) = content.runs.first().and_then(|run| run.assist.as_ref()) else {
+                    return;
+                };
+                let (text, feedback) = match op {
+                    "copy-code" => (invite.code.as_str(), "已复制验证码"),
+                    "copy-device" => (invite.device.as_str(), "已复制设备 ID"),
+                    _ => (content.text.as_str(), "已复制邀请消息"),
+                };
+                if extensions::copy_private(text) {
+                    ui.set_error(false);
+                    ui.set_message(feedback.into());
+                } else {
+                    self.update_error("无法复制，请重试。");
+                }
+            }
             #[cfg(any(windows, target_os = "macos"))]
             "copy" => {
                 let text = content
@@ -1677,10 +1770,20 @@ impl Controller {
                     messages::reset(&ui)
                 }
                 self.reply = Some(id);
-                let title = content
-                    .card
-                    .as_ref()
-                    .map_or(content.text.as_str(), |card| card.title.as_str());
+                self.editor.reply_to(
+                    &ui,
+                    (item.author != self.account_id).then_some((item.author, &item.nickname)),
+                );
+                let title = content.card.as_ref().map_or_else(
+                    || {
+                        if content.runs.first().is_some_and(|run| run.assist.is_some()) {
+                            rble_desktop::links::UU_LABEL
+                        } else {
+                            content.text.as_str()
+                        }
+                    },
+                    |card| card.title.as_str(),
+                );
                 ui.set_reply(
                     format!(
                         "{}  ·  {}",
@@ -1774,6 +1877,14 @@ impl Controller {
         }
         match op {
             "edit" => {
+                self.admin_serial = self.admin_serial.wrapping_add(1);
+                if let Some((request, _)) = self.icon_upload.take() {
+                    self.dispatch(Command::Media {
+                        action: Box::new(rble_desktop::MediaAction::Cancel { request }),
+                    });
+                }
+                ui.set_channel_icon_busy(false);
+                ui.set_channel_icon("".into());
                 self.channel = None;
                 ui.set_managed(key.into());
                 ui.set_channel_nick("".into());
@@ -1790,7 +1901,12 @@ impl Controller {
                 if ui.get_managed() != c.instance.as_str() {
                     return;
                 }
+                if ui.get_channel_icon_busy() {
+                    return;
+                }
+                let icon = ui.get_channel_icon().parse::<i64>().ok();
                 let profile = chat::Profile {
+                    icon_upload_id: (icon != c.icon_upload_id).then_some(icon.unwrap_or(0)),
                     revision: c.profile.revision,
                     nickname: ui.get_channel_nick().into(),
                     avatar: ui.get_channel_avatar().into(),

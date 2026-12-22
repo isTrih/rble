@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { AwayTag } from "call.slint";
 import { TipBubble } from "hints.slint";
 import { State, Labels, WornTitle, Skin } from "state.slint";
@@ -67,10 +68,12 @@ export component Identity inherits Rectangle {
     in property <Labels> labels;
     in property <string> name;
     in property <string> platform;
+    in property <string> mention-id;
+    private property <bool> mentionable:State.can-mention && root.mention-id!="" && root.mention-id!="0";
     in property <color> ink:#364964;
     in property <bool> pinned;
     in property <bool> outgoing;
-    private property <length> available:max(0px,self.width - (platform!=""?21px:0px) - (pinned?18px:0px));
+    private property <length> available:max(0px,self.width - (mentionable?20px:0px) - (platform!=""?21px:0px) - (pinned?18px:0px));
     private property <length> budget:max(0px,available - min(nick.content-width, max(82px, available*0.46)));
     private property <int> shown:min(labels.titles.length,3,max(0,floor(budget / 67px)));
     private property <int> rest:labels.titles.length - shown;
@@ -85,9 +88,24 @@ export component Identity inherits Rectangle {
             width:23px;text:"+"+root.rest;font-size:11px;color:Colors.iris;
             Tooltip {TipBubble {label:"\{root.labels.all-titles}";}}
         }
-        nick:=Rich {
-            value:root.name;size:13px;weight:640;ink:root.ink;
-            width:min(self.content-width,max(0px,root.available - root.budget));
+        Rectangle {
+            private property <bool> active:root.mentionable && mention.has-hover;
+            width:nick.width + (self.active?19px:0px);
+            if self.active: Image {
+                x:0px;width:16px;height:16px;image-fit:contain;colorize:Colors.iris;
+                source:@image-url("../../assets/lucide/at-sign.svg");
+            }
+            nick:=Rich {
+                x:parent.active?19px:0px;value:root.name;size:13px;weight:640;
+                ink:parent.active?Colors.iris:root.ink;
+                width:min(self.content-width,max(0px,root.available - root.budget));
+            }
+            mention:=TouchArea {
+                enabled:root.mentionable;mouse-cursor:pointer;accessible-role:button;
+                accessible-label:"提及 "+root.name;
+                accessible-action-default=>{State.mention-member(root.mention-id,root.name);}
+                clicked=>{State.mention-member(root.mention-id,root.name);}
+            }
         }
         if root.platform!="": DeviceMark {platform:root.platform;}
         if root.pinned: Image {width:13px;image-fit:contain;source:@image-url("../../assets/lucide/pin.svg");colorize:Colors.subtle;}
@@ -95,86 +113,347 @@ export component Identity inherits Rectangle {
     if root.labels.badges.length>0: BadgeStrip {labels:root.labels;y:22px;available:root.width;outgoing:root.outgoing;}
 }
 
-export component ProfileTip inherits Rectangle {
+// A wide cover with a separate identity area keeps artwork unobscured.
+// A tooltip never fetches a profile or creates a conversation.
+export component ProfileBanner inherits Rectangle {
+    in property <string> banner;
+    clip:true;background:#e2e8f8;
+    if root.banner=="": Image {
+        width:parent.width;height:parent.height;
+        source:@image-url("../../assets/DeviceMarks.xcassets/ProfileHills.imageset/hills.png");image-fit:cover;
+    }
+    if root.banner!="": Ornament {key:root.banner;cover:true;}
+}
+
+component Cover inherits Rectangle {
+    in property <Labels> labels;
+    in property <string> picture;
+    in property <string> letter;
+    in property <bool> away;
+    in property <bool> compact;
+    in property <string> banner;
+    in property <color> paper:white;
+    private property <length> avatar:compact?52px:66px;
+    private property <length> sky:self.width*0.4;
+    private property <int> count:root.labels.badges.length;
+    height:sky + avatar/2 + 7px;
+    Rectangle {
+        y:0px;height:root.sky;clip:true;
+        background:#e3e8fa;
+        ProfileBanner {banner:root.banner;}
+    }
+    Rectangle {
+        x:root.compact?13px:16px;y:root.sky - self.height/2;
+        width:root.avatar + 8px;height:self.width;border-radius:self.width/2;background:root.paper;
+        Avatar {side:root.avatar;letter:root.letter;picture:root.picture;worn:root.labels;away:root.away;}
+    }
+    if root.count>0: HorizontalLayout {
+        x:root.avatar + 40px;width:root.width - self.x - 17px;
+        y:root.sky + 4px;height:root.avatar/2 + 1px;alignment:end;spacing:7px;
+        for i in min(root.count,3): Rectangle {
+            width:icon.width;
+            icon:=BadgeIcon {
+                key:root.labels.badge-art[i];label:root.labels.badges[i];
+                height:root.compact?18px:22px;
+                limit:(root.width - root.avatar - (root.count>3?127px:73px))/min(3,max(1,root.count));
+            }
+        }
+        if root.count>3: Rectangle {
+            width:root.compact?32px:47px;
+            Rectangle {
+                height:25px;border-radius:13px;background:more.has-hover?#dee5ff:#eff2f8;
+                Caption {
+                    x:0px;width:parent.width - (root.compact?0px:10px);
+                    horizontal-alignment:center;color:#405171;font-weight:650;font-size:12px;
+                    text:"+"+(root.count - 3);
+                }
+                if !root.compact: Image {
+                    x:parent.width - 15px;width:12px;height:12px;image-fit:contain;colorize:#435274;
+                    source:@image-url("../../assets/lucide/chevron-right.svg");
+                }
+            }
+            more:=TouchArea {
+                enabled:!root.compact;mouse-cursor:pointer;clicked=>{State.card-badges=true;}
+                accessible-role:button;accessible-label:"查看全部 "+root.count+" 枚徽章";
+                accessible-action-default=>{State.card-badges=true;}
+            }
+        }
+    }
+}
+
+// A transparent frame is a foreground ornament with no hit target. Its
+// parent never clips to the paper. Legacy solid artwork stays underneath.
+export component FrameLayer inherits Rectangle {
+    in property <Skin> skin;
+    in property <bool> foreground;
+    in property <bool> frozen;
+    in property <length> outset:skin.frame-outset * 1px;
+    if root.skin.base.still.width>0 && root.skin.base.hollow==root.foreground: ArtLayer {
+        x:0px - root.outset;y:0px - root.outset;
+        width:root.width + 2*root.outset;height:root.height + 2*root.outset;
+        overflow:true;art:root.skin.base;frozen:root.frozen;
+    }
+}
+
+// The main window paints a single preview above every scroll view, including
+// the outgoing avatar at the far right when the details pane is closed.
+global HoverProfile {
+    in-out property <string> name;
+    in-out property <string> letter;
+    in-out property <string> picture;
+    in-out property <string> detail;
+    in-out property <string> banner;
+    in-out property <string> platform;
+    in-out property <Labels> labels;
+    in-out property <bool> away;
+    in-out property <length> left;
+    in-out property <length> right;
+    in-out property <length> middle;
+    in-out property <int> generation;
+    in-out property <bool> active;
+}
+
+export component ProfileAnchor inherits Rectangle {
+    in property <bool> active;
     in property <Labels> labels;
     in property <string> name;
     in property <string> picture;
     in property <string> letter;
     in property <string> detail;
+    in property <string> banner;
     in property <string> platform;
-    in property <string> version;
-    in property <string> location;
     in property <bool> away;
-    private property <bool> custom:labels.profile!="";
-    private property <color> foreground:custom?labels.profile-ink:Colors.ink;
-    width:290px;height:content.preferred-height + 32px;
-    background:white;border-radius:16px;border-width:1px;border-color:#d9e1f3;clip:true;
-    if root.custom: Ornament {key:root.labels.profile;cover:true;}
-    if !root.custom: Rectangle {background:@linear-gradient(125deg,#e8eeff,#f7faff 53%,#e1f6f2);}
+    private property <int> generation:-1;
+    function hide() {
+        if root.generation==HoverProfile.generation {HoverProfile.active=false;}
+    }
+    changed active=>{
+        if root.active {
+            HoverProfile.name=root.name;
+            HoverProfile.picture=root.picture;
+            HoverProfile.letter=root.letter;
+            HoverProfile.labels=root.labels;
+            HoverProfile.platform=root.platform;
+            HoverProfile.detail=root.detail;
+            HoverProfile.banner=root.banner;
+            HoverProfile.away=root.away;
+            HoverProfile.left=root.absolute-position.x;
+            HoverProfile.right=HoverProfile.left + root.width;
+            HoverProfile.middle=root.absolute-position.y + root.height/2;
+            HoverProfile.generation+=1;
+            root.generation=HoverProfile.generation;
+            HoverProfile.active=true;
+        } else {root.hide();}
+    }
+    changed name=>{root.hide();}
+    // In a recycled row the pointer can stay still while the source moves.
+    private property <length> anchor-y:active?root.absolute-position.y:0px;
+    changed anchor-y=>{if root.active && HoverProfile.middle!=root.anchor-y + root.height/2 {root.hide();}}
+}
+
+component ProfileTip inherits Rectangle {
+    in property <Labels> labels;
+    in property <string> name;
+    in property <string> picture;
+    in property <string> letter;
+    in property <string> detail;
+    in property <string> banner;
+    in property <string> platform;
+    in property <bool> away;
+    private property <bool> dark:labels.profile!="" && labels.profile-light-ink;
+    private property <length> rim:labels.profile!=""?max(16px,source.skin.frame-outset*1px):0px;
+    width:260px + self.rim*2;height:content.preferred-height + self.rim*2;
+    source:=SkinSource {key:root.labels.profile;}
+    Rectangle {
+        x:root.rim;y:root.rim;width:root.width - 2*root.rim;height:content.preferred-height;
+        background:white;border-radius:15px;drop-shadow-blur:17px;drop-shadow-offset-y:4px;drop-shadow-color:#12243a22;
+        FrameLayer {skin:source.skin;}
+        Rectangle {
+            background:root.dark?#172134:white;clip:true;border-radius:15px;
+            border-width:1px;border-color:#d9e1f3;
     content:=VerticalLayout {
-        x:16px;y:16px;width:parent.width - 32px;height:self.preferred-height;spacing:7px;
-        HorizontalLayout {
-            height:69px;spacing:12px;
-            Rectangle {width:64px;Avatar {side:52px;worn:root.labels;picture:root.picture;letter:root.letter;}}
-            VerticalLayout {
-                horizontal-stretch:1;alignment:center;spacing:4px;
-                HorizontalLayout {height:22px;spacing:5px;
-                    Rich {value:root.name;weight:700;size:16px;ink:root.foreground;horizontal-stretch:1;}
-                    if root.platform!="" && root.version=="": DeviceMark {platform:root.platform;}
-                }
-                HorizontalLayout {height:19px;spacing:6px;alignment:start;
-                    if root.away: AwayTag {}
-                    Caption {text:root.detail;color:root.custom?root.foreground:Colors.subtle;min-width:0px;}
-                }
-            }
+        padding-bottom:12px;spacing:3px;
+        Cover {compact:true;banner:root.banner;labels:root.labels;letter:root.letter;picture:root.picture;away:root.away;paper:root.dark?#172134:white;}
+        HorizontalLayout {padding-left:16px;padding-right:16px;height:23px;spacing:6px;
+            Rich {value:root.name;weight:700;size:17px;ink:root.labels.profile!=""?root.labels.profile-ink:Colors.ink;horizontal-stretch:1;}
+            if root.away: AwayTag {}
+            if root.platform!="": DeviceMark {platform:root.platform;ink:root.dark?#dbe7ff:Colors.subtle;}
         }
-        if root.version!="": HorizontalLayout {height:20px;spacing:6px;
-            if root.platform!="": DeviceMark {platform:root.platform;ink:root.foreground;}
-            Caption {text:root.version;horizontal-stretch:1;color:root.foreground;}
+        if root.labels.titles.length>0: HorizontalLayout {padding-left:16px;height:19px;spacing:2px;alignment:start;
+            for col in min(3,root.labels.titles.length): TitleChip {title:root.labels.titles[col];limit:74px;}
         }
-        if root.location!="": Rich {value:root.location;size:13px;height:20px;ink:root.foreground;}
-        for row in ceil(root.labels.titles.length/3): HorizontalLayout {
-            height:19px;spacing:2px;alignment:start;
-            for col in min(3,root.labels.titles.length - row * 3): TitleChip {
-                title:root.labels.titles[row*3 + col];limit:84px;
-            }
+        if root.detail!="": Rectangle {height:19px;
+            Caption {x:16px;width:parent.width - 32px;text:root.detail;color:root.dark?#dbe7ff:Colors.subtle;}
         }
-        if root.labels.badges.length>0: BadgeStrip {labels:root.labels;available:root.width - 32px;}
+    }
+        }
+        FrameLayer {skin:source.skin;foreground:true;}
     }
 }
 
-// A card is a read-only request. Only the explicit action opens a thread.
+export component ProfileLayer inherits Rectangle {
+    private property <int> generation:HoverProfile.generation;
+    private property <bool> active:HoverProfile.active && State.painting && !State.card-open &&
+        !State.account-menu && !State.about && !State.inline-viewer && !State.update-open && !State.new-chat;
+    private property <bool> shown;
+    private property <int> channel:State.browsing;
+    changed channel=>{HoverProfile.active=false;}
+    changed generation=>{root.shown=false;delay.restart();}
+    changed active=>{if !root.active {root.shown=false;delay.stop();}else{delay.restart();}}
+    delay:=Timer {running:false;interval:240ms;triggered=>{self.stop();root.shown=root.active;}}
+    Timer {running:root.shown;interval:8s;triggered=>{root.shown=false;}}
+    if root.shown && root.active: ProfileTip {
+        private property <length> after:HoverProfile.right - root.absolute-position.x + 12px;
+        private property <length> before:HoverProfile.left - root.absolute-position.x - self.width - 12px;
+        x:clamp(self.after + self.width + 12px<=root.width?self.after:self.before,12px,root.width - self.width - 12px);
+        y:clamp(HoverProfile.middle - root.absolute-position.y - self.height/2,12px,root.height - self.height - 12px);
+        labels:HoverProfile.labels;name:HoverProfile.name;picture:HoverProfile.picture;
+        letter:HoverProfile.letter;detail:HoverProfile.detail;banner:HoverProfile.banner;
+        platform:HoverProfile.platform;away:HoverProfile.away;
+    }
+}
+
+component CardAction inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> main;
+    callback activate();
+    horizontal-stretch:1;
+    height:38px;border-radius:11px;
+    background:hit.pressed?#d7e0ff:hit.has-hover?#e4eaff:root.main?#edf1ff:#f2f4f8;
+    private property <color> foreground:root.main || hit.has-hover?#374dbd:#35415a;
+    HorizontalLayout {
+        spacing:6px;alignment:center;
+        Rectangle {width:17px;Image {width:17px;height:17px;source:root.icon;image-fit:contain;colorize:root.foreground;}}
+        Caption {text:root.label;color:root.foreground;font-weight:640;horizontal-alignment:center;}
+    }
+    hit:=TouchArea {
+        mouse-cursor:pointer;clicked=>{root.activate();}
+        accessible-role:button;accessible-label:root.label;accessible-action-default=>{root.activate();}
+    }
+}
+
+component CardDetail inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> platform;
+    in property <bool> dark;
+    private property <color> ink:root.dark?#f2f4ff:#2c3a50;
+    height:26px;spacing:7px;
+    Caption {text:root.label;color:root.dark?#bccade:#6b778b;width:62px;font-size:13px;}
+    if root.platform!="": DeviceMark {platform:root.platform;ink:root.ink;}
+    Rich {value:root.value;ink:root.ink;size:13.5px;horizontal-stretch:1;}
+}
+
+component CardBody inherits VerticalLayout {
+    in property <bool> dark;
+    private property <color> ink:root.dark?#f2f4ff:Colors.ink;
+    padding-bottom:13px;
+    Cover {
+        labels:State.card.labels;letter:State.card.letter;picture:State.card.picture;away:State.card.away;
+        banner:State.card-cover;paper:root.dark?#172134:white;
+    }
+    VerticalLayout {
+        padding-left:18px;padding-right:18px;spacing:4px;
+        HorizontalLayout {height:28px;spacing:8px;alignment:start;
+            Rich {value:State.card.name;weight:740;size:21px;ink:State.card.labels.profile!=""?State.card.labels.profile-ink:root.ink;
+                width:min(self.content-width,parent.width - (State.card.away?63px:0px));}
+            if State.card.away: AwayTag {}
+        }
+        for row in ceil(State.card.labels.titles.length/3): HorizontalLayout {
+            height:20px;spacing:3px;alignment:start;
+            for col in min(3,State.card.labels.titles.length - row * 3): TitleChip {
+                title:State.card.labels.titles[row*3 + col];limit:(parent.width - 6px)/min(3,State.card.labels.titles.length - row * 3);
+            }
+        }
+        if !State.card.mine: HorizontalLayout {
+            height:50px;padding-top:6px;padding-bottom:6px;spacing:8px;
+            CardAction {
+                label:"消息";main:true;icon:@image-url("../../assets/lucide/message-square-text.svg");
+                activate=>{State.contact("member/"+State.card-id);}
+            }
+            if State.can-mention: CardAction {
+                label:"提及";icon:@image-url("../../assets/lucide/at-sign.svg");
+                activate=>{State.mention-member(State.card-id,State.card.name);}
+            }
+        }
+        VerticalLayout {
+            CardDetail {dark:root.dark;label:"成员等级";value:State.card.level;}
+            if State.card.location!="": CardDetail {dark:root.dark;label:"归属地";value:State.card.location;}
+            if State.card-version!="": CardDetail {dark:root.dark;label:"客户端";value:State.card-version;platform:State.card.platform;}
+        }
+
+    }
+}
+
+component BadgePage inherits VerticalLayout {
+    padding-left:15px;padding-right:15px;padding-top:5px;padding-bottom:12px;spacing:6px;
+    HorizontalLayout {
+        height:44px;spacing:6px;
+        Tool {label:"返回资料卡";icon:@image-url("../../assets/lucide/arrow-left.svg");clicked=>{State.card-badges=false;}}
+        Caption {horizontal-stretch:1;text:"全部徽章  ·  "+State.card.labels.badges.length;font-size:16px;font-weight:700;color:Colors.ink;}
+    }
+    ScrollView {
+        horizontal-scrollbar-policy:always-off;
+        VerticalLayout {
+            spacing:8px;
+            for row in ceil(State.card.labels.badges.length/2): HorizontalLayout {
+                height:104px;spacing:8px;
+                for col in 2: Rectangle {
+                    private property <int> index:row*2 + col;
+                    horizontal-stretch:1;
+                    visible:self.index<State.card.labels.badges.length;
+                    background:#f5f7fc;border-radius:13px;
+                    if self.index<State.card.labels.badges.length: BadgeIcon {
+                        key:State.card.labels.badge-art[parent.index];label:State.card.labels.badges[parent.index];
+                        y:11px;height:54px;limit:parent.width - 12px;
+                    }
+                    if self.index<State.card.labels.badges.length: Rich {
+                        y:70px;width:parent.width - 12px;height:24px;value:State.card.labels.badges[parent.index];
+                        weight:630;size:13px;centered:true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Only the explicit message action creates or opens a direct conversation.
 export component MemberCard inherits Rectangle {
-    background:#15193845;
+    background:#111f382e;
     TouchArea {clicked=>{State.card-open=false;}}
     FocusScope {
         init=>{self.focus();}
-        capture-key-pressed(e)=>{if e.text==Key.Escape {State.card-open=false;return accept;}return reject;}
-        Rectangle {
-            width:352px;height:body.preferred-height + 24px;background:white;border-radius:21px;
-            drop-shadow-blur:24px;drop-shadow-offset-y:7px;drop-shadow-color:#1e304122;
+        capture-key-pressed(e)=>{if e.text==Key.Escape {if State.card-badges {State.card-badges=false;}else{State.card-open=false;}return accept;}return reject;}
+        frame:=SkinSource {key:State.card.labels.profile;}
+        panel:=Rectangle {
+            private property <bool> dark:State.card.labels.profile!="" && State.card.labels.profile-light-ink;
+            private property <length> rim:State.card.labels.profile!=""?max(16px,frame.skin.frame-outset*1px):0px;
+            width:min(316px,parent.width - 2*self.rim - 16px);
+            height:State.card.name!=""?min(parent.height - 32px - 2*self.rim,body.preferred-height):240px;
+            background:self.dark?#172134:white;border-radius:20px;
+            drop-shadow-blur:28px;drop-shadow-offset-y:8px;drop-shadow-color:#14294b35;
             TouchArea {}
-            body:=VerticalLayout {
-                padding-left:12px;padding-right:12px;y:10px;height:self.preferred-height;spacing:10px;
-                HorizontalLayout {
-                    height:32px;padding-left:6px;
-                    Caption {text:"成员资料";font-size:15px;font-weight:680;color:Colors.ink;horizontal-stretch:1;}
-                    Tool {label:"关闭";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.card-open=false;}}
+            FrameLayer {skin:frame.skin;}
+            Rectangle {
+                clip:true;border-radius:20px;
+                background:panel.dark && !State.card-badges?#172134:white;
+                ScrollView {
+                    visible:State.card.name!="" && !State.card-badges;horizontal-scrollbar-policy:always-off;
+                    content-height:body.preferred-height;
+                    body:=CardBody {width:parent.width;height:self.preferred-height;dark:panel.dark;}
                 }
-                if State.card.name!="": ProfileTip {
-                    width:328px;labels:State.card.labels;letter:State.card.letter;picture:State.card.picture;name:State.card.name;
-                    detail:State.card.level;platform:State.card.platform;away:State.card.away;
-                    location:State.card.location;version:State.card-version;
+                if State.card-badges: BadgePage {}
+                if State.card.name=="": VerticalLayout {
+                    alignment:center;padding-left:24px;padding-right:24px;spacing:12px;
+                    Caption {height:42px;text:State.card-loading?"正在获取资料…":"暂时无法查看该成员";horizontal-alignment:center;}
+                    if !State.card-loading: Action {label:"重试";light:true;clicked=>{State.contact("card/"+State.card-id);}}
                 }
-                if State.card.name=="": Caption {
-                    height:92px;text:State.card-loading?"正在获取资料…":"暂时无法查看该成员";horizontal-alignment:center;
-                }
-                if State.card.name!="" && !State.card.mine: Action {
-                    label:"私聊";primary:true;clicked=>{State.contact("member/"+State.card-id);}
-                }
-                if State.card.name=="" && !State.card-loading: Action {
-                    label:"重试";light:true;clicked=>{State.contact("card/"+State.card-id);}
-                }
+            }
+            FrameLayer {skin:frame.skin;foreground:true;}
+            Tool {
+                x:parent.width - 45px;y:15px;width:30px;height:30px;border-radius:15px;size:16px;ink:#233655;
+                background:#ffffffe8;label:"关闭";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.card-open=false;}
             }
         }
     }

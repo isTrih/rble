@@ -114,11 +114,45 @@ component Margins inherits VerticalLayout {
     }
 }
 
+component RegionSwitches inherits VerticalLayout {
+    in property <StudioDesign> design;
+    in property <bool> enabled;
+    spacing:5px;
+    HorizontalLayout {
+        height:25px;spacing:5px;alignment:start;
+        Caption {text:"固定区域";font-size:14px;font-weight:660;color:Colors.ink;}
+        Hint {help:"绿色的角和橙色的边保持原始比例。开启一条边后，拖动原图上的两个橙色端点，选中要保护的图案。";}
+    }
+    for row in 3: HorizontalLayout {
+        height:33px;spacing:5px;
+        for col in 3: Rectangle {
+            horizontal-stretch:1;border-radius:9px;
+            private property <int> slot:[0,4,1,7,8,5,3,6,2][row*3+col];
+            private property <string> name:["左上","右上","右下","左下","上边","右边","下边","左边",""][slot];
+            private property <bool> corner:slot<4;
+            private property <bool> on:slot<8 && root.design.fixed[corner?slot:4+(slot - 4)*2]>0;
+            background:slot==8?transparent:on?(corner?#d5f5ec:#ffebcf):hit.has-hover?#e6eafe:#f2f5fb;
+            border-color:hit.has-hover?Colors.iris:transparent;border-width:1px;
+            Caption {
+                text:parent.slot==8?root.design.lock-count+" / 8":(parent.on?"✓  ":"")+parent.name;
+                color:parent.on?(parent.corner?#086451:#944702):Colors.subtle;horizontal-alignment:center;
+                font-size:13px;font-weight:parent.on?680:520;
+            }
+            hit:=TouchArea {
+                enabled:root.enabled && parent.slot!=8;mouse-cursor:pointer;
+                accessible-role:button;accessible-label:parent.name+(parent.on?"已固定":"可拉伸");
+                clicked=>{State.catalog-action("tune:lock."+parent.slot,"");}
+                accessible-action-default=>{State.catalog-action("tune:lock."+parent.slot,"");}
+            }
+        }
+    }
+}
+
 component ArtworkInputs inherits VerticalLayout {
     in property <StudioDesign> design;
     in property <bool> ready;
     private property <int> slot:State.catalog-slot;
-    private property <bool> placed:!(State.catalog-kind==4 && slot==0) && !(State.catalog-kind==1 && State.catalog-title-mode==1);
+    private property <bool> placed:State.catalog-kind!=5 && !(State.catalog-kind==4 && slot==0) && !(State.catalog-kind==1 && State.catalog-title-mode==1);
     spacing:9px;
     if State.catalog-kind==3 || State.catalog-kind==4: HorizontalLayout {
         height:34px;spacing:4px;alignment:start;
@@ -205,7 +239,7 @@ export component AssetForm inherits VerticalLayout {
                 HorizontalLayout {
                     spacing:10px;height:37px;
                     Caption {text:"装扮类型";font-size:14px;font-weight:600;color:Colors.ink;horizontal-stretch:1;}
-                    ComboBox {width:172px;model:["徽章","头衔","头像","头像框","聊天气泡","资料卡背景","界面背景"];
+                    ComboBox {width:172px;model:["徽章","头衔","头像","头像框","聊天气泡","资料卡边框","界面背景"];
                         enabled:root.ready && !State.catalog-existing;
                         current-index<=>State.catalog-kind;selected(value)=>{State.catalog-action("kind","");}}
                 }
@@ -230,10 +264,16 @@ export component AssetForm inherits VerticalLayout {
                     }
                 }
                 if root.image-required: ArtworkInputs {design:root.design;ready:root.ready;}
-                if State.catalog-kind==5: Swatches {enabled:root.ready;label:"文字颜色";field:"text_color";code:root.design.ink;}
+                if (State.catalog-kind==4 || State.catalog-kind==5) && State.catalog-slot==0: VerticalLayout {
+                    spacing:11px;
+                    RegionSwitches {design:root.design;enabled:root.ready && root.design.w>0;}
+                    Margins {label:"切线距边缘";field:"insets";values:root.design.insets;enabled:root.ready && root.design.w>0;
+                        help:"拖动原图上的两条横线和两条竖线确定四角范围。四个角和四条边都可以单独开关。";}
+                    if State.catalog-kind==5: Tuner {label:"向外延伸";field:"frame_outset";unit:" px";current:root.design.skin.frame-outset;high:48;enabled:root.ready;}
+                }
+                if State.catalog-kind==5: Swatches {enabled:root.ready;label:"昵称颜色";field:"text_color";code:root.design.ink;}
                 if State.catalog-kind==4: VerticalLayout {
                     spacing:15px;
-                    Margins {label:"九宫格边距";field:"insets";values:root.design.insets;enabled:root.ready;help:"拖动原图上的两条横线和两条竖线。四角固定，边缘沿单方向伸缩，中间随消息大小变化。";}
                     if State.catalog-slot==0 && root.design.w>0: HorizontalLayout {
                         height:35px;spacing:6px;
                         Caption {text:root.design.calibrated?"字框  "+root.design.glyph-size+" px":"沿用旧版留白";font-size:14px;horizontal-stretch:1;}

@@ -62,6 +62,20 @@ export component Editor inherits VerticalLayout {
     out property <bool> focused: input.has-focus;
     private property <int> caret: input.cursor-position-byte-offset;
     private property <int> anchor: input.anchor-position-byte-offset;
+    private property <int> quote-focus:State.reply-focus;
+    changed quote-focus=>{
+        if input.preedit-text=="" {
+            root.restore({anchor:State.reply-cursor,cursor:State.reply-cursor});
+        }
+    }
+    private property <string> target:State.mention-target;
+    changed target=>{
+        if root.target!="" {
+            if State.can-mention && input.preedit-text=="" { root.mark("member",root.target); }
+            State.mention-target="";
+            State.mention-name="";
+        }
+    }
     changed caret=>{if input.has-focus {State.typing(root.anchor,root.caret);}}
     changed anchor=>{if input.has-focus {State.typing(root.anchor,root.caret);}}
     function restore(selection:EditRange) {

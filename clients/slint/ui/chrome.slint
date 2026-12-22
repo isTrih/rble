@@ -53,10 +53,17 @@ export component WindowFrame inherits Rectangle {
     // clipped children so the DX12 surface never exposes black corner pixels.
     border-radius:root.zoomed?0px:State.apple?18px:8px;
     background:white;clip:true;
-    Rectangle {y:root.integrated?0px:34px;height:parent.height - self.y;@children}
+    private property <length> rim:root.integrated && !root.zoomed?6px:0px;
+    Rectangle {
+        x:root.rim;y:root.integrated?root.rim:34px;
+        width:parent.width - 2*root.rim;height:parent.height - self.y - root.rim;
+        border-radius:root.rim>0px?(State.apple?13px:7px):0px;
+        clip:root.rim>0px;@children
+    }
     WindowMoveArea {
         enabled:!root.integrated;
-        y:root.integrated?(State.apple?6px:13px):0px;height:34px;
+        x:root.rim;width:root.width - 2*root.rim;
+        y:root.integrated?root.rim + (State.apple?6px:13px):0px;height:34px;
         if !root.integrated: Rectangle {
             background:root.fixed ? @linear-gradient(100deg,#e4e8ff,#daeaff) : #f7f9ff;
             HorizontalLayout {
@@ -98,5 +105,5 @@ export component WindowFrame inherits Rectangle {
         }
     }
     HintLayer {}
-    if !root.zoomed: Rectangle {border-radius:root.border-radius;border-width:1px;border-color:#54659629;}
+    if !root.zoomed: Rectangle {border-radius:root.border-radius;border-width:1px;border-color:root.integrated?white:#54659629;}
 }

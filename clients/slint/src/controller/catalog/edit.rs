@@ -178,9 +178,33 @@ pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
         || (kind == 5 && field == "text_color")
     {
         style[field] = json!(value.trim());
-    } else if kind == 4
+    } else if kind == 5 && field == "frame_outset" {
+        style[field] = json!(
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|v| *v <= 48)
+                .ok_or("请输入 0 到 48")?
+        );
+    } else if matches!(kind, 4 | 5) && field.starts_with("lock.") {
+        let mut fixed = super::studio::locks(&style)?;
+        let index = field[5..].parse::<usize>().map_err(|_| "请选择固定区域")?;
+        match index {
+            0..=3 => fixed.corners[index] = !fixed.corners[index],
+            4..=7 => {
+                let edge = &mut fixed.edges[index - 4];
+                *edge = if value.is_empty() {
+                    edge.is_none().then_some([300, 700])
+                } else {
+                    Some(serde_json::from_str(value).map_err(|_| "请检查边的固定范围")?)
+                };
+            }
+            _ => return Err("请选择固定区域"),
+        }
+        style["fixed_regions"] = json!(fixed);
+    } else if matches!(kind, 4 | 5)
         && let Some((axis, side)) = field.split_once('.')
-        && (axis == "insets" || (axis == "padding" && style["text_box"].is_null()))
+        && (axis == "insets" || (kind == 4 && axis == "padding" && style["text_box"].is_null()))
     {
         let side = side
             .parse::<usize>()
@@ -192,7 +216,12 @@ pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
             .ok()
             .filter(|n| *n <= if axis == "insets" { 8191 } else { 32 })
             .ok_or("请输入有效的边距")?;
-        let mut edges: [u16; 4] = serde_json::from_value(style[axis].clone()).unwrap_or_default();
+        let mut edges: [u16; 4] = if kind == 5 {
+            let asset = json_object(&ui.get_catalog_asset()).ok_or("请先选择边框素材")?;
+            super::studio::guides(&asset, &style, true)
+        } else {
+            serde_json::from_value(style[axis].clone()).unwrap_or_default()
+        };
         edges[side] = n;
         style[axis] = json!(edges);
     } else if index == 0 {
@@ -246,7 +275,7 @@ mod tests {
     #[test]
     fn replacing_small_art_only_refits_the_invalid_axis() {
         let mut style = json!({"insets":[12,5,12,4],"padding":[8,12,8,12],"color":"#394CC2"});
-        super::super::studio::fit_guides(&json!({"width":96,"height":21}), &mut style);
+        super::super::studio::fit_guides(&json!({"width":96,"height":21}), &mut style, false);
         assert_eq!(style["insets"], json!([5, 5, 5, 4]));
         assert_eq!(style["color"], "#394CC2");
         assert_eq!(style["text_box"], json!({"x":44,"y":6,"size":8}));

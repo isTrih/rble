@@ -161,7 +161,8 @@ pub(crate) fn validate(media: Media, input: &Upload) -> Result<Media> {
         if object.kind != kind
             || object.metadata != *meta
             || !matches!(prefix, Some("media" | "private"))
-            || (input.purpose == Purpose::File && prefix != Some("private"))
+            || (matches!(input.purpose, Purpose::File | Purpose::ChannelIcon)
+                && prefix != Some("private"))
             || (prefix == Some("private") && input.channel.is_none())
             || !(24..=128).contains(&key.len())
             || !key
@@ -223,6 +224,8 @@ pub(crate) async fn send(
 
 #[derive(Deserialize)]
 pub struct Asset {
+    #[serde(default)]
+    pub profile_cover: bool,
     pub id: i64,
     pub revision: i64,
     pub asset: Value,
@@ -261,6 +264,12 @@ impl Session {
         Ok(asset)
     }
     pub async fn select_avatar(&self, upload_id: Option<i64>) -> Result<Identity> {
+        self.select_picture("me/avatar", upload_id).await
+    }
+    pub async fn select_cover(&self, upload_id: Option<i64>) -> Result<Identity> {
+        self.select_picture("me/cover", upload_id).await
+    }
+    async fn select_picture(&self, path: &str, upload_id: Option<i64>) -> Result<Identity> {
         #[derive(Deserialize)]
         struct Profile {
             user: Identity,
@@ -269,7 +278,7 @@ impl Session {
             Some(id) => (Method::PUT, Some(json!({"upload_id":id}))),
             None => (Method::DELETE, None),
         };
-        Ok(self.call::<Profile>(method, "me/avatar", input).await?.user)
+        Ok(self.call::<Profile>(method, path, input).await?.user)
     }
     /// The caller can repeat confirmation after an ambiguous network failure.
     pub async fn confirm_upload(&self, id: i64) -> Result<Media> {

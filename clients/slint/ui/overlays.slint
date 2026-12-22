@@ -93,28 +93,26 @@ export component Confirm inherits Rectangle {
     background:#15193860;
     TouchArea {}
     Rectangle {
-        width:414px; height:State.pending-link!=""?220px:164px;
+        width:414px; height:164px;
         background:white; border-radius:18px;
         VerticalLayout {
             padding:25px;spacing:15px;
             Text {
                 text:State.confirm-logout?"退出当前账号并离开语音？":State.removing!=""?"移除此设备并断开其语音连接？":
-                    State.discard!=""?"撤回这条频道消息？": State.archive!=""?"归档这个空频道？":"打开此链接？";
+                    State.discard!=""?"撤回这条频道消息？": "归档这个空频道？";
                 color:Colors.ink;font-size:17px;font-weight:650;
             }
-            if State.pending-link!="": Text {text:State.pending-link;color:Colors.subtle;wrap:char-wrap;max-lines:3;overflow:elide;}
             HorizontalLayout {
                 alignment:end; spacing:12px;
                 Action {label:"取消";clicked=>{root.clear();}}
                 Action {
-                    label:State.confirm-logout?"退出登录":State.removing!=""?"移除":State.discard!=""?"撤回":State.archive!=""?"归档":"打开";
-                    primary:true;danger:State.pending-link=="";
+                    label:State.confirm-logout?"退出登录":State.removing!=""?"移除":State.discard!=""?"撤回":"归档";
+                    primary:true;danger:true;
                     clicked=>{
                         if State.confirm-logout { State.action("logout"); }
                         else if State.removing!="" { State.revoke(State.removing); }
                         else if State.discard!="" { State.post("withdraw",State.discard); }
                         else if State.archive!="" { State.manage("archive",State.archive); }
-                        else { State.launch(State.pending-link); }
                         root.clear();
                     }
                 }
@@ -122,6 +120,6 @@ export component Confirm inherits Rectangle {
         }
     }
     function clear(){
-        State.confirm-logout=false;State.removing="";State.discard="";State.archive="";State.pending-link="";
+        State.confirm-logout=false;State.removing="";State.discard="";State.archive="";
     }
 }

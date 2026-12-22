@@ -78,6 +78,7 @@ pub struct Place {
     pub instance: String,
     pub name: String,
     pub avatar: String,
+    pub icon_upload_id: Option<i64>,
     pub mode: Mode,
     #[serde(flatten)]
     pub preview: Preview,
@@ -89,6 +90,7 @@ fn heading(name: &str) -> Place {
         instance: String::new(),
         name: name.into(),
         avatar: String::new(),
+        icon_upload_id: None,
         mode: Mode::Mixed,
         preview: Preview::default(),
     }
@@ -113,6 +115,7 @@ fn ordered(community: &Community) -> Vec<Place> {
                     }
                     .clone(),
                     avatar: c.avatar.clone(),
+                    icon_upload_id: c.icon_upload_id,
                     mode: c.mode,
                     preview: community.previews[&c.instance].clone(),
                 },
@@ -151,6 +154,7 @@ fn ordered(community: &Community) -> Vec<Place> {
             instance: d.room.instance.clone(),
             name: d.room.name.clone(),
             avatar: d.room.avatar.clone(),
+            icon_upload_id: None,
             mode: Mode::Direct,
             preview: d.preview.clone(),
         }));
@@ -168,6 +172,7 @@ fn grouped_channels_never_absorb_unassigned_or_hidden_rooms() {
         instance: name.into(),
         nickname: String::new(),
         avatar: String::new(),
+        icon_upload_id: None,
         mode: Mode::Mixed,
     };
     let channels = vec![listing(0, "默认"), listing(1, "语音"), listing(2, "大厅")];

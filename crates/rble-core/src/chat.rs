@@ -67,6 +67,21 @@ pub fn nonce() -> String {
 /// resending remains byte-for-byte identical, including on older messages.
 fn recognize_links(content: &mut Content) {
     use crate::links;
+    if content.card.is_none()
+        && content.attachments.is_empty()
+        && let Some([device, code, url]) = links::uu_invite(&content.text)
+    {
+        content.runs = vec![Run {
+            text: links::UU_LABEL.into(),
+            assist: Some(RemoteInvite {
+                device: device.into(),
+                code: code.into(),
+                url: url.into(),
+            }),
+            ..Default::default()
+        }];
+        return;
+    }
     if !content
         .runs
         .iter()
@@ -216,9 +231,43 @@ fn auto_links_keep_formatting_source_and_boundaries() {
     assert!(content.runs[3].quote && content.runs[4].code && content.runs[5].mention.is_some());
 }
 
+fn redact_invite_summary(text: &mut String) {
+    if text.trim_start().starts_with(crate::links::UU_HEADER) {
+        *text = crate::links::UU_LABEL.into();
+    }
+}
+
+#[test]
+fn remote_invites_require_complete_literal_official_templates() {
+    use crate::links;
+    let example = format!(
+        "{}完整复制本消息，打开 UU远程「开始协助」即可对我发起远程协助\r\n设备ID：000000000\r\n设备验证码：EXAMPLE\r\n点击链接可直接发起远程协助：https://uuyc.163.com/invite/{}",
+        links::UU_HEADER,
+        "0".repeat(32)
+    );
+    let mut message: Content = serde_json::from_value(json!({"text":example, "runs":[]})).unwrap();
+    recognize_links(&mut message);
+    assert!(message.runs.len() == 1 && message.runs[0].assist.is_some());
+    assert_eq!(message.text, example);
+    let untrusted: Content =
+        serde_json::from_value(serde_json::to_value(message).unwrap()).unwrap();
+    assert!(untrusted.runs[0].assist.is_none());
+    for text in [
+        example.replace("163.com", "163.com.invalid"),
+        example.replace("https:", "http:"),
+        example.replace("设备验证码", "验证码"),
+        example.replace("EXAMPLE", "**EXAMPLE**"),
+        format!("{example}?redirect=about:blank"),
+        format!("> {example}"),
+        format!("{example}\n额外说明"),
+    ] {
+        assert!(links::uu_invite(&text).is_none());
+    }
+}
+
 impl Session {
     pub async fn community(&self) -> Result<Community> {
-        let view: Community = self.call(Method::GET, "community?inbox=true", None).await?;
+        let mut view: Community = self.call(Method::GET, "community?inbox=true", None).await?;
         if view.direct.iter().any(|d| {
             d.room.id < 2_100_000_000
                 || d.room.id > i32::MAX as u32
@@ -232,6 +281,13 @@ impl Session {
             .any(|c| !view.previews.contains_key(&c.instance) || admin_path(&c.instance).is_err())
         {
             return Err(Error::Protocol);
+        }
+        for preview in view
+            .previews
+            .values_mut()
+            .chain(view.direct.iter_mut().map(|d| &mut d.preview))
+        {
+            redact_invite_summary(&mut preview.latest);
         }
         Ok(view)
     }
@@ -323,7 +379,13 @@ impl Session {
             }
             page.messages.insert(0, *first);
         }
+        for topic in page.topics.iter_mut().chain(&mut page.topic) {
+            redact_invite_summary(&mut topic.summary);
+        }
         for item in page.messages.iter_mut().chain(&mut page.pins) {
+            if let Some(summary) = item.quote.as_mut().and_then(|q| q.summary.as_mut()) {
+                redact_invite_summary(summary);
+            }
             if let Some(content) = &mut item.content {
                 recognize_links(content);
             }

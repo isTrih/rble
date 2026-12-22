@@ -169,6 +169,16 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_update_app(|| with_app(Controller::delivery));
     ui.on_defer_update(|| with_app(Controller::defer_update));
     ui.on_launch(launch_link);
+    ui.on_copy_link(|url| {
+        #[cfg(any(windows, target_os = "macos"))]
+        if !url.is_empty()
+            && arboard::Clipboard::new()
+                .and_then(|mut board| board.set_text(url.to_string()))
+                .is_err()
+        {
+            with_app(|app| app.update_error("无法复制链接，请重试。"));
+        }
+    });
     ui.on_emoji(|s| with_app(|c| c.emoji(&s)));
     overlay
         .global::<State>()
@@ -238,6 +248,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: before Slint, networking or audio creates other threads.
     unsafe {
         std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+        // Let Slint dispatch context menus without a nested OS menu event loop.
+        std::env::set_var("SLINT_NO_MUDA", "1");
         #[cfg(windows)]
         std::env::set_var("WGPU_BACKEND", "dx12");
         #[cfg(target_os = "macos")]

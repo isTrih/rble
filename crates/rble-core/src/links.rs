@@ -74,6 +74,45 @@ pub fn destination(raw: &str) -> Option<Url> {
     Some(url)
 }
 
+pub const UU_HEADER: &str = "【网易UU远程】";
+pub const UU_LABEL: &str = "[网易 UU 远程协助]";
+
+/// Parse the original clipboard text only. A Markdown label or an unrelated
+/// URL must never gain a trusted remote-assistance action. No preview fetch.
+pub fn uu_invite(text: &str) -> Option<[&str; 3]> {
+    fn value(s: &str) -> Option<&str> {
+        s.trim().strip_prefix([':', '：']).map(str::trim)
+    }
+    if text.len() > 768 {
+        return None;
+    }
+    let (intro, rest) = text.trim().strip_prefix(UU_HEADER)?.split_once("设备ID")?;
+    let intro = intro.replace([' ', '\n', '\r', '\t', '\u{3000}'], "");
+    let action = intro
+        .strip_prefix("完整复制本消息，打开UU远程")?
+        .trim_end_matches('。')
+        .strip_suffix("即可对我发起远程协助")?;
+    if !matches!(action, "「开始协助」" | "“开始协助”" | "【开始协助】") {
+        return None;
+    }
+    let (device, rest) = rest.split_once("设备验证码")?;
+    let (code, target) = rest.split_once("点击链接可直接发起远程协助")?;
+    let (device, code, target) = (value(device)?, value(code)?, value(target)?);
+    let slug = target.strip_prefix("https://uuyc.163.com/invite/")?;
+    if !(6..=16).contains(&device.len())
+        || !device.bytes().all(|b| b.is_ascii_digit())
+        || !(4..=16).contains(&code.len())
+        || !code.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !(16..=64).contains(&slug.len())
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    Some([device, code, target])
+}
+
 /// Rebuild an official player URL from a checked public BV link. Never send
 /// a pasted query, referring page, access token or tracking parameters to it.
 #[cfg(not(target_os = "watchos"))]

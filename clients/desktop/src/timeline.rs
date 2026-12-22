@@ -822,6 +822,7 @@ mod tests {
     fn page(revision: i64, ids: &[i64]) -> Snapshot {
         Snapshot {
             channel: chat::Channel {
+                icon_upload_id: None,
                 id: 0,
                 instance: "room-a".into(),
                 profile: Default::default(),
@@ -903,6 +904,7 @@ mod tests {
             instance: "room-a".into(),
             name: String::new(),
             avatar: String::new(),
+            icon_upload_id: None,
             mode: Mode::Mixed,
             preview: chat::Preview {
                 can_browse: true,
@@ -1055,6 +1057,7 @@ mod tests {
             2,
             MemberCard {
                 client_version: None,
+                cover_asset_id: None,
                 away: false,
                 id: 2,
                 nickname: "新昵称".into(),
