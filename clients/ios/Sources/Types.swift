@@ -369,6 +369,7 @@ struct Post: Decodable, Identifiable {
     struct Assist: Decodable { let device, code, url: String }
     struct Run: Decodable {
         let assist: Assist?
+        let table: String?
         let mention: Mention?
         let text: String
         let bold, italic, strike, quote, code: Bool?
@@ -378,6 +379,12 @@ struct Post: Decodable, Identifiable {
     struct Content: Decodable {
         let text: String
         let runs: [Run]
+        var tableCode: String? { runs.first(where: { $0.table != nil })?.table }
+        var tableOnly: Bool {
+            tableCode != nil && attachments?.isEmpty != false && runs.allSatisfy {
+                $0.table != nil || $0.text.allSatisfy(\.isWhitespace)
+            }
+        }
         let card: Card?
         let attachments: [Attachment]?
         let imageSizes: [PhotoSize]?
@@ -469,6 +476,7 @@ struct MessageMatch: Decodable {
 // kinds are forward-compatible. Any malformed known event fails the entire read.
 enum NativeEvent: Decodable {
     case ready(String, Bool), busy(Bool), account(Account), signedOut
+    case tablePreview(TableRoom)
     case memberCard(UInt32, PublicCard?)
     case appearance(ServerTheme)
     case connectionCheck(ConnectionReport), soundCheck(UInt32, SoundProgress)
@@ -489,7 +497,7 @@ enum NativeEvent: Decodable {
     case connectivity(Bool), notice(String, Bool), passwordReset(String), unknown
 
     enum Key: String, CodingKey {
-        case card, path, enabled, action, theme, target, origin, result, reading, follow
+        case table, card, path, enabled, action, theme, target, origin, result, reading, follow
         case type, active, host, resumable, user, items, userId, cursor, more, equipped, phase, room, state, options
         case directory, channel, destination, snapshot, sessions, success, nonce, online, message, request, event
     }
@@ -503,6 +511,7 @@ enum NativeEvent: Decodable {
         case "busy": try .busy(value(.active))
         case "password_reset": try .passwordReset(value(.message))
         case "account": try .account(value(.user))
+        case "table_preview": try .tablePreview(value(.table))
         case "member_card": try .memberCard(value(.request), c.decodeIfPresent(PublicCard.self, forKey: .card))
         case "profile_result": try .profileResult(ProfileResult(from: decoder))
         case "appearance": try .appearance(value(.theme))

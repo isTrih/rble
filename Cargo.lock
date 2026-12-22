@@ -2761,6 +2761,7 @@ version = "0.2.0"
 dependencies = [
  "libc",
  "rble-core",
+ "serde_json",
  "tokio",
  "zeroize",
 ]

@@ -12,6 +12,7 @@ crate-type = ["staticlib"]
 
 [target.'cfg(target_os = "watchos")'.dependencies]
 libc = "0.2"
+serde_json.workspace = true
 rble-core = { path = "../../crates/rble-core", default-features = false, features = ["voice-codec"] }
 tokio = { version="1",features=["rt","macros","sync","time"] }
 zeroize.workspace = true

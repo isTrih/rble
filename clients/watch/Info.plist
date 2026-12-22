@@ -20,6 +20,17 @@
         <string>voip</string>
     </array>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
+    <!-- Only DEND's public, read-only room lists use cleartext HTTP. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>8.131.77.219</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
+            </dict>
+        </dict>
+    </dict>
     <key>NSMicrophoneUsageDescription</key><string>在手表上加入语音频道后，通过麦克风与其他成员通话。</string>
     <key>NSLocalNetworkUsageDescription</key><string>当你选择局域网中的社区服务器时连接该服务器。</string>
 </dict>

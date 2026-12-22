@@ -545,7 +545,7 @@ struct MessageRow: View {
                         }
                         if let assist = content.runs.first?.assist {
                             RemoteAssistCard(invite: assist, open: launch, copy: copyLink)
-                        } else if !content.runs.isEmpty {
+                        } else if !content.runs.isEmpty && !content.tableOnly {
                             rich(content.runs)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .environment(\.openURL, OpenURLAction { url in
@@ -555,6 +555,9 @@ struct MessageRow: View {
                                     launch(url)
                                     return .handled
                                 })
+                        }
+                        if let code = content.tableCode {
+                            TableCard(code: code, open: launch, copy: copyLink).id(code)
                         }
                         ForEach(content.runs.compactMap(\.player), id: \.src) { video in
                             InlinePlayer(video: video)
@@ -572,7 +575,7 @@ struct MessageRow: View {
                             CardView(card: card) { raw in if let url = webLink(raw) { launch(url) } }
                         }
                     }
-                    .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own, bare: photo || content.runs.first?.assist != nil))
+                    .modifier(ChatSkin(key: post.equipment?.chatBubble?.first?.art, forum: thread, mine: own, bare: photo || content.tableOnly || content.runs.first?.assist != nil))
                     .contextMenu { actions(content, own: own) }
                     .accessibilityActions { actions(content, own: own) }
                     if !thread && (post.editedAt != nil || (own && model.selected?.direct == true)) {

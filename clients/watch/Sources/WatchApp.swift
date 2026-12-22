@@ -389,6 +389,7 @@ private struct MessageBody: View {
     @Environment(\.openURL) private var openURL
     let item: WatchMessage
     @State private var rendered = AttributedString()
+    @State private var table: TableRoom?
     private func invite(_ message: WatchMessage.Content?) -> URL? {
         guard let message, message.card == nil, message.attachments?.isEmpty != false,
               message.text.hasPrefix("【网易UU远程】") else { return nil }
@@ -407,11 +408,11 @@ private struct MessageBody: View {
     }
     private struct Hit { let start, end: Int; let target: URL }
 
-    private func format() -> AttributedString {
+    private func format(table: inout TableRoom?) -> AttributedString {
         guard let content = item.content, content.card == nil else { return AttributedString(item.summary) }
         var result = AttributedString()
         var remaining = 32
-        func append(_ text: String, url: String? = nil) {
+        func append(_ text: String, url: String? = nil, preview: Bool = true) {
             guard !text.isEmpty else { return }
             guard remaining > 0, url != nil || text.contains("://") else {
                 result += AttributedString(text)
@@ -435,7 +436,12 @@ private struct MessageBody: View {
             for hit in hits.prefix(remaining) {
                 let end = url == nil ? hit.end : bytes.count
                 result += AttributedString(String(decoding: bytes[cursor..<hit.start], as: UTF8.self))
-                var label = AttributedString(String(decoding: bytes[hit.start..<end], as: UTF8.self))
+                let literal = String(decoding: bytes[hit.start..<end], as: UTF8.self)
+                if preview, table == nil, literal.contains("?room="),
+                   content.text.contains(literal), url == nil || url == literal {
+                    table = WatchLobby.resolve(literal)
+                }
+                var label = AttributedString(literal)
                 label.link = hit.target
                 label.underlineStyle = .single
                 label.foregroundColor = .cyan
@@ -448,16 +454,20 @@ private struct MessageBody: View {
         }
         var pendingText = ""
         for run in content.runs ?? [] {
-            if run.url == nil && run.code != true && run.mention == nil {
+            if run.url == nil && run.code != true && run.mention == nil && run.quote != true {
                 pendingText += run.text
             } else {
                 append(pendingText)
                 pendingText = ""
-                if let url = run.url { append(run.text, url: url) }
+                if let url = run.url {
+                    append(run.text, url: url, preview: run.code != true && run.quote != true && run.mention == nil)
+                } else if run.quote == true && run.code != true { append(run.text, preview: false) }
                 else { result += AttributedString(run.text) }
             }
         }
-        append(content.runs?.isEmpty != false ? item.summary : pendingText)
+        append(content.runs?.isEmpty != false ? item.summary : pendingText, preview: content.runs?.isEmpty == false)
+        if let table, let original = WatchLobby.resolve(item.summary.trimmingCharacters(in: .whitespacesAndNewlines)),
+           original.code == table.code { return AttributedString() }
         return result
     }
 
@@ -466,13 +476,16 @@ private struct MessageBody: View {
             if let url = invite(item.content) {
                 Label("网易 UU 远程", systemImage: "desktopcomputer").font(.caption.bold())
                 Button("发起远程协助") { openURL(url) }.tint(.teal).font(.caption)
-            } else if !item.summary.isEmpty {
+            } else if !rendered.characters.isEmpty {
                 Text(rendered)
                     .environment(\.openURL, OpenURLAction { url in
                         guard rendered.runs.contains(where: { $0.link == url }) else { return .discarded }
                         openURL(url)
                         return .handled
                     })
+            }
+            if let table {
+                TableCard(code: table.code, invitation: table.target.absoluteString).id(table.code)
             }
             if let content = item.content, let first = content.photos.first {
                 let photos = content.photos
@@ -483,7 +496,11 @@ private struct MessageBody: View {
                 }
             }
         }
-        .onChange(of: item.content, initial: true) { rendered = invite(item.content) == nil ? format() : AttributedString() }
+        .onChange(of: item.content, initial: true) {
+            var room: TableRoom?
+            rendered = invite(item.content) == nil ? format(table: &room) : AttributedString()
+            table = room
+        }
     }
 }
 

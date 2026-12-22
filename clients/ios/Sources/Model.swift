@@ -87,6 +87,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     var path: [Destination] = [] {
         didSet { if oldValue.last != path.last { selectPage(from: oldValue.last) } }
     }
+    private(set) var tableRooms = [String: TableRoom]()
     var timeline: Timeline?
     var restoring: ReadingPosition?
     var messagePosition: MessagePosition?
@@ -227,7 +228,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             guard let bytes = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
             return rble_send(bytes, buffer.count)
         }
-        if !ok { error("操作未送出，请稍后重试。") }
+        if !ok && op != "table_preview" { error("操作未送出，请稍后重试。") }
         return ok
     }
 
@@ -808,6 +809,12 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .appearance(let value):
             if account != nil && theme != value { theme = value }
         case .profileResult(let result): profileResult = result
+        case .tablePreview(let table):
+            guard account != nil, tableRooms[table.code] != table else { return }
+            if tableRooms.count >= 64, tableRooms[table.code] == nil, let first = tableRooms.keys.first {
+                tableRooms.removeValue(forKey: first)
+            }
+            tableRooms[table.code] = table
         case .memberCard(let id, let card):
             guard id == cardRequest, account != nil else { return }
             memberCard = card
@@ -828,6 +835,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .files(let event): library.receive(event)
         case .media(let event): files.receive(event)
         case .signedOut:
+            tableRooms.removeAll()
             changingStatus = false
             cardRequest &+= 1
             memberCard = nil

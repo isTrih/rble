@@ -12,6 +12,8 @@ typedef void (*RbleWatchLink)(uintptr_t, size_t, size_t, const uint8_t *, size_t
 // Synchronous only. Ranges index the source UTF-8, not the normalized URL.
 void rble_watch_links(uintptr_t, const uint8_t *, size_t, bool, RbleWatchLink);
 void rble_watch_invite(uintptr_t, const uint8_t *, size_t, RbleWatchLink);
+void rble_watch_table(uintptr_t, const uint8_t *, size_t, const uint8_t *, size_t,
+                      const uint8_t *, size_t, RbleWatchLink);
 
 // Calls are independent. Only the host owns the Network.framework transports.
 RbleWatchCall *rble_watch_start(uintptr_t, const uint8_t *, size_t,

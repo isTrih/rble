@@ -79,6 +79,51 @@ pub unsafe extern "C" fn rble_watch_invite(
     }
 }
 
+/// Resolve a literal invitation and the two public URLSession responses.
+/// With empty lists the caller gets the canonical invitation only.
+///
+/// # Safety
+/// All buffers are borrowed until this call returns. A null list is valid
+/// only with zero length. The callback copies the JSON synchronously.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rble_watch_table(
+    context: usize,
+    text: *const u8,
+    length: usize,
+    waiting: *const u8,
+    waiting_len: usize,
+    playing: *const u8,
+    playing_len: usize,
+    emit: Link,
+) {
+    if text.is_null() || !(1..=128).contains(&length) {
+        return;
+    }
+    // SAFETY: the caller guarantees the input buffers live until return.
+    let Ok(raw) = str::from_utf8(unsafe { slice::from_raw_parts(text, length) }) else {
+        return;
+    };
+    let Some(code) = rble_core::links::table_invite(raw) else {
+        return;
+    };
+    let data = |ptr: *const u8, len: usize| {
+        if ptr.is_null() || len == 0 || len > 256 * 1024 {
+            &[][..]
+        } else {
+            // SAFETY: same borrow as above, never retained by the parser.
+            unsafe { slice::from_raw_parts(ptr, len) }
+        }
+    };
+    if let Some(table) = rble_core::tables::from_lists(
+        &code,
+        data(waiting, waiting_len),
+        data(playing, playing_len),
+    ) && let Ok(bytes) = serde_json::to_vec(&table)
+    {
+        emit(context, 0, length, bytes.as_ptr(), bytes.len());
+    }
+}
+
 pub struct Call {
     audio: Arc<Device>,
     net: Input,

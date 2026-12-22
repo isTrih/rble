@@ -15,6 +15,7 @@ final class WatchStore {
     @ObservationIgnored private var restoring = true
     @ObservationIgnored private var session: AccountSession?
     @ObservationIgnored private var api: WatchAPI?
+    @ObservationIgnored private(set) var lobby = WatchLobby()
     @ObservationIgnored private var images = WatchImages()
     @ObservationIgnored private var renewal: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
@@ -57,6 +58,7 @@ final class WatchStore {
         restoring = false
         if profile?.id != session.user.id || api?.host != client.host {
             images = WatchImages()
+            lobby = WatchLobby()
         }
         self.profile = session.user
         self.session = session
@@ -113,6 +115,7 @@ final class WatchStore {
         renewal = nil
         handoff = nil
         profile = nil
+        lobby = WatchLobby()
         images = WatchImages()
         session = nil
         api = nil

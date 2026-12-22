@@ -192,7 +192,7 @@ struct WatchMessage: Decodable, Identifiable, Sendable {
         struct Run: Decodable, Sendable, Equatable {
             struct Mention: Decodable, Sendable, Equatable { let kind: String }
             let text: String
-            let code: Bool?
+            let code, quote: Bool?
             let mention: Mention?
             let url: String?
         }
@@ -505,5 +505,78 @@ struct WatchAPI: Sendable {
     }
     func read(_ token: String, room: Room, topic: Int64?, through: Int64) async throws {
         let _: OK = try await request(room.path("/read/\(through)", topic: topic), method: "PUT", token: token)
+    }
+}
+
+// URLSession owns transport on the watch. This ephemeral session has no
+// community auth, no persistent cache, and the same no-redirect policy.
+@MainActor final class WatchLobby {
+    private static let network: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 4
+        return URLSession(configuration: config, delegate: SameServer(), delegateQueue: nil)
+    }()
+    private var lists: Task<(Data, Data), Never>?
+    private var checked: ContinuousClock.Instant?
+
+    static func resolve(_ link: String, waiting: Data = Data(), playing: Data = Data()) -> TableRoom? {
+        guard link.utf8.count <= 128 else { return nil }
+        var result: TableRoom?
+        var raw = link
+        withUnsafeMutablePointer(to: &result) { context in
+            raw.withUTF8 { text in
+                waiting.withUnsafeBytes { a in
+                    playing.withUnsafeBytes { b in
+                        rble_watch_table(UInt(bitPattern: context), text.baseAddress, text.count,
+                                         a.bindMemory(to: UInt8.self).baseAddress, a.count,
+                                         b.bindMemory(to: UInt8.self).baseAddress, b.count) {
+                            ctx, _, _, address, length in
+                            guard let dest = UnsafeMutablePointer<TableRoom?>(bitPattern: ctx),
+                                  let address, length <= 2048 else { return }
+                            dest.pointee = try? JSONDecoder().decode(TableRoom.self, from: Data(bytes: address, count: length))
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private static func read(_ url: URL) async -> Data {
+        do {
+            let (bytes, response) = try await network.bytes(from: url)
+            let limit = 256 * 1024
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url == url, http.expectedContentLength <= limit else { return Data() }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { return Data() }
+                data.append(byte)
+            }
+            return data
+        } catch { return Data() }
+    }
+
+    func preview(_ invitation: String) async -> TableRoom? {
+        // The core creates this URL from a constant origin and a validated
+        // room code. Neither request ever includes that code.
+        guard let target = Self.resolve(invitation)?.target,
+              let waiting = URL(string: "/api/rooms", relativeTo: target)?.absoluteURL,
+              let playing = URL(string: "/api/watch", relativeTo: target)?.absoluteURL else { return nil }
+        if checked.map({ $0.duration(to: .now) >= .seconds(5) }) ?? true {
+            checked = .now
+            lists = Task {
+                async let a = Self.read(waiting)
+                async let b = Self.read(playing)
+                return await (a, b)
+            }
+        }
+        guard let (a, b) = await lists?.value, !Task.isCancelled else { return nil }
+        return Self.resolve(invitation, waiting: a, playing: b)
     }
 }

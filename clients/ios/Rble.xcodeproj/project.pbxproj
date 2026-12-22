@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CD1107192B1090E0DE0A1202 /* TableCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD1107192B1090E0DE0A1201 /* TableCard.swift */; };
+		CD1107192B1090E0DE0A1203 /* TableCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD1107192B1090E0DE0A1201 /* TableCard.swift */; };
 		5D1B7FA62BB3397333036612 /* DeviceMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D1B7FA62BB3397333036610 /* DeviceMark.swift */; };
 		5D1B7FA62BB3397333036613 /* DeviceMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D1B7FA62BB3397333036610 /* DeviceMark.swift */; };
 		5D1B7FA62BB3397333036614 /* DeviceMarks.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5D1B7FA62BB3397333036611 /* DeviceMarks.xcassets */; };
@@ -114,6 +116,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		CD1107192B1090E0DE0A1201 /* TableCard.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TableCard.swift; sourceTree = "<group>"; };
 		5D1B7FA62BB3397333036610 /* DeviceMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceMark.swift; path = ../assets/DeviceMark.swift; sourceTree = "<group>"; };
 		5D1B7FA62BB3397333036611 /* DeviceMarks.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = DeviceMarks.xcassets; path = ../assets/DeviceMarks.xcassets; sourceTree = "<group>"; };
 		193698546FEC3EA0852279AC /* AssetsAdmin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AssetsAdmin.swift; sourceTree = "<group>"; };
@@ -293,6 +296,7 @@
 				88CCC2EA200221C950B1CF32 /* Recipients.swift */,
 				66C95C6B3D30DB242C5C7458 /* MediaViewer.swift */,
 				1D0E59A4D15AAE099489E35B /* ChannelFiles.swift */,
+				CD1107192B1090E0DE0A1201 /* TableCard.swift */,
 				106260B875A46D227545BD0F /* Conversation.swift */,
 				FF0571B42003F9426484E773 /* InlinePlayer.swift */,
 				EED2554E3F128B7ACB29F3C8 /* Settings.swift */,
@@ -517,6 +521,7 @@
 				5D1B7FA62BB3397333036613 /* DeviceMark.swift in Sources */,
 				9AE547CE517848D7912BCF02 /* TossFace.swift in Sources */,
 				E3E2E00DC43365C7160B6176 /* Transport.swift in Sources */,
+				CD1107192B1090E0DE0A1203 /* TableCard.swift in Sources */,
 				BD4F604814BFC1CAC246BC67 /* WatchApp.swift in Sources */,
 				9E001F0537BC2C722CD6CDAC /* WatchCall.swift in Sources */,
 				28438EDBA20670FAE5888E85 /* WatchStore.swift in Sources */,
@@ -554,6 +559,7 @@
 				FE3332663FF0528D31578BF1 /* Recipients.swift in Sources */,
 				9119D934F40DF8D3CBAF101B /* MediaViewer.swift in Sources */,
 				D1A48A49E4BE011345C62477 /* ChannelFiles.swift in Sources */,
+				CD1107192B1090E0DE0A1202 /* TableCard.swift in Sources */,
 				1A33C41D4584A8B2CD7F2760 /* Conversation.swift in Sources */,
 				950DF786C769FC8249241D60 /* InlinePlayer.swift in Sources */,
 				5D1B7FA62BB3397333036612 /* DeviceMark.swift in Sources */,
@@ -598,7 +604,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ../watch/Info.plist;
@@ -632,7 +638,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -749,7 +755,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ../watch/Info.plist;
@@ -840,7 +846,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -894,7 +900,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;
@@ -921,7 +927,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;
