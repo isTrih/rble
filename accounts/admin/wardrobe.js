@@ -25,11 +25,15 @@ function styleFields(kind,original) {
     delete more.color
     delete more.background_color
   }
+  if(kind==="profile_background") {
+    controls.push(field(t("资料卡文字颜色","Card text color"),input("text_color",text_color??more.color??"#273451",{required:true,maxlength:9})))
+    delete more.color
+  }
   if(kind==="chat_bubble") {
     controls.push(bubbleEditor({insets,padding,text_color,link_color,text_box:more.text_box},!original))
     delete more.text_box
   } else if(text && kind!=="title") more.text=text
-  if(kind!=="chat_bubble") Object.assign(more,compact({text_color:kind==="title"?null:text_color,link_color}))
+  if(kind!=="chat_bubble") Object.assign(more,compact({text_color:kind==="title"||kind==="profile_background"?null:text_color,link_color}))
   return box("stack",controls,expand(t("其他样式","Other styles"),jsonField("JSON","style",more)))
 }
 function descriptor(v,kind) {
@@ -47,6 +51,7 @@ function descriptor(v,kind) {
       style.background_color=v.background_color.trim()||null
     }
   }
+  if (kind==="profile_background") style.text_color=v.text_color.trim()
   if (kind==="chat_bubble") {
     const edges=prefix=>[0,1,2,3].map(i=>+v[prefix+i])
     if(v.glyph==="yes") {

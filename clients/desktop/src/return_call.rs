@@ -180,6 +180,7 @@ mod tests {
             id: 30,
             portrait: None,
             managed_mute: None,
+            away: false,
             nickname: "Member".into(),
             platform: Some("ios".into()),
             quality: None,

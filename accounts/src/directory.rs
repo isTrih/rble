@@ -240,7 +240,7 @@ fn preview(
     p.description = description;
     if c.mode != Mode::Forum {
         p.members = db.prepare_cached(
-            "SELECT v.account,a.nickname,v.link_quality,s.platform
+            "SELECT v.account,a.nickname,v.link_quality,s.platform,json_type(a.metadata,'$._rble_away') IS 'true'
              FROM voice_sessions v JOIN accounts a ON a.id=v.account
              LEFT JOIN session_platforms s ON s.id=v.parent_session AND s.account=v.account
              WHERE v.server=1 AND v.instance=? AND v.joined_at IS NOT NULL AND v.last_seen>? AND NOT a.disabled
@@ -252,6 +252,7 @@ fn preview(
                 nickname: r.get(1)?,
                 quality: r.get::<_,Option<String>>(2)?.and_then(|s|serde_json::from_str(&s).ok()),
                 platform: r.get(3)?,
+                away: r.get(4)?,
             }))?
             .collect::<rusqlite::Result<_>>()?;
     }

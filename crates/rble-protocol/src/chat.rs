@@ -387,6 +387,8 @@ impl Measurements {
 /// A permission-filtered snapshot. Never include device IDs, versions, session IDs or IPs.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Occupant {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portrait: Option<Portrait>,
     /// Present only to moderators allowed to act on this member. Independent

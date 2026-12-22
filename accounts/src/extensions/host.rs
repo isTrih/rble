@@ -233,10 +233,11 @@ pub(super) fn apply(
             Command::Metadata { value } => {
                 p.scope.require(C::Metadata)?;
                 let user = target(db, p, subject)?;
-                let raw: String =
-                    db.query_row("SELECT metadata FROM accounts WHERE id=?", [user], |r| {
-                        r.get(0)
-                    })?;
+                let raw: String = db.query_row(
+                    "SELECT json_remove(metadata,'$._rble_away') FROM accounts WHERE id=?",
+                    [user],
+                    |r| r.get(0),
+                )?;
                 let mut metadata: Value = serde_json::from_str(&raw)?;
                 let object = metadata.as_object_mut().ok_or(BAD)?;
                 if value.is_null() {
@@ -245,10 +246,7 @@ pub(super) fn apply(
                     object.insert(namespace(p.id), value);
                 }
                 p.sponsor.require(crate::Permissions::USERS_MANAGE)?;
-                db.execute(
-                    "UPDATE accounts SET metadata=? WHERE id=?",
-                    params![policy::metadata(&metadata)?, user],
-                )?;
+                users::replace_metadata(db, user, &metadata)?;
                 super::audit(db, now, p.id, "plugin.metadata", user)?;
             }
             Command::Role { id, grant } => {

@@ -5,7 +5,7 @@ use crate::{
     users::Page,
 };
 use czdb_rs::{DbSearcher, IpType};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{fs, net::IpAddr, path::Path, sync::Arc};
 use zeroize::Zeroizing;
@@ -194,14 +194,48 @@ pub struct Members {
     ids: Vec<i64>,
 }
 
+// Publish only the device family and numeric release fields. app_version
+// comes from a client and must never be forwarded as free-form profile text.
+fn client_label(platform: &str, version: &str) -> Option<String> {
+    let platform = match platform {
+        "windows" => "win",
+        "macos" => "mac",
+        "watchos" => "watch",
+        "ios" | "android" => platform,
+        _ => return None,
+    };
+    let v = semver::Version::parse(version).ok()?;
+    if !v.pre.is_empty() || [v.major, v.minor, v.patch].into_iter().any(|n| n > 99999) {
+        return None;
+    }
+    let mut label = format!("{platform}-{}.{}.{}", v.major, v.minor, v.patch);
+    if let Ok(build) = v.build.as_str().parse::<u32>()
+        && build > 0
+    {
+        label.push_str(&format!("({build})"));
+    }
+    Some(label)
+}
+
 pub fn member_cards(db: &Connection, now: i64, query: Members) -> Result<Value> {
     if query.ids.is_empty() || query.ids.len() > 100 {
         return Err(Error::bad("invalid_member_count"));
     }
     let mut statement = db.prepare(
         "SELECT id,nickname,level,profile_revision,
-        (SELECT region FROM connection_history WHERE account=accounts.id ORDER BY id DESC LIMIT 1)
+        (SELECT region FROM connection_history WHERE account=accounts.id ORDER BY id DESC LIMIT 1),
+        json_type(metadata,'$._rble_away') IS 'true'
         FROM accounts WHERE id=? AND NOT disabled",
+    )?;
+    // Prefer the actual call device, then the most recently used native
+    // login. A remembered login is not evidence that the member is online.
+    let mut client = db.prepare_cached(
+        "SELECT d.platform,d.app_version FROM sessions s JOIN devices d USING(account,device_id)
+         WHERE s.account=?1 AND s.revoked_at IS NULL AND coalesce(s.resume_until,s.expires_at)>?2
+         AND d.platform IN ('windows','macos','ios','android','watchos')
+         ORDER BY EXISTS(SELECT 1 FROM voice_sessions v WHERE v.account=s.account
+                   AND v.parent_session=s.id AND v.joined_at IS NOT NULL AND v.last_seen>?2-5) DESC,
+                  d.last_seen DESC,s.rowid DESC LIMIT 1",
     )?;
     let mut members = Vec::new();
     for id in query
@@ -224,9 +258,19 @@ pub fn member_cards(db: &Connection, now: i64, query: Members) -> Result<Value> 
                     .and_then(|v| v.first())
                     .map(|a| a.asset_id),
             )?;
+            let version = client
+                .query_row(params![id, now], |r| {
+                    Ok(client_label(
+                        &r.get::<_, String>(0)?,
+                        &r.get::<_, String>(1)?,
+                    ))
+                })
+                .optional()?
+                .flatten();
             members.push(
                 json!({"id":id,"nickname":row.get::<_,String>(1)?,"level":row.get::<_,i64>(2)?,
                 "profile_revision":row.get::<_,i64>(3)?,"location":region,
+                "away":row.get::<_,bool>(5)?,"client_version":version,
                 "equipment":equipment, "avatar_asset_id":avatar}),
             );
         }

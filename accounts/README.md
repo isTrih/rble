@@ -4,6 +4,12 @@
 
 [API contract](openapi.json) · [Managed containers](https://github.com/isTrih/rble-docker/tree/feat/identity-compose) · [中文指南](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/zh/managed.md) · [English](https://github.com/isTrih/rble-docs/blob/feat/bilingual-rble/guides/en/managed.md)
 
+## 成员资料卡
+
+- 登录和续期沿用 `device.app_version`，例如 `0.2.0+19`。构建号是 SemVer 构建元数据，不改变云控版本匹配。`POST /api/v1/members/cards` 只投影平台及数字版本，例如 `win-0.2.0(19)`。优先采用当前通话设备，否则取最近使用且会话仍有效的原生端。旧版可能省略构建号，缺失或无效时不显示。不返回设备标识、原始上报文本、登录时间或 IP。
+- `PATCH /api/v1/me` 支持独立提交 `{"away":true}`，传 false 恢复。状态由本人设置，跨端持久保存，与实时在线人数和通话状态相互独立。保留账号元数据键 `_rble_away`，管理员及扩展的元数据读写均与此偏好隔离。
+- 资料卡背景使用整幅素材。`style.text_color` 随已佩戴的 `profile_background` 投影到 `color`，客户端在图片未加载时使用默认前景和底色。
+
 ## 本地独立启动
 
 在 `rble` 根目录用稳定 Rust 和 C/C++ 工具链构建。下面创建一次性的回环开发实例，临时目录必须位于仓库外。`RBLE_LOCAL_HTTP=1` 只可用于明确绑定回环地址的本地 API 测试。原生客户端和管理台需要 HTTPS。

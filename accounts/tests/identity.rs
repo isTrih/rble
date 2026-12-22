@@ -1903,3 +1903,73 @@ async fn delegates_cannot_remove_denials_outside_their_permissions() {
         json!([])
     );
 }
+
+#[tokio::test]
+async fn member_card_separates_own_status_from_metadata_and_scrubs_device_text() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let m = f
+        .post(
+            "register",
+            "",
+            json!({"username":"CardUser","password":PW,"inviteCode":SEED,
+        "device":{"platform":"windows","device_id":"private_device","app_version":"0.2.0+19"}}),
+            201,
+        )
+        .await;
+    let target = format!("admin/users/{}", id(&m));
+    let query = json!({"ids":[id(&m)]});
+    assert_eq!(m["user"]["away"], false);
+    f.call("PATCH", "me", token(&m), json!({"away":true}), 200)
+        .await;
+    f.call(
+        "PATCH",
+        &target,
+        token(&admin),
+        json!({"metadata":{"tag":"private"}}),
+        200,
+    )
+    .await;
+    f.call(
+        "PATCH",
+        &target,
+        token(&admin),
+        json!({"metadata":{"_rble_away":false}}),
+        400,
+    )
+    .await;
+    let data = f
+        .post("members/cards", token(&admin), query.clone(), 200)
+        .await;
+    let card = &data["members"][0];
+    assert_eq!(card["away"], true);
+    assert_eq!(card["client_version"], "win-0.2.0(19)");
+    assert!(!card.to_string().contains("private"));
+    let me = f
+        .call("PATCH", "me", token(&m), json!({"away":false}), 200)
+        .await;
+    assert_eq!(me["user"]["away"], false);
+    let metadata: String = f
+        .db()
+        .query_row("SELECT metadata FROM accounts WHERE id=?", [id(&m)], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&metadata).unwrap(),
+        json!({"tag":"private"})
+    );
+    f.db()
+        .execute(
+            "UPDATE devices SET app_version='0.2.0+private' WHERE account=?",
+            [id(&m)],
+        )
+        .unwrap();
+    let data = f
+        .post("members/cards", token(&admin), query.clone(), 200)
+        .await;
+    assert_eq!(data["members"][0]["client_version"], "win-0.2.0");
+    f.post("logout", token(&m), json!({}), 200).await;
+    let data = f.post("members/cards", token(&admin), query, 200).await;
+    assert!(data["members"][0]["client_version"].is_null());
+}

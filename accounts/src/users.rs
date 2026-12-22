@@ -9,12 +9,13 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 pub fn profile(db: &Connection, now: i64, actor: &Actor) -> Result<Value> {
-    let mut value=db.query_row("SELECT id,username,nickname,bio,level,xp,disabled,created_at,last_login,profile_revision
+    let mut value=db.query_row("SELECT id,username,nickname,bio,level,xp,disabled,created_at,last_login,profile_revision,
+        json_type(metadata,'$._rble_away') IS 'true'
         FROM accounts WHERE id=?",[actor.id],|r|Ok(json!({
         "id":r.get::<_,i64>(0)?,"username":r.get::<_,String>(1)?,"nickname":r.get::<_,String>(2)?,
         "bio":r.get::<_,String>(3)?,"level":r.get::<_,i64>(4)?,"xp":r.get::<_,i64>(5)?,"disabled":r.get::<_,bool>(6)?,
         "createdAt":r.get::<_,i64>(7)?,"lastLoginAt":r.get::<_,Option<i64>>(8)?,
-        "profile_revision":r.get::<_,i64>(9)?,"role":if actor.owner{"admin"}else{"user"},
+        "profile_revision":r.get::<_,i64>(9)?,"away":r.get::<_,bool>(10)?,"role":if actor.owner{"admin"}else{"user"},
         "permissions":actor.permissions.bits().to_string()
     })))?;
     let roles=db.prepare("SELECT id FROM roles WHERE id=1 OR id IN (SELECT role FROM user_roles WHERE account=?) ORDER BY priority DESC,id")?
@@ -33,6 +34,7 @@ pub fn profile(db: &Connection, now: i64, actor: &Actor) -> Result<Value> {
 pub struct ProfileInput {
     nickname: Option<String>,
     bio: Option<String>,
+    away: Option<bool>,
 }
 pub fn edit_profile(
     db: &Connection,
@@ -40,7 +42,7 @@ pub fn edit_profile(
     actor: &Actor,
     input: ProfileInput,
 ) -> Result<Value> {
-    if input.nickname.is_none() && input.bio.is_none()
+    if input.nickname.is_none() && input.bio.is_none() && input.away.is_none()
         || input
             .nickname
             .as_ref()
@@ -50,12 +52,19 @@ pub fn edit_profile(
         return Err(Error::bad("invalid_profile"));
     }
     let changed = db.query_row(
-        "SELECT nickname IS NOT coalesce(?1,nickname) FROM accounts WHERE id=?2",
-        params![input.nickname, actor.id],
+        "SELECT nickname IS NOT coalesce(?1,nickname) OR
+         (?3 IS NOT NULL AND ?3 != (json_type(metadata,'$._rble_away') IS 'true'))
+         FROM accounts WHERE id=?2",
+        params![input.nickname, actor.id, input.away],
         |r| r.get::<_, bool>(0),
     )?;
-    db.execute("UPDATE accounts SET nickname=COALESCE(?,nickname),bio=COALESCE(?,bio),profile_revision=profile_revision+1 WHERE id=?",
-        params![input.nickname,input.bio,actor.id])?;
+    db.execute(
+        "UPDATE accounts SET nickname=COALESCE(?,nickname),bio=COALESCE(?,bio),
+        metadata=CASE ? WHEN 1 THEN json_set(metadata,'$._rble_away',json('true'))
+                        WHEN 0 THEN json_remove(metadata,'$._rble_away') ELSE metadata END,
+        profile_revision=profile_revision+1 WHERE id=?",
+        params![input.nickname, input.bio, input.away, actor.id],
+    )?;
     events::record(
         db,
         now,
@@ -77,6 +86,20 @@ pub struct AdminProfile {
     pub(crate) xp: Option<i64>,
     pub(crate) metadata: Option<Value>,
 }
+// Reserve a single account preference outside the admin/plugin metadata budget.
+// Metadata replacement cannot forge or reset a member's own availability.
+pub(crate) fn replace_metadata(db: &Connection, id: i64, input: &Value) -> Result<()> {
+    if input.get("_rble_away").is_some() {
+        return Err(Error::bad("invalid_metadata"));
+    }
+    db.execute(
+        "UPDATE accounts SET metadata=CASE WHEN json_type(metadata,'$._rble_away') IS 'true'
+         THEN json_set(?1,'$._rble_away',json('true')) ELSE ?1 END WHERE id=?2",
+        params![policy::metadata(input)?, id],
+    )?;
+    Ok(())
+}
+
 pub fn update_account(
     db: &Connection,
     now: i64,
@@ -93,14 +116,16 @@ pub fn update_account(
     {
         return Err(Error::bad("invalid_level"));
     }
-    let metadata = input.metadata.as_ref().map(policy::metadata).transpose()?;
+    if let Some(metadata) = &input.metadata {
+        replace_metadata(db, id, metadata)?;
+    }
     let changed = db.query_row(
         "SELECT level IS NOT coalesce(?1,level) FROM accounts WHERE id=?2",
         params![input.level, id],
         |r| r.get::<_, bool>(0),
     )?;
-    db.execute("UPDATE accounts SET level=COALESCE(?,level),xp=COALESCE(?,xp),metadata=COALESCE(?,metadata),profile_revision=profile_revision+1 WHERE id=?",
-        params![input.level,input.xp,metadata,id])?;
+    db.execute("UPDATE accounts SET level=COALESCE(?,level),xp=COALESCE(?,xp),profile_revision=profile_revision+1 WHERE id=?",
+        params![input.level,input.xp,id])?;
     events::record(
         db,
         now,
@@ -320,7 +345,7 @@ pub fn list_users(
     presence: bool,
 ) -> Result<Value> {
     actor.require(P::MEMBERS_VIEW)?;
-    let mut stmt=db.prepare("SELECT a.id,a.username,a.nickname,a.disabled,a.level,a.xp,a.created_at,a.last_login,a.metadata,
+    let mut stmt=db.prepare("SELECT a.id,a.username,a.nickname,a.disabled,a.level,a.xp,a.created_at,a.last_login,json_remove(a.metadata,'$._rble_away'),
         EXISTS(SELECT 1 FROM voice_sessions v WHERE v.account=a.id AND v.joined_at IS NOT NULL AND v.last_seen>?),a.bio,
         EXISTS(SELECT 1 FROM voice_mutes WHERE account=a.id)
         FROM accounts a WHERE id>? AND NOT EXISTS(SELECT 1 FROM extensions WHERE id=a.id) AND (instr(login,?) OR instr(lower(nickname),?) OR CAST(id AS TEXT)=?)

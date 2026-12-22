@@ -1172,7 +1172,7 @@
       },
       "patch": {
         "operationId": "patchMe",
-        "summary": "Edit nickname or bio",
+        "summary": "Edit nickname, bio or away status",
         "tags": [
           "Identity"
         ],
@@ -8284,6 +8284,11 @@
                 "managed_mute": {
                   "type": "boolean",
                   "description": "Only sent to authorized moderators. True if restricted by an administrator, independent of local mute."
+                },
+                "away": {
+                  "type": "boolean",
+                  "description": "Member-selected away flag shared across devices. Independent of connection and microphone state.",
+                  "default": false
                 }
               },
               "required": [
@@ -9343,6 +9348,11 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 9007199254740991
+                    },
+                    "color": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$",
+                      "description": "Foreground text color over the full card artwork."
                     }
                   },
                   "required": [
@@ -9671,7 +9681,8 @@
           },
           "app_version": {
             "type": "string",
-            "maxLength": 48
+            "maxLength": 48,
+            "description": "Native clients append the decimal build using SemVer build metadata, e.g. 0.2.0+19. Older clients may omit the build."
           },
           "icon_pack_version": {
             "type": "integer",
@@ -10076,6 +10087,10 @@
                 "type": "null"
               }
             ]
+          },
+          "away": {
+            "type": "boolean",
+            "description": "Member-selected away flag shared across devices. Independent of connection and microphone state."
           }
         },
         "required": [
@@ -10093,7 +10108,8 @@
           "permissions",
           "roles",
           "equipment",
-          "avatar_asset_id"
+          "avatar_asset_id",
+          "away"
         ]
       },
       "Me": {
@@ -10120,6 +10136,10 @@
           "bio": {
             "type": "string",
             "maxLength": 512
+          },
+          "away": {
+            "type": "boolean",
+            "description": "Member-selected away flag shared across devices. Independent of connection and microphone state."
           }
         },
         "required": [],
@@ -10512,6 +10532,11 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 9007199254740991
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$",
+                            "description": "Foreground text color over the full card artwork."
                           }
                         },
                         "required": [
@@ -10566,6 +10591,18 @@
                       "type": "null"
                     }
                   ]
+                },
+                "away": {
+                  "type": "boolean",
+                  "description": "Member-selected away flag shared across devices. Independent of connection and microphone state."
+                },
+                "client_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(win|mac|ios|android|watch)-[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}(\\([1-9][0-9]{0,9}\\))?$",
+                  "description": "Numeric version and optional build, preferring the active voice client then the most recently used valid native sign-in. This is not online presence."
                 }
               },
               "required": [
@@ -10575,7 +10612,9 @@
                 "profile_revision",
                 "location",
                 "equipment",
-                "avatar_asset_id"
+                "avatar_asset_id",
+                "away",
+                "client_version"
               ]
             },
             "maxItems": 100
@@ -11041,6 +11080,11 @@
                       "type": "null"
                     }
                   ]
+                },
+                "color": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$",
+                  "description": "Foreground text color over the full card artwork."
                 }
               },
               "required": [

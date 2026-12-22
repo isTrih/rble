@@ -541,6 +541,9 @@ pub fn inventory(db: &Connection, now: i64, user: i64, page: &Page) -> Result<Va
         "cosmetic_id":r.get::<_,i64>(1)?,"source":r.get::<_,String>(2)?,"granted_at":r.get::<_,i64>(3)?,
         "expires_at":r.get::<_,Option<i64>>(4)?,"kind":r.get::<_,String>(5)?,"name":r.get::<_,String>(6)?,
         "asset_id":r.get::<_,i64>(7)?,"revision":r.get::<_,i64>(8)?,"text_only":r.get::<_,bool>(9)?,"role_bound":r.get::<_,bool>(10)?});
+        if grant["kind"] == "profile_background" {
+            grant["color"] = json!(r.get::<_,Option<String>>(12)?);
+        }
         if grant["kind"] == "title" {
             let text = r.get::<_,Option<String>>(11)?;
             grant["image_only"] = json!(text.is_none());
@@ -640,7 +643,7 @@ fn loadout<T>(
          CASE WHEN c.kind='title' THEN coalesce(json_extract(c.style,'$.text'),c.name)
               WHEN c.kind='badge' THEN c.name END,
          a.descriptor='null',
-         CASE WHEN c.kind='title' THEN coalesce(json_extract(c.style,'$.text_color'),json_extract(c.style,'$.color')) END,
+         CASE WHEN c.kind IN ('title','profile_background') THEN coalesce(json_extract(c.style,'$.text_color'),json_extract(c.style,'$.color')) END,
          c.kind='title' AND json_extract(c.style,'$.text') IS NULL,
          CASE WHEN c.kind='title' THEN json_extract(c.style,'$.background_color') END
          FROM equipped_cosmetics e
