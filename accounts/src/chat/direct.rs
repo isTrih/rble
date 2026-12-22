@@ -71,7 +71,8 @@ fn items(db: &Connection, now: i64, account: i64, one: Option<&str>) -> Result<V
          AND m.author=a.id AND m.content IS NOT NULL AND m.id>coalesce(
            (SELECT message FROM channel_reads WHERE account=?1 AND instance=d.instance),0)
          LIMIT 100)),
-       last.id,last.created_at,sender.nickname,a.id
+       last.id,last.created_at,sender.nickname,a.id,
+       json_type(a.metadata,'$._rble_away') IS 'true'
        {PAIR}
        LEFT JOIN messages last ON last.id=(SELECT m.id FROM messages m WHERE m.instance=d.instance
          AND m.content IS NOT NULL ORDER BY m.id DESC LIMIT 1)
@@ -96,6 +97,7 @@ fn items(db: &Connection, now: i64, account: i64, one: Option<&str>) -> Result<V
                 preview: Preview {
                     can_browse: true,
                     peer_id: Some(r.get(8)?),
+                    peer_away: r.get(9)?,
                     latest: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     unread: r.get(4)?,
                     latest_id: r.get::<_, Option<i64>>(5)?.unwrap_or_default(),

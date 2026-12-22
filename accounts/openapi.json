@@ -8228,6 +8228,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "peer_away": {
+            "type": "boolean",
+            "default": false,
+            "description": "Other member explicitly marked away in a direct conversation. Does not imply disconnection or mute."
+          },
           "peer_id": {
             "type": "integer",
             "minimum": 1,

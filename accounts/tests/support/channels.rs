@@ -1420,6 +1420,17 @@ async fn private_pair_cannot_be_read_or_moderated_by_an_outsider() {
     f.call("PUT", &peer, b, Value::Null, 404).await;
     let pair = f.call("PUT", &peer, a, Value::Null, 200).await;
     assert_eq!(pair["preview"]["peer_id"], id(&bob));
+    for away in [true, false] {
+        f.call("PATCH", "me", b, json!({"away":away}), 200).await;
+        let inbox = f.get("community?inbox=true", a, 200).await;
+        assert_eq!(
+            inbox["direct"][0]["preview"]["peer_away"]
+                .as_bool()
+                .unwrap_or(false),
+            away
+        );
+        assert_eq!(inbox["direct"][0]["preview"]["unread"], 0);
+    }
     let key = pair["room"]["instance"].as_str().unwrap();
     let channel = pair["room"]["id"].as_u64().unwrap();
     assert!(channel >= 2_100_000_000);

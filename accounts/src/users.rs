@@ -76,6 +76,19 @@ pub fn edit_profile(
     )?;
     if changed {
         events::appearance(db, now, actor.id)?;
+        // Invalidate only existing two-party inboxes. A private profile event
+        // stays private and no DM is opened or marked read by a status change.
+        if input.away.is_some() {
+            let mut pairs = db.prepare_cached(
+                "SELECT instance FROM direct_pairs d WHERE
+                 (d.low=?1 OR d.high=?1) AND
+                 (CASE WHEN d.low=?1 THEN d.opened_high ELSE d.opened_low END OR
+                  EXISTS(SELECT 1 FROM messages m WHERE m.instance=d.instance))",
+            )?;
+            for pair in pairs.query_map([actor.id], |r| r.get::<_, String>(0))? {
+                crate::directory::presence_changed(db, now, &pair?)?;
+            }
+        }
     }
     Ok(json!({"user":profile(db,now,actor)?}))
 }
