@@ -1278,10 +1278,79 @@
         }
       }
     },
+    "/api/v1/me/cover": {
+      "put": {
+        "operationId": "putMeCover",
+        "summary": "Select an owned, confirmed profile_cover upload without changing the avatar or card frame",
+        "tags": [
+          "Identity"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalImage"
+              }
+            }
+          }
+        },
+        "x-rble-permission": "MEDIA_UPLOAD",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMeCover",
+        "summary": "Return to the built-in member cover without changing the card frame",
+        "tags": [
+          "Identity"
+        ],
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/assets/{id}": {
       "get": {
         "operationId": "getAssetsId",
-        "summary": "Read the descriptor of a selected personal avatar or active cosmetic",
+        "summary": "Read an active cosmetic or a selected personal avatar or profile cover",
         "tags": [
           "Identity"
         ],
@@ -7351,6 +7420,7 @@
             "type": "string",
             "enum": [
               "avatar",
+              "profile_cover",
               "cosmetic",
               "image",
               "video",
@@ -7391,7 +7461,7 @@
           "purpose",
           "primary"
         ],
-        "description": "One reservation covers all parts. For channel images and videos include the current channel instance. Image requires a thumbnail, video a poster. Avatar and cosmetic require a static primary and accept one matching animation. No file bytes, keys or URLs."
+        "description": "One reservation covers all parts. For channel images and videos include the current channel instance. Image requires a thumbnail, video a poster. Avatar and cosmetic require a static primary and accept one matching animation. No file bytes, keys or URLs. A profile_cover is one personal still up to 2048 px per edge and 4 MiB, with no channel or variant. Clients export a 5:2 WebP."
       },
       "PutGrant": {
         "type": "object",
@@ -7526,6 +7596,7 @@
             "type": "string",
             "enum": [
               "avatar",
+              "profile_cover",
               "cosmetic",
               "image",
               "video",
@@ -7671,6 +7742,10 @@
               }
             ],
             "description": "Only active catalog items include a style. No ownership or user information is returned."
+          },
+          "profile_cover": {
+            "type": "boolean",
+            "description": "True for personal profile artwork. No ownership or device identifiers are exposed."
           }
         },
         "required": [
@@ -7774,6 +7849,7 @@
                   "type": "string",
                   "enum": [
                     "avatar",
+                    "profile_cover",
                     "cosmetic",
                     "image",
                     "video",
@@ -10096,6 +10172,19 @@
           "away": {
             "type": "boolean",
             "description": "Member-selected away flag shared across devices. Independent of connection and microphone state."
+          },
+          "cover_asset_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Personal banner or null for the built-in artwork. A profile_background cosmetic frames the entire card independently."
           }
         },
         "required": [
@@ -10114,7 +10203,8 @@
           "roles",
           "equipment",
           "avatar_asset_id",
-          "away"
+          "away",
+          "cover_asset_id"
         ]
       },
       "Me": {
@@ -10608,6 +10698,19 @@
                   ],
                   "pattern": "^(win|mac|ios|android|watch)-[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}(\\([1-9][0-9]{0,9}\\))?$",
                   "description": "Numeric version and optional build, preferring the active voice client then the most recently used valid native sign-in. This is not online presence."
+                },
+                "cover_asset_id": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Personal banner or null for the built-in artwork. A profile_background cosmetic frames the entire card independently."
                 }
               },
               "required": [
@@ -10619,7 +10722,8 @@
                 "equipment",
                 "avatar_asset_id",
                 "away",
-                "client_version"
+                "client_version",
+                "cover_asset_id"
               ]
             },
             "maxItems": 100
@@ -13143,6 +13247,10 @@
           "media_configured",
           "region_version"
         ]
+      },
+      "PersonalImage": {
+        "$ref": "#/components/schemas/Avatar",
+        "description": "ID of a confirmed personal image. The route enforces ownership and the matching purpose."
       }
     },
     "responses": {

@@ -46,6 +46,12 @@ pub(super) fn validate(input: &Upload) -> Result<u64> {
         return Err(BAD);
     }
     match input.purpose {
+        ProfileCover => {
+            if variant.is_some() {
+                return Err(BAD);
+            }
+            still(file, 4, 2048)?;
+        }
         Avatar | Cosmetic => {
             let avatar = input.purpose == Avatar;
             let side = if avatar { 2048 } else { 4096 };

@@ -4,7 +4,7 @@ mod assets;
 pub(crate) mod files;
 mod storage;
 mod validation;
-pub(crate) use assets::{Avatar, asset, avatar_id, select_avatar};
+pub(crate) use assets::{PersonalImage, Slot, asset, avatar_id, select_picture};
 pub use storage::{Storage, StorageConfig};
 
 use crate::{
@@ -37,7 +37,7 @@ fn authorize(db: &Connection, now: i64, a: &Actor, upload: &Upload) -> Result<()
         return chat::require_upload(db, now, a, instance);
     }
     a.require(match upload.purpose {
-        Purpose::Avatar | Purpose::Image | Purpose::Video => P::MEDIA_UPLOAD,
+        Purpose::Avatar | Purpose::ProfileCover | Purpose::Image | Purpose::Video => P::MEDIA_UPLOAD,
         Purpose::Cosmetic => P::COSMETICS_MANAGE,
         Purpose::Icon | Purpose::Theme => P::CONFIG_PUBLISH,
         Purpose::Release | Purpose::Patch => P::RELEASE_PUBLISH,

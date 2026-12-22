@@ -497,3 +497,63 @@ async fn aggregate_media_limit_is_atomic_across_uploaders() {
         .unwrap();
     assert_eq!(submit(a).await.0, 201);
 }
+
+#[tokio::test]
+async fn profile_cover_is_an_independent_owned_slot() {
+    let f = setup(config(1024));
+    let first = f.admin().await;
+    let member = f.register("daylight", SEED, 201).await;
+    let me = token(&member);
+    let other = token(&first);
+    let mut input = json!({"purpose":"profile_cover","primary":file(b"hill")});
+    input["primary"]["width"] = json!(240);
+    let mut invalid = input.clone();
+    invalid["variant"] = file(b"extraneous");
+    f.post("media/uploads", me, invalid, 400).await;
+    let ticket = f.post("media/uploads", me, input, 201).await;
+    let upload = ticket["id"].as_i64().unwrap();
+    let select = json!({"upload_id":upload});
+    f.call("PUT", "me/cover", me, select.clone(), 404).await;
+    // Supply a confirmed object in the fixture. No network credentials or
+    // object storage are needed to exercise selection and visibility.
+    let db = f.db();
+    db.execute(
+        "UPDATE upload_intents SET state='confirmed',confirmed_at=created_at WHERE id=?",
+        [upload],
+    )
+    .unwrap();
+    db.execute("INSERT INTO media_objects SELECT id,'primary',destination||'/primary','stub' FROM upload_intents WHERE id=?", [upload]).unwrap();
+    f.call("PUT", "me/cover", other, select.clone(), 404).await;
+    f.call("PUT", "me/avatar", me, select.clone(), 404).await;
+    let chosen = f.call("PUT", "me/cover", me, select.clone(), 200).await;
+    let asset = chosen["user"]["cover_asset_id"].as_i64().unwrap();
+    assert!(chosen["user"]["avatar_asset_id"].is_null());
+    assert_eq!(
+        chosen["user"]["profile_revision"],
+        f.call("PUT", "me/cover", me, select.clone(), 200).await["user"]["profile_revision"]
+    );
+    let cards = f
+        .post("members/cards", other, json!({"ids":[id(&member)]}), 200)
+        .await;
+    assert_eq!(cards["members"][0]["cover_asset_id"], asset);
+    let path = format!("assets/{asset}");
+    let artwork = f.get(&path, other, 200).await;
+    assert_eq!(artwork["profile_cover"], true);
+    assert_eq!(artwork["static_file"]["width"], 240);
+    f.call("DELETE", "me/cover", me, Value::Null, 200).await;
+    f.get(&path, other, 404).await;
+    assert_eq!(
+        f.call("PUT", "me/cover", me, select, 200).await["user"]["cover_asset_id"],
+        asset
+    );
+    f.call(
+        "DELETE",
+        &format!("admin/media/{upload}"),
+        other,
+        Value::Null,
+        200,
+    )
+    .await;
+    f.get(&path, other, 404).await;
+    assert!(f.get("me", me, 200).await["user"]["cover_asset_id"].is_null());
+}

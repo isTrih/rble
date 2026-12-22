@@ -430,10 +430,14 @@ pub fn router_with_admin(
         .route("/me/sessions/{id}",delete(|State(s):App,k:Bearer,Path(id):Path<String>|async move{s.edit(k,move|d,t,a|auth::revoke(d,t,a,&id)).await}))
         .route("/me/cosmetics",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{s.view(k,move|d,t,a|gear::inventory(d,t,a.id,&p)).await}))
         .route("/me/equipment",put(|State(s):App,k:Bearer,Input(i):Input<gear::Loadout>|async move{s.edit(k,move|d,t,a|gear::equip(d,t,a,i)).await}))
-        .route("/me/avatar",put(|State(s):App,k:Bearer,Input(i):Input<crate::media::Avatar>|async move{
-            s.edit(k,move|d,t,a|crate::media::select_avatar(d,t,a,Some(i))).await})
+        .route("/me/avatar",put(|State(s):App,k:Bearer,Input(i):Input<crate::media::PersonalImage>|async move{
+            s.edit(k,move|d,t,a|crate::media::select_picture(d,t,a,crate::media::Slot::Avatar,Some(i))).await})
             .delete(|State(s):App,k:Bearer|async move{
-                s.edit(k,|d,t,a|crate::media::select_avatar(d,t,a,None)).await}))
+                s.edit(k,|d,t,a|crate::media::select_picture(d,t,a,crate::media::Slot::Avatar,None)).await}))
+        .route("/me/cover",put(|State(s):App,k:Bearer,Input(i):Input<crate::media::PersonalImage>|async move{
+            s.edit(k,move|d,t,a|crate::media::select_picture(d,t,a,crate::media::Slot::Cover,Some(i))).await})
+            .delete(|State(s):App,k:Bearer|async move{
+                s.edit(k,|d,t,a|crate::media::select_picture(d,t,a,crate::media::Slot::Cover,None)).await}))
         .route("/assets/{id}",get(|State(s):App,k:Bearer,Path(id):Path<i64>|async move{
             s.view(k,move|d,_,_|crate::media::asset(d,id)).await}))
         .route("/cosmetics",get(|State(s):App,k:Bearer,Query(p):Query<Page>|async move{s.view(k,move|d,_,a|gear::catalog(d,a,&p,false)).await}))

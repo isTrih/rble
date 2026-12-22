@@ -7,7 +7,7 @@ import {
 const kinds=()=>({
   avatar:t("头像","Avatar"),avatar_frame:t("头像框","Avatar frame"),badge:t("徽章","Badge"),
   title:t("头衔","Title"),chat_bubble:t("聊天气泡","Chat bubble"),
-  profile_background:t("资料卡背景","Profile background"),ui_background:t("界面背景","Interface background"),
+  profile_background:t("资料卡边框","Profile frame"),ui_background:t("界面背景","Interface background"),
 })
 const kindName=value=>kinds()[value]??value
 const names=items=>items.map(item=>[item,item])
@@ -26,7 +26,7 @@ function styleFields(kind,original) {
     delete more.background_color
   }
   if(kind==="profile_background") {
-    controls.push(field(t("资料卡文字颜色","Card text color"),input("text_color",text_color??more.color??"#273451",{required:true,maxlength:9})))
+    controls.push(field(t("资料卡昵称颜色","Profile name color"),input("text_color",text_color??more.color??"#273451",{required:true,maxlength:9})))
     delete more.color
   }
   if(kind==="chat_bubble") {

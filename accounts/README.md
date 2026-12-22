@@ -8,7 +8,8 @@
 
 - 登录和续期沿用 `device.app_version`，例如 `0.2.0+19`。构建号是 SemVer 构建元数据，不改变云控版本匹配。`POST /api/v1/members/cards` 只投影平台及数字版本，例如 `win-0.2.0(19)`。优先采用当前通话设备，否则取最近使用且会话仍有效的原生端。旧版可能省略构建号，缺失或无效时不显示。不返回设备标识、原始上报文本、登录时间或 IP。
 - `PATCH /api/v1/me` 支持独立提交 `{"away":true}`，传 false 恢复。状态由本人设置，跨端持久保存，与实时在线人数和通话状态相互独立。保留账号元数据键 `_rble_away`，管理员及扩展的元数据读写均与此偏好隔离。
-- 资料卡背景使用整幅素材。`style.text_color` 随已佩戴的 `profile_background` 投影到 `color`，客户端在图片未加载时使用默认前景和底色。
+- 个人封面与装扮独立保存。成员以 `purpose=profile_cover` 申请直传一张静态图片，确认后调用 `PUT /api/v1/me/cover` 提交 `upload_id`。只能选择自己的已确认封面。`DELETE /api/v1/me/cover` 恢复默认封面。资料和成员卡片只提供 `cover_asset_id`，经 `GET /api/v1/assets/{id}` 获取当前素材。
+- `profile_background` 保留原有装扮编号与所有权，作为整张资料卡的外框，`style.text_color` 投影为昵称颜色。换封面不改变头像或装扮。
 
 ## 本地独立启动
 

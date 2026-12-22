@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     Avatar,
+    ProfileCover,
     Cosmetic,
     Image,
     Video,

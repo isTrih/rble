@@ -271,7 +271,7 @@ pub fn member_cards(db: &Connection, now: i64, query: Members) -> Result<Value> 
                 json!({"id":id,"nickname":row.get::<_,String>(1)?,"level":row.get::<_,i64>(2)?,
                 "profile_revision":row.get::<_,i64>(3)?,"location":region,
                 "away":row.get::<_,bool>(5)?,"client_version":version,
-                "equipment":equipment, "avatar_asset_id":avatar}),
+                "equipment":equipment, "cover_asset_id":crate::media::Slot::Cover.selected(db, id)?, "avatar_asset_id":avatar}),
             );
         }
     }

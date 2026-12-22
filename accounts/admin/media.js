@@ -8,7 +8,7 @@ function size(bytes) {
 export async function media(panel) {
   const info=await api("media")
   const purpose={
-    avatar:t("头像","Avatar"),image:t("图片","Image"),video:t("视频","Video"),
+    avatar:t("头像","Avatar"),profile_cover:t("资料卡封面","Profile cover"),image:t("图片","Image"),video:t("视频","Video"),
     cosmetic:t("装扮","Cosmetic"),icon:t("图标","Icon"),theme:t("主题","Theme"),
     release:t("安装包","Release"),patch:t("补丁","Patch"),file:t("频道文件","Channel file"),
   }
