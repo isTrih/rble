@@ -75,7 +75,6 @@ pub fn render(
     }
     login.show()?;
     overlay.set_channel("一起打游戏 🎮".into());
-    overlay.set_detail("2 人 · 21:03 加入".into());
     overlay.set_speaker("摩卡 👩‍💻".into());
     overlay.set_active(true);
     overlay.set_muted(true);
@@ -436,6 +435,8 @@ fn capture_when_ready(
             ui.set_voice_people(ui.get_members());
             ui.set_unread_direct(2);
             overlay.set_people(ui.get_members());
+            let attendees = slint::Model::row_count(&ui.get_members());
+            overlay.set_detail(format!("{attendees} 人 · 21:03 加入").into());
             overlay.set_recent(ModelRc::new(VecModel::from(
                 [
                     ("摩卡 👩‍💻", "等我两分钟，马上来！"),
