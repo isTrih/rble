@@ -180,9 +180,9 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
                     }
                 }
                 Option("麦克风低频过滤", tune.lowCut) { Calls.tune(tune.copy(lowCut = it)) }
-                Option("收听时过滤低频", tune.listenLowCut) { Calls.tune(tune.copy(listenLowCut = it)) }
+                Option("收听时过滤低频和嗡声", tune.listenLowCut) { Calls.tune(tune.copy(listenLowCut = it)) }
                 Option("按住说话", audio.ptt) { Calls.audio(audio.copy(ptt = it)) }
-                Option("噪声抑制", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }
+                Option("背景降噪（含电流声）", audio.denoise) { Calls.audio(audio.copy(denoise = it)) }
                 Option("回声消除", audio.echo) { Calls.audio(audio.copy(echo = it)) }
                 Option("同频道入场提示音", audio.joinSound) { Calls.audio(audio.copy(joinSound = it)) }
                 if (state.inCall) {
