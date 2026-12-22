@@ -84,6 +84,16 @@ internal fun MessageEditor(page: Chat, editor: ChatEditor, post: Boolean = false
         editor.text.value = next.text
         if (returnFocus) focus.requestFocus()
     }
+    // Bind to the visible composer only, keeping the IME selection and draft intact.
+    val insert by rememberUpdatedState<(Long, String) -> Unit> { id, name ->
+        val before = input.text.getOrNull(input.selection.min - 1)
+        val space = if (before != null && before.code < 128 && before.isLetterOrDigit()) " " else ""
+        change(input.replace(input.selection.min, space + editor.bind(name, "@{member:$id}") + " "))
+    }
+    DisposableEffect(editor, enabled, page.send, page.mode, post) {
+        if (!post && enabled && page.send && page.mode != "direct") editor.mention = { id, name -> insert(id, name) }
+        onDispose { editor.mention = null }
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = if (post) 0.dp else 5.dp)) {
         if (mention != null) Candidates { item ->
             change(input.replace(mention, editor.bind(item.name, item.token) + " "))

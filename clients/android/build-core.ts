@@ -24,6 +24,7 @@ if (resolve(destination) !== join(import.meta.dir,"app/build/generated/rust",pro
 const brand=join(destination,"res","drawable-nodpi");
 mkdirSync(brand,{recursive:true});
 copyFileSync(join(root,"clients/ios/Assets.xcassets/AppIcon.appiconset/Rble.png"),join(brand,"rble.png"));
+copyFileSync(join(root,"clients/assets/DeviceMarks.xcassets/ProfileHills.imageset/hills.png"),join(brand,"profile_hills.png"));
 // The list of generated drawables may shrink between builds.
 rmSync(join(destination,"res","drawable"),{recursive:true,force:true});
 vectors(destination);

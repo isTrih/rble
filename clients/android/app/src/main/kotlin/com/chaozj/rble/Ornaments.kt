@@ -28,7 +28,53 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import org.json.JSONArray
 import org.json.JSONObject
+
+// Same clockwise order as rble_protocol::slices. Values are thousandths
+// of the span between the guides, independent of display size or density.
+internal data class FixedRegions(
+    val corners: List<Boolean> = List(4) { true },
+    val edges: List<IntRange?> = List(4) { null },
+) {
+    fun json() = obj("corners" to JSONArray(corners), "edges" to JSONArray().also { list ->
+        edges.forEach { pair -> list.put(if (pair == null) JSONObject.NULL else JSONArray(listOf(pair.first, pair.last))) }
+    })
+
+    fun fits(cuts: List<Int>, w: Int, h: Int, i: Int) = cuts[i] > 0 &&
+        (if (i % 2 == 0) w - cuts[1] - cuts[3] else h - cuts[0] - cuts[2]) >= 3
+
+    fun layout(cuts: List<Int>, w: Int, h: Int, unit: Float, width: Float = 0f, height: Float = 0f,
+        bitmapWidth: Int = 0, bitmapHeight: Int = 0): FloatArray {
+        if (cuts.size != 4) return floatArrayOf()
+        val input = IntArray(20)
+        input[0] = w; input[1] = h
+        repeat(4) { i ->
+            input[2 + i] = cuts[i]
+            input[6 + i] = if (corners[i]) 1 else 0
+            edges[i]?.let { input[10 + 2*i] = it.first; input[11 + 2*i] = it.last }
+        }
+        input[18] = bitmapWidth; input[19] = bitmapHeight
+        val result = FloatArray(2 + 17 * 8)
+        val count = Native.slices(input, unit, width, height, result)
+        return result.copyOf(count)
+    }
+
+    companion object {
+        fun read(data: JSONObject?): FixedRegions? {
+            val corners = data?.optJSONArray("corners") ?: return null
+            val edges = data.optJSONArray("edges") ?: return null
+            if (corners.length() != 4 || edges.length() != 4) return null
+            return FixedRegions(List(4) { corners.optBoolean(it, true) }, List(4) { i ->
+                edges.optJSONArray(i)?.let { pair ->
+                    val start = pair.optInt(0)
+                    val end = pair.optInt(1)
+                    if (start in 1..998 && end in start+1..999) start..end else null
+                }
+            })
+        }
+    }
+}
 
 internal data class DecorationKey(val asset: Long, val revision: Long, val motion: Boolean = false) {
     fun json() = obj("asset_id" to asset, "revision" to revision, "motion" to motion)
@@ -78,6 +124,7 @@ private fun JSONObject.artwork() = Artwork(text("path"), getInt("width"), getInt
 internal data class Decoration(
     val base: Artwork, val layers: List<Artwork>, val corner: Artwork?, val canAnimate: Boolean,
     val insets: List<Int>, val padding: List<Int>, val ink: Color?, val link: Color?, val gradient: List<Color>, val bubbleScale: Float = 1f,
+    val regions: FixedRegions? = null, val frameOutset: Int = 0,
 )
 private fun rgb(n: Long) = Color(n.toInt() or 0xff000000.toInt())
 internal fun JSONObject.decoration() = Decoration(
@@ -85,6 +132,8 @@ internal fun JSONObject.decoration() = Decoration(
     getBoolean("can_animate"), ids("insets").map(Long::toInt), ids("padding").map { it.toInt().coerceIn(0, 128) },
     number("text_color")?.let(::rgb), number("link_color")?.let(::rgb), ids("gradient").map(::rgb),
     optDouble("bubble_scale", 1.0).toFloat().coerceIn(.0001f, 16f),
+    FixedRegions.read(optJSONObject("fixed_regions")) ?: if (text("kind") == "profile_background") FixedRegions() else null,
+    optInt("frame_outset", 0).coerceIn(0, 48),
 )
 
 internal val LocalAnimations = compositionLocalOf { false }
@@ -107,14 +156,15 @@ internal fun decoration(ref: DecorationKey?): Decoration? {
 
 @Composable
 internal fun Art(art: Artwork, modifier: Modifier, alpha: Float = 1f, cover: Boolean = false,
-    insets: List<Int> = emptyList(), contain: Boolean = false, bubbleScale: Float = 1f) {
+    insets: List<Int> = emptyList(), contain: Boolean = false, bubbleScale: Float = 1f,
+    regions: FixedRegions? = null, frameOutset: Int = 0) {
     ThemeArtwork(art.path, if (insets.size == 4) modifier else modifier.graphicsLayer {
         scaleX = art.scale
         scaleY = art.scale
         translationX = art.dx * size.width
         translationY = art.dy * size.height
     }, art.motion.takeIf { LocalAnimations.current }, alpha * art.opacity, art.looping, cover,
-        insets, art.width, art.height, contain, bubbleScale)
+        insets, art.width, art.height, contain, bubbleScale, regions, frameOutset)
 }
 
 @Composable
@@ -150,7 +200,7 @@ internal fun TitlePlate(title: Emblem, limit: Dp, preview: Artwork? = null) {
 }
 
 @Composable
-private fun BadgeImage(badge: Emblem, height: Dp, width: Dp) {
+internal fun BadgeImage(badge: Emblem, height: Dp, width: Dp) {
     val image = decoration(badge.key)
     if (image != null) {
         val aspect = image.base.width.toFloat() / image.base.height.coerceAtLeast(1)
@@ -220,7 +270,12 @@ internal fun WardrobeDetails(worn: Worn, close: () -> Unit) {
         confirmButton = { TextButton(onClick = close) { Text("关闭") } })
 }
 
-internal fun Modifier.bubbleMinimum(cuts: List<Int>, scale: Float): Modifier {
+internal fun Modifier.bubbleMinimum(cuts: List<Int>, scale: Float, regions: FixedRegions? = null,
+    width: Int = 0, height: Int = 0): Modifier {
+    if (regions != null) {
+        val min = regions.layout(cuts, width, height, scale)
+        if (min.size == 2) return sizeIn(minWidth = min[0].dp, minHeight = min[1].dp)
+    }
     if (cuts.size != 4) return this
     fun span(i: Int) = (kotlin.math.ceil((cuts[i] + cuts[i + 2]) * scale) + 2).dp
     return sizeIn(minWidth = span(1), minHeight = span(0))
@@ -241,7 +296,7 @@ internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean, bare: Bo
     val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
         bottomStart = if (mine) 16.dp else 5.dp, bottomEnd = if (mine) 5.dp else 16.dp)
     val surface = when {
-        image != null -> Modifier.bubbleMinimum(image.insets, image.bubbleScale)
+        image != null -> Modifier.bubbleMinimum(image.insets, image.bubbleScale, image.regions, image.base.width, image.base.height)
         forum -> Modifier.background(colors.surface)
         else -> Modifier.clip(shape).background(colors.surface)
     }
@@ -251,7 +306,7 @@ internal fun Bubble(key: DecorationKey?, mine: Boolean, forum: Boolean, bare: Bo
         else -> PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     }
     Box(surface) {
-        if (image != null) Art(image.base, Modifier.matchParentSize().bubbleDirection(mine), insets = image.insets, bubbleScale = image.bubbleScale)
+        if (image != null) Art(image.base, Modifier.matchParentSize().bubbleDirection(mine), insets = image.insets, bubbleScale = image.bubbleScale, regions = image.regions)
         Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(3.dp)) { content(image) }
         image?.corner?.let { corner ->
             val width = minOf(88.dp, 30.dp * (corner.width.toFloat() / corner.height.coerceAtLeast(1)))

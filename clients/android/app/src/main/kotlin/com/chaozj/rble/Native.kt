@@ -32,6 +32,7 @@ internal object Native {
         check(available)
         return JSONObject(fetchUpdate(folder.absolutePath, source, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
     }
+    external fun slices(data: IntArray, unit: Float, width: Float, height: Float, result: FloatArray): Int
     private external fun send(bytes: ByteArray): Boolean
     private val main = Handler(Looper.getMainLooper())
     private val decoder = Executors.newSingleThreadExecutor { Thread(it, "rble-updates") }

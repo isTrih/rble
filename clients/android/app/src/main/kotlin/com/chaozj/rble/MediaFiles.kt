@@ -41,6 +41,24 @@ internal class ChatEditor {
     private var changed = false
     private val mentions = mutableMapOf<String, String>()
 
+    private var autoMention: String? = null
+    var mention by mutableStateOf<((Long, String) -> Unit)?>(null)
+
+    fun quote(message: Message?, notify: Boolean = false) {
+        autoMention?.let { text.value = text.value.removePrefix(it) }
+        autoMention = null
+        reply.value = message
+        if (!notify || message == null || message.author <= 0 || message.author == Calls.current.account?.id) return
+        val token = "@{member:${message.author}}"
+        val label = bind(message.nickname, token)
+        if (label in text.value || token in text.value) return
+        val prefix = "$label "
+        if (prefix.length + text.value.length <= 4000) {
+            text.value = prefix + text.value
+            autoMention = prefix
+        }
+    }
+
     fun bind(name: String, token: String): String {
         mentions.entries.firstOrNull { it.value == token }?.let { return it.key }
         val label = "@" + name.replace("\u2063", "")
@@ -72,6 +90,7 @@ internal class ChatEditor {
         pending.value = null
         if (success) {
             text.value = ""
+            autoMention = null
             mentions.clear()
             title.value = ""
             tags.value = ""
@@ -93,10 +112,15 @@ internal class ChatEditor {
     fun attach(body: JSONObject) { if (changed) body.put("attachments", JSONArray(parts.map { it.json() })) }
     fun reset(items: List<Attachment> = emptyList()) {
         if (MediaFiles.busy && !MediaFiles.avatar) MediaFiles.cancel()
+        autoMention = null
         mentions.clear()
         parts = items
         changed = false
     }
+}
+
+internal enum class PictureUse(val wire: String, val label: String) {
+    Avatar("avatar", "更换头像"), Cover("cover", "更换封面"), Channel("channel_icon", "上传频道图标")
 }
 
 internal object MediaFiles {
@@ -126,11 +150,12 @@ internal object MediaFiles {
     private var request: String? = null
     var editor by mutableStateOf(ChatEditor())
         private set
-    var link by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
         private set
-    var avatar by mutableStateOf(false)
+    var picture by mutableStateOf<PictureUse?>(null)
         private set
+    val avatar get() = picture != null
+    private var iconUploaded: ((Long) -> Unit)? = null
     private var imported: ((JSONObject) -> Unit)? = null
     var importingArt by mutableStateOf(false)
         private set
@@ -147,7 +172,8 @@ internal object MediaFiles {
         remaining = emptyList()
         request = null
         busy = false
-        avatar = false
+        picture = null
+        iconUploaded = null
         importingArt = false
         imported = null
         task?.cancel()
@@ -214,21 +240,22 @@ internal object MediaFiles {
             artwork.clear()
             ArtBitmaps.clear()
         }
-        link = null
         close(notify = !account)
     }
-    fun clearAvatar() {
-        if (busy || !Calls.current.canAvatar) return
+    fun clearAvatar() = clearPicture(PictureUse.Avatar)
+    fun clearPicture(use: PictureUse) {
+        if (busy || !Calls.current.canAvatar || use == PictureUse.Channel) return
         val nonce = UUID.randomUUID().toString()
-        if (action(obj("kind" to "avatar", "request" to nonce))) {
+        if (action(obj("kind" to use.wire, "request" to nonce))) {
             request = nonce
             busy = true
-            avatar = true
+            picture = use
         }
     }
     // Keep only URI grants while queued. Each transfer rechecks the channel,
     // and finish() drops the queue on cancellation, draft change or failure.
-    fun pick(uris: List<Uri>, face: Boolean = false) {
+    fun pick(uris: List<Uri>, use: PictureUse? = null, instance: String? = null, uploaded: ((Long) -> Unit)? = null) {
+        val face = use != null
         if (busy || uris.isEmpty() || uris.any { it.scheme != "content" }) return
         if (uris.size > (if (face) 1 else 4 - editor.parts.size)) {
             Calls.notice("每条消息最多 4 个附件。")
@@ -237,19 +264,27 @@ internal object MediaFiles {
         val uri = uris.first()
         val resolver = appContext.contentResolver
         val movie = runCatching { resolver.getType(uri)?.startsWith("video/") == true }.getOrDefault(false)
-        select(face, movie) { resolver.openInputStream(uri) }
+        select(face, movie, use = use, instance = instance, uploaded = uploaded) { resolver.openInputStream(uri) }
         if (busy) remaining = uris.drop(1)
     }
-    fun select(face: Boolean, movie: Boolean, cosmetic: ((JSONObject) -> Unit)? = null, read: () -> InputStream?) {
+    fun select(face: Boolean, movie: Boolean, cosmetic: ((JSONObject) -> Unit)? = null,
+        use: PictureUse? = if (face) PictureUse.Avatar else null, instance: String? = null,
+        uploaded: ((Long) -> Unit)? = null, read: () -> InputStream?) {
         val current = Calls.current
         val page = current.chat
-        if (busy || !current.media || (face && (!current.canAvatar || movie))) return
+        fun authorized() = when (use) {
+            PictureUse.Channel -> !instance.isNullOrBlank() && Calls.current.account?.has(19) == true
+            PictureUse.Avatar, PictureUse.Cover -> Calls.current.canAvatar
+            null -> true
+        }
+        if (busy || !current.media || !authorized() || face != (use != null) || (face && movie)) return
         if (cosmetic != null && (face || movie || current.account?.has(5) != true)) return
         if (!face && cosmetic == null && (page?.upload != true || !(page.send || page.forum && page.createTopic) || editor.pending.value != null || editor.parts.size == 4)) return
         val nonce = UUID.randomUUID().toString()
         request = nonce
         busy = true
-        avatar = face
+        picture = use
+        iconUploaded = uploaded
         imported = cosmetic
         importingArt = cosmetic != null
         task = scope.launch {
@@ -263,13 +298,14 @@ internal object MediaFiles {
                         else obj("path" to copyPicked(it, File(dir, "art.image"), 32).absolutePath)
                     }
                 }
-                if (nonce != request) return@launch
+                if (nonce != request || !authorized()) return@launch
+                if (use == PictureUse.Channel) transfer.put("instance", instance)
                 if (cosmetic != null && Calls.current.account?.has(5) != true) return@launch
                 if (!face && cosmetic == null) {
                     if (Calls.current.chat?.destination != page?.destination || Calls.current.chat?.upload != true) return@launch
                     transfer.put("instance", page?.instance).put("channel", page?.channel).put("video", movie)
                 }
-                transfer.put("kind", if (cosmetic != null) "cosmetic" else if (face) "avatar" else "attach").put("request", nonce)
+                transfer.put("kind", if (cosmetic != null) "cosmetic" else use?.wire ?: "attach").put("request", nonce)
                 handedOff = action(transfer)
                 if (handedOff) directory = dir
             } catch (e: CancellationException) {
@@ -305,7 +341,10 @@ internal object MediaFiles {
     fun open(part: Attachment, photos: List<Attachment> = emptyList()) {
         if (forwarding != null) return
         if (part.url != null) {
-            if (safeLink(part.url)) link = part.url
+            if (safeLink(part.url)) runCatching {
+                appContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(part.url))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { Calls.notice("无法打开链接") }
         } else if (part.id != null) {
             close()
             if (action(obj("kind" to "open", "upload_id" to part.id))) {
@@ -346,7 +385,9 @@ internal object MediaFiles {
                 cacheBytes = update.optLong("bytes", -1L).takeIf { it >= 0 }
             }
             "done" -> if (update.optString("request") == request) {
-                if (importingArt && update.optBoolean("success") && Calls.current.account?.has(5) == true) {
+                if (picture == PictureUse.Channel && update.optBoolean("success") && Calls.current.account?.has(19) == true) {
+                    update.number("icon_upload_id")?.takeIf { it > 0 }?.let { iconUploaded?.invoke(it) }
+                } else if (importingArt && update.optBoolean("success") && Calls.current.account?.has(5) == true) {
                     update.optJSONObject("cosmetic")?.let { imported?.invoke(it) }
                 } else if (update.optBoolean("success") && !avatar && !importingArt) {
                     update.optJSONObject("attachment")?.let {

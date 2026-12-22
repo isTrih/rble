@@ -171,9 +171,9 @@ internal fun Brand(size: Int) {
 
 @Composable
 internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, asset: Long? = null, worn: Worn = Worn(),
-                      recipient: Long? = null, close: (() -> Unit)? = null) {
+                      recipient: Long? = null, close: (() -> Unit)? = null, away: Boolean = false, compact: Boolean = false) {
     val initial = if (name.isEmpty()) "R" else name.substring(0, name.offsetByCodePoints(0, 1))
-    val hit = if (recipient != null && recipient > 0 && recipient != Calls.current.account?.id) {
+    val hit = if (recipient != null && recipient > 0 && MemberCards.selected != recipient) {
         Modifier.clickable(onClickLabel = "查看${name}的资料") { MemberCards.show(recipient, close) }
     } else Modifier
     Box(Modifier.size(size.dp).then(hit).background(if (talking) colors.tertiary else colors.primaryContainer, CircleShape),
@@ -184,10 +184,21 @@ internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, as
         decoration(face)?.let {
             Art(it.base, Modifier.size((size - 4).dp).clip(CircleShape), cover = true)
         }
-        decoration(worn.frame)?.let { frame ->
+        if (!compact) decoration(worn.frame)?.let { frame ->
             val layout = Modifier.requiredSize((size * 1.38f).dp)
             Art(frame.base, layout, contain = true)
             frame.layers.forEach { Art(it, layout, contain = true) }
+        }
+        if (away) {
+            val diameter = (size * 0.37f).coerceIn(10f, 21f).dp
+            androidx.compose.foundation.Canvas(Modifier.align(Alignment.BottomEnd).size(diameter)) {
+                val radius = this.size.minDimension * .5f
+                val gold = Color(0xffffcc65)
+                drawCircle(Color.White)
+                drawCircle(gold, radius * .88f)
+                drawCircle(Color(0xff7b4108), radius * .58f)
+                drawCircle(gold, radius * .46f, center + androidx.compose.ui.geometry.Offset(radius * .24f, -radius * .22f))
+            }
         }
     }
 }
@@ -300,7 +311,6 @@ private fun Rble(picture: CallPicture) {
                     if (account == null) Login(state)
                     else key(account.id) {
                         MemberDialog()
-                        MediaDialog()
                         MediaViewer(state)
                         var manage by remember(account.manages) { mutableStateOf(false) }
                         if (account.manages && manage) Management(state, account) {

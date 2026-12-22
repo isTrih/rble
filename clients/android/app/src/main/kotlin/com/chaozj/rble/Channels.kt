@@ -25,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.layout.boundsInWindow
@@ -130,7 +131,7 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                         BadgedBox(badge = { if (AppUpdates.label != null || ChannelFiles.busy) Badge() }) {
                             val me = state.account
                             if (me == null) Glyph(R.drawable.ic_menu, "主菜单")
-                            else Monogram(me.nickname, size = 34, asset = me.avatar, worn = me.worn)
+                            else Monogram(me.nickname, size = 34, asset = me.avatar, worn = me.worn, away = me.away)
                         }
                     }
                     DropdownMenu(menu, { menu = false }) {
@@ -248,7 +249,7 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
 @Composable
 internal fun ChannelMark(lane: Place, active: Boolean, size: Int = 50) {
     if (lane.direct) {
-        Monogram(lane.name, size = size, asset = lane.portrait?.avatar, worn = lane.portrait?.worn ?: Worn(), recipient = lane.peer)
+        Monogram(lane.name, size = size, asset = lane.portrait?.avatar, worn = lane.portrait?.worn ?: Worn(), recipient = lane.peer, away = lane.peerAway)
         return
     }
     Box(Modifier.size(size.dp).background(if (active) colors.tertiaryContainer else colors.primaryContainer, CircleShape),
@@ -260,6 +261,7 @@ internal fun ChannelMark(lane: Place, active: Boolean, size: Int = 50) {
             lane.mode == "voice_only" -> R.drawable.ic_headset
             else -> R.drawable.ic_hash
         }, color = if (active) colors.tertiary else colors.primary)
+        lane.icon?.let { LocalPicture(PictureKey("channel_icon", it), Modifier.matchParentSize().clip(CircleShape), fill = true) }
         if (active) Box(Modifier.align(Alignment.BottomEnd).size(18.dp).background(colors.tertiary, CircleShape),
             contentAlignment = Alignment.Center) { Glyph(R.drawable.ic_audio_lines, "通话中", 13, colors.onTertiary) }
     }
@@ -271,7 +273,7 @@ private fun PlaceRow(state: CallState, lane: Place, browse: (Long?) -> Unit) {
     val join = lane.join && !lane.forum && !lane.direct && !active
     var info by remember { mutableStateOf(false) }
     val open = { if (lane.destination != null && lane.mode != "voice_only") browse(lane.mentionTopic) else info = true }
-    Row(Modifier.fillMaxWidth().combinedClickable(
+    Row(Modifier.fillMaxWidth().background(if (lane.peerAway) androidx.compose.ui.graphics.Color(0xfffff5de) else androidx.compose.ui.graphics.Color.Transparent).combinedClickable(
         onClick = open, onDoubleClick = if (join) ({ Calls.join(lane.id) }) else null,
         onLongClick = { info = true }, onLongClickLabel = "频道详情")
         .padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -301,8 +303,22 @@ private fun PlaceRow(state: CallState, lane: Place, browse: (Long?) -> Unit) {
                 }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 if (lane.people.isNotEmpty() && !lane.direct) {
-                    Glyph(R.drawable.ic_audio_lines, size = 13, color = colors.tertiary)
-                    Text(lane.people.size.toString(), color = colors.tertiary, style = MaterialTheme.typography.labelMedium)
+                    BoxWithConstraints(Modifier.fillMaxWidth(.47f), contentAlignment = Alignment.CenterEnd) {
+                        val capacity = ((maxWidth - 28.dp) / 15.dp).toInt().coerceIn(1, 8)
+                        val visible = minOf(capacity, lane.people.size)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                                lane.people.take(visible).forEach { person ->
+                                    Box(Modifier.background(colors.surface, CircleShape).padding(1.dp)) {
+                                        Monogram(person.name, size = 19, asset = person.portrait?.avatar,
+                                            worn = person.portrait?.worn ?: Worn(), away = person.away, compact = true)
+                                    }
+                                }
+                            }
+                            if (lane.people.size > visible) Text("+${lane.people.size - visible}", color = colors.tertiary,
+                                style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
                 }
                 if (lane.mentions > 0) Text("@${lane.mentions}", color = colors.primary, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelLarge)
@@ -409,7 +425,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                 items(lane.people, key = { it.id }) { person ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Monogram(person.name, size = 36, asset = person.portrait?.avatar, worn = person.portrait?.worn ?: Worn(), recipient = person.id, close = close)
+                        Monogram(person.name, size = 36, asset = person.portrait?.avatar, worn = person.portrait?.worn ?: Worn(), recipient = person.id, close = close, away = person.away)
                         Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (person.away) AwayTag()
                         DeviceMark(person.platform)

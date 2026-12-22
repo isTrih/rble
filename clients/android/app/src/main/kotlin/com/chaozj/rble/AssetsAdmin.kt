@@ -23,7 +23,7 @@ import org.json.JSONObject
 import org.json.JSONArray
 
 internal val categories = linkedMapOf("badge" to "徽章", "title" to "头衔", "avatar" to "头像",
-    "avatar_frame" to "头像框", "chat_bubble" to "聊天气泡", "profile_background" to "资料卡背景", "ui_background" to "界面背景")
+    "avatar_frame" to "头像框", "chat_bubble" to "聊天气泡", "profile_background" to "资料卡边框", "ui_background" to "界面背景")
 
 @Composable
 internal fun MemberGrants(hub: AdminHub) {
@@ -123,16 +123,24 @@ internal fun EditAsset(hub: AdminHub) {
             List(4) { values.optInt(it, -1) }.takeIf { result -> result.all { it in 0..8191 } }
         }
     }
+    val regions = FixedRegions.read(options?.optJSONObject("fixed_regions")) ?: FixedRegions()
+    fun setRegions(value: FixedRegions) {
+        style.asObject()?.let { style = it.put("fixed_regions", value.json()).toString(2) }
+    }
+    fun updateCuts(values: List<Int>, w: Int, h: Int) {
+        val valid = regions.copy(edges = regions.edges.mapIndexed { i, edge -> edge?.takeIf { regions.fits(values, w, h, i) } })
+        style.asObject()?.let { style = it.put("insets", JSONArray(values)).put("fixed_regions", valid.json()).toString(2) }
+    }
     fun fitArtwork() {
-        if (kind != "chat_bubble") return
+        if (kind != "chat_bubble" && kind != "profile_background") return
         val metadata = style.asObject() ?: return
         val values = metadata.optJSONArray("insets")?.takeIf { it.length() == 4 } ?: return
         val old = List(4) { values.optInt(it, -1) }
         if (old.any { it !in 0..8191 }) return
         val w = width.toIntOrNull()?.takeIf { it in 1..8192 } ?: return
         val h = height.toIntOrNull()?.takeIf { it in 1..8192 } ?: return
-        style = metadata.put("insets", JSONArray(old.fitGuides(w, h)))
-            .put("text_box", BubbleGuide.centered(w, h).json()).toString(2)
+        updateCuts(old.fitGuides(w, h), w, h)
+        if (kind == "chat_bubble") style.asObject()?.let { style = it.put("text_box", BubbleGuide.centered(w, h).json()).toString(2) }
     }
     val resolver = LocalContext.current.contentResolver
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -226,19 +234,34 @@ internal fun EditAsset(hub: AdminHub) {
             if (path != null && w in 1..8192 && h in 1..8192 && kind == "title") {
                 TitlePlate(emblem, 220.dp, Artwork(path, w, h, null, 1f, 0f, 0f, opacity, false))
             }
-            if (kind == "profile_background") {
-                TitleColor("文字颜色", color, listOf("#1E2233", "#FFFFFF", "#394CC2", "#007967", "#A04007", "#AD3457", "#8343AE")) { ink ->
-                    style.asObject()?.let { style = it.put("text_color", ink).toString(2) }
+            if (kind == "profile_background" && path != null && w in 1..8192 && h in 1..8192) {
+                TitleColor("昵称颜色", color, listOf("#1E2233", "#FFFFFF", "#394CC2", "#007967", "#A04007", "#AD3457")) { ink ->
+                    val next = style.asObject() ?: return@TitleColor
+                    next.remove("color")
+                    if (ink.isBlank()) next.remove("text_color") else next.put("text_color", ink)
+                    style = next.toString(2)
                 }
-                if (path != null) Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)) {
-                    Box(Modifier.fillMaxWidth().height(148.dp), contentAlignment = Alignment.CenterStart) {
-                        ThemeArtwork(path, Modifier.matchParentSize(), cover = true)
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val ink = color.titleInk() ?: colors.onSurface
-                            Text(Calls.current.account?.nickname ?: "成员", fontWeight = FontWeight.Bold, color = ink)
-                            Text("Lv.8  ·  android-0.2.0(22)", color = ink)
+                val cuts = edges?.fitGuides(w, h) ?: List(4) { minOf(w, h) / 8 }
+                val outset = options?.optInt("frame_outset", 16)?.coerceIn(0, 48) ?: 16
+                SliceEditor(path, w, h, cuts, ink = color.titleInk(), opacity = opacity, frame = true,
+                    regions = regions, changeRegions = ::setRegions) { updateCuts(it, w, h) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("外伸 $outset dp", Modifier.weight(1f))
+                    for (step in listOf(-4, 4)) TextButton(onClick = {
+                        style.asObject()?.let { style = it.put("frame_outset", (outset + step).coerceIn(0, 48)).toString(2) }
+                    }, enabled = outset + step in 0..48 || outset in 1..47) { Text(if (step < 0) "−" else "＋") }
+                }
+                Box(Modifier.fillMaxWidth()) {
+                    Surface(Modifier.padding(outset.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)) {
+                        Column {
+                            ProfileBanner(Calls.current.account?.cover)
+                            Text(Calls.current.account?.nickname.orEmpty(), Modifier.padding(16.dp),
+                                fontWeight = FontWeight.Bold, color = color.titleInk() ?: colors.onSurface)
+                            Small("成员等级   Lv.${Calls.current.account?.level ?: 1}", Modifier.padding(16.dp))
                         }
                     }
+                    ThemeArtwork(path, Modifier.matchParentSize(), cover = false, alpha = opacity, insets = cuts,
+                        sourceWidth = w, sourceHeight = h, bubbleScale = 0f, regions = regions, frameOutset = outset)
                 }
             }
             if (kind == "chat_bubble" && path != null && edges != null && w in 1..8192 && h in 1..8192) {
@@ -254,9 +277,8 @@ internal fun EditAsset(hub: AdminHub) {
                 TitleColor("文字颜色", color, palette) { update("text_color", it) }
                 TitleColor("链接颜色", link, palette) { update("link_color", it) }
                 SliceEditor(path, w, h, edges.fitGuides(w, h), padding, color.titleInk(), opacity,
-                    guide, link.titleInk(), { update("text_box", it.json()) }) { values ->
-                    style.asObject()?.let { style = it.put("insets", JSONArray(values)).toString(2) }
-                }
+                    guide, link.titleInk(), { update("text_box", it.json()) }, regions = regions,
+                    changeRegions = ::setRegions) { updateCuts(it, w, h) }
                 if (edges[1] + edges[3] >= w || edges[0] + edges[2] >= h) Small("九宫格中心至少要保留一个像素。")
             }
         }

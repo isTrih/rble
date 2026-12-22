@@ -88,9 +88,77 @@ private fun TextGuide(box: BubbleGuide, width: Int, height: Int, scale: Dp, pixe
 }
 
 @Composable
+private fun RegionControls(value: FixedRegions, cuts: List<Int>, w: Int, h: Int, change: (FixedRegions) -> Unit) {
+    val labels = listOf("左上", "上边", "右上", "左边", "", "右边", "左下", "下边", "右下")
+    val indices = listOf(0, 0, 1, 3, -1, 1, 3, 2, 2)
+    repeat(3) { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            repeat(3) { col ->
+                val cell = row * 3 + col
+                val i = indices[cell]
+                if (i < 0) Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Small("拉伸") }
+                else {
+                    val corner = cell % 2 == 0
+                    val active = if (corner) value.corners[i] else value.edges[i] != null
+                    androidx.compose.material3.FilterChip(selected = active, modifier = Modifier.weight(1f),
+                        enabled = corner || active || value.fits(cuts, w, h, i),
+                        label = { Text(labels[cell] + if (active) " ✓" else "", maxLines = 1) },
+                        onClick = {
+                            if (corner) change(value.copy(corners = value.corners.toMutableList().apply { this[i] = !active }))
+                            else change(value.copy(edges = value.edges.toMutableList().apply { this[i] = if (active) null else 300..700 }))
+                        })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeRange(side: Int, value: FixedRegions, cuts: List<Int>, w: Int, h: Int, scale: Dp,
+    change: (FixedRegions) -> Unit) {
+    val pair = value.edges[side] ?: return
+    val horizontal = side % 2 == 0
+    val span = if (horizontal) w - cuts[3] - cuts[1] else h - cuts[0] - cuts[2]
+    if (span < 3 || cuts[side] < 1) return
+    val start = scale * if (horizontal) cuts[3] else cuts[0]
+    val thickness = scale * cuts[side] / 2
+    val cross = when (side) { 1 -> scale * w - thickness; 2 -> scale * h - thickness; else -> thickness }
+    val orange = Color(0xffe87716)
+    val pixels = with(LocalDensity.current) { (scale * span).toPx().coerceAtLeast(1f) }
+    fun at(n: Int) = start + scale * span * (n / 1000f)
+    fun Modifier.place(along: Dp, across: Dp) =
+        if (horizontal) absoluteOffset(along, across) else absoluteOffset(across, along)
+    val width = at(pair.last) - at(pair.first)
+    Box(Modifier.place(at(pair.first), cross - 2.dp).requiredSize(if (horizontal) width else 4.dp,
+        if (horizontal) 4.dp else width).background(orange, CircleShape))
+    val latest by rememberUpdatedState(value)
+    val update by rememberUpdatedState(change)
+    repeat(2) { j ->
+        var local by remember { mutableFloatStateOf(0f) }
+        val mark = if (j == 0) pair.first else pair.last
+        val drag = rememberDraggableState { movement ->
+            val range = latest.edges[side] ?: return@rememberDraggableState
+            local = (local + 1000 * movement / pixels).coerceIn(if (j == 0) 1f else range.first + 1f,
+                if (j == 0) range.last - 1f else 999f)
+            val next = if (j == 0) local.roundToInt()..range.last else range.first..local.roundToInt()
+            if (next != range) update(latest.copy(edges = latest.edges.toMutableList().apply { this[side] = next }))
+        }
+        Box(Modifier.place(at(mark) - 13.dp, cross - 13.dp).requiredSize(26.dp)
+            .semantics { contentDescription = listOf("上", "右", "下", "左")[side] + "边固定区域" + if (j == 0) "起点" else "终点" }
+            .draggable(drag, if (horizontal) Orientation.Horizontal else Orientation.Vertical,
+                startDragImmediately = true, onDragStarted = { local = mark.toFloat() }),
+            contentAlignment = Alignment.Center) {
+            Box(Modifier.size(13.dp).background(orange, CircleShape).border(2.dp, Color.White, CircleShape))
+        }
+    }
+}
+
+@Composable
 internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>,
     padding: List<Int> = listOf(8, 12, 8, 12), ink: Color? = null, opacity: Float = 1f,
     guide: BubbleGuide? = null, link: Color? = null, move: (BubbleGuide) -> Unit = {},
+    frame: Boolean = false, regions: FixedRegions = FixedRegions(), changeRegions: (FixedRegions) -> Unit = {},
     edit: (List<Int>) -> Unit) {
     val density = LocalDensity.current
     val latest by rememberUpdatedState(edges)
@@ -100,7 +168,7 @@ internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>
     var long by remember { mutableStateOf(true) }
     var selected by remember { mutableIntStateOf(-1) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("九宫格气泡", Modifier.weight(1f))
+        Text(if (frame) "资料卡边框" else "九宫格气泡", Modifier.weight(1f))
         Small(edges.joinToString(" · ") + " px", maxLines = 1)
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(14.dp).height(204.dp), contentAlignment = Alignment.Center) {
@@ -116,7 +184,7 @@ internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>
             // Draw the grips above all four line targets. Either grip remains
             // reachable when two guides are a single source pixel apart.
             repeat(8) { pass ->
-                if (pass == 4) TextGuide(reference, width, height, scale, pixels, ink, move)
+                if (!frame && pass == 4) TextGuide(reference, width, height, scale, pixels, ink, move)
                 val side = pass % 4
                 val grip = pass >= 4
                 val horizontal = side % 2 == 0
@@ -156,8 +224,12 @@ internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>
                         .background(Color.White, CircleShape).border(2.dp, ink, CircleShape))
                 }
             }
+            repeat(4) { i -> EdgeRange(i, regions, edges, width, height, scale, changeRegions) }
         }
     }
+    Small("勾选需要固定的区域，拖动橙点调整边上的固定范围。")
+    RegionControls(regions, edges, width, height, changeRegions)
+    if (frame) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("拖动「字」定位，拖绿点缩放", Modifier.weight(1f))
         TextButton(onClick = { move(BubbleGuide.centered(width, height)) }) {
@@ -172,9 +244,9 @@ internal fun SliceEditor(path: String, width: Int, height: Int, edges: List<Int>
     }
     val unit = guide?.unit(width, height) ?: minOf(1f, 128f / maxOf(1, edges[1] + edges[3]), 96f / maxOf(1, edges[0] + edges[2]))
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
-        Box(Modifier.bubbleMinimum(edges, unit)) {
+        Box(Modifier.bubbleMinimum(edges, unit, regions, width, height)) {
             ThemeArtwork(path, Modifier.matchParentSize().bubbleDirection(mine), cover = false, alpha = opacity,
-                insets = edges, sourceWidth = width, sourceHeight = height, bubbleScale = unit)
+                insets = edges, sourceWidth = width, sourceHeight = height, bubbleScale = unit, regions = regions)
             Column(Modifier.padding((guide?.padding(width, height) ?: padding).bubblePadding(mine))) {
                 Text(if (long) "周末联赛开始报名啦，今晚八点在主频道集合！" else "字", color = ink ?: Color.Unspecified)
                 if (long) Text("查看活动详情", color = link ?: colors.primary)

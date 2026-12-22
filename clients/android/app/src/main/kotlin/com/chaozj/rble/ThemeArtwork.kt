@@ -8,6 +8,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.IntOffset
@@ -68,7 +70,8 @@ internal fun sliceAxis(start: Int, end: Int, scale: Float, length: Int): IntArra
 @Composable
 internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMotion? = null, alpha: Float = 1f,
     looping: Boolean = true, cover: Boolean = true, insets: List<Int> = emptyList(),
-    sourceWidth: Int = 1, sourceHeight: Int = 1, contain: Boolean = false, bubbleScale: Float = 1f) {
+    sourceWidth: Int = 1, sourceHeight: Int = 1, contain: Boolean = false, bubbleScale: Float = 1f,
+    regions: FixedRegions? = null, frameOutset: Int = 0) {
     val active by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (active < Lifecycle.State.STARTED) return
     val still = key(path) { localImage(path) }
@@ -101,7 +104,33 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
         if (width < 1 || height < 1) return@drawWithCache onDrawBehind {}
         fun origin(): IntOffset = if (sprite != null) IntOffset(frame.intValue % sprite.columns * w,
             frame.intValue / sprite.columns * h) else IntOffset.Zero
-        if (insets.size == 4 && sourceWidth > 0 && sourceHeight > 0) {
+        if (regions != null && insets.size == 4) {
+            val plan = regions.layout(insets, sourceWidth, sourceHeight, bubbleScale,
+                size.width / density, size.height / density, w, h)
+            val rects = IntArray(plan.size)
+            for (i in 2 until plan.size) {
+                rects[i] = (plan[i] * if ((i - 2) % 8 < 4) 1f else density).roundToInt()
+            }
+            // Old solid profile art must not paint over the name and actions.
+            val border = if (bubbleScale == 0f && android.graphics.Color.alpha(
+                picture.asAndroidBitmap().getPixel(w / 2, h / 2)) > 100) (frameOutset + 6) * density else 0f
+            onDrawBehind {
+                val offset = origin()
+                fun patches() {
+                    for (i in 2 until rects.size step 8) {
+                        val src = IntSize(rects[i+2] - rects[i], rects[i+3] - rects[i+1])
+                        val dst = IntSize(rects[i+6] - rects[i+4], rects[i+7] - rects[i+5])
+                        if (src.width > 0 && src.height > 0 && dst.width > 0 && dst.height > 0) {
+                            drawImage(picture, srcOffset = offset + IntOffset(rects[i], rects[i+1]), srcSize = src,
+                                dstOffset = IntOffset(rects[i+4], rects[i+5]), dstSize = dst, alpha = alpha)
+                        }
+                    }
+                }
+                if (border > 0f) clipRect(border, border, size.width - border, size.height - border,
+                    clipOp = ClipOp.Difference) { patches() }
+                else patches()
+            }
+        } else if (insets.size == 4 && sourceWidth > 0 && sourceHeight > 0) {
             val (top, right, bottom, left) = insets
             val x = sliceAxis(left, right, w.toFloat() / sourceWidth, w)
             val y = sliceAxis(top, bottom, h.toFloat() / sourceHeight, h)

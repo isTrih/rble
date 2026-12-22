@@ -13,6 +13,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,12 +63,68 @@ internal fun ChannelGlyph(text: String) {
     Text(remember(text, face) { buildAnnotatedString { appendEmoji(AnnotatedString(text), face) } }, fontSize = 22.sp)
 }
 
+private fun copyText(context: android.content.Context, value: String, sensitive: Boolean = false) {
+    val clip = android.content.ClipData.newPlainText("Rble", value)
+    if (sensitive) {
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+    }
+    context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+    if (android.os.Build.VERSION.SDK_INT < 33) Calls.notice("已复制")
+}
+
+@Composable
+private fun RemoteAssistCard(invite: RemoteInvite, open: (String) -> Unit) {
+    val context = LocalContext.current
+    val green = Color(0xff08786b)
+    val gradient = androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xffdcf7ed), Color(0xffedf0ff)))
+    Column(Modifier.widthIn(max = 324.dp).fillMaxWidth().background(gradient, RoundedCornerShape(16.dp)).padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(35.dp).background(green, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                Glyph(R.drawable.ic_monitor, size = 21, color = Color.White)
+            }
+            Text("网易 UU 远程", fontWeight = FontWeight.Bold, color = Color(0xff173f3e))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("复制 ID" to invite.device, "复制验证码" to invite.code).forEachIndexed { i, (title, value) ->
+                Surface(onClick = { copyText(context, value, true) }, modifier = Modifier.weight(1f),
+                    color = Color.White, shape = RoundedCornerShape(11.dp)) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(title, Modifier.weight(1f), maxLines = 1, fontSize = 12.sp, color = green)
+                            Glyph(R.drawable.ic_copy, size = 14, color = green)
+                        }
+                        Text(if (i == 0) value else "••••••••", fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xff163e3c))
+                    }
+                }
+            }
+        }
+        Button(onClick = { open(invite.url) }, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = green), shape = RoundedCornerShape(11.dp)) {
+            Text("发起远程协助")
+            Spacer(Modifier.width(6.dp))
+            Glyph(R.drawable.ic_arrow_up_right, size = 16)
+        }
+    }
+}
+
 @Composable
 private fun RichText(message: Message, skin: Decoration?) {
     val font = LocalEmojiFont.current
     val palette = colors
     val context = LocalContext.current
-    var pending by remember(message) { mutableStateOf<String?>(null) }
+    fun open(target: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+        }.onFailure { Calls.notice("无法打开链接，请检查是否已安装对应的应用。") }
+    }
+    message.runs.firstOrNull()?.assist?.let { invite ->
+        RemoteAssistCard(invite, ::open)
+        return
+    }
     val rich = remember(message, font, palette, skin?.ink, skin?.link) {
         buildAnnotatedString {
             for (run in message.runs) {
@@ -83,7 +141,7 @@ private fun RichText(message: Message, skin: Decoration?) {
                     if (run.url.isNotEmpty()) withLink(LinkAnnotation.Url(run.url,
                         TextLinkStyles(SpanStyle(color = skin?.link ?: Color(0xff005fac),
                             fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline)),
-                        LinkInteractionListener { pending = run.url })) {
+                        LinkInteractionListener { open(run.url) })) {
                         appendEmoji(AnnotatedString(run.player?.label ?: run.text), font)
                     } else appendEmoji(AnnotatedString(run.text), font)
                 }
@@ -92,22 +150,6 @@ private fun RichText(message: Message, skin: Decoration?) {
     }
     if (rich.isNotEmpty()) Text(rich, lineHeight = 24.sp, softWrap = true)
     message.runs.forEach { run -> run.player?.let { video -> key(video.src) { InlinePlayer(video) } } }
-    pending?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pending = null },
-            title = { Text("打开此链接？") },
-            text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(target) } },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    pending = null
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
-                    }.onFailure { Calls.notice("无法打开链接，请检查是否已安装对应的应用。") }
-                }) { Text("打开") }
-            },
-        )
-    }
     message.card?.let { card ->
         val uri = LocalUriHandler.current
         Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainer) {
@@ -160,7 +202,10 @@ private fun AuthorLines(item: Message, outgoing: Boolean, original: Boolean) {
                     titles.take(count).forEach { TitlePlate(it, limit) }
                     if (titles.size > count) Text("+${titles.size - count}", style = MaterialTheme.typography.labelSmall)
                 }
-                Text(item.nickname, Modifier.weight(1f, fill = false), maxLines = 1, fontWeight = FontWeight.SemiBold,
+                val mention = MediaFiles.editor.mention?.takeIf { item.author > 0 && item.author != Calls.current.account?.id }
+                val hit = if (mention == null) Modifier else Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(onClickLabel = "提及 ${item.nickname}") { mention(item.author, item.nickname) }
+                Text(item.nickname, Modifier.weight(1f, fill = false).then(hit), maxLines = 1, fontWeight = FontWeight.SemiBold,
                     color = colors.onSurfaceVariant, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
                 DeviceMark(item.platform)
                 if (item.pinned) Glyph(R.drawable.ic_pin, "已置顶", 14, colors.primary)
@@ -218,7 +263,7 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                         Small("$floor 楼", maxLines = 1)
                     }
                 } else if (identity) AuthorLines(item, outgoing, false)
-                Bubble(item.worn.bubble.takeIf { floor == null }, mine, floor != null, bare = photo) { style ->
+                Bubble(item.worn.bubble.takeIf { floor == null }, mine, floor != null, bare = photo || item.runs.firstOrNull()?.assist != null) { style ->
                     Column(actions.testTag("message-${item.id}"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (active) {
                             item.quote?.let { quote ->
@@ -259,10 +304,17 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                     Small(android.text.format.DateFormat.format("MM月dd日 HH:mm", item.at * 1000).toString(),
                         Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                     if (page.send) DropdownMenuItem(text = { Text("引用") }, onClick = { menu = false; reply(item) })
+                    val links = (item.runs.map { it.url } + item.card?.url.orEmpty()).filter(String::isNotEmpty).distinct()
+                    links.forEachIndexed { index, target ->
+                        DropdownMenuItem(text = { Text(if (links.size == 1) "复制链接" else "复制链接 ${index + 1} · ${target.take(36)}", maxLines = 2) }, onClick = {
+                            menu = false
+                            copyText(context, target)
+                        })
+                    }
                     if (item.runs.isNotEmpty()) DropdownMenuItem(text = { Text("复制消息") }, onClick = {
                         menu = false
-                        context.getSystemService(android.content.ClipboardManager::class.java)
-                            .setPrimaryClip(android.content.ClipData.newPlainText("Rble", item.runs.joinToString("") { it.text }))
+                        if (item.runs.firstOrNull()?.assist != null) copyText(context, item.text.orEmpty(), true)
+                        else copyText(context, item.runs.joinToString("") { it.text })
                     })
                     if (page.pin && page.topic == null) DropdownMenuItem(text = { Text(if (item.pinned) "取消置顶" else "频道置顶") }, onClick = {
                         menu = false
@@ -533,7 +585,7 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
     val editor = MediaFiles.editor
-    var reply by editor.reply
+    val reply by editor.reply
     var edit by editor.edit
     var input by editor.text
     var pending by editor.pending
@@ -698,7 +750,7 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
                         val replyTo: (Message) -> Unit = {
                             if (pending == null) {
                                 if (edit != null) { editor.reset(); input = "" }
-                                reply = it; edit = null; pins = false
+                                editor.quote(it, notify = page.mode != "direct"); edit = null; pins = false
                                 focusComposer()
                             }
                         }
@@ -770,14 +822,14 @@ private fun Messages(state: CallState, page: Chat, channels: () -> Unit, threads
             }
             val label = when {
                 edit != null -> "正在编辑"
-                reply != null -> "引用 ${reply?.nickname} · ${reply?.text.orEmpty()}"
+                reply != null -> "引用 ${reply?.nickname} · ${if (reply?.runs?.firstOrNull()?.assist != null) "UU 远程协助" else reply?.text.orEmpty()}"
                 else -> ""
             }
             if (label.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Small(label, Modifier.weight(1f), 1)
                 IconButton(onClick = {
                     if (edit != null) { editor.reset(); input = "" }
-                    reply = null; edit = null
+                    editor.quote(null); edit = null
                 }, enabled = pending == null) { Glyph(R.drawable.ic_x, "取消") }
             }
             PendingFiles(editor, enabled = pending == null)

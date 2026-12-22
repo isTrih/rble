@@ -15,6 +15,7 @@ export function vectors(destination: string) {
       '<path android:fillColor="#FF000000" android:fillType="evenOdd" android:pathData="'+path+'"/>\n</vector>\n');
   }
   const icons = [
+    "monitor","copy","arrow-up-right",
     "file","folder","folder-open","download","upload","refresh-cw","bold","italic","strikethrough","code","quote","at-sign","forward","message-circle-plus",
     "mic","mic-off","volume-2","volume-x","phone-off","radio","messages-square",
     "send-horizontal","chevron-left","chevron-right","headphones","plus","pin","user-round","smartphone",

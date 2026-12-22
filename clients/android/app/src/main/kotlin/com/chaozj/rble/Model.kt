@@ -20,6 +20,7 @@ internal data class AudioOptions(
 
 internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int,
     val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(), val worn: Worn = Worn(), val away: Boolean = false,
+    val cover: Long? = null,
 ) {
     fun has(bit: Int) = permissions and (1L shl bit) != 0L
     val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18, 19, 21, 22).any(::has)
@@ -53,7 +54,7 @@ internal data class Place(
     val people: List<Occupant>, val latest: String, val unread: Int,
     val mentions: Int = 0, val mentionTopic: Long? = null,
     val latestId: Long = 0, val latestAt: Long = 0, val latestBy: String = "",
-    val peer: Long? = null, val portrait: Portrait? = null, val peerAway: Boolean = false,
+    val peer: Long? = null, val portrait: Portrait? = null, val peerAway: Boolean = false, val icon: Long? = null,
 ) {
     val destination get() = id?.takeIf { browse }?.let { Destination(it, instance) }
     val forum get() = mode == "forum"
@@ -82,10 +83,12 @@ internal data class Room(
     val title = current?.name ?: "频道 #$channel"
     val people = members.filter { it.channel == channel }
 }
+internal class RemoteInvite(val device: String, val code: String, val url: String)
 internal data class Run(
     val text: String, val bold: Boolean, val italic: Boolean, val strike: Boolean,
     val code: Boolean, val quote: Boolean, val url: String, val mention: String? = null,
     val player: VideoLink? = null,
+    val assist: RemoteInvite? = null,
 )
 internal data class Card(val title: String, val icon: String, val fields: List<Pair<String, String>>, val url: String)
 /** Pixel dimensions come from confirmed uploads. A missing hint must be stable too. */
@@ -239,7 +242,8 @@ private fun message(item: JSONObject): Message {
                 "member", "role" -> mention.number("id")?.let { "@{$kind:$it}" }
                 else -> null
             }
-        }, r.optJSONObject("player")?.let { VideoLink.checked(it.text("src"), it.text("label")) }) }.orEmpty()
+        }, r.optJSONObject("player")?.let { VideoLink.checked(it.text("src"), it.text("label")) },
+        r.optJSONObject("assist")?.let { RemoteInvite(it.text("device"), it.text("code"), it.text("url")) }) }.orEmpty()
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
         !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
         item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt(), item.equipment(),
@@ -304,7 +308,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "account" -> {
         val u = event.getJSONObject("user")
         val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"), u.number("avatar_asset_id"),
-            u.optLong("permissions"), u.ids("roles"), u.equipment(), u.optBoolean("away"))
+            u.optLong("permissions"), u.ids("roles"), u.equipment(), u.optBoolean("away"), u.number("cover_asset_id"))
         change { state ->
             val allowed = state.historyTarget == user.id || user.has(18)
             state.copy(account = user, changingStatus = false, historyTarget = state.historyTarget.takeIf { allowed },
@@ -339,7 +343,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
             p.text("avatar"), p.text("mode"), p.optBoolean("can_join"), p.optBoolean("can_browse"),
             p.text("announcement"), p.text("description"), p.rows("members", ::occupant),
             p.text("latest"), p.optInt("unread"), p.optInt("mentions"), p.number("mention_topic"),
-            p.optLong("latest_id"), p.optLong("latest_at"), p.text("latest_by"), p.number("peer_id"), p.portrait(), p.optBoolean("peer_away")) }
+            p.optLong("latest_id"), p.optLong("latest_at"), p.text("latest_by"), p.number("peer_id"), p.portrait(), p.optBoolean("peer_away"), p.number("icon_upload_id")) }
         change { state ->
             val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
             state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid },

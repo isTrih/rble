@@ -10,6 +10,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -37,7 +39,7 @@ internal fun ChannelTools(hub: AdminHub, state: CallState) {
     val default = layout.text("default_channel")
     when (panel.tool) {
         Tool.Channel -> state.profile?.optJSONObject("profile")?.let { draft ->
-            key(draft.optLong("revision")) { EditChannel(hub, listing, draft, default) }
+            key(key, draft.optLong("revision")) { EditChannel(hub, listing, draft, default, state.profile.number("icon_upload_id")) }
         }
         Tool.Layout -> LayoutEditor(hub, channels, layout)
         else -> {
@@ -79,10 +81,12 @@ internal fun ChannelTools(hub: AdminHub, state: CallState) {
 }
 
 @Composable
-private fun EditChannel(hub: AdminHub, channel: JSONObject, profile: JSONObject, default: String) {
+private fun EditChannel(hub: AdminHub, channel: JSONObject, profile: JSONObject, default: String, savedIcon: Long?) {
     val key = channel.text("instance")
     var nickname by remember { mutableStateOf(profile.text("nickname")) }
     var avatar by remember { mutableStateOf(profile.text("avatar")) }
+    var iconChange by remember { mutableStateOf<Long?>(null) }
+    val icon = (iconChange ?: savedIcon)?.takeIf { it > 0 }
     var voiceOnly by remember { mutableStateOf(profile.text("mode") == "voice_only") }
     var announcement by remember { mutableStateOf(profile.text("announcement")) }
     var description by remember { mutableStateOf(profile.text("description")) }
@@ -90,7 +94,15 @@ private fun EditChannel(hub: AdminHub, channel: JSONObject, profile: JSONObject,
     AdminForm {
         Heading(channel.text("name"))
         AdminField("昵称", nickname) { nickname = it }
-        AdminField("头像 · 一个表情", avatar) { avatar = it }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(46.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
+                if (icon != null) LocalPicture(PictureKey("channel_icon", icon), Modifier.fillMaxSize(), fill = true)
+                else if (avatar.isNotBlank()) ChannelGlyph(avatar) else Glyph(R.drawable.ic_hash)
+            }
+            if (Calls.current.media) MediaPicker(true, use = PictureUse.Channel, instance = key) { iconChange = it }
+            if (icon != null) TextButton(onClick = { iconChange = 0L }, enabled = !MediaFiles.busy) { Text("移除") }
+        }
+        AdminField("备用图标 · 一个表情", avatar) { avatar = it }
         if (!forum) Option("纯语音", voiceOnly) { voiceOnly = it }
         AdminField("公告", announcement, 6) { announcement = it }
         AdminField("介绍", description, 8) { description = it }
@@ -98,8 +110,9 @@ private fun EditChannel(hub: AdminHub, channel: JSONObject, profile: JSONObject,
             val mode = if (forum) "forum" else if (voiceOnly) "voice_only" else "mixed"
             val data = obj("revision" to profile.getLong("revision"), "nickname" to nickname, "avatar" to avatar,
                 "announcement" to announcement, "description" to description, "mode" to mode)
+            iconChange?.let { data.put("icon_upload_id", it) }
             Native.command("configure_channel", "instance" to key, "profile" to data)
-        }) { Text("保存频道") }
+        }, enabled = MediaFiles.picture != PictureUse.Channel) { Text("保存频道") }
         if (channel.rowId != 0L && default != key) TextButton(onClick = {
             hub.ask("归档 " + channel.channelName + " 并从列表移除？") {
                 if (Native.command("archive_channel", "instance" to key)) hub.back()

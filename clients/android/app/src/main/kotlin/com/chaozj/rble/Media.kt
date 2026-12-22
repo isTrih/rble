@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -26,13 +25,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun MediaPicker(avatar: Boolean, enabled: Boolean = true) {
+internal fun MediaPicker(avatar: Boolean, enabled: Boolean = true, use: PictureUse? = if (avatar) PictureUse.Avatar else null,
+    instance: String? = null, uploaded: ((Long) -> Unit)? = null) {
     val slots = if (avatar) 1 else 4 - MediaFiles.editor.parts.size
     var editor by remember { mutableStateOf<ChatEditor?>(null) }
     var user by remember { mutableStateOf<Long?>(null) }
+    var channel by remember { mutableStateOf<String?>(null) }
     fun receive(uris: List<android.net.Uri>) {
-        if (user != null && Calls.current.account?.id == user && (avatar || editor === MediaFiles.editor)) {
-            MediaFiles.pick(uris, avatar)
+        if (user != null && Calls.current.account?.id == user && instance == channel && (avatar || editor === MediaFiles.editor)) {
+            MediaFiles.pick(uris, use, instance, uploaded)
         }
         editor = null
         user = null
@@ -40,6 +41,7 @@ internal fun MediaPicker(avatar: Boolean, enabled: Boolean = true) {
     val single = rememberLauncherForActivityResult(PickVisualMedia()) { receive(listOfNotNull(it)) }
     val multiple = rememberLauncherForActivityResult(PickMultipleVisualMedia(maxOf(2, slots))) { receive(it) }
     val pick: () -> Unit = {
+        channel = instance
         editor = MediaFiles.editor
         user = Calls.current.account?.id
         if (slots > 1) {
@@ -49,8 +51,8 @@ internal fun MediaPicker(avatar: Boolean, enabled: Boolean = true) {
             single.launch(PickVisualMediaRequest(if (avatar) PickVisualMedia.ImageOnly else PickVisualMedia.ImageAndVideo))
         }
     }
-    if (avatar) TextButton(onClick = pick, enabled = enabled && !MediaFiles.busy) {
-        Text(if (MediaFiles.avatar) "处理中…" else "更换头像")
+    if (use != null) TextButton(onClick = pick, enabled = enabled && !MediaFiles.busy) {
+        Text(if (MediaFiles.picture == use) "处理中…" else use.label)
     } else IconButton(onClick = pick, enabled = enabled && slots > 0 && !MediaFiles.busy) { Glyph(R.drawable.ic_image, "照片或视频") }
 }
 
@@ -100,19 +102,6 @@ internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false, si
             }
         }
     }
-}
-
-@Composable
-internal fun MediaDialog() {
-    val link = MediaFiles.link ?: return
-    val uri = LocalUriHandler.current
-    val cancel = { MediaFiles.link = null }
-    AlertDialog(onDismissRequest = cancel, title = { Text("在浏览器中打开？") }, text = { Small(link, maxLines = 5) },
-        dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
-        confirmButton = { TextButton(onClick = {
-            cancel()
-            if (safeLink(link)) runCatching { uri.openUri(link) }.onFailure { Calls.notice("无法打开链接") }
-        }) { Text("打开") } })
 }
 
 @Composable

@@ -150,9 +150,15 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
         }
         if (state.canAvatar) item {
             Pane {
+                ProfileBanner(account.cover)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MediaPicker(avatar = true, use = PictureUse.Cover)
+                    if (account.cover != null) TextButton(onClick = { MediaFiles.clearPicture(PictureUse.Cover) },
+                        enabled = !MediaFiles.busy) { Text("恢复默认封面") }
+                }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     MediaPicker(avatar = true)
-                    if (account.avatar != null) TextButton(onClick = MediaFiles::clearAvatar, enabled = !MediaFiles.busy) { Text("恢复默认") }
+                    if (account.avatar != null) TextButton(onClick = MediaFiles::clearAvatar, enabled = !MediaFiles.busy) { Text("恢复默认头像") }
                     if (MediaFiles.avatar) TextButton(onClick = MediaFiles::cancel) { Text("取消") }
                 }
             }
