@@ -2,6 +2,7 @@ package com.chaozj.rble
 
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
@@ -26,6 +27,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -112,6 +114,87 @@ private fun RemoteAssistCard(invite: RemoteInvite, open: (String) -> Unit) {
 }
 
 @Composable
+private fun TableCard(code: String, open: (String) -> Unit) {
+    val context = LocalContext.current
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    var visible by remember(code) { mutableStateOf(false) }
+    val room = Tables[code]
+    LaunchedEffect(code, visible, lifecycle) {
+        if (!visible || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+        kotlinx.coroutines.delay(140)
+        while (Calls.current.account != null) {
+            Native.command("table_preview", "code" to code)
+            kotlinx.coroutines.delay(if (Tables[code]?.state == "missing") 60_000L else 12_000L)
+        }
+    }
+    val watch = room?.watch == true
+    val accent = when {
+        watch -> Color(0xff5948b9)
+        room?.state == "waiting" -> Color(0xff08776a)
+        else -> Color(0xff596477)
+    }
+    val shape = RoundedCornerShape(16.dp)
+    val gradient = androidx.compose.ui.graphics.Brush.linearGradient(listOf(
+        accent.copy(alpha = 0.12f), accent.copy(alpha = 0.035f), accent.copy(alpha = 0.1f)))
+    Column(Modifier.widthIn(max = 326.dp).fillMaxWidth()
+        .onVisibilityChanged(minFractionVisible = 0.05f) { visible = it }
+        .background(Color.White, shape).background(gradient, shape)
+        .border(1.dp, accent.copy(alpha = 0.16f), shape)
+        .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("DEND \u684C\u6E38\u5385", modifier = Modifier.weight(1f), fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold, color = accent, maxLines = 1)
+            Surface(onClick = { copyText(context, code) }, color = Color.White.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(8.dp)) {
+                Row(Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(code, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = accent)
+                    Glyph(R.drawable.ic_copy, size = 14, color = accent)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.Canvas(Modifier.size(39.dp).graphicsLayer { rotationZ = -9f }) {
+                drawRoundRect(accent, cornerRadius = androidx.compose.ui.geometry.CornerRadius(11.dp.toPx()))
+                for (x in listOf(0.3f, 0.7f)) for (y in listOf(0.3f, 0.7f)) {
+                    drawCircle(Color.White, radius = 3.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(size.width * x, size.height * y))
+                }
+                drawCircle(Color.White, radius = 3.dp.toPx())
+            }
+            Column(Modifier.weight(1f)) {
+                Text(room?.game ?: "\u684C\u6E38\u9080\u8BF7", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xff222741))
+                val subtitle = when {
+                    room == null -> "\u6B63\u5728\u67E5\u8BE2"
+                    room.seats.isEmpty() -> room.status
+                    else -> "\u623F\u4E3B  " + room.host.ifEmpty { "\u672A\u63D0\u4F9B" }
+                }
+                val face = LocalEmojiFont.current
+                Text(remember(subtitle, face) { buildAnnotatedString { appendEmoji(AnnotatedString(subtitle), face) } },
+                    fontSize = 13.sp, color = Color(0xff515971), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (room != null && room.seats.isNotEmpty()) {
+                Glyph(R.drawable.ic_users, size = 16, color = accent)
+                Spacer(Modifier.width(5.dp))
+                Text(room.seats + " \u00B7 " + room.status, Modifier.weight(1f), fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Spacer(Modifier.weight(1f))
+            Button(onClick = { room?.target?.takeIf(::safeLink)?.let(open) },
+                enabled = room != null, colors = ButtonDefaults.buttonColors(containerColor = accent),
+                contentPadding = PaddingValues(horizontal = 13.dp), shape = RoundedCornerShape(11.dp)) {
+                Glyph(if (watch) R.drawable.ic_eye else R.drawable.ic_arrow_up_right, size = 16)
+                Spacer(Modifier.width(5.dp))
+                Text(room?.action ?: "\u67E5\u8BE2\u4E2D", maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
 private fun RichText(message: Message, skin: Decoration?) {
     val font = LocalEmojiFont.current
     val palette = colors
@@ -148,7 +231,8 @@ private fun RichText(message: Message, skin: Decoration?) {
             }
         }
     }
-    if (rich.isNotEmpty()) Text(rich, lineHeight = 24.sp, softWrap = true)
+    if (!message.tableOnly && rich.isNotEmpty()) Text(rich, lineHeight = 24.sp, softWrap = true)
+    message.tableCode?.let { TableCard(it, ::open) }
     message.runs.forEach { run -> run.player?.let { video -> key(video.src) { InlinePlayer(video) } } }
     message.card?.let { card ->
         val uri = LocalUriHandler.current
@@ -263,7 +347,7 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                         Small("$floor 楼", maxLines = 1)
                     }
                 } else if (identity) AuthorLines(item, outgoing, false)
-                Bubble(item.worn.bubble.takeIf { floor == null }, mine, floor != null, bare = photo || item.runs.firstOrNull()?.assist != null) { style ->
+                Bubble(item.worn.bubble.takeIf { floor == null }, mine, floor != null, bare = photo || item.tableOnly || item.runs.firstOrNull()?.assist != null) { style ->
                     Column(actions.testTag("message-${item.id}"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (active) {
                             item.quote?.let { quote ->

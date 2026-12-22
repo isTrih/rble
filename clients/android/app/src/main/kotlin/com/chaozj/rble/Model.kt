@@ -84,11 +84,38 @@ internal data class Room(
     val people = members.filter { it.channel == channel }
 }
 internal class RemoteInvite(val device: String, val code: String, val url: String)
+internal data class TableRoom(
+    val code: String, val game: String, val host: String, val seats: String, val state: String, val target: String,
+) {
+    val watch get() = state == "playing" || state == "full"
+    val status get() = when (state) {
+        "waiting" -> "\u7B49\u4EBA\u4E2D"
+        "playing" -> "\u8FDB\u884C\u4E2D"
+        "full" -> "\u5DF2\u6EE1\u5458"
+        "missing" -> "\u5DF2\u7ED3\u675F\u6216\u672A\u516C\u5F00"
+        else -> "\u6682\u65F6\u65E0\u6CD5\u8FDE\u63A5"
+    }
+    val action get() = if (watch) "\u89C2\u6218" else if (state == "waiting") "\u52A0\u5165\u623F\u95F4" else "\u6253\u5F00\u539F\u94FE\u63A5"
+}
+
+// Keep lobby updates out of the call state and persisted messages.
+internal object Tables {
+    private val rooms = androidx.compose.runtime.mutableStateMapOf<String, TableRoom>()
+    operator fun get(code: String) = rooms[code]
+    fun clear() = rooms.clear()
+    fun update(room: TableRoom) {
+        if (rooms[room.code] == room) return
+        if (rooms.size >= 64 && room.code !in rooms) rooms.remove(rooms.keys.first())
+        rooms[room.code] = room
+    }
+}
+
 internal data class Run(
     val text: String, val bold: Boolean, val italic: Boolean, val strike: Boolean,
     val code: Boolean, val quote: Boolean, val url: String, val mention: String? = null,
     val player: VideoLink? = null,
     val assist: RemoteInvite? = null,
+    val table: String? = null,
 )
 internal data class Card(val title: String, val icon: String, val fields: List<Pair<String, String>>, val url: String)
 /** Pixel dimensions come from confirmed uploads. A missing hint must be stable too. */
@@ -109,6 +136,8 @@ internal data class Message(
     val quoteId: Long? = null, val platform: String = "",
     val imageSizes: Map<Long, PhotoSize> = emptyMap(),
 ) {
+    val tableCode = runs.firstNotNullOfOrNull { it.table }
+    val tableOnly = tableCode != null && files.isEmpty() && runs.all { it.table != null || it.text.isBlank() }
     fun groupsAfter(previous: Message): Boolean = author == previous.author && nickname == previous.nickname &&
         platform == previous.platform && avatar == previous.avatar && worn == previous.worn &&
         at >= previous.at && at - previous.at in 0L until 300L && !pinned && !previous.pinned &&
@@ -243,7 +272,8 @@ private fun message(item: JSONObject): Message {
                 else -> null
             }
         }, r.optJSONObject("player")?.let { VideoLink.checked(it.text("src"), it.text("label")) },
-        r.optJSONObject("assist")?.let { RemoteInvite(it.text("device"), it.text("code"), it.text("url")) }) }.orEmpty()
+        r.optJSONObject("assist")?.let { RemoteInvite(it.text("device"), it.text("code"), it.text("url")) },
+        r.text("table").ifEmpty { null }) }.orEmpty()
     return Message(item.getLong("id"), item.getLong("author"), item.text("nickname"), item.getLong("created_at"),
         !item.isNull("edited_at"), item.getBoolean("pinned"), content?.text("text"), runs, quote, card,
         item.number("avatar_asset_id"), content?.rows("attachments", Attachment::parse).orEmpty(), item.number("floor")?.toInt(), item.equipment(),
@@ -300,6 +330,11 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         )
         change { if (it.account == null) it else it.copy(theme = theme) }
     }
+    "table_preview" -> {
+        val t = event.getJSONObject("table")
+        val room = TableRoom(t.text("code"), t.text("game"), t.text("host"), t.text("seats"), t.text("state"), t.text("target"))
+        change { if (it.account != null) Tables.update(room); it }
+    }
     "member_card" -> {
         val card = event.optJSONObject("card")?.let { MemberProfile(it) }
         val request = event.getInt("request")
@@ -316,7 +351,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
                 directory = state.directory.takeIf { user.has(19) }, profile = state.profile.takeIf { user.has(19) })
         }
     }
-    "signed_out" -> change { CallState(host = it.host, ready = true) }
+    "signed_out" -> change { Tables.clear(); CallState(host = it.host, ready = true) }
     "mention" -> {
         val d = event.getJSONObject("destination")
         val destination = Destination(d.getLong("channel"), d.getString("instance"), d.number("topic"))
