@@ -215,6 +215,13 @@ impl Storage {
         })
     }
 
+    // CSP only needs the normalized origin. Never include paths, signed
+    // parameters or credentials in a console response header.
+    pub(crate) fn upload_origin(&self) -> Option<String> {
+        let url = self.bucket.base_url();
+        (url.scheme() == "https").then(|| url.origin().ascii_serialization())
+    }
+
     // Zero on an enabled store means only the shared capacity applies.
     pub(super) fn member_quota(&self, actor: &crate::policy::Actor) -> u64 {
         if actor.unmetered { 0 } else { self.quota }

@@ -5,17 +5,64 @@ import {
 const caption = c=>c.nickname||c.name
 const mode = value=>value==="forum"?t("论坛","Forum"):value==="voice_only"?t("纯语音","Voice only"):t("语音和消息","Voice and chat")
 const options = channels=>channels.map(c=>[c.instance,caption(c)+" · #"+c.id])
+// Resize and compress locally. The account token is only used by api().
+async function channelIcon(instance,file,active) {
+  if(!crypto.subtle||!file||file.size>24*1024*1024||!/^image\/(png|jpeg|webp|avif)$/.test(file.type))
+    throw new Error("invalid_channel_icon")
+  const bitmap=await createImageBitmap(file)
+  const canvas=el("canvas")
+  try {
+    if(bitmap.width*bitmap.height>40000000) throw new Error("invalid_channel_icon")
+    const side=Math.min(bitmap.width,bitmap.height)
+    canvas.width=canvas.height=Math.min(side,512)
+    canvas.getContext("2d").drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,canvas.width,canvas.height)
+  } finally {bitmap.close()}
+  const body=await new Promise(resolve=>canvas.toBlob(resolve,"image/webp",.76))
+  if(!body||!["image/webp","image/png"].includes(body.type)) throw new Error("invalid_channel_icon")
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",await body.arrayBuffer()))
+  const sha256=Array.from(digest,n=>n.toString(16).padStart(2,"0")).join("")
+  if(!active()) throw new Error("cancelled")
+  const primary={mime:body.type,bytes:body.size,width:canvas.width,height:canvas.height,sha256}
+  const plan=await api("media/prepare","POST",{purpose:"channel_icon",channel:instance,primary})
+  if(plan.state==="reused") return plan.media.id
+  const grant=plan.ticket.uploads[0]
+  if(!active()) throw new Error("cancelled")
+  if(grant.kind!=="primary"||new URL(grant.url).protocol!=="https:"||+grant.headers["content-length"]!==body.size)
+    throw new Error("invalid_channel_icon")
+  const headers={}
+  // The browser sets the signed content-length from the exact blob.
+  for(const key of ["content-type","if-none-match","x-amz-checksum-sha256"]) headers[key]=grant.headers[key]
+  try {
+    const reply=await fetch(grant.url,{method:"PUT",body,headers,credentials:"omit",redirect:"error",
+      referrerPolicy:"no-referrer",signal:AbortSignal.timeout(45000)})
+    if(!reply.ok) throw new Error()
+  } catch {throw new Error("icon_direct_upload")}
+  if(!active()) throw new Error("cancelled")
+  return (await api("media/uploads/"+plan.ticket.id+"/confirm","POST")).id
+}
 async function changeRoom(c,reload) {
   const path="admin/channels/"+c.instance
-  const {profile:p}=await api(path)
+  const {profile:p,icon_upload_id:current}=await api(path)
+  const photo=el("input",{type:"file",accept:"image/png,image/jpeg,image/webp,image/avif"})
+  const remove=input("remove_icon","yes",{type:"checkbox"})
+  photo.onchange=()=>{if(photo.files.length) remove.checked=false}
+  remove.onchange=()=>{if(remove.checked) photo.value=""}
+  const owner=user().id
+  const active=()=>photo.isConnected&&user()?.id===owner
   edit(c.name,[
-    box("grid",field(t("头像","Icon"),input("avatar",p.avatar,{placeholder:"🎧",maxlength:32}),t("一个 Emoji，可留空。","One optional emoji.")),
+    field(current?t("更换频道图片","Change channel image"):t("频道图片","Channel image"),photo),
+    current&&el("label",{class:"choice"},remove,t("移除图片，恢复备用图标","Remove image and use fallback")),
+    box("grid",field(t("备用图标","Fallback icon"),input("avatar",p.avatar,{placeholder:"🎧",maxlength:32}),t("一个 Emoji，可留空。","One optional emoji.")),
       field(t("昵称","Display name"),input("nickname",p.nickname,{maxlength:48,placeholder:c.name}))),
     field(t("频道模式","Channel mode"),select("mode",p.mode,(p.mode==="forum"?["forum"]:["mixed","voice_only"]).map(v=>[v,mode(v)]))),
     field(t("公告","Announcement"),memo("announcement",p.announcement,{maxlength:512})),
     field(t("说明","Description"),memo("description",p.description,{maxlength:1024})),
   ],async values=>{
-    await api(path,"PUT",{...values,revision:p.revision})
+    const {remove_icon,...next}=values
+    if(photo.files.length) next.icon_upload_id=await channelIcon(c.instance,photo.files[0],active)
+    else if(remove_icon==="yes") next.icon_upload_id=0
+    if(!active()) throw new Error("cancelled")
+    await api(path,"PUT",{...next,revision:p.revision})
     return reload
   })
 }

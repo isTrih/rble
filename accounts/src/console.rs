@@ -3,7 +3,7 @@
 use crate::{Error, Service};
 use axum::{
     Router,
-    extract::Path,
+    extract::{Path, State},
     http::{HeaderValue, header},
     response::{IntoResponse, Redirect, Response},
     routing::get,
@@ -14,11 +14,21 @@ pub fn routes() -> Router<Service> {
         .route("/admin", get(|| async { Redirect::permanent("/admin/") }))
         .route(
             "/admin/",
-            get(|| async {
-                asset(
+            get(|State(service): State<Service>| async move {
+                let mut page = asset(
                     "text/html; charset=utf-8",
                     include_str!("../admin/index.html"),
-                )
+                );
+                if let Some(origin) = service.media.as_ref().and_then(|s| s.upload_origin())
+                    && let Ok(policy) = HeaderValue::from_str(&CSP.replace(
+                        "connect-src 'self'",
+                        &format!("connect-src 'self' {origin}"),
+                    ))
+                {
+                    page.headers_mut()
+                        .insert(header::CONTENT_SECURITY_POLICY, policy);
+                }
+                page
             }),
         )
         .route("/admin/{file}", get(file))
@@ -49,11 +59,14 @@ async fn file(Path(name): Path<String>) -> Result<Response, Error> {
     };
     Ok(asset(mime, data))
 }
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'";
 fn asset(mime: &'static str, data: &'static str) -> Response {
     let mut response = ([(header::CONTENT_TYPE, mime)], data).into_response();
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
     headers.insert(
         "cross-origin-resource-policy",
         HeaderValue::from_static("same-origin"),

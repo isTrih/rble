@@ -101,14 +101,17 @@ fn mode(only: bool, forum: bool) -> Mode {
 
 pub fn channel(db: &Connection, instance: &str) -> Result<Channel> {
     Ok(db.query_row(
-        "SELECT channel,profile_revision,nickname,avatar,announcement,description,voice_only,forum
+        "SELECT channel,profile_revision,nickname,avatar,announcement,description,voice_only,forum,
+        (SELECT upload_id FROM channel_icons i WHERE i.instance=channels.instance)
         FROM channels WHERE instance=? AND server=1 AND NOT archived",
         [instance],
         |r| {
             Ok(Channel {
+                icon_upload_id: r.get(8)?,
                 id: r.get(0)?,
                 instance: instance.into(),
                 profile: Profile {
+                    icon_upload_id: None,
                     revision: r.get(1)?,
                     nickname: r.get(2)?,
                     avatar: r.get(3)?,
@@ -141,10 +144,41 @@ pub fn configure(
     if i.mode == Mode::Direct || (current.profile.mode == Mode::Forum) != (i.mode == Mode::Forum) {
         return Err(Error::bad("invalid_channel_type"));
     }
+    if let Some(upload) = i.icon_upload_id
+        && upload != 0
+        && Some(upload) != current.icon_upload_id
+    {
+        // A confirmed upload is not a capability to attach it to another
+        // channel or reuse another administrator's private draft.
+        if !db
+            .prepare_cached(
+                "SELECT 1 FROM upload_intents
+             WHERE id=? AND owner=? AND state='confirmed' AND destination LIKE 'private/%'
+             AND json_extract(request,'$.purpose')='channel_icon'
+             AND json_extract(request,'$.channel')=?",
+            )?
+            .exists(params![upload, actor.id, key])?
+        {
+            return Err(Error::NOT_FOUND);
+        }
+    }
     if db.execute("UPDATE channels SET nickname=?,avatar=?,announcement=?,description=?,voice_only=?,
         profile_revision=profile_revision+1,revision=revision+1 WHERE instance=? AND profile_revision=?",
         params![i.nickname,i.avatar,i.announcement,i.description,i.mode==Mode::VoiceOnly,key,i.revision])?==0 {
         return Err(Error::conflict("channel_changed"))
+    }
+    match i.icon_upload_id {
+        None => {}
+        Some(0) => {
+            db.execute("DELETE FROM channel_icons WHERE instance=?", [&key])?;
+        }
+        Some(upload) => {
+            db.execute(
+                "INSERT INTO channel_icons(instance,upload_id) VALUES(?,?)
+                ON CONFLICT(instance) DO UPDATE SET upload_id=excluded.upload_id",
+                params![key, upload],
+            )?;
+        }
     }
     events::record(
         db,
@@ -157,6 +191,36 @@ pub fn configure(
     )?;
     changed(db, now, Some(actor.id))?;
     Ok(json!(channel(db, &key)?))
+}
+
+pub(crate) fn can_read_icon(db: &Connection, now: i64, actor: &Actor, upload: i64) -> Result<bool> {
+    let selected:Option<(u32,String,bool)>=db.prepare_cached(
+        "SELECT c.channel,c.instance,c.native_guard FROM channel_icons i JOIN channels c USING(instance)
+        WHERE i.upload_id=? AND c.server=1 AND NOT c.archived"
+    )?.query_row([upload],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    let Some((id, key, guard)) = selected else {
+        return Ok(false);
+    };
+    // A picture follows directory visibility, including in voice-only rooms.
+    Ok(actor.permissions.contains(P::CHANNELS_MANAGE)
+        || gate(db, now, actor, id, &key, guard)?
+            .permissions
+            .contains(P::CHANNEL_VIEW))
+}
+
+pub(crate) fn withdraw_icon(db: &Connection, now: i64, actor: &Actor, upload: i64) -> Result<()> {
+    let instance: Option<String> = db
+        .query_row(
+            "DELETE FROM channel_icons WHERE upload_id=? RETURNING instance",
+            [upload],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(key) = instance {
+        db.execute("UPDATE channels SET profile_revision=profile_revision+1,revision=revision+1 WHERE instance=?",[key])?;
+        changed(db, now, Some(actor.id))?;
+    }
+    Ok(())
 }
 
 fn load_layout(db: &Connection) -> Result<Layout> {
@@ -301,7 +365,8 @@ fn load(
         actor.require(P::CHANNELS_MANAGE)?;
     }
     let mut stmt = db.prepare(
-        "SELECT channel,instance,native_name,nickname,avatar,voice_only,forum,native_guard,announcement,description
+        "SELECT channel,instance,native_name,nickname,avatar,voice_only,forum,native_guard,announcement,description,
+        (SELECT upload_id FROM channel_icons i WHERE i.instance=channels.instance)
         FROM channels WHERE server=1 AND NOT archived ORDER BY channel",
     )?;
     let mut channels = Vec::new();
@@ -309,6 +374,7 @@ fn load(
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let c = Listing {
+            icon_upload_id: r.get(10)?,
             id: r.get(0)?,
             instance: r.get(1)?,
             name: r.get(2)?,

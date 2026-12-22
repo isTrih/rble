@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub enum Purpose {
     Avatar,
     ProfileCover,
+    ChannelIcon,
     Cosmetic,
     Image,
     Video,

@@ -7421,6 +7421,7 @@
             "enum": [
               "avatar",
               "profile_cover",
+              "channel_icon",
               "cosmetic",
               "image",
               "video",
@@ -7461,7 +7462,7 @@
           "purpose",
           "primary"
         ],
-        "description": "One reservation covers all parts. For channel images and videos include the current channel instance. Image requires a thumbnail, video a poster. Avatar and cosmetic require a static primary and accept one matching animation. No file bytes, keys or URLs. A profile_cover is one personal still up to 2048 px per edge and 4 MiB, with no channel or variant. Clients export a 5:2 WebP."
+        "description": "One reservation covers all parts. For channel images and videos include the current channel instance. Image requires a thumbnail, video a poster. Avatar and cosmetic require a static primary and accept one matching animation. No file bytes, keys or URLs. A profile_cover is one personal still up to 2048 px per edge and 4 MiB, with no channel or variant. Clients export a 5:2 WebP. A channel_icon requires CHANNELS_MANAGE, a live channel instance and a single square still up to 2048 px and 4 MiB. After confirmation bind its ID via the revision-checked channel profile."
       },
       "PutGrant": {
         "type": "object",
@@ -7597,6 +7598,7 @@
             "enum": [
               "avatar",
               "profile_cover",
+              "channel_icon",
               "cosmetic",
               "image",
               "video",
@@ -7850,6 +7852,7 @@
                   "enum": [
                     "avatar",
                     "profile_cover",
+                    "channel_icon",
                     "cosmetic",
                     "image",
                     "video",
@@ -7992,6 +7995,13 @@
               "forum",
               "direct"
             ]
+          },
+          "icon_upload_id": {
+            "type": "integer",
+            "writeOnly": true,
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Omit to preserve the existing image. Set to 0 to remove it, or supply the current administrator's confirmed channel_icon upload for this instance."
           }
         },
         "required": [
@@ -8020,6 +8030,12 @@
           },
           "profile": {
             "$ref": "#/components/schemas/ChannelProfile"
+          },
+          "icon_upload_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Current private channel_icon upload. /media/{id}/parts/primary requires directory visibility. Fall back to the avatar emoji if absent."
           }
         },
         "required": [
@@ -8134,6 +8150,12 @@
                     "voice_only",
                     "forum"
                   ]
+                },
+                "icon_upload_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991,
+                  "description": "Current private channel_icon upload. /media/{id}/parts/primary requires directory visibility. Fall back to the avatar emoji if absent."
                 }
               },
               "required": [
@@ -8474,6 +8496,12 @@
                   "forum",
                   "direct"
                 ]
+              },
+              "icon_upload_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Current private channel_icon upload. /media/{id}/parts/primary requires directory visibility. Fall back to the avatar emoji if absent."
               }
             },
             "required": [
@@ -8538,6 +8566,12 @@
                     "voice_only",
                     "forum"
                   ]
+                },
+                "icon_upload_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991,
+                  "description": "Current private channel_icon upload. /media/{id}/parts/primary requires directory visibility. Fall back to the avatar emoji if absent."
                 }
               },
               "required": [

@@ -499,6 +499,76 @@ async fn aggregate_media_limit_is_atomic_across_uploaders() {
 }
 
 #[tokio::test]
+async fn channel_icons_require_management_binding_visibility_and_revision() {
+    let f = setup(config(1024));
+    let admin = f.admin().await;
+    let member = f.register("visitor", SEED, 201).await;
+    let a = token(&admin);
+    let m = token(&member);
+    let room = "a".repeat(32);
+    let alternate = "b".repeat(32);
+    f.db().execute("INSERT INTO channels(instance,server,channel,native_guard) VALUES(?1,1,30,0),(?2,1,31,0)",[&room,&alternate]).unwrap();
+    let mut input = json!({"purpose":"channel_icon","channel":room,"primary":file(b"icon")});
+    f.post("media/uploads", m, input.clone(), 403).await;
+    let ticket = f.post("media/uploads", a, input.clone(), 201).await;
+    input["primary"]["height"] = json!(48);
+    f.post("media/uploads", a, input, 400).await;
+    let id = ticket["id"].as_i64().unwrap();
+    let route = format!("admin/channels/{room}");
+    let path = format!("media/{id}");
+    let mut profile = f.get(&route, a, 200).await["profile"].clone();
+    profile["icon_upload_id"] = json!(id);
+    profile["avatar"] = json!("🎧");
+    f.call("PUT", &route, a, profile.clone(), 404).await;
+    let db = f.db();
+    db.execute(
+        "UPDATE upload_intents SET state='confirmed',confirmed_at=created_at WHERE id=?",
+        [id],
+    )
+    .unwrap();
+    db.execute("INSERT INTO media_objects SELECT id,'primary',destination||'/primary','stub' FROM upload_intents WHERE id=?",[id]).unwrap();
+    f.call(
+        "PUT",
+        &format!("admin/channels/{alternate}"),
+        a,
+        profile.clone(),
+        404,
+    )
+    .await;
+    f.get(&path, m, 404).await;
+    let chosen = f.call("PUT", &route, a, profile.clone(), 200).await;
+    assert_eq!(chosen["icon_upload_id"], id);
+    f.call("PUT", &route, a, profile, 409).await;
+    let read = f.get(&path, m, 200).await;
+    assert!(
+        read["objects"][0]["key"]
+            .as_str()
+            .unwrap()
+            .starts_with("private/")
+    );
+    assert_eq!(
+        f.get("channels", m, 200).await["channels"][0]["icon_upload_id"],
+        id
+    );
+    let saved = f
+        .call("PUT", &route, a, chosen["profile"].clone(), 200)
+        .await;
+    assert_eq!(saved["icon_upload_id"], id);
+    let mut clear = saved["profile"].clone();
+    clear["icon_upload_id"] = json!(0);
+    let empty = f.call("PUT", &route, a, clear, 200).await;
+    assert!(empty["icon_upload_id"].is_null());
+    assert_eq!(empty["profile"]["avatar"], "🎧");
+    f.get(&path, m, 404).await;
+    let mut restore = empty["profile"].clone();
+    restore["icon_upload_id"] = json!(id);
+    f.call("PUT", &route, a, restore, 200).await;
+    f.call("DELETE", &format!("admin/media/{id}"), a, Value::Null, 200)
+        .await;
+    assert!(f.get(&route, a, 200).await["icon_upload_id"].is_null());
+}
+
+#[tokio::test]
 async fn profile_cover_is_an_independent_owned_slot() {
     let f = setup(config(1024));
     let first = f.admin().await;

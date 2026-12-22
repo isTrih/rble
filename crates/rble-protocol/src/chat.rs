@@ -15,6 +15,9 @@ pub enum Mode {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    /// Update only. None leaves the picture alone, zero restores the fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_upload_id: Option<i64>,
     pub revision: i64,
     pub nickname: String,
     pub avatar: String,
@@ -25,6 +28,9 @@ pub struct Profile {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Channel {
+    /// Outside the strict legacy Profile object so old readers still work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_upload_id: Option<i64>,
     pub id: u32,
     pub instance: String,
     pub profile: Profile,
@@ -314,6 +320,8 @@ pub struct Layout {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Listing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_upload_id: Option<i64>,
     pub id: u32,
     pub instance: String,
     pub name: String,

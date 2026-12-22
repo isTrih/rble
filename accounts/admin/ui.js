@@ -87,6 +87,8 @@ export async function api(path, method="GET", body) {
 }
 export function errorText(code) {
   const messages = {
+    invalid_channel_icon:t("请使用 24 MB 以内的 PNG、JPEG、WebP 或 AVIF 图片。","Choose a PNG, JPEG, WebP or AVIF image up to 24 MB."),
+    icon_direct_upload:t("图片未保存，请检查对象存储直传权限及跨域配置。","Image not saved. Check direct storage access and CORS."),
     invalid_role_batch:t("请选择 1 至 16 个自建组及 1 至 100 位不重复的成员。","Choose 1–16 custom roles and 1–100 distinct members."),
     role_already_bound:t("该组已经绑定这件装扮。","This role is already bound to this cosmetic."),
     role_bound_grant:t("请在用户组装扮中解除绑定。","Remove the binding under Role cosmetics."),

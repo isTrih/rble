@@ -41,7 +41,7 @@ pub(super) fn validate(input: &Upload) -> Result<u64> {
         .channel
         .as_ref()
         .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-        || input.channel.is_some() && !matches!(input.purpose, Image | Video | File)
+        || input.channel.is_some() && !matches!(input.purpose, Image | Video | File | ChannelIcon)
     {
         return Err(BAD);
     }
@@ -88,8 +88,11 @@ pub(super) fn validate(input: &Upload) -> Result<u64> {
                 return Err(BAD);
             }
         }
-        Icon => {
-            if variant.is_some() || file.width != file.height {
+        Icon | ChannelIcon => {
+            if variant.is_some()
+                || file.width != file.height
+                || (input.purpose == ChannelIcon && input.channel.is_none())
+            {
                 return Err(BAD);
             }
             still(file, 4, 2048)?;

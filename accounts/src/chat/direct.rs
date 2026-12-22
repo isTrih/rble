@@ -37,6 +37,7 @@ pub(super) fn current(
     let send = p.contains(P::MESSAGES_SEND);
     Ok(Room {
         channel: Channel {
+            icon_upload_id: None,
             id,
             instance: key.into(),
             profile: Profile {
@@ -87,6 +88,7 @@ fn items(db: &Connection, now: i64, account: i64, one: Option<&str>) -> Result<V
         .query_map(params![account, one], |r| {
             Ok(Direct {
                 room: Listing {
+                    icon_upload_id: None,
                     id: r.get(0)?,
                     instance: r.get(1)?,
                     name: r.get(2)?,

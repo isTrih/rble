@@ -25,6 +25,11 @@ const EXPIRED: Error = Error::new(StatusCode::GONE, "upload_expired");
 const CONFIRM_WINDOW: i64 = 900;
 
 fn authorize(db: &Connection, now: i64, a: &Actor, upload: &Upload) -> Result<()> {
+    if upload.purpose == Purpose::ChannelIcon {
+        a.require(P::CHANNELS_MANAGE)?;
+        crate::directory::channel(db, upload.channel.as_deref().ok_or(validation::BAD)?)?;
+        return Ok(());
+    }
     if upload.purpose == Purpose::File {
         return files::authorize(
             db,
@@ -37,11 +42,13 @@ fn authorize(db: &Connection, now: i64, a: &Actor, upload: &Upload) -> Result<()
         return chat::require_upload(db, now, a, instance);
     }
     a.require(match upload.purpose {
-        Purpose::Avatar | Purpose::ProfileCover | Purpose::Image | Purpose::Video => P::MEDIA_UPLOAD,
+        Purpose::Avatar | Purpose::ProfileCover | Purpose::Image | Purpose::Video => {
+            P::MEDIA_UPLOAD
+        }
         Purpose::Cosmetic => P::COSMETICS_MANAGE,
         Purpose::Icon | Purpose::Theme => P::CONFIG_PUBLISH,
         Purpose::Release | Purpose::Patch => P::RELEASE_PUBLISH,
-        Purpose::File => return Err(validation::BAD),
+        Purpose::File | Purpose::ChannelIcon => return Err(validation::BAD),
     })
 }
 
@@ -353,7 +360,7 @@ impl Service {
             {
                 return Err(Error::bad("invalid_file_name"));
             }
-            let private = input.purpose == Purpose::File
+            let private = matches!(input.purpose, Purpose::File | Purpose::ChannelIcon)
                 || match input.channel.as_deref() {
                     Some(key) => chat::direct::is_private(db, key)?,
                     None => false,
@@ -442,7 +449,11 @@ impl Service {
             let (owner,private,kind):(i64,bool,String)=db.query_row(
                 "SELECT owner,destination LIKE 'private/%',json_extract(request,'$.purpose') FROM upload_intents WHERE id=? AND state='confirmed'",
                 [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-            if kind=="file" || (a.id!=owner && (private || !a.permissions.contains(P::MEDIA_MANAGE))
+            if kind=="channel_icon" {
+                if a.id!=owner && !crate::directory::can_read_icon(db,now,&a,id)? {
+                    return Err(Error::NOT_FOUND)
+                }
+            } else if kind=="file" || (a.id!=owner && (private || !a.permissions.contains(P::MEDIA_MANAGE))
                 && !chat::can_read_upload(db,now,&a,id)?){return Err(Error::NOT_FOUND)}
             media(db,id,&storage.public_base)
         }).await
@@ -568,6 +579,7 @@ pub(crate) fn remove(db: &Connection, now: i64, actor: &Actor, id: i64) -> Resul
         params![now, id],
         |r| r.get(0),
     )?;
+    crate::directory::withdraw_icon(db, now, actor, id)?;
     assets::withdraw(db, now, actor, id)?;
     crate::config::withdrawn(db, now, id)?;
     chat::remove_upload(db, now, actor, id)?;
