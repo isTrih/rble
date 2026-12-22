@@ -25,6 +25,7 @@ pub(super) struct Workers<'a> {
     pub voice: &'a tokio::runtime::Handle,
     pub trace: super::diagnostics::Trace,
     pub media_root: Option<std::path::PathBuf>,
+    pub build: u32,
 }
 pub(super) async fn run(
     config: Configuration,
@@ -60,7 +61,7 @@ pub(super) async fn run(
         };
         checks.available(false);
         emit(Update::Busy { active: true });
-        let result = authenticate(command, &config, &mut cache, emit).await;
+        let result = authenticate(command, &config, &mut cache, workers.build, emit).await;
         if !matches!(result, Ok(Some(_))) {
             checks.available(true);
         }
@@ -162,8 +163,16 @@ async fn authenticate(
     command: Command,
     config: &Configuration,
     cache: &mut Cache,
+    build: u32,
     emit: &Emit,
 ) -> Result<Option<Login>> {
+    let installed = |host: &ServerAddress| -> Result<Device> {
+        let mut device = cache.device(host)?;
+        if build > 0 {
+            device.app_version.push_str(&format!("+{build}"));
+        }
+        Ok(device)
+    };
     let restored = matches!(command, Command::Resume { .. });
     let (session, device, proof) = match command {
         Command::Login {
@@ -176,7 +185,7 @@ async fn authenticate(
             let password = Zeroizing::new(password);
             let invite = invite.map(Zeroizing::new);
             let client = config.client(&host)?;
-            let device = cache.device(client.server())?;
+            let device = installed(client.server())?;
             let (session, proof) = client
                 .sign_in(
                     username.trim(),
@@ -195,7 +204,7 @@ async fn authenticate(
             {
                 return Err(Error::Cache);
             }
-            let device = cache.device(client.server())?;
+            let device = installed(client.server())?;
             let result = match security::read(client.server()) {
                 Ok(t) => client.resume(t, &device).await,
                 Err(e) => Err(e),
@@ -471,6 +480,10 @@ async fn signed_in(
                 other => {
                     if let Err(err) = tx.try_send(other) {
                         match err.into_inner() {
+                            Command::MemberCard { request, .. } => emit(Update::MemberCard {
+                                request,
+                                card: None,
+                            }),
                             Command::Profile { request, .. } => emit(Update::ProfileResult {
                                 request,
                                 success: false,
@@ -812,6 +825,23 @@ async fn requests_loop(
                 }
                 Command::ArchiveChannel { instance } => {
                     channel_job(session, session.archive_channel(&instance).await?, emit).await?;
+                }
+                Command::MemberCard { request, member } => {
+                    // Read-only. Opening a card never creates or marks a conversation read.
+                    let result = session.members(&[member]).await;
+                    let card = result
+                        .ok()
+                        .and_then(|v| v.into_iter().find(|c| c.id == member));
+                    emit(Update::MemberCard {
+                        request,
+                        card: card.map(Box::new),
+                    });
+                }
+                Command::Away { away } => {
+                    let user = session.set_away(away).await?;
+                    emit(Update::Account {
+                        user: Box::new(user),
+                    });
                 }
                 Command::Profile {
                     request,

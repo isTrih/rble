@@ -28,6 +28,7 @@ pub extern "system" fn Java_com_chaozj_rble_Native_start<'local>(
     app: JObject<'local>,
     path: JString<'local>,
     media: JString<'local>,
+    build: i32,
 ) -> bool {
     caller
         .with_env(|env| -> JResult<bool> {
@@ -67,6 +68,7 @@ pub extern "system" fn Java_com_chaozj_rble_Native_start<'local>(
             let session = Desktop::start_with_cache(
                 config,
                 Some(PathBuf::from(media.to_string())),
+                build.max(0) as u32,
                 move |event| {
                     let Ok(bytes) = serde_json::to_vec(&event) else {
                         return;
@@ -152,23 +154,6 @@ pub extern "system" fn Java_com_chaozj_rble_Native_fetchUpdate<'local>(
                 }})
             });
             Ok(JString::from_str(env, result.to_string())?.into_raw())
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-/// A single compressed glyph, decoded by Android directly into the UI cache.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_chaozj_rble_Native_glyph<'local>(
-    mut caller: EnvUnowned<'local>,
-    _this: JObject<'local>,
-    text: JString<'local>,
-) -> jni::sys::jbyteArray {
-    caller
-        .with_env(|env| -> JResult<jni::sys::jbyteArray> {
-            let Some(data) = super::emoji::fluent(&text.to_string()) else {
-                return Ok(std::ptr::null_mut());
-            };
-            Ok(env.byte_array_from_slice(data)?.into_raw())
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }

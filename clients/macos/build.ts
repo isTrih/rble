@@ -27,8 +27,8 @@ run("rustup",["run","stable","cargo","build","--locked","-p","rble-desktop",...(
 copyFileSync(join(import.meta.dir,"Info.plist"),join(app,"Contents/Info.plist"));
 for (const [from,to] of [
   ["LICENSE","LICENSE"],["clients/assets/rble.svg","rble.svg"],
-  ["clients/assets/openmoji/LICENSE.txt","OpenMoji-License.txt"],
-  ["clients/assets/openmoji/README.md","OpenMoji-Credits.md"]
+  ["clients/assets/tossface/LICENSE.txt","TossFace-License.txt"],
+  ["clients/assets/tossface/README.md","TossFace-Credits.md"]
 ]) copyFileSync(join(root,from),join(resources,to));
 run("xcrun",["--sdk","macosx","swift","-sdk",sdk,join(import.meta.dir,"AppIcon.swift"),join(resources,"rble.svg"),icons]);
 run("iconutil",["--convert","icns",icons,"--output",join(resources,"AppIcon.icns")]);

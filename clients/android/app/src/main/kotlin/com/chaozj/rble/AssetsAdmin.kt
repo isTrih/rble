@@ -226,6 +226,21 @@ internal fun EditAsset(hub: AdminHub) {
             if (path != null && w in 1..8192 && h in 1..8192 && kind == "title") {
                 TitlePlate(emblem, 220.dp, Artwork(path, w, h, null, 1f, 0f, 0f, opacity, false))
             }
+            if (kind == "profile_background") {
+                TitleColor("文字颜色", color, listOf("#1E2233", "#FFFFFF", "#394CC2", "#007967", "#A04007", "#AD3457", "#8343AE")) { ink ->
+                    style.asObject()?.let { style = it.put("text_color", ink).toString(2) }
+                }
+                if (path != null) Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)) {
+                    Box(Modifier.fillMaxWidth().height(148.dp), contentAlignment = Alignment.CenterStart) {
+                        ThemeArtwork(path, Modifier.matchParentSize(), cover = true)
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val ink = color.titleInk() ?: colors.onSurface
+                            Text(Calls.current.account?.nickname ?: "成员", fontWeight = FontWeight.Bold, color = ink)
+                            Text("Lv.8  ·  android-0.2.0(22)", color = ink)
+                        }
+                    }
+                }
+            }
             if (kind == "chat_bubble" && path != null && edges != null && w in 1..8192 && h in 1..8192) {
                 val padding = options?.optJSONArray("padding")?.takeIf { it.length() == 4 }?.let { a ->
                     List(4) { a.optInt(it, 0).coerceIn(0, 32) }

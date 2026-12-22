@@ -45,7 +45,7 @@ export struct WornTitle { caption: string, art: string, image-only: bool, paint:
 export struct Labels {
     titles: [WornTitle], all-titles: string,
     badge-art: [string], frame: string, bubble: string,
-    avatar: string, profile: string, backdrop: string,
+    avatar: string, profile: string, profile-ink:color, backdrop: string,
     badges: [string],
     all-badges: string,
 }
@@ -63,7 +63,7 @@ export struct Connection {
     details: string,
 }
 export struct Member {
-    can-moderate:bool, managed-mute:bool,
+    can-moderate:bool, managed-mute:bool, away:bool,
     platform: string,
     connection: Connection,
     picture: string,
@@ -82,7 +82,7 @@ export struct Member {
     volume: int,
 }
 export struct Lane {
-    portrait:Labels,
+    portrait:Labels, peer:string, peer-away:bool,
     id: int, instance: string, people: [Member], initial: string,
     label: string,
     activity: string,
@@ -246,6 +246,8 @@ export global State {
     in-out property <string> destination-avatar;
     in-out property <string> peer-initial;
     in-out property <Labels> peer-portrait;
+    in-out property <string> peer-id;
+    in-out property <bool> peer-away;
     in-out property <bool> forum;
     in-out property <bool> channel-forum;
     in-out property <bool> can-start;
@@ -267,7 +269,7 @@ export global State {
     in-out property <string> local-drops;
     in-out property <[Lane]> lanes;
     in-out property <string> inbox-query;
-    in-out property <int> inbox-filter:2;
+    in-out property <int> inbox-filter:0;
     in-out property <int> unread-direct;
     in-out property <int> unread-channels;
     in-out property <[Member]> voice-people;
@@ -303,6 +305,8 @@ export global State {
     in-out property <int> hotkey;
     in-out property <bool> hotkey-ready;
     in-out property <bool> overlay: true;
+    in-out property <int> overlay-transparency:35;
+    callback adjust-transparency(int);
     in-out property <bool> game;
     in-out property <bool> fullscreen;
     in-out property <string> audio-error;
@@ -362,6 +366,13 @@ export global State {
     in-out property <bool> at-bottom: true;
     callback search(string);
     callback contact(string);
+    in-out property <bool> away;
+    in-out property <bool> away-busy;
+    in-out property <bool> card-open;
+    in-out property <bool> card-loading;
+    in-out property <Member> card;
+    in-out property <string> card-version;
+    in-out property <string> card-id;
     callback call-menu(string,string);
     in-out property <string> call-name;
     in-out property <string> call-status;
@@ -531,7 +542,7 @@ export global State {
     in-out property <bool> player-unavailable;
     in-out property <int> player-sample;
     out property <bool> players-enabled:has-players && painting && !playing && !viewer && can-find &&
-        !picker && !account-menu && !update-open;
+        !picker && !account-menu && !card-open && !update-open;
     callback arrange-players();
     callback clear-players();
     callback retry-player(string,string);

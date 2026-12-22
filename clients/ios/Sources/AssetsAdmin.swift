@@ -170,7 +170,7 @@ private struct AssetEditor: View {
         return Binding(get: {
             let options = Entry.parse(style)
             let ink = Color.titleInk((options?["text_color"] as? String) ?? (options?["color"] as? String)) ?? .iris
-            if let bubble { return Color.titleInk(options?[bubble] as? String) ?? .iris }
+            if let bubble { return Color.titleInk(options?[bubble] as? String) ?? (kind == "profile_background" ? Color.titleInk(options?["color"] as? String) ?? .primary : .iris) }
             return background ? (Color.titleInk(options?[field] as? String) ?? ink.titleSurface) : ink
         }, set: { color in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
@@ -181,6 +181,17 @@ private struct AssetEditor: View {
             options[field] = byte(a) == 255 ? rgb : rgb + String(format: "%02X", byte(a))
             style = Entry(raw: ["style": options]).json("style")
         })
+    }
+
+    private func profilePreview(_ path: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Glyphs.label(model.account?.nickname ?? "成员").font(.headline)
+            Text("Lv.8  ·  win-0.2.0(19)").font(.subheadline)
+        }
+        .foregroundStyle(titleColor(false, bubble: "text_color").wrappedValue)
+        .padding(18).frame(maxWidth: .infinity, minHeight: 152, alignment: .leading)
+        .background { ThemeArtwork(path: path) }
+        .clipShape(.rect(cornerRadius: 16))
     }
 
     @ViewBuilder private func titlePreview(_ path: String?) -> some View {
@@ -323,6 +334,16 @@ private struct AssetEditor: View {
                     if !key.isEmpty {
                         Text("\(width) × \(height) · \(animation.isEmpty ? format.uppercased() : animationFormat)")
                             .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if kind == "profile_background" {
+                        ColorPicker("文字颜色", selection: titleColor(false, bubble: "text_color"), supportsOpacity: false)
+                        if let thumbnail, thumbnailKey == key {
+                            profilePreview(thumbnail)
+                        } else if let original, original.flag("active"), key == Entry(raw: original.object("asset")).text("static_key") {
+                            DecorationReader(key: DecorationKey(assetId: original.number("asset_id"), revision: original.number("revision"))) { skin in
+                                if let skin { profilePreview(skin.base.path) }
+                            }
+                        }
                     }
                     if kind == "chat_bubble", !key.isEmpty, let w = Int(width), let h = Int(height),
                        (1...8192).contains(w), (1...8192).contains(h) {

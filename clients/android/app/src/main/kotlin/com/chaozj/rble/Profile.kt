@@ -67,7 +67,7 @@ internal fun About(close: () -> Unit, showUpdate: Boolean = true) {
                     .onFailure { Calls.notice("无法打开隐私说明") }
             }) { Text("隐私与数据使用 ↗") }
             Small("IP 归属地数据由纯真 CZ88 提供")
-            Small("Fluent Emoji · MIT / OpenMoji · CC BY-SA 4.0")
+            Small("Toss Face · Toss Team")
             if (credits == null) {
                 val scope = rememberCoroutineScope()
                 TextButton(onClick = {
@@ -228,8 +228,8 @@ internal fun Profile(state: CallState, account: Account, picture: CallPicture) {
             }
             AlertDialog(onDismissRequest = close, title = { Text(sheet) }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(nickname, { nickname = it }, enabled = pending == null, label = { Text("昵称") }, singleLine = true)
-                    OutlinedTextField(bio, { bio = it }, enabled = pending == null, label = { Text("简介") }, maxLines = 5)
+                    OutlinedTextField(nickname, { nickname = it }, visualTransformation = emojiInput(), enabled = pending == null, label = { Text("昵称") }, singleLine = true)
+                    OutlinedTextField(bio, { bio = it }, visualTransformation = emojiInput(), enabled = pending == null, label = { Text("简介") }, maxLines = 5)
                     SelectionContainer { Small("ID  ${account.id}") }
                 }
             }, confirmButton = { TextButton(enabled = nickname.isNotBlank() && pending == null, onClick = {

@@ -1,14 +1,12 @@
 import SwiftUI
 
 private enum InboxFilter: String, CaseIterable {
-    case all = "全部", unread = "未读", channels = "频道", direct = "私聊", voice = "语音"
+    case all = "消息", unread = "未读", voice = "语音"
 
     func includes(_ place: Place) -> Bool {
         switch self {
         case .all: place.id != nil
         case .unread: place.unread > 0 || (place.mentions ?? 0) > 0
-        case .channels: !place.direct
-        case .direct: place.direct
         case .voice: place.id != nil && !place.direct && !place.forum && (place.canJoin || !place.members.isEmpty)
         }
     }
@@ -31,7 +29,7 @@ struct CommunityList: View {
         var heading: (String, Place)?
         for (index, place) in items.enumerated() {
             if place.id == nil {
-                heading = filter == .channels || filter == .all ? ("section-\(index)", place) : nil
+                heading = filter == .all ? ("section-\(index)", place) : nil
                 continue
             }
             guard filter.includes(place) else { continue }
@@ -43,7 +41,7 @@ struct CommunityList: View {
             if let section = heading { results.append(section); heading = nil }
             results.append((place.instance, place))
         }
-        if filter != .channels && filter != .all { results.sort { ($0.place.latestId ?? 0) > ($1.place.latestId ?? 0) } }
+        if filter != .all { results.sort { ($0.place.latestId ?? 0) > ($1.place.latestId ?? 0) } }
         return results
     }
 
@@ -156,7 +154,7 @@ private struct ChannelRow: View {
         if !place.canBrowse { return "仅限频道内成员" }
         if !place.latest.isEmpty { return place.excerpt }
         if !place.members.isEmpty {
-            return place.members.prefix(5).map(\.nickname).joined(separator: "、")
+            return place.members.prefix(5).map { $0.nickname + ($0.away == true ? "（暂离）" : "") }.joined(separator: "、")
         }
         if !place.announcement.isEmpty { return place.announcement }
         if place.voiceOnly { return "纯语音" }
@@ -168,7 +166,7 @@ private struct ChannelRow: View {
         return ZStack {
             Circle().fill(tint.opacity(0.12))
             if place.direct {
-                Avatar(name: place.name, size: 50, asset: place.portrait?.avatarAssetId, equipment: place.portrait?.equipment)
+                Avatar(name: place.name, size: 50, asset: place.portrait?.avatarAssetId, equipment: place.portrait?.equipment, recipient: place.peerId)
             } else if place.avatar.isEmpty {
                 Image(systemName: place.icon).font(.title3.weight(.medium)).foregroundStyle(tint)
             } else { Glyphs.label(place.avatar).font(.title2).lineLimit(1) }
@@ -187,6 +185,7 @@ private struct ChannelRow: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Glyphs.label(place.name).font(.headline).lineLimit(1)
+                if place.peerAway == true { AwayTag() }
                 if !place.canBrowse {
                     Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
                 }
@@ -222,9 +221,8 @@ private struct ChannelRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: place.direct ? open : info) { mark }
-                .buttonStyle(.plain)
-                .accessibilityLabel(place.direct ? "打开私聊" : "\(place.name)频道信息")
+            if place.direct { mark }
+            else { Button(action: info) { mark }.buttonStyle(.plain).accessibilityLabel("\(place.name)频道信息") }
             details
                 .contentShape(.rect)
                 .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in

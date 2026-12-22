@@ -26,7 +26,7 @@ struct WatchEquipment: Decodable, Sendable {
             return Color(red: component(16), green: component(8), blue: component(0))
         }
     }
-    let avatar, title, badge, avatarFrame: [Item]?
+    let avatar, title, badge, avatarFrame, profileBackground: [Item]?
     var face: PortraitKey? { avatar?.first?.art }
     var frame: PortraitKey? { avatarFrame?.first?.art }
 }
@@ -84,10 +84,12 @@ struct WatchImageFile: Decodable, Sendable {
 
 enum WatchPreview: Hashable, Sendable {
     case portrait(PortraitKey)
+    case background(PortraitKey)
     case photo(Int64)
 
     var cacheKey: NSString {
         switch self {
+        case .background(let key): "card:\(key.id):\(key.revision)" as NSString
         case .portrait(let key): "avatar:\(key.id):\(key.revision)" as NSString
         case .photo(let id): "photo:\(id)" as NSString
         }
@@ -208,7 +210,7 @@ struct MessageIdentity: View {
                                  frame: item.content == nil ? nil : item.equipment?.frame)
         if item.author > 0, item.author != store.profile?.id, item.content != nil {
             Button { open(item.author) } label: { avatar.frame(width: 30, height: 32).contentShape(Rectangle()) }
-                .buttonStyle(.plain).accessibilityLabel("与\(item.nickname)私聊")
+                .buttonStyle(.plain).accessibilityLabel("查看\(item.nickname)的资料")
         } else { avatar }
     }
 
@@ -237,5 +239,66 @@ struct MessageIdentity: View {
                 }
             }
         }.font(.caption2)
+    }
+}
+
+struct WatchMember: Identifiable { let id: Int64 }
+
+struct WatchMemberSheet: View {
+    @Environment(WatchStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let member: WatchMember
+    let open: (Room) -> Void
+    @State private var card: WatchCard?
+    @State private var background: CGImage?
+    @State private var loading = true
+    @State private var opening = false
+
+    private var ink: Color {
+        guard background != nil, let code = card?.equipment?.profileBackground?.first?.color, code.hasPrefix("#"),
+              [7, 9].contains(code.count), let rgb = UInt32(code.dropFirst().prefix(6), radix: 16) else { return .white }
+        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    var body: some View {
+        ScrollView {
+            if let card {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        WatchAvatar(name: card.nickname, face: card.equipment?.face ??
+                                    card.avatarAssetId.map { PortraitKey(id: $0, revision: 0) },
+                                    frame: card.equipment?.frame, side: 32)
+                        Glyphs.label(card.nickname).font(.headline).lineLimit(2)
+                    }
+                    HStack {
+                        Text("Lv.\(card.level)")
+                        if card.away == true { Text("暂离").bold().foregroundStyle(.black).padding(3).background(.yellow, in: Capsule()) }
+                    }
+                    if let version = card.clientVersion {
+                        HStack(spacing: 4) { DeviceMark(version: version); Text(verbatim: version).minimumScaleFactor(0.7).lineLimit(1) }
+                    }
+                    if let location = card.location { Glyphs.label(location.label) }
+                }.font(.caption).foregroundStyle(ink)
+                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                    .background {
+                        if let background { Image(decorative: background, scale: 2).resizable().scaledToFill() }
+                    }.clipShape(.rect(cornerRadius: 15))
+                if card.id != store.profile?.id {
+                    Button("私聊") {
+                        opening = true
+                        Task {
+                            if let room = await store.direct(member.id) { dismiss(); open(room) }
+                            opening = false
+                        }
+                    }.disabled(opening).tint(.indigo)
+                }
+            } else if loading { ProgressView() }
+            else { Text("暂时无法查看该成员") }
+        }
+        .task(id: member.id) {
+            card = await store.card(member.id)
+            loading = false
+            if let key = card?.equipment?.profileBackground?.first?.art { background = await store.preview(.background(key)) }
+        }
     }
 }

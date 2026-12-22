@@ -2,12 +2,36 @@ import { ListView } from "std-widgets.slint";
 import { State, Member } from "state.slint";
 import { Rich, Tool, Caption, Action, Colors } from "controls.slint";
 
-export component CallButton inherits HorizontalLayout {
+// Keep this column in the layout through speech, silence, mute and PTT.
+export component VoiceSignal inherits Rectangle {
+    in property <Member> person;
+    private property <bool> quiet:person.can-moderate && !person.deaf && (!person.muted || person.managed-mute);
+    width:16px;
+    Image {
+        width:16px;height:16px;image-fit:contain;
+        source:root.person.talking?@image-url("../../assets/lucide/audio-lines.svg"):
+            root.person.deaf?@image-url("../../assets/lucide/volume-x.svg"):
+            root.person.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
+        colorize:root.person.talking?Colors.leaf:root.quiet?transparent:root.person.muted || root.person.deaf?Colors.warning:#8995ad;
+        accessible-role:image;
+        accessible-label:root.person.talking?"正在说话":root.person.deaf?"已关闭声音":root.person.muted?"已闭麦":root.quiet?"":"麦克风开启";
+    }
+}
+
+export component AwayTag inherits Rectangle {
+    width:36px;accessible-role:text;accessible-label:"暂离";
+    Rectangle {
+        height:18px;border-radius:5px;background:#ffedbe;
+        Caption {text:"暂离";color:#854609;font-size:11px;font-weight:660;horizontal-alignment:center;}
+    }
+}
+
+export component CallButton inherits Rectangle {
     in property <Member> person;
     private property <bool> allowed:person.can-moderate && !person.mine && person.user-id>0;
-    width:54px;spacing:2px;
+    width:54px;
     Tool {
-        explain:true;width:26px;height:26px;size:16px;
+        x:0px;explain:true;width:26px;height:26px;size:16px;
         enabled:root.allowed && !State.muting;
         label:root.person.managed-mute?"解除管理员闭麦":"管理员闭麦";
         icon:root.person.managed-mute?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
@@ -15,7 +39,7 @@ export component CallButton inherits HorizontalLayout {
         clicked=>{State.call-menu(root.person.managed-mute?"unmute":"mute",root.person.user-id+"");}
     }
     Tool {
-        explain:true;width:26px;height:26px;size:16px;enabled:root.allowed;
+        x:28px;explain:true;width:26px;height:26px;size:16px;enabled:root.allowed;
         label:"移动到其他语音频道";icon:@image-url("../../assets/lucide/forward.svg");
         clicked=>{State.call-menu("open",root.person.user-id+"");}
     }

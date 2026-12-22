@@ -213,7 +213,35 @@ impl Controller {
         }
     }
 
+    fn show_card(&mut self, member: i64) {
+        if self.account_id <= 0 || member <= 0 {
+            return;
+        }
+        self.show();
+        let ui = self.window.global::<State>();
+        if ui.get_applying() || ui.get_contacting() || ui.get_viewer() {
+            return;
+        }
+        self.editor.dismiss(&ui);
+        self.card_request = self.card_request.wrapping_add(1);
+        ui.set_card_id(member.to_string().into());
+        ui.set_card_version("".into());
+        ui.set_card(Default::default());
+        ui.set_card_open(true);
+        ui.set_card_loading(self.desktop.dispatch(Command::MemberCard {
+            request: self.card_request,
+            member,
+        }));
+    }
+
     pub fn contact(&mut self, key: &str) {
+        if let Some(member) = key
+            .strip_prefix("card/")
+            .and_then(|s| s.parse::<i64>().ok())
+        {
+            self.show_card(member);
+            return;
+        }
         if let Some(member) = key
             .strip_prefix("member/")
             .and_then(|s| s.parse::<i64>().ok())
@@ -229,7 +257,11 @@ impl Controller {
                 return;
             }
             self.editor.dismiss(&ui);
+            ui.set_card_open(false);
             ui.set_pins_visible(false);
+            ui.set_inbox_filter(0);
+            ui.set_inbox_query("".into());
+            self.render_lanes();
             if let Some(id) = self
                 .inbox
                 .places
@@ -271,10 +303,7 @@ impl Controller {
                     .find(|c| c.token == token)
                     .and_then(|c| c.member)
                 {
-                    ui.set_contacting(self.desktop.dispatch(Command::Direct {
-                        request: self.editor.next(),
-                        member,
-                    }));
+                    self.show_card(member);
                 }
             }
             _ => (),

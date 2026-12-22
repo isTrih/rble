@@ -12,6 +12,7 @@ struct Lounge: View {
                 .navigationTitle(model.online ? "会话" : "正在连接…")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { AwayButton() }
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
                             Section(model.host) {
@@ -205,7 +206,8 @@ private struct ChannelScreen: View {
 
     private func subtitle(_ place: Place) -> String? {
         if destination.topic != nil { return place.name }
-        if place.direct || place.forum { return nil }
+        if place.direct { return place.peerAway == true ? "暂离" : nil }
+        if place.forum { return nil }
         if let room = model.room, room.current == place.id {
             let speaking = room.participants.filter { model.talking.contains($0.session) }.prefix(2).map(\.display)
             if !speaking.isEmpty { return speaking.joined(separator: "、") + " 正在说话" }
@@ -257,6 +259,7 @@ struct OccupantRow: View {
                 Button { expanded.toggle() } label: {
                     HStack {
                         Glyphs.label(peer.nickname).lineLimit(1)
+                        if peer.away == true { AwayTag() }
                         DeviceMark(peer.platform)
                         Spacer()
                         LinkBadge(quality: peer.quality)
@@ -288,6 +291,7 @@ struct MemberList: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Glyphs.label(peer.display).font(.headline).lineLimit(1)
+                            if occupant?.away == true { AwayTag() }
                             DeviceMark(occupant?.platform)
                             if peer.id == room.session { Text("我").font(.caption).foregroundStyle(.secondary) }
                         }
@@ -298,12 +302,13 @@ struct MemberList: View {
                     }
                     Spacer()
                     LinkBadge(quality: occupant?.quality)
-                    if peer.deafened || peer.selfDeafened { Image(systemName: "speaker.slash.fill").foregroundStyle(.secondary) }
-                    if peer.muted || peer.selfMuted || peer.suppressed {
-                        Image(systemName: "mic.slash.fill").foregroundStyle(.secondary)
-                    } else if model.talking.contains(peer.id) {
-                        Image(systemName: "waveform").foregroundStyle(Color.leaf)
-                    }
+                    let quiet = peer.muted || peer.selfMuted || peer.suppressed
+                    let deaf = peer.deafened || peer.selfDeafened
+                    let speaking = !quiet && !deaf && model.talking.contains(peer.id)
+                    Image(systemName: deaf ? "speaker.slash.fill" : quiet ? "mic.slash.fill" : speaking ? "waveform" : "mic")
+                        .foregroundStyle(speaking ? Color.leaf : .secondary)
+                        .frame(width: 21, height: 21)
+                        .accessibilityLabel(deaf ? "扬声器已关闭" : quiet ? "已闭麦" : speaking ? "正在说话" : "麦克风已打开")
                     }.padding(.vertical, 5)
                 }.buttonStyle(.plain)
                 if let occupant { ParticipantActions(member: occupant) }
@@ -324,14 +329,15 @@ private struct PeerPage: View {
                         Avatar(name: member.display, talking: model.talking.contains(session), size: 60, asset: member.avatarAssetId, equipment: member.equipment, recipient: member.userId)
                         VStack(alignment: .leading, spacing: 4) {
                             Glyphs.label(member.display).font(.headline)
-                            Text("@\(member.username)").font(.callout).foregroundStyle(.secondary)
+                            Text("@\(member.username)").font(.callout)
                             if !member.location.isEmpty { Glyphs.label(member.location).font(.subheadline) }
                         }
                     }
+                    .foregroundStyle(Color.titleInk(member.equipment?.profileBackground?.first?.color) ?? .primary)
                     .listRowBackground(DecorationReader(key: member.equipment?.profileBackground?.first?.art) { skin in
                         ZStack {
                             Color(uiColor: .secondarySystemGroupedBackground)
-                            if let skin { ArtworkView(art: skin.base, cover: true).opacity(0.12) }
+                            if let skin { ArtworkView(art: skin.base, cover: true) }
                         }
                     })
                     if let title = member.equipment?.title?.first, title.text != nil {

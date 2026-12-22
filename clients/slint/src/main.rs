@@ -274,7 +274,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform::Shortcut::listen();
     let config = configuration()?;
     preferences::install(&app, &login, &overlay, &config.directory);
-    let desktop = Desktop::start(config, |event| {
+    let build = env!("RBLE_DESKTOP_BUILD")
+        .parse::<u32>()
+        .expect("desktop build");
+    let desktop = Desktop::start_with_cache(config, None, build, |event| {
         let _ = slint::invoke_from_event_loop(move || with_app(|c| c.update(event)));
     })
     .map_err(|_| "unable to start Rble")?;

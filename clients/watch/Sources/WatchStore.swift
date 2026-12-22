@@ -149,6 +149,31 @@ final class WatchStore {
         return current == generation && !Task.isCancelled ? image : nil
     }
 
+    private(set) var changingStatus = false
+
+    func toggleAway() async {
+        guard !changingStatus, let api, let session, let me = profile else { return }
+        changingStatus = true
+        let current = generation
+        defer { changingStatus = false }
+        do {
+            let next = try await api.changeStatus(session.token, away: me.away != true)
+            if current == generation, next.id == me.id { profile = next }
+        } catch { if current == generation { report(error) } }
+    }
+
+    func card(_ member: Int64) async -> WatchCard? {
+        guard let api, let session, member > 0 else { return nil }
+        let current = generation
+        do {
+            let result = try await api.card(session.token, member: member)
+            return current == generation && !Task.isCancelled ? result : nil
+        } catch {
+            if current == generation { report(error) }
+            return nil
+        }
+    }
+
     func direct(_ member: Int64) async -> Room? {
         guard let api, let session, member > 0, member != profile?.id else { return nil }
         if let pair = directory?.direct?.first(where: { $0.preview.peerId == member && $0.preview.canBrowse }) {

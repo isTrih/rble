@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 internal fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(time))
 
 internal enum class InboxFilter(val label: String) {
-    All("全部"), Unread("未读"), Channels("频道"), Direct("私聊"), Voice("语音");
+    All("消息"), Unread("未读"), Voice("语音");
 
     fun rows(places: List<Place>, query: String): List<Place> {
         val needle = query.trim()
@@ -54,14 +54,12 @@ internal enum class InboxFilter(val label: String) {
         var heading: Place? = null
         for (place in places) {
             if (place.id == null) {
-                if (this == Channels || this == All) heading = place
+                if (this == All) heading = place
                 continue
             }
             val include = when (this) {
                 All -> true
                 Unread -> place.unread > 0 || place.mentions > 0
-                Channels -> !place.direct
-                Direct -> place.direct
                 Voice -> !place.forum && !place.direct && (place.join || place.people.isNotEmpty())
             }
             if (!include) continue
@@ -71,7 +69,7 @@ internal enum class InboxFilter(val label: String) {
             heading = null
             result.add(place)
         }
-        if (this != Channels && this != All) result.sortByDescending { it.latestId }
+        if (this != All) result.sortByDescending { it.latestId }
         return result
     }
 }
@@ -130,7 +128,9 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                 Box {
                     IconButton(onClick = { menu = true }) {
                         BadgedBox(badge = { if (AppUpdates.label != null || ChannelFiles.busy) Badge() }) {
-                            Glyph(R.drawable.ic_menu, "主菜单")
+                            val me = state.account
+                            if (me == null) Glyph(R.drawable.ic_menu, "主菜单")
+                            else Monogram(me.nickname, size = 34, asset = me.avatar, worn = me.worn)
                         }
                     }
                     DropdownMenu(menu, { menu = false }) {
@@ -147,6 +147,7 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
                 }
                 Text(if (state.live) "会话" else "正在连接…", Modifier.weight(1f),
                     fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                AwayButton(state)
                 if (!state.inCall && state.account?.has(0) == true) IconButton(onClick = { Calls.join() }) {
                     Glyph(R.drawable.ic_headphones, "连接语音", color = colors.primary)
                 }
@@ -247,7 +248,7 @@ internal fun ChannelList(state: CallState, shortcut: (String) -> Unit, chat: () 
 @Composable
 internal fun ChannelMark(lane: Place, active: Boolean, size: Int = 50) {
     if (lane.direct) {
-        Monogram(lane.name, size = size, asset = lane.portrait?.avatar, worn = lane.portrait?.worn ?: Worn())
+        Monogram(lane.name, size = size, asset = lane.portrait?.avatar, worn = lane.portrait?.worn ?: Worn(), recipient = lane.peer)
         return
     }
     Box(Modifier.size(size.dp).background(if (active) colors.tertiaryContainer else colors.primaryContainer, CircleShape),
@@ -275,11 +276,13 @@ private fun PlaceRow(state: CallState, lane: Place, browse: (Long?) -> Unit) {
         onLongClick = { info = true }, onLongClickLabel = "频道详情")
         .padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.clickable(enabled = !lane.direct, onClickLabel = "预览频道") { info = true }) { ChannelMark(lane, active) }
+        if (lane.direct) ChannelMark(lane, active)
+        else Box(Modifier.clickable(onClickLabel = "预览频道") { info = true }) { ChannelMark(lane, active) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(lane.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (lane.peerAway) AwayTag()
                 if (lane.latestAt > 0) Text(activityTime(lane.latestAt), maxLines = 1,
                     color = if (lane.unread > 0) colors.primary else colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
@@ -290,7 +293,7 @@ private fun PlaceRow(state: CallState, lane: Place, browse: (Long?) -> Unit) {
                 Text(when {
                     !lane.browse -> "仅限频道内成员"
                     lane.latest.isNotBlank() -> lane.excerpt
-                    lane.people.isNotEmpty() -> lane.people.joinToString("、", limit = 4) { it.name }
+                    lane.people.isNotEmpty() -> lane.people.joinToString("、", limit = 4) { it.name + if (it.away) "（暂离）" else "" }
                     lane.announcement.isNotBlank() -> lane.announcement
                     lane.mode == "voice_only" -> "纯语音"
                     lane.forum -> "还没有帖子"
@@ -322,9 +325,8 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
     if (target != null) {
         val slider = rememberSliderState(value = target.volume.toFloat(), trackRange = 0f..200f)
         AlertDialog(onDismissRequest = { selected = null }, title = {
-            Box(Modifier.fillMaxWidth()) {
-                decoration(target.worn.profile)?.let { Art(it.base, Modifier.matchParentSize(), 0.12f, cover = true) }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ProfileSurface(target.worn) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Monogram(target.display, asset = target.avatar, worn = target.worn, recipient = target.user, close = close)
                     Text(target.display)
                 }
@@ -386,6 +388,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(member.display, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (peer?.away == true) AwayTag()
                                 DeviceMark(peer?.platform)
                                 if (myself) Small("我", maxLines = 1)
                             }
@@ -396,7 +399,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                         LinkBadge(peer?.quality)
                         if (member.volume != 100) Small("${member.volume}%")
                         when {
-                            speaking -> Glyph(R.drawable.ic_audio_lines, "正在说话", color = colors.tertiary)
+                            speaking -> Glyph(R.drawable.ic_audio_lines, "正在说话", 18, colors.tertiary)
                             member.muted -> Glyph(R.drawable.ic_mic_off, "已闭麦", 18, colors.onSurfaceVariant)
                             else -> Glyph(R.drawable.ic_mic, "麦克风开启", 18, colors.onSurfaceVariant)
                         }
@@ -408,6 +411,7 @@ internal fun ChannelDetails(state: CallState, lane: Place, close: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Monogram(person.name, size = 36, asset = person.portrait?.avatar, worn = person.portrait?.worn ?: Worn(), recipient = person.id, close = close)
                         Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (person.away) AwayTag()
                         DeviceMark(person.platform)
                         ParticipantActions(person, lane.instance)
                         LinkBadge(person.quality)

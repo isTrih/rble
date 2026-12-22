@@ -143,6 +143,9 @@ pub(super) fn validate(asset: &Value, style: &Value, kind: i32) -> Result<(), &'
     {
         return Err("请检查素材的静态图和原始尺寸");
     }
+    if kind == 5 && style.get("text_color").is_some() && !hex(text(style, "text_color")) {
+        return Err("资料卡文字色请使用 #RRGGBB 或 #RRGGBBAA");
+    }
     if kind == 4 {
         let [t, r, b, l] = edges(&style["insets"])
             .ok_or("九宫格需要上、右、下、左四个非负整数")?

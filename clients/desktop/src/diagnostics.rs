@@ -205,6 +205,8 @@ impl Trace {
             }
             Command::Manage { .. } => "manage",
             Command::Browse { .. } => "browse",
+            Command::MemberCard { .. } => "view_member_card",
+            Command::Away { .. } => "set_away",
             Command::Direct { .. } => "open_direct",
             Command::Forward { .. } => "forward",
             Command::Targets { .. } => "member_search",

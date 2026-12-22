@@ -116,6 +116,7 @@ impl Controller {
                 let managed = occupant.and_then(|o| o.managed_mute);
                 Member {
                     id: m.session as i32,
+                    away: occupant.is_some_and(|o| o.away),
                     user_id: m.user_id.unwrap_or_default() as i32,
                     labels,
                     can_moderate: !mine && managed.is_some(),

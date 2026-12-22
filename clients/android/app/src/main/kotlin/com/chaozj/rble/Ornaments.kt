@@ -52,7 +52,7 @@ internal data class Emblem(val key: DecorationKey?, val label: String, val color
 internal data class Worn(
     val avatar: DecorationKey? = null, val frame: DecorationKey? = null,
     val titles: List<Emblem> = emptyList(), val badges: List<Emblem> = emptyList(),
-    val bubble: DecorationKey? = null, val profile: DecorationKey? = null, val background: DecorationKey? = null,
+    val bubble: DecorationKey? = null, val profile: DecorationKey? = null, val background: DecorationKey? = null, val profileInk: Color? = null,
 )
 internal fun JSONObject.emblem() = Emblem(decorationKey(), text("label").trim().ifBlank { text("name") },
     text("color").titleInk(), optBoolean("image_only"), text("background_color").titleInk())
@@ -63,7 +63,8 @@ internal fun JSONObject.equipment(): Worn {
     fun named(name: String) = data.rows(name) { it.emblem() }
         .filter { it.label.isNotEmpty() && it.label.length <= 128 && it.label.none(Char::isISOControl) }
     return Worn(one("avatar"), one("avatar_frame"), named("title").take(16),
-        named("badge").take(16), one("chat_bubble"), one("profile_background"), one("ui_background"))
+        named("badge").take(16), one("chat_bubble"), one("profile_background"), one("ui_background"),
+        data.optJSONArray("profile_background")?.optJSONObject(0)?.text("color")?.titleInk())
 }
 internal fun JSONObject.motion() = optJSONObject("motion")?.let { sheet ->
     ThemeMotion(sheet.text("path"), sheet.getInt("width"), sheet.getInt("height"),

@@ -1,7 +1,8 @@
 //! See include/Rble.h. All borrowed pointers live only for a single FFI call.
-use crate::{Configuration, Desktop, emoji::Renderer};
+#[cfg(target_os = "macos")]
+use crate::emoji::Renderer;
+use crate::{Configuration, Desktop};
 use std::{
-    cell::RefCell,
     ffi::{CStr, c_char},
     path::PathBuf,
     slice,
@@ -11,18 +12,20 @@ use zeroize::Zeroizing;
 
 type Callback = extern "C" fn(*const u8, usize);
 static APPLICATION: Mutex<Option<Desktop>> = Mutex::new(None);
-thread_local! {static FONT:RefCell<Renderer>=RefCell::new(Renderer::default());}
+#[cfg(target_os = "macos")]
+thread_local! {static FONT:std::cell::RefCell<Renderer>=std::cell::RefCell::new(Renderer::default());}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rble_start(directory: *const c_char, callback: Option<Callback>) -> bool {
     // SAFETY: preserve the original bridge for reference clients.
-    unsafe { rble_start_with_cache(directory, std::ptr::null(), callback) }
+    unsafe { rble_start_with_cache(directory, std::ptr::null(), 0, callback) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rble_start_with_cache(
     directory: *const c_char,
     caches: *const c_char,
+    build: u32,
     callback: Option<Callback>,
 ) -> bool {
     if directory.is_null() {
@@ -68,7 +71,7 @@ pub unsafe extern "C" fn rble_start_with_cache(
         };
         Some(PathBuf::from(path))
     };
-    let Ok(desktop) = Desktop::start_with_cache(config, media, move |event| {
+    let Ok(desktop) = Desktop::start_with_cache(config, media, build, move |event| {
         if let Ok(json) = serde_json::to_vec(&event) {
             let bytes = Zeroizing::new(json);
             callback(bytes.as_ptr(), bytes.len());
@@ -101,6 +104,7 @@ pub extern "C" fn rble_close() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rble_emoji(
     bytes: *const u8,
@@ -130,6 +134,7 @@ pub unsafe extern "C" fn rble_emoji(
         true
     })
 }
+#[cfg(target_os = "macos")]
 #[unsafe(no_mangle)]
 pub extern "C" fn rble_discard_images() {
     FONT.with_borrow_mut(Renderer::clear);

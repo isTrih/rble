@@ -156,6 +156,7 @@ fn activity(timestamp: i64, now: OffsetDateTime) -> SharedString {
 
 fn preview_member(m: &chat::Occupant, account: i64) -> Member {
     Member {
+        away: m.away,
         name: m.nickname.as_str().into(),
         labels: view::portrait(m.portrait.as_ref()),
         can_moderate: m.managed_mute.is_some(),
@@ -203,6 +204,11 @@ fn lane(p: &Place, draft: bool, now: OffsetDateTime, account: i64, folded: bool)
         instance: p.instance.as_str().into(),
         initial: emoji::initial(&p.name).into(),
         portrait: crate::view::portrait(view.portrait.as_ref()),
+        peer_away: view.peer_away,
+        peer: view
+            .peer_id
+            .map(|id| id.to_string().into())
+            .unwrap_or_default(),
         folded,
         people: if !folded
             && matches!(p.mode, chat::Mode::Mixed | chat::Mode::VoiceOnly)
@@ -394,6 +400,14 @@ impl Controller {
             ui.set_destination_avatar(place.avatar.as_str().into());
             ui.set_peer_initial(emoji::initial(&place.name).into());
             ui.set_peer_portrait(view::portrait(place.preview.portrait.as_ref()));
+            ui.set_peer_id(
+                place
+                    .preview
+                    .peer_id
+                    .map(|id| id.to_string().into())
+                    .unwrap_or_default(),
+            );
+            ui.set_peer_away(place.preview.peer_away);
             ui.set_direct(place.mode == chat::Mode::Direct);
             ui.set_may_join(place.preview.can_join);
             ui.set_may_browse(place.preview.can_browse);
@@ -460,13 +474,6 @@ impl Controller {
             topic,
         };
         let allowed = p.preview.can_browse;
-        let scope = if p.mode == chat::Mode::Direct { 3 } else { 2 };
-        let ui = self.window.global::<State>();
-        if matches!(ui.get_inbox_filter(), 2 | 3) && ui.get_inbox_filter() != scope {
-            ui.set_inbox_filter(scope);
-            ui.set_inbox_query("".into());
-            self.render_lanes();
-        }
         if self.inbox.current.as_ref() == Some(&dest) {
             return;
         }

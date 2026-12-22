@@ -20,7 +20,7 @@ const identifier=bundle+".pkg";
 const files=[...executables,"Contents/Info.plist","Contents/_CodeSignature/CodeResources",
     // Stapler adds the notarization ticket separately from the code signature.
     ...checkOnly ? [] : ["Contents/CodeResources"],
-    ...["AppIcon.icns","LICENSE","OpenMoji-License.txt","OpenMoji-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Contents/Resources/"+f)];
+    ...["AppIcon.icns","LICENSE","TossFace-License.txt","TossFace-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Contents/Resources/"+f)];
 const run=(tool:string,params:string[],stderr=false) => {
   const p=Bun.spawnSync([tool,...params],{stdout:"pipe",stderr:"pipe",timeout:120000});
   if(!p.success)throw Error("Installer check failed in "+tool);

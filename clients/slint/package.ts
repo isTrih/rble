@@ -63,8 +63,8 @@ function run(program:string,args:string[],capture=false,cwd=dir){
 function cargo(...args:string[]){run("rustup",["run","stable","cargo",...args]);}
 const credits: [string,string][]=[
   [join(root,"LICENSE"),"LICENSE"],
-  [join(asset,"openmoji/LICENSE.txt"),"OpenMoji-License.txt"],
-  [join(asset,"openmoji/README.md"),"OpenMoji-Credits.md"],
+  [join(asset,"tossface/LICENSE.txt"),"TossFace-License.txt"],
+  [join(asset,"tossface/README.md"),"TossFace-Credits.md"],
   [join(asset,"lucide/LICENSE.txt"),"Lucide-License.txt"]
 ];
 const files = mac

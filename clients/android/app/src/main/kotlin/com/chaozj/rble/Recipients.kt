@@ -79,7 +79,7 @@ internal fun NewConversation(initial: String, dismiss: () -> Unit) {
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(Recipients.items, key = { it.token }) { item ->
                     val member = item.member ?: return@items
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !Recipients.pending) { Recipients.direct(member) }
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !Recipients.pending) { MemberCards.show(member) }
                         .padding(vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Monogram(item.name, size = 34, asset = item.portrait?.avatar, worn = item.portrait?.worn ?: Worn())

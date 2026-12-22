@@ -63,13 +63,14 @@ struct NewConversation: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State var query = ""
+    @State private var selected: MemberChoice?
 
     var body: some View {
         let picker = model.recipients
         NavigationStack {
             List(picker.items) { item in
-                if let id = item.member {
-                    Button { picker.start(id) } label: {
+                if item.member != nil {
+                    Button { selected = item } label: {
                         HStack(spacing: 12) {
                             Avatar(name: item.name, size: 40, asset: item.portrait?.avatarAssetId, equipment: item.portrait?.equipment)
                             Glyphs.label(item.name).font(.body).lineLimit(1)
@@ -83,6 +84,7 @@ struct NewConversation: View {
                 if picker.fetching || picker.pending != nil { ProgressView() }
                 else if picker.items.isEmpty { ContentUnavailableView("没有匹配的成员", systemImage: "person.crop.circle") }
             }
+            .sheet(item: $selected) { item in if let id = item.member { MemberCardSheet(id: id) } }
             .navigationTitle("查找成员").navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "成员昵称或编号")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }

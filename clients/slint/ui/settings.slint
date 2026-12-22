@@ -78,11 +78,11 @@ component FittingRoom inherits Rectangle {
         Rectangle {
             width:272px;background:@linear-gradient(128deg,#dbe1ff,#eeeafd,#dcf4ef);
             clip:true;border-radius:15px;
-            if State.outfit.profile!="": Ornament {key:State.outfit.profile;cover:true;opacity:0.28;}
+            if State.outfit.profile!="": Ornament {key:State.outfit.profile;cover:true;}
             Avatar {x:13px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;
                 Tooltip {ProfileTip {labels:State.outfit;letter:State.initial;picture:State.avatar;name:State.nickname;detail:"@"+State.username+"  "+State.level;}}
             }
-            Identity {x:87px;width:parent.width - 94px;name:State.nickname;labels:State.outfit;}
+            Identity {x:87px;width:parent.width - 94px;name:State.nickname;labels:State.outfit;ink:State.outfit.profile!=""?State.outfit.profile-ink:#364964;}
         }
         Rectangle {
             horizontal-stretch:1;

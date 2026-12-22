@@ -146,6 +146,11 @@ impl Controller {
         {
             let (image, _bytes) = icon(next);
             self.tray.set_bird(image.clone());
+            #[cfg(windows)]
+            crate::presentation::brand(
+                self.window.window(),
+                (!_bytes.is_empty()).then_some(&image),
+            );
             ui.set_brand(image);
             #[cfg(target_os = "macos")]
             {

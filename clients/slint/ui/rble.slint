@@ -1,3 +1,4 @@
+import { MemberCard } from "identity.slint";
 import { CallMenu } from "call.slint";
 import { WindowFrame } from "chrome.slint";
 import { NewChat } from "editor.slint";
@@ -38,7 +39,7 @@ export component MainWindow inherits Window {
             init=>{self.focus();}
             // Closing a transient view destroys its focus item, including after
             // restoring the tray window. Keep the global shortcuts reachable.
-            private property <bool> overlay-open:!State.painting || State.inline-viewer || State.new-chat ||
+            private property <bool> overlay-open:State.card-open || !State.painting || State.inline-viewer || State.new-chat ||
                 State.about || State.confirm-logout || State.removing!="" || State.discard!="" ||
                 State.pending-link!="" || State.update-open;
             private property <bool> covered:self.overlay-open || State.panel!=0;
@@ -69,9 +70,10 @@ export component MainWindow inherits Window {
         }
         if State.new-chat: NewChat {}
         if State.call-name!="": CallMenu {}
+        if State.card-open: MemberCard {}
         if State.inline-viewer: MediaViewer {data:State.viewer-data;}
         if State.about: About {}
         if State.confirm-logout || State.removing!="" || State.discard!="" || State.pending-link!="": Confirm {}
-        if State.update-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="" && State.pending-link=="": UpdateDialog {}
+        if State.update-open && !State.card-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="" && State.pending-link=="": UpdateDialog {}
     }
 }

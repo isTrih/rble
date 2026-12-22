@@ -6,6 +6,17 @@ struct DeviceMark: View {
 
     init(_ platform: String?) { self.platform = platform }
 
+    init(version: String) {
+        switch version.split(separator: "-", maxSplits: 1).first {
+        case "win": platform = "windows"
+        case "mac": platform = "macos"
+        case "watch": platform = "watchos"
+        case "ios": platform = "ios"
+        case "android": platform = "android"
+        default: platform = nil
+        }
+    }
+
     private var name: String? {
         switch platform {
         case "windows": "Windows"

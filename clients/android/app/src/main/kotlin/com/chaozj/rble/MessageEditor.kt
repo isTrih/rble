@@ -109,6 +109,7 @@ internal fun MessageEditor(page: Chat, editor: ChatEditor, post: Boolean = false
             }
             if (media && !post && page.upload) MediaPicker(false, enabled && editor.parts.size < 4)
             OutlinedTextField(input, { change(it, false) }, Modifier.weight(1f).focusRequester(focus).testTag("composer"),
+                visualTransformation = emojiInput(),
                 placeholder = { Text(if (post) "正文" else if (page.topic == null) "发送消息" else "回复帖子") },
                 shape = RoundedCornerShape(if (post) 16.dp else 24.dp),
                 colors = OutlinedTextFieldDefaults.colors(

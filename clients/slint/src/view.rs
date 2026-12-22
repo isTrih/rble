@@ -190,6 +190,11 @@ pub fn labels(equipment: &rble_desktop::Equipment) -> Labels {
         avatar: first("avatar"),
         bubble: first("chat_bubble"),
         profile: first("profile_background"),
+        profile_ink: equipment
+            .get("profile_background")
+            .and_then(|v| v.first()?.color.as_deref())
+            .and_then(paint_color)
+            .unwrap_or(slint::Color::from_rgb_u8(54, 73, 100)),
         backdrop: first("ui_background"),
         all_badges: badges.join("  ·  ").into(),
         badge_art: ModelRc::new(VecModel::from(images)),
@@ -265,6 +270,7 @@ pub fn room(ui: &State, room: &Room, active: &[u32], occupants: &[rble_desktop::
                 worn.frame = fresh.frame;
             }
             Member {
+                away: occupant.is_some_and(|p| p.away),
                 can_moderate: occupant.is_some_and(|p| p.managed_mute.is_some()),
                 managed_mute: occupant.and_then(|p| p.managed_mute).unwrap_or(false),
                 platform: platform(occupant.and_then(|p| p.platform.as_deref())),

@@ -318,16 +318,19 @@ impl Speakers {
         }
     }
     fn received(&mut self, id: u32, stop: bool, emit: &Emit) {
+        // The decoder already consumed this packet. Bridge short VAD gaps only
+        // in the visual indicator. A terminator alone must never light a row.
         if stop {
-            self.live.remove(&id);
+            if let Some(until) = self.live.get_mut(&id) {
+                *until = Instant::now() + Duration::from_millis(210);
+            }
         } else if self
             .live
-            .insert(id, Instant::now() + Duration::from_millis(250))
-            .is_some()
+            .insert(id, Instant::now() + Duration::from_millis(320))
+            .is_none()
         {
-            return;
+            self.publish(emit)
         }
-        self.publish(emit)
     }
 }
 async fn expire(at: Option<Instant>) {

@@ -1,4 +1,4 @@
-import { CallButton } from "call.slint";
+import { VoiceSignal, AwayTag, CallButton } from "call.slint";
 import { TipBubble } from "hints.slint";
 import { Rail, MenuRow } from "sidebar.slint";
 import { Ornament, BadgeIcon } from "ornaments.slint";
@@ -22,7 +22,7 @@ component ConversationMark inherits Rectangle {
     width:side;height:side;border-radius:side/2;
     private property <int> tone:mod(abs(key),5);
     background:root.tone==0?#d8edff:root.tone==1?#e2e1fc:root.tone==2?#cbeee7:root.tone==3?#ffead5:#fae1ec;
-    if root.direct: Avatar {side:root.side;letter:State.peer-initial;worn:State.peer-portrait;}
+    if root.direct: Avatar {target:State.peer-id;side:root.side;letter:State.peer-initial;worn:State.peer-portrait;}
     if !root.direct && root.avatar!="": Rich {
         value:root.avatar;size:root.side*0.53;centered:true;width:root.width;height:root.height;
     }
@@ -79,9 +79,8 @@ component Person inherits Rectangle {
     private property <length> header-height:decorated?85px:65px;
     private property <length> badge-height:member.labels.badges.length * 22px;
     height:root.header-height + (expanded?73px+badge-height:1px);
-    background:member.talking?#e6f9f1:expanded||touch.has-hover?#f1f3fc:transparent;
+    background:expanded||touch.has-hover?#f1f3fc:transparent;
     border-radius:12px;
-    if root.expanded && member.labels.profile!="": Ornament {key:root.member.labels.profile;cover:true;opacity:0.12;}
     touch:=TouchArea {y:0px;height:root.header-height;mouse-cursor:root.member.id>0?pointer:default;
         clicked=>{if root.member.id>0 {root.expanded=!root.expanded;}}
     }
@@ -90,13 +89,14 @@ component Person inherits Rectangle {
         Rectangle {width:35px;
             Avatar {target:root.member.user-id+"";picture:root.member.picture;worn:root.member.labels;letter:root.member.letter;side:35px;mine:root.member.mine;talking:root.member.talking;
                 Tooltip {ProfileTip {labels:root.member.labels;name:root.member.name;letter:root.member.letter;picture:root.member.picture;
-                    detail:"@"+root.member.username+root.member.level;platform:root.member.platform;}}
+                    detail:"@"+root.member.username+root.member.level;platform:root.member.platform;away:root.member.away;}}
             }
         }
         VerticalLayout {
             horizontal-stretch:1;alignment:center;spacing:3px;
             Identity {name:root.member.name;labels:root.member.labels;platform:root.member.platform;}
             HorizontalLayout {height:18px;spacing:4px;
+                if root.member.away: AwayTag {}
                 Rich {horizontal-stretch:1;value:root.member.location==" "?"@"+root.member.username:root.member.location;size:12px;ink:Colors.subtle;}
                 if State.member-quality && root.member.connection.grade>0: Text {
                     text:root.member.connection.delay;font-size:11px;font-weight:600;
@@ -106,12 +106,8 @@ component Person inherits Rectangle {
                 }
             }
         }
+        if root.member.id>0: VoiceSignal {person:root.member;}
         if root.member.can-moderate: CallButton {person:root.member;}
-        if root.member.id>0 && (!root.member.can-moderate || root.member.talking || root.member.deaf || (root.member.muted && !root.member.managed-mute)): Image {width:16px;image-fit:contain;colorize:root.member.talking?Colors.leaf:#838da8;
-            source:root.member.talking?@image-url("../../assets/lucide/audio-lines.svg"):
-                root.member.deaf?@image-url("../../assets/lucide/volume-x.svg"):
-                root.member.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
-        }
     }
     if root.expanded: VerticalLayout {
         y:root.header-height - 2px;height:70px + root.badge-height;padding-left:10px;padding-right:10px;
@@ -224,9 +220,9 @@ component Channel inherits Rectangle {
                         alignment:center;horizontal-stretch:1;spacing:1px;
                         name:=Rich {value:State.destination;size:17px;height:23px;weight:670;ink:title-hover.has-hover?Colors.iris:Colors.ink;}
                         Caption {font-size:13px;height:18px;
-                            text:State.direct?"私聊":State.forum?"论坛":root.here?State.members.length+" 人在语音中":
+                            text:State.direct?(State.peer-away?"暂离 · 私聊":"私聊"):State.forum?"论坛":root.here?State.members.length+" 人在语音中":
                                 State.members.length>0?State.members.length+" 人在语音中":State.voice-only?"纯语音":"频道";
-                            color:root.here?Colors.leaf:Colors.subtle;
+                            color:State.direct && State.peer-away?#905600:root.here?Colors.leaf:Colors.subtle;
                         }
                     }
                 }
@@ -234,6 +230,12 @@ component Channel inherits Rectangle {
                     TouchArea {double-clicked=>{State.action("maximize");}}
                     title-hover:=TouchArea {x:0px;width:min(parent.width,max(140px,name.content-width + 66px));
                         mouse-cursor:pointer;clicked=>{State.show-details(!State.details);}}
+                }
+                if State.direct && State.peer-id!="": TouchArea {
+                    x:0px;width:42px;height:42px;mouse-cursor:pointer;
+                    accessible-role:button;accessible-label:"查看成员资料";
+                    accessible-action-default=>{State.contact("card/"+State.peer-id);}
+                    clicked=>{State.contact("card/"+State.peer-id);}
                 }
             }
             HorizontalLayout {

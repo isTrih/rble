@@ -9,7 +9,7 @@ fn main() {
         println!("cargo:rerun-if-changed=rble.ico");
         println!("cargo:rerun-if-changed=rble.manifest");
         println!("cargo:rerun-if-changed=rble.rc");
-        embed_resource::compile("rble.rc", embed_resource::NONE)
+        embed_resource::compile("rble.rc", [format!("RBLE_BUILD={build}")])
             .manifest_required()
             .expect("Windows application icon and manifest");
     }

@@ -36,6 +36,8 @@ impl Device {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Identity {
+    #[serde(default)]
+    pub away: bool,
     pub id: i64,
     pub username: String,
     pub nickname: String,
@@ -87,6 +89,9 @@ pub struct Inventory {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MemberCard {
+    #[serde(default)]
+    pub away: bool,
+    pub client_version: Option<String>,
     pub id: i64,
     pub nickname: String,
     pub level: i64,
@@ -475,16 +480,19 @@ impl Session {
         Ok(self.call::<Profile>(Method::GET, "me", None).await?.user)
     }
     pub async fn edit_profile(&self, nickname: &str, bio: &str) -> Result<Identity> {
+        self.patch_profile(json!({"nickname":nickname,"bio":bio}))
+            .await
+    }
+    pub async fn set_away(&self, away: bool) -> Result<Identity> {
+        self.patch_profile(json!({"away":away})).await
+    }
+    async fn patch_profile(&self, patch: Value) -> Result<Identity> {
         #[derive(Deserialize)]
         struct Profile {
             user: Identity,
         }
         Ok(self
-            .call::<Profile>(
-                Method::PATCH,
-                "me",
-                Some(json!({"nickname":nickname,"bio":bio})),
-            )
+            .call::<Profile>(Method::PATCH, "me", Some(patch))
             .await?
             .user)
     }

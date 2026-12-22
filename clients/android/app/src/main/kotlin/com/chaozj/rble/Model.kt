@@ -19,7 +19,7 @@ internal data class AudioOptions(
 }
 
 internal data class Account(val id: Long, val name: String, val nickname: String, val bio: String, val level: Int,
-    val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(), val worn: Worn = Worn(),
+    val avatar: Long? = null, val permissions: Long = 0, val roles: List<Long> = emptyList(), val worn: Worn = Worn(), val away: Boolean = false,
 ) {
     fun has(bit: Int) = permissions and (1L shl bit) != 0L
     val manages get() = listOf(1, 2, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18, 19, 21, 22).any(::has)
@@ -40,12 +40,12 @@ internal data class VoiceLink(
 internal data class Portrait(val avatar: Long?, val worn: Worn)
 internal fun JSONObject.portrait() = optJSONObject("portrait")?.let { Portrait(it.number("avatar_asset_id"), it.equipment()) }
 internal data class Occupant(val id: Long, val name: String, val quality: VoiceLink?, val platform: String = "",
-    val portrait: Portrait? = null, val managedMute: Boolean? = null)
+    val portrait: Portrait? = null, val managedMute: Boolean? = null, val away: Boolean = false)
 private fun occupant(data: JSONObject) = Occupant(data.getLong("id"), data.text("nickname"),
     data.optJSONObject("quality")?.let {
         VoiceLink(it.text("transport"), it.text("grade"), it.getInt("rtt_ms"),
             it.number("loss_per_mille")?.toInt(), it.number("late_per_mille")?.toInt())
-    }, data.text("platform"), data.portrait(), data.opt("managed_mute") as? Boolean)
+    }, data.text("platform"), data.portrait(), data.opt("managed_mute") as? Boolean, data.optBoolean("away"))
 
 internal data class Place(
     val id: Long?, val instance: String, val name: String, val avatar: String, val mode: String,
@@ -53,7 +53,7 @@ internal data class Place(
     val people: List<Occupant>, val latest: String, val unread: Int,
     val mentions: Int = 0, val mentionTopic: Long? = null,
     val latestId: Long = 0, val latestAt: Long = 0, val latestBy: String = "",
-    val peer: Long? = null, val portrait: Portrait? = null,
+    val peer: Long? = null, val portrait: Portrait? = null, val peerAway: Boolean = false,
 ) {
     val destination get() = id?.takeIf { browse }?.let { Destination(it, instance) }
     val forum get() = mode == "forum"
@@ -162,7 +162,7 @@ internal data class ServerTheme(
 internal data class CallState(
     val theme: ServerTheme = ServerTheme(),
     val host: String = "chat.trih.top", val ready: Boolean = false, val busy: Boolean = false,
-    val resetRevision: Int = 0,
+    val resetRevision: Int = 0, val changingStatus: Boolean = false,
     val resume: Boolean = false, val account: Account? = null,
     val phase: String = "offline", val room: Room? = null, val joinedAt: Long = 0,
     val speaking: Set<Long> = emptySet(), val audio: AudioOptions = AudioOptions(),
@@ -283,7 +283,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
     "ready" -> change { it.copy(host = event.getString("host"), ready = true, resume = event.getBoolean("resumable")) }
     "busy" -> change { it.copy(busy = event.getBoolean("active")) }
     "password_reset" -> change {
-        it.copy(notice = event.text("message"), noticeOnPage = true, resetRevision = it.resetRevision + 1)
+        it.copy(changingStatus = it.changingStatus && event.text("type") != "failure", notice = event.text("message"), noticeOnPage = true, resetRevision = it.resetRevision + 1)
     }
     "appearance" -> {
         val p = event.getJSONObject("theme")
@@ -296,13 +296,18 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
         )
         change { if (it.account == null) it else it.copy(theme = theme) }
     }
+    "member_card" -> {
+        val card = event.optJSONObject("card")?.let { MemberProfile(it) }
+        val request = event.getInt("request")
+        change { MemberCards.receive(request, card); it }
+    }
     "account" -> {
         val u = event.getJSONObject("user")
         val user = Account(u.getLong("id"), u.text("username"), u.text("nickname"), u.text("bio"), u.getInt("level"), u.number("avatar_asset_id"),
-            u.optLong("permissions"), u.ids("roles"), u.equipment())
+            u.optLong("permissions"), u.ids("roles"), u.equipment(), u.optBoolean("away"))
         change { state ->
             val allowed = state.historyTarget == user.id || user.has(18)
-            state.copy(account = user, historyTarget = state.historyTarget.takeIf { allowed },
+            state.copy(account = user, changingStatus = false, historyTarget = state.historyTarget.takeIf { allowed },
                 history = if (allowed) state.history else emptyList(), moreHistory = allowed && state.moreHistory,
                 directory = state.directory.takeIf { user.has(19) }, profile = state.profile.takeIf { user.has(19) })
         }
@@ -334,7 +339,7 @@ internal fun decodeUpdate(event: JSONObject): Change? = when (event.getString("t
             p.text("avatar"), p.text("mode"), p.optBoolean("can_join"), p.optBoolean("can_browse"),
             p.text("announcement"), p.text("description"), p.rows("members", ::occupant),
             p.text("latest"), p.optInt("unread"), p.optInt("mentions"), p.number("mention_topic"),
-            p.optLong("latest_id"), p.optLong("latest_at"), p.text("latest_by"), p.number("peer_id"), p.portrait()) }
+            p.optLong("latest_id"), p.optLong("latest_at"), p.text("latest_by"), p.number("peer_id"), p.portrait(), p.optBoolean("peer_away")) }
         change { state ->
             val valid = places.any { it.destination != null && it.destination == state.selection?.copy(topic = null) }
             state.copy(places = places, selection = state.selection.takeIf { valid }, chat = state.chat.takeIf { valid },

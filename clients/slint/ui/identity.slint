@@ -1,6 +1,7 @@
+import { AwayTag } from "call.slint";
 import { TipBubble } from "hints.slint";
-import { Labels, WornTitle, Skin } from "state.slint";
-import { Avatar, Caption, Colors, DeviceMark, Rich } from "controls.slint";
+import { State, Labels, WornTitle, Skin } from "state.slint";
+import { Action, Avatar, Caption, Colors, DeviceMark, Rich, Tool } from "controls.slint";
 import { ArtLayer, BadgeIcon, Ornament, SkinSource } from "ornaments.slint";
 
 // Shared by messages, the member card and the editor. An image title
@@ -66,6 +67,7 @@ export component Identity inherits Rectangle {
     in property <Labels> labels;
     in property <string> name;
     in property <string> platform;
+    in property <color> ink:#364964;
     in property <bool> pinned;
     in property <bool> outgoing;
     private property <length> available:max(0px,self.width - (platform!=""?21px:0px) - (pinned?18px:0px));
@@ -84,7 +86,7 @@ export component Identity inherits Rectangle {
             Tooltip {TipBubble {label:"\{root.labels.all-titles}";}}
         }
         nick:=Rich {
-            value:root.name;size:13px;weight:640;ink:#364964;
+            value:root.name;size:13px;weight:640;ink:root.ink;
             width:min(self.content-width,max(0px,root.available - root.budget));
         }
         if root.platform!="": DeviceMark {platform:root.platform;}
@@ -100,30 +102,80 @@ export component ProfileTip inherits Rectangle {
     in property <string> letter;
     in property <string> detail;
     in property <string> platform;
+    in property <string> version;
+    in property <string> location;
+    in property <bool> away;
+    private property <bool> custom:labels.profile!="";
+    private property <color> foreground:custom?labels.profile-ink:Colors.ink;
     width:290px;height:content.preferred-height + 32px;
     background:white;border-radius:16px;border-width:1px;border-color:#d9e1f3;clip:true;
-    Rectangle {height:54px;y:0px;background:@linear-gradient(120deg,#dcdeff,#d9f5ed);
-        if root.labels.profile!="": Ornament {key:root.labels.profile;cover:true;}}
+    if root.custom: Ornament {key:root.labels.profile;cover:true;}
+    if !root.custom: Rectangle {background:@linear-gradient(125deg,#e8eeff,#f7faff 53%,#e1f6f2);}
     content:=VerticalLayout {
         x:16px;y:16px;width:parent.width - 32px;height:self.preferred-height;spacing:7px;
         HorizontalLayout {
             height:69px;spacing:12px;
             Rectangle {width:64px;Avatar {side:52px;worn:root.labels;picture:root.picture;letter:root.letter;}}
             VerticalLayout {
-                horizontal-stretch:1;alignment:end;spacing:4px;
+                horizontal-stretch:1;alignment:center;spacing:4px;
                 HorizontalLayout {height:22px;spacing:5px;
-                    Rich {value:root.name;weight:700;size:16px;horizontal-stretch:1;}
-                    if root.platform!="": DeviceMark {platform:root.platform;}
+                    Rich {value:root.name;weight:700;size:16px;ink:root.foreground;horizontal-stretch:1;}
+                    if root.platform!="" && root.version=="": DeviceMark {platform:root.platform;}
                 }
-                Caption {text:root.detail;height:18px;}
+                HorizontalLayout {height:19px;spacing:6px;alignment:start;
+                    if root.away: AwayTag {}
+                    Caption {text:root.detail;color:root.custom?root.foreground:Colors.subtle;min-width:0px;}
+                }
             }
         }
+        if root.version!="": HorizontalLayout {height:20px;spacing:6px;
+            if root.platform!="": DeviceMark {platform:root.platform;ink:root.foreground;}
+            Caption {text:root.version;horizontal-stretch:1;color:root.foreground;}
+        }
+        if root.location!="": Rich {value:root.location;size:13px;height:20px;ink:root.foreground;}
         for row in ceil(root.labels.titles.length/3): HorizontalLayout {
             height:19px;spacing:2px;alignment:start;
             for col in min(3,root.labels.titles.length - row * 3): TitleChip {
                 title:root.labels.titles[row*3 + col];limit:84px;
             }
         }
-        if root.labels.badges.length>0: BadgeStrip {labels:root.labels;available:258px;}
+        if root.labels.badges.length>0: BadgeStrip {labels:root.labels;available:root.width - 32px;}
+    }
+}
+
+// A card is a read-only request. Only the explicit action opens a thread.
+export component MemberCard inherits Rectangle {
+    background:#15193845;
+    TouchArea {clicked=>{State.card-open=false;}}
+    FocusScope {
+        init=>{self.focus();}
+        capture-key-pressed(e)=>{if e.text==Key.Escape {State.card-open=false;return accept;}return reject;}
+        Rectangle {
+            width:352px;height:body.preferred-height + 24px;background:white;border-radius:21px;
+            drop-shadow-blur:24px;drop-shadow-offset-y:7px;drop-shadow-color:#1e304122;
+            TouchArea {}
+            body:=VerticalLayout {
+                padding-left:12px;padding-right:12px;y:10px;height:self.preferred-height;spacing:10px;
+                HorizontalLayout {
+                    height:32px;padding-left:6px;
+                    Caption {text:"成员资料";font-size:15px;font-weight:680;color:Colors.ink;horizontal-stretch:1;}
+                    Tool {label:"关闭";icon:@image-url("../../assets/lucide/x.svg");clicked=>{State.card-open=false;}}
+                }
+                if State.card.name!="": ProfileTip {
+                    width:328px;labels:State.card.labels;letter:State.card.letter;picture:State.card.picture;name:State.card.name;
+                    detail:State.card.level;platform:State.card.platform;away:State.card.away;
+                    location:State.card.location;version:State.card-version;
+                }
+                if State.card.name=="": Caption {
+                    height:92px;text:State.card-loading?"正在获取资料…":"暂时无法查看该成员";horizontal-alignment:center;
+                }
+                if State.card.name!="" && !State.card.mine: Action {
+                    label:"私聊";primary:true;clicked=>{State.contact("member/"+State.card-id);}
+                }
+                if State.card.name=="" && !State.card-loading: Action {
+                    label:"重试";light:true;clicked=>{State.contact("card/"+State.card-id);}
+                }
+            }
+        }
     }
 }

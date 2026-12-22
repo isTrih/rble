@@ -368,7 +368,27 @@ fn capture_when_ready(
                     count: 0,
                     ..Default::default()
                 },
+                Lane {
+                    id: -1,
+                    label: "私聊".into(),
+                    heading: true,
+                    ..Default::default()
+                },
+                Lane {
+                    id: 2_100_000_000,
+                    direct: true,
+                    peer: "3".into(),
+                    peer_away: true,
+                    label: "远山".into(),
+                    initial: "远".into(),
+                    activity: "18:54".into(),
+                    hint: "一起排练吗？".into(),
+                    unread: 2,
+                    browse: true,
+                    ..Default::default()
+                },
             ])));
+            ui.set_unread_channels(3);
             ui.set_members(ModelRc::new(VecModel::from(vec![
                 Member {
                     id: 1,
@@ -380,6 +400,7 @@ fn capture_when_ready(
                     username: "lark".into(),
                     location: "🇨🇳 广东·广州".into(),
                     muted: true,
+                    away: true,
                     mine: true,
                     level: "    Lv.7".into(),
                     ..Member::default()
@@ -439,6 +460,27 @@ fn capture_when_ready(
                 ui.set_details(true);
                 snapshot(&app, &directory.join("windows-details.png"))?;
                 ui.set_details(false);
+                ui.set_away(true);
+                ui.set_card(crate::Member {
+                    name: "远山".into(),
+                    letter: "远".into(),
+                    away: true,
+                    level: "Lv.8".into(),
+                    location: "🇨🇳 广东·广州".into(),
+                    platform: "windows".into(),
+                    labels: crate::view::labels(&sample_equipment(2)),
+                    ..Default::default()
+                });
+                ui.set_card_id("3".into());
+                ui.set_card_version("win-0.2.0(19)".into());
+                ui.set_card_open(true);
+                snapshot(&app, &directory.join("windows-member-card.png"))?;
+                ui.set_card_open(false);
+                ui.set_away(false);
+                ui.set_draft("周末见 👋 🥰 🎮 ❤️".into());
+                snapshot(&app, &directory.join("windows-editor.png"))?;
+                ui.set_draft("".into());
+                ui.set_menu_from_top(true);
                 ui.set_account_menu(true);
                 snapshot(&app, &directory.join("windows-menu.png"))?;
                 ui.set_account_menu(false);
@@ -480,7 +522,7 @@ fn capture_when_ready(
                 sample_badges(&floating)?;
                 let clicked = std::rc::Rc::new(std::cell::Cell::new(false));
                 let hit = clicked.clone();
-                floating.on_contact(move |v| hit.set(v == "member/2"));
+                floating.on_contact(move |v| hit.set(v == "card/2"));
                 let action = std::rc::Rc::new(std::cell::Cell::new(false));
                 let hit = action.clone();
                 floating.on_call_menu(move |op, key| hit.set(op == "open" && key == "2"));
@@ -499,12 +541,12 @@ fn capture_when_ready(
                         .window()
                         .dispatch_event(WindowEvent::PointerReleased { position, button });
                 };
-                click(30., 174.);
+                click(25., 143.);
                 assert!(
                     clicked.get(),
-                    "participant avatar should open the direct conversation"
+                    "participant avatar should open a member card"
                 );
-                click(319., 174.);
+                click(252., 143.);
                 assert!(
                     action.get(),
                     "participant actions should open from the panel"
@@ -517,7 +559,7 @@ fn capture_when_ready(
                     ..Default::default()
                 }])));
                 snapshot(&overlay, &directory.join("windows-voice-menu.png"))?;
-                println!("PASS floating participant avatar, direct conversation and menu");
+                println!("PASS floating participant avatar, member card and menu");
                 return Ok(());
             }
             ui.set_update_version("0.2.0 · 预览版 18".into());
@@ -740,7 +782,10 @@ fn capture_when_ready(
         Timer::single_shot(Duration::from_millis(350), move || {
             let window = overlay.window();
             let width = window.size().width as f32 / window.scale_factor();
-            assert!((width - 352.).abs() <= 1., "overlay is {width} wide");
+            assert!(
+                (width - overlay.get_content_width()).abs() <= 1.,
+                "overlay is {width} wide"
+            );
             let height = window.size().height as f32 / window.scale_factor();
             assert!(
                 (height - overlay.get_content_height()).abs() <= 1.,
@@ -782,7 +827,7 @@ fn capture_when_ready(
             snapshot(&overlay, &directory.join("windows-overlay-scroll.png"))
                 .expect("many members");
             overlay.set_chat_available(false);
-            assert_eq!(overlay.get_content_height(), 366.);
+            assert_eq!(overlay.get_content_height(), 312.);
             assert_eq!(window.size(), size);
             photos::verify(app, directory);
         });

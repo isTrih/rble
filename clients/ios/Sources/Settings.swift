@@ -81,6 +81,7 @@ struct SettingsPage: View {
                             }
                         }.padding(.vertical, 6)
                     }
+                    AwayButton()
                     NavigationLink { Wardrobe() } label: { Label("我的装扮", systemImage: "sparkles") }
                 }
                 Section {

@@ -174,7 +174,9 @@ pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
             Some(rble_desktop::BubbleTextBox { x, y, size })
         };
         super::studio::set_glyph(&asset, &mut style, cell)?;
-    } else if kind == 4 && matches!(field, "text_color" | "link_color") {
+    } else if (kind == 4 && matches!(field, "text_color" | "link_color"))
+        || (kind == 5 && field == "text_color")
+    {
         style[field] = json!(value.trim());
     } else if kind == 4
         && let Some((axis, side)) = field.split_once('.')

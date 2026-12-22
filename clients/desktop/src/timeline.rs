@@ -1054,6 +1054,8 @@ mod tests {
         let cards = BTreeMap::from([(
             2,
             MemberCard {
+                client_version: None,
+                away: false,
                 id: 2,
                 nickname: "新昵称".into(),
                 level: 1,

@@ -174,7 +174,7 @@ internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, as
                       recipient: Long? = null, close: (() -> Unit)? = null) {
     val initial = if (name.isEmpty()) "R" else name.substring(0, name.offsetByCodePoints(0, 1))
     val hit = if (recipient != null && recipient > 0 && recipient != Calls.current.account?.id) {
-        Modifier.clickable(onClickLabel = "与${name}私聊") { close?.invoke(); Recipients.direct(recipient) }
+        Modifier.clickable(onClickLabel = "查看${name}的资料") { MemberCards.show(recipient, close) }
     } else Modifier
     Box(Modifier.size(size.dp).then(hit).background(if (talking) colors.tertiary else colors.primaryContainer, CircleShape),
         contentAlignment = Alignment.Center) {
@@ -214,7 +214,7 @@ private enum class Tab { Channels, Chat, Profile }
 private fun Rble(picture: CallPicture) {
     val state by Calls.flow.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val emoji = remember { FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "OpenMoji.ttf")) }
+    val toss = remember(context.assets) { TossFace(context.assets) }
     val snackbar = remember { SnackbarHostState() }
     val account = state.account
     var tab by rememberSaveable(account?.id) { mutableStateOf(Tab.Channels) }
@@ -289,18 +289,9 @@ private fun Rble(picture: CallPicture) {
         val tint = theme.tint?.let { Color(it or 0xFF000000.toInt()) } ?: Light.primaryContainer
         Light.copy(primary = accent, primaryContainer = tint, secondaryContainer = tint)
     }
-    val typography = remember(theme.font) {
-        val family = when (theme.font) {
-            "mono" -> FontFamily.Monospace
-            "rounded" -> FontFamily(android.graphics.Typeface.create("sans-serif-rounded", android.graphics.Typeface.NORMAL))
-            else -> FontFamily.Default
-        }
-        val base = Typography()
-        base.copy(bodyMedium = base.bodyMedium.copy(fontFamily = family), bodyLarge = base.bodyLarge.copy(fontFamily = family),
-            titleMedium = base.titleMedium.copy(fontFamily = family), titleLarge = base.titleLarge.copy(fontFamily = family))
-    }
+    val typography = remember(theme.font, toss) { toss.typography(theme.font) }
     MaterialTheme(colorScheme = palette, typography = typography) {
-        CompositionLocalProvider(LocalEmojiFont provides emoji, LocalMemberQuality provides theme.memberQuality, LocalMediaReady provides state.media, LocalAnimations provides theme.animations) {
+        CompositionLocalProvider(LocalEmojiFont provides toss.emoji, LocalMemberQuality provides theme.memberQuality, LocalMediaReady provides state.media, LocalAnimations provides theme.animations) {
             Scaffold(
                 containerColor = colors.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
@@ -308,6 +299,7 @@ private fun Rble(picture: CallPicture) {
                 Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (account == null) Login(state)
                     else key(account.id) {
+                        MemberDialog()
                         MediaDialog()
                         MediaViewer(state)
                         var manage by remember(account.manages) { mutableStateOf(false) }

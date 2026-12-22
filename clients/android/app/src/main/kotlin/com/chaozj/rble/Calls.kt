@@ -18,6 +18,12 @@ internal object Calls {
     private var requested = false
 
     fun initialize(application: Application) { app = application; MediaFiles.initialize(application); ChannelFiles.initialize(application) }
+    fun toggleAway() {
+        val me = current.account ?: return
+        if (!current.changingStatus && Native.command("away", "away" to !me.away)) {
+            state.value = current.copy(changingStatus = true)
+        }
+    }
     fun hasMic() = app.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     fun mention(state: CallState, dest: Destination, message: Long) = MentionAlerts.post(app, state, dest, message)
     fun notice(message: String) { state.value = current.copy(notice = message, noticeOnPage = false) }
@@ -40,6 +46,7 @@ internal object Calls {
         if (next.inCall && !requested) return
         if (before.account?.id != next.account?.id) {
             if (before.account != null) MentionAlerts.clear(app)
+            MemberCards.dismiss()
             Recipients.clear()
             MediaFiles.clear(true)
             ChannelFiles.reset()

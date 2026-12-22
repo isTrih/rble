@@ -44,9 +44,9 @@ component SampleCard inherits Rectangle {
     in property <int> kind:State.catalog-kind;
     height:144px;border-radius:18px;
     background:@linear-gradient(118deg,#d7dfff,#ece9ff 55%,#d6f6f1);
-    if root.kind==5: ArtLayer {art:root.skin.base;cover:true;frozen:root.frozen;opacity:0.28;}
+    if root.kind==5: Rectangle {clip:true;border-radius:18px;ArtLayer {art:root.skin.base;cover:true;frozen:root.frozen;}}
     if root.kind==5: LayerHandles {design:root.design;}
-    Rectangle {
+    if root.kind!=5: Rectangle {
         x:22px;width:72px;height:72px;border-radius:36px;
         background:white;
         Rectangle {
@@ -63,7 +63,7 @@ component SampleCard inherits Rectangle {
         }
     }
     VerticalLayout {
-        x:121px;width:parent.width - 136px;alignment:center;spacing:8px;
+        x:root.kind==5?20px:121px;width:parent.width - self.x - 15px;alignment:center;spacing:8px;
         HorizontalLayout {
             height:24px;spacing:2px;alignment:start;
             if root.kind==1: TitlePlate {
@@ -76,7 +76,7 @@ component SampleCard inherits Rectangle {
             }
             Rich {
                 width:min(self.content-width,max(0px,parent.width - (root.kind==1?134px:0px)));
-                height:24px;value:State.nickname==""?"小羽":State.nickname;size:15px;weight:700;
+                height:24px;ink:root.kind==5?root.skin.ink:Colors.ink;value:State.nickname==""?"小羽":State.nickname;size:15px;weight:700;
             }
         }
         if root.kind==0: Rectangle {
@@ -88,7 +88,7 @@ component SampleCard inherits Rectangle {
             }
             if root.skin.base.still.width==0: Image {x:0px;source:@image-url("../../assets/lucide/badge-check.svg");width:19px;height:19px;colorize:Colors.iris;}
         }
-        if root.kind!=1: Caption {height:19px;text:root.kind==0 && State.catalog-name!=""?State.catalog-name:"语音已连接";color:#4c5781;}
+        if root.kind!=1: Caption {height:19px;text:root.kind==0 && State.catalog-name!=""?State.catalog-name:root.kind==5?"Lv.12  ·  "+State.build-label:"语音已连接";color:root.kind==5?root.skin.ink:#4c5781;}
     }
 }
 

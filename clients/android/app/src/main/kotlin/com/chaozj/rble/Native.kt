@@ -26,14 +26,12 @@ class RbleApp : Application() {
 
 /** JNI is private to the application. Only projected state reaches Compose. */
 internal object Native {
-    private external fun start(app: Application, directory: String, media: String): Boolean
+    private external fun start(app: Application, directory: String, media: String, build: Int): Boolean
     private external fun fetchUpdate(directory: String, installed: String, version: String, build: Int): String
     fun downloadUpdate(folder: File, source: String): JSONObject {
         check(available)
         return JSONObject(fetchUpdate(folder.absolutePath, source, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
     }
-    private external fun glyph(text: String): ByteArray?
-    internal fun emoji(text: String): ByteArray? = if (available && text.length <= 64) glyph(text) else null
     private external fun send(bytes: ByteArray): Boolean
     private val main = Handler(Looper.getMainLooper())
     private val decoder = Executors.newSingleThreadExecutor { Thread(it, "rble-updates") }
@@ -44,7 +42,7 @@ internal object Native {
         vault = Vault(app.noBackupFilesDir)
         available = try {
             System.loadLibrary("rble_desktop")
-            start(app, app.noBackupFilesDir.absolutePath, File(app.cacheDir, "Rble").absolutePath)
+            start(app, app.noBackupFilesDir.absolutePath, File(app.cacheDir, "Rble").absolutePath, BuildConfig.VERSION_CODE)
         } catch (_: LinkageError) {
             false
         } catch (_: RuntimeException) {

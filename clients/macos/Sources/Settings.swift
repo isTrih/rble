@@ -188,14 +188,14 @@ private struct AudioPanel: View {
         Text("彩色表情").font(.headline)
         EmojiText("🐣  🥰  🎧  🇨🇳  👋🏽  👩‍💻  👨‍👩‍👧‍👦  ❤️", size: 27)
         HStack {
-            Link("OpenMoji · CC BY-SA 4.0", destination: URL(string: "https://openmoji.org/")!)
+            Link("Toss Face · Toss Team", destination: URL(string: "https://toss.im/tossface/copyright")!)
             Button("许可与署名") { license = true }.buttonStyle(.link)
         }.font(.caption).sheet(isPresented: $license) {
             VStack(alignment: .leading) {
-                Text("OpenMoji").font(.title2.bold())
-                Text("All emojis designed by OpenMoji · CC BY-SA 4.0")
+                Text("Toss Face").font(.title2.bold())
+                Text("All emojis designed by Toss Face · Toss Team")
                 ScrollView {
-                    if let path = Bundle.main.url(forResource: "OpenMoji-License", withExtension: "txt"),
+                    if let path = Bundle.main.url(forResource: "TossFace-License", withExtension: "txt"),
                        let text = try? String(contentsOf: path, encoding: .utf8) {
                         Text(text).font(.callout).textSelection(.enabled)
                     }

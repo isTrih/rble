@@ -1,4 +1,4 @@
-import { CallMenu, CallButton } from "call.slint";
+import { VoiceSignal, AwayTag, CallMenu, CallButton } from "call.slint";
 import { HintLayer } from "hints.slint";
 import { WindowLight, WindowButton } from "chrome.slint";
 import { ListView } from "std-widgets.slint";
@@ -7,12 +7,11 @@ import { DeviceMark, Colors, Caption, Rich, Tool, Avatar } from "controls.slint"
 
 component Participant inherits Rectangle {
     in property <Member> person;
-    height:40px;
+    height:34px;
     Rectangle {
-        height:37px;border-radius:12px;
-        background:root.person.talking?#e1f8ef:transparent;
+        height:32px;
         HorizontalLayout {
-            padding-left:7px;padding-right:10px;spacing:9px;
+            padding-left:5px;padding-right:4px;spacing:5px;
             Rectangle {
                 width:28px;
                 Avatar {side:28px;mine:root.person.mine;letter:root.person.letter;
@@ -20,18 +19,10 @@ component Participant inherits Rectangle {
                     talking:root.person.talking;frozen:true;}
             }
             Rich {value:root.person.name;size:14px;weight:580;horizontal-stretch:1;}
+            if root.person.away: AwayTag {}
+            if root.person.mine && !root.person.away: Caption {text:"我";font-size:11px;}
             if root.person.platform!="": DeviceMark {platform:root.person.platform;}
-            if root.person.mine: Caption {text:"我";font-size:12px;}
-            if root.person.talking: Caption {text:"正在说话";font-size:12px;color:Colors.leaf;}
-            if !root.person.can-moderate || root.person.deaf || root.person.talking || (root.person.muted && !root.person.managed-mute): Image {
-                width:16px;image-fit:contain;
-                source:root.person.talking?@image-url("../../assets/lucide/audio-lines.svg"):
-                    root.person.deaf?@image-url("../../assets/lucide/volume-x.svg"):
-                    root.person.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
-                colorize:root.person.talking?Colors.leaf:root.person.muted || root.person.deaf?Colors.warning:#8995ad;
-                accessible-role:image;
-                accessible-label:root.person.talking?"正在说话":root.person.deaf?"已关闭声音":root.person.muted?"已闭麦":"麦克风开启";
-            }
+            VoiceSignal {person:root.person;}
             if root.person.can-moderate: CallButton {person:root.person;}
         }
     }
@@ -52,7 +43,8 @@ export component VoiceWindow inherits Window {
     // Only the initial size belongs to Slint. Changing the preferred size
     // makes winit reset the panel's native resizability and Win32 styles.
     // size_overlay applies the expanded size at the current display scale.
-    preferred-width:352px; preferred-height:72px;
+    out property <length> content-width:286px;
+    preferred-width:content-width;preferred-height:56px;
     min-width:1px; min-height:1px;
     default-font-family:State.theme-font;default-font-size:14px;
     in property <string> speaker;
@@ -62,45 +54,38 @@ export component VoiceWindow inherits Window {
     in property <bool> deaf;
     in property <bool> active;
     in property <bool> foreground:true;
+    in property <int> idle-opacity:65;
     in property <bool> expanded;
     in property <bool> chat-available;
     in property <[Member]> people;
     in property <[ListRow]> recent;
     // Roster and messages never resize the native window or move its controls.
-    out property <length> content-height:expanded?366px:72px;
-    private property <length> chat-height:122px;
-    private property <length> people-height:content-height - 124px - (chat-available?chat-height:0px);
+    out property <length> content-height:expanded?312px:56px;
+    private property <length> chat-height:108px;
+    private property <length> people-height:content-height - 100px - (chat-available?chat-height:0px);
     callback action(string);
     Rectangle {
         background:white;border-radius:State.apple?22px:8px;clip:true;
-        opacity:root.foreground?1.0:0.82;
+        opacity:State.apple && !root.foreground?root.idle-opacity/100:1;
         WindowMoveArea {
-            height:72px;y:0px;
+            height:56px;y:0px;
+            Rectangle {background:@linear-gradient(108deg,#e8edff,#f6f8ff 60%,#f7f7ff);}
             Rectangle {
-                background:root.active?@linear-gradient(108deg,#e3fbf3,#f3faff 56%,#f6f5ff):
-                    @linear-gradient(108deg,#e8edff,#f6f8ff 60%,#f7f7ff);
-            }
-            Rectangle {
-                x:13px;width:42px;height:42px;border-radius:21px;
-                background:white;
-                Image {width:39px;height:39px;source:@image-url("../../assets/rble.svg");}
-                Rectangle {width:16px;height:16px;border-radius:8px;x:28px;y:28px;
-                    border-color:white;border-width:1px;background:root.active?#0c9467:Colors.iris;
-                    Image {width:11px;height:11px;colorize:white;source:@image-url("../../assets/lucide/audio-lines.svg");}
-                }
+                x:9px;width:29px;height:29px;border-radius:15px;background:white;
+                Image {width:18px;height:18px;source:@image-url("../../assets/lucide/audio-lines.svg");colorize:root.active?Colors.leaf:Colors.iris;}
             }
             VerticalLayout {
-                x:66px;width:136px;alignment:center;spacing:1px;
+                x:45px;width:99px;alignment:center;spacing:0px;
                 Rich {value:root.channel;size:15px;weight:700;height:22px;}
                 Rich {value:root.active?root.speaker+" 正在说话":root.detail;
                     ink:root.active?Colors.leaf:Colors.subtle;size:12px;height:18px;}
             }
             TouchArea {
-                width:204px;x:0px;mouse-cursor:grab;
+                width:145px;x:0px;mouse-cursor:grab;
                 double-clicked=>{root.action("chat");}
             }
             HorizontalLayout {
-                x:207px;width:137px;height:32px;spacing:4px;
+                x:147px;width:132px;height:32px;spacing:2px;
                 VoiceButton {off:root.muted;label:root.muted?"打开麦克风":"闭麦";
                     icon:root.muted?@image-url("../../assets/lucide/mic-off.svg"):@image-url("../../assets/lucide/mic.svg");
                     clicked=>{root.action("mute");}}
@@ -117,10 +102,10 @@ export component VoiceWindow inherits Window {
             }
         }
         if root.expanded: VerticalLayout {
-            x:10px;y:72px;width:parent.width - 20px;height:parent.height - 72px;
-            padding-bottom:10px;
+            x:8px;y:56px;width:parent.width - 16px;height:parent.height - 56px;
+            padding-bottom:8px;
             HorizontalLayout {
-                height:42px;spacing:4px;padding-left:8px;padding-right:3px;
+                height:36px;spacing:4px;padding-left:8px;padding-right:3px;
                 Caption {text:root.detail;font-size:13px;font-weight:620;horizontal-stretch:1;}
                 Rectangle {width:32px;Tool {label:"打开频道";icon:@image-url("../../assets/lucide/arrow-up-right.svg");
                     ink:Colors.iris;clicked=>{root.action("chat");}}}
@@ -132,12 +117,12 @@ export component VoiceWindow inherits Window {
                 for member in root.people: Participant {person:member;}
             }
             if root.chat-available: VerticalLayout {
-                height:root.chat-height;alignment:start;padding-top:6px;padding-left:9px;padding-right:9px;padding-bottom:7px;
+                height:root.chat-height;alignment:start;padding-top:5px;padding-left:7px;padding-right:7px;padding-bottom:3px;
                 Rectangle {height:1px;background:#e6e9f2;}
-                Caption {height:30px;text:"最新消息";font-weight:650;}
+                Caption {height:26px;text:"最新消息";font-weight:650;}
                 if root.recent.length==0: Caption {height:26px;text:"暂无消息";}
                 for message in root.recent: Rectangle {
-                    height:26px;
+                    height:24px;
                     HorizontalLayout {
                         spacing:9px;
                         author:=Rich {value:message.title;weight:630;ink:Colors.iris;size:13px;width:min(self.content-width,94px);}

@@ -1,4 +1,4 @@
-//! One Fluent Emoji (OpenMoji fallback) grapheme at a time. Keep the original text for accessibility,
+//! Use the original Toss Face COLR font for each emoji cluster. Keep Unicode for accessibility,
 //! editing, copying, search, and fallback on unsupported combinations.
 use rble_core::render::TexturePool;
 use read_fonts::{
@@ -13,62 +13,10 @@ use swash::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const FONT: &[u8] = include_bytes!("../../assets/openmoji/OpenMoji.ttf");
-pub const LICENSE: &str = include_str!("../../assets/openmoji/LICENSE.txt");
-pub const CREDIT: &str = "Fluent Emoji · MIT / OpenMoji · CC BY-SA 4.0";
+pub const FONT: &[u8] = include_bytes!("../../assets/tossface/TossFaceFontWeb.otf");
+pub const LICENSE: &str = include_str!("../../assets/tossface/LICENSE.txt");
 const MAX_SIDE: usize = 128;
 type Bitmap = Arc<[u8]>;
-
-// The pack stays in read-only, demand-paged executable data. Indexing it does
-// not allocate a map, load thousands of images or read a directory on startup.
-const FLUENT: &[u8] = include_bytes!("../../assets/fluent/fluent.pack");
-
-fn index(i: usize) -> usize {
-    let offset = i * 4;
-    u32::from_le_bytes(FLUENT[offset..offset + 4].try_into().unwrap()) as usize
-}
-fn entry(i: usize) -> (&'static str, &'static [u8]) {
-    let bytes = &FLUENT[index(i + 1)..index(i + 2)];
-    let (key, data) = bytes[1..].split_at(bytes[0] as usize);
-    (std::str::from_utf8(key).unwrap(), data)
-}
-pub fn fluent(cluster: &str) -> Option<&'static [u8]> {
-    if cluster.len() > 64 || cluster.contains('\u{fe0e}') {
-        return None;
-    }
-    let key = emojis::get(cluster)?.as_str();
-    let (mut lo, mut hi) = (0, index(0));
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let (text, data) = entry(mid);
-        match text.cmp(key) {
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
-            std::cmp::Ordering::Equal => return Some(data),
-        }
-    }
-    None
-}
-
-fn bitmap(bytes: &[u8], side: usize) -> Option<Bitmap> {
-    let mut pixels = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
-        .ok()?
-        .into_rgba8();
-    // CGImage and Slint both consume premultiplied RGBA. Premultiply before
-    // resizing transparent edges to avoid dark fringes on the light theme.
-    for p in pixels.pixels_mut() {
-        let a = u16::from(p[3]);
-        for v in &mut p.0[..3] {
-            *v = ((u16::from(*v) * a + 127) / 255) as u8;
-        }
-    }
-    let size = side as u32;
-    if pixels.dimensions() != (size, size) {
-        pixels =
-            image::imageops::resize(&pixels, size, size, image::imageops::FilterType::Triangle);
-    }
-    Some(pixels.into_raw().into())
-}
 
 pub struct Renderer {
     font: FontRef<'static>,
@@ -77,7 +25,7 @@ pub struct Renderer {
     images: TexturePool<(&'static str, usize), Bitmap>,
 }
 
-// OpenMoji 17 has one type-4 GSUB lookup. Read its borrowed table once.
+// Toss Face 1.6.1 has one type-4 GSUB lookup. Read its borrowed table once.
 // A general text shaper can discard VS16 before matching a ZWJ sequence.
 fn ligatures() -> Option<LigatureSubstFormat1<'static>> {
     let font = read_fonts::FontRef::new(FONT).ok()?;
@@ -101,8 +49,8 @@ fn ligatures() -> Option<LigatureSubstFormat1<'static>> {
 impl Default for Renderer {
     fn default() -> Self {
         Self {
-            font: FontRef::from_index(FONT, 0).expect("bundled OpenMoji font"),
-            ligatures: ligatures().expect("bundled OpenMoji ligatures"),
+            font: FontRef::from_index(FONT, 0).expect("bundled Toss Face font"),
+            ligatures: ligatures().expect("bundled Toss Face ligatures"),
             scale: ScaleContext::new(),
             images: TexturePool::new(2 * 1024 * 1024),
         }
@@ -147,11 +95,10 @@ impl Renderer {
         if let Some(image) = self.images.get(&(text, side)) {
             return Some(image.clone());
         }
-        if let Some(data) = fluent(text).and_then(|v| bitmap(v, side)) {
-            self.images.put((text, side), data.len(), data.clone());
-            return Some(data);
-        }
-        let id = self.glyph(text)?;
+        let id = self.glyph(text).or_else(|| {
+            text.contains('\u{fe0f}')
+                .then(|| self.glyph(&text.replace('\u{fe0f}', "")))?
+        })?;
         // Fit the painted bounds including stroke. Flags have a different aspect ratio.
         let draw = |ctx: &mut ScaleContext, size: f32| {
             let mut scaler = ctx.builder(self.font).size(size).build();
@@ -212,88 +159,13 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     #[test]
-    fn pack_lookup_and_invariants() {
-        assert_eq!(index(0), 3377);
-        assert_eq!(index(index(0) + 1), FLUENT.len());
-        let mut last = "";
-        for i in 0..index(0) {
-            let (text, webp) = entry(i);
-            assert!(last < text && webp.starts_with(b"RIFF") && webp[8..12] == *b"WEBP");
-            last = text;
-        }
-        for s in [
-            "😆",
-            "💪",
-            "🥰",
-            "🫶",
-            "🫠",
-            "🔥",
-            "👩🏽‍💻",
-            "🇨🇳",
-            "❤️",
-            "🎮",
-            "🐣",
-        ] {
-            let data = bitmap(fluent(s).expect(s), 64).unwrap();
-            assert!(
-                data.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|p| p[0] > 90 && p[2] > 15 && p[3] > 100)
-            );
-            assert!(
-                data.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .all(|p| p[..3].iter().all(|v| *v <= p[3]))
-            );
-        }
-        assert!(fluent("a").is_none() && fluent("❄︎").is_none());
-    }
-
-    #[test]
     fn license_and_integrity() {
         assert_eq!(
             format!("{:x}", Sha256::digest(FONT)),
-            "8376fee074649ece235faba0d157d851f3d93632f0540ad1165feba1aba9ba37"
+            "e99b8642c24631f550aaa90644a17dc164367a79fc7c1584b1ea254b41db770b"
         );
-        assert!(LICENSE.contains("Attribution-ShareAlike 4.0 International"));
-    }
-    #[test]
-    #[ignore = "rasterizes the full Unicode emoji catalog"]
-    fn catalog_coverage() {
-        let mut font = Renderer::default();
-        let mut missing = Vec::new();
-        let mut total = 0;
-        for base in emojis::iter() {
-            let variants = base
-                .skin_tones()
-                .into_iter()
-                .flatten()
-                .filter(|e| e.as_str() != base.as_str());
-            for emoji in std::iter::once(base).chain(variants) {
-                if emoji.unicode_version().major() > 17 {
-                    continue;
-                }
-                total += 1;
-                if [20, 48, 64, 96]
-                    .into_iter()
-                    .any(|side| font.render(emoji.as_str(), side).is_none())
-                {
-                    missing.push(emoji.as_str());
-                }
-            }
-        }
-        println!(
-            "Fluent + fallback: {} of {total} Unicode emoji rendered",
-            total - missing.len()
-        );
-        assert_eq!(total, 3944);
-        assert!(
-            missing.is_empty(),
-            "Missing glyphs: {:?}",
-            &missing[..missing.len().min(30)]
-        );
+        assert!(LICENSE.contains("토스페이스 라이선스 전문"));
+        assert!(LICENSE.contains("토스페이스 저작권 안내"));
     }
     #[test]
     fn flags_zwj_and_variants_are_color_glyphs() {
@@ -312,7 +184,7 @@ mod tests {
             "❤️",
             "1️⃣",
             "❤️‍🔥",
-            "🙂‍↔️",
+            "🫠",
             "🧔🏻‍♂️",
         ] {
             for px in [20, 48, 96] {

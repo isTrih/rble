@@ -65,6 +65,10 @@
 		E3E2E00DC43365C7160B6176 /* Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADBB159BD4315968AD6CB489 /* Transport.swift */; };
 		EC7707723B86E9421AF79D8F /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A1D6AA7C769BAEB4568E9782 /* LICENSE */; };
 		FBF95F9D207916D7BD0C5A9C /* RbleWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 25584D41BFD467F78F9C7878 /* RbleWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9AE547CE517848D7912BCF01 /* TossFaceFontMac.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D69B6B58821A450EC2ACCF01 /* TossFaceFontMac.ttf */; };
+		9AE547CE517848D7912BDF01 /* TossFaceFontMac.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D69B6B58821A450EC2ACCF01 /* TossFaceFontMac.ttf */; };
+		9AE547CE517848D7912BCF02 /* TossFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = D69B6B58821A450EC2ACCF02 /* TossFace.swift */; };
+		9AE547CE517848D7912BDF02 /* TossFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = D69B6B58821A450EC2ACCF02 /* TossFace.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -138,7 +142,7 @@
 		3A59F44E31323E22108C42E4 /* LiveCall.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveCall.swift; sourceTree = "<group>"; };
 		3EDAC571BDBE7F87CA8A1927 /* Components.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		4751A551A04FC7D0A9D490D5 /* SignIn.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SignIn.swift; sourceTree = "<group>"; };
-		5016C2CC18F0924EE7FE1963 /* LICENSE.txt */ = {isa = PBXFileReference; includeInIndex = 1; name = LICENSE.txt; path = ../assets/openmoji/LICENSE.txt; sourceTree = "<group>"; };
+		5016C2CC18F0924EE7FE1963 /* LICENSE.txt */ = {isa = PBXFileReference; includeInIndex = 1; name = LICENSE.txt; path = ../assets/tossface/LICENSE.txt; sourceTree = "<group>"; };
 		52A2B0BFBC7B818FF78615CF /* build-core.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = "build-core.sh"; sourceTree = "<group>"; };
 		64DAD77C508FFBB6B4FCDC72 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		796A577470F694CEA1391357 /* Rble.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Rble.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -153,7 +157,7 @@
 		BBC8B1B8431C4BCA1CC170EF /* DebugChecks.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DebugChecks.swift; sourceTree = "<group>"; };
 		BFF76F63FA9551CFF8A1273F /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C8C08F391FE32791F5AC1EB3 /* AudioSession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioSession.swift; sourceTree = "<group>"; };
-		C91BBADB2E7727793B902537 /* README.md */ = {isa = PBXFileReference; includeInIndex = 1; name = README.md; path = ../assets/openmoji/README.md; sourceTree = "<group>"; };
+		C91BBADB2E7727793B902537 /* README.md */ = {isa = PBXFileReference; includeInIndex = 1; name = README.md; path = ../assets/tossface/README.md; sourceTree = "<group>"; };
 		CFC1285EE1CC07E3F1F18527 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D294D8C798E68E075580C6F7 /* Rble.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; name = Rble.h; path = ../desktop/include/Rble.h; sourceTree = "<group>"; };
 		D65EB8DD134BFD19A774629C /* Lounge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Lounge.swift; sourceTree = "<group>"; };
@@ -171,6 +175,8 @@
 		CD01E30D9E2AF875062E3F01 /* build-core.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = "build-core.sh"; sourceTree = "<group>"; };
 		DAC80293D647D2C09CA8137A /* WatchCall.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WatchCall.swift; sourceTree = "<group>"; };
 		EA95A79101DB62223C879645 /* WatchApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WatchApp.swift; sourceTree = "<group>"; };
+		D69B6B58821A450EC2ACCF01 /* TossFaceFontMac.ttf */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = file; name = TossFaceFontMac.ttf; path = ../assets/tossface/TossFaceFontMac.ttf; sourceTree = "<group>"; };
+		D69B6B58821A450EC2ACCF02 /* TossFace.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TossFace.swift; path = ../assets/TossFace.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -310,6 +316,8 @@
 				9CBFA7AFF4EF69C933E60290 /* PrivacyInfo.xcprivacy */,
 				A1D6AA7C769BAEB4568E9782 /* LICENSE */,
 				5016C2CC18F0924EE7FE1963 /* LICENSE.txt */,
+				D69B6B58821A450EC2ACCF01 /* TossFaceFontMac.ttf */,
+				D69B6B58821A450EC2ACCF02 /* TossFace.swift */,
 				C91BBADB2E7727793B902537 /* README.md */,
 				2D5F90C6A0BC1828619AE00F /* Info.plist */,
 				52A2B0BFBC7B818FF78615CF /* build-core.sh */,
@@ -426,6 +434,7 @@
 			files = (
 				1122FE529DC4DBB11A07517A /* Assets.xcassets in Resources */,
 				5D1B7FA62BB3397333036615 /* DeviceMarks.xcassets in Resources */,
+				9AE547CE517848D7912BCF01 /* TossFaceFontMac.ttf in Resources */,
 				BDD759C33A3A608D4C72A79E /* PrivacyInfo.xcprivacy in Resources */,
 				EC7707723B86E9421AF79D8F /* LICENSE in Resources */,
 			);
@@ -444,6 +453,7 @@
 			files = (
 				7932824C73F0375D8868BDDB /* Assets.xcassets in Resources */,
 				5D1B7FA62BB3397333036614 /* DeviceMarks.xcassets in Resources */,
+				9AE547CE517848D7912BDF01 /* TossFaceFontMac.ttf in Resources */,
 				C227DC717743EDB042614563 /* PrivacyInfo.xcprivacy in Resources */,
 				040D804305D099ACD4CAB6CA /* LICENSE in Resources */,
 				3A9E2FAC7BDFFEC338FFBD99 /* LICENSE.txt in Resources */,
@@ -505,6 +515,7 @@
 				88E473D5D16CA1F6F956AFF7 /* Community.swift in Sources */,
 				D8BC41739C4275B9B51405A1 /* Identity.swift in Sources */,
 				5D1B7FA62BB3397333036613 /* DeviceMark.swift in Sources */,
+				9AE547CE517848D7912BCF02 /* TossFace.swift in Sources */,
 				E3E2E00DC43365C7160B6176 /* Transport.swift in Sources */,
 				BD4F604814BFC1CAC246BC67 /* WatchApp.swift in Sources */,
 				9E001F0537BC2C722CD6CDAC /* WatchCall.swift in Sources */,
@@ -546,6 +557,7 @@
 				1A33C41D4584A8B2CD7F2760 /* Conversation.swift in Sources */,
 				950DF786C769FC8249241D60 /* InlinePlayer.swift in Sources */,
 				5D1B7FA62BB3397333036612 /* DeviceMark.swift in Sources */,
+				9AE547CE517848D7912BDF02 /* TossFace.swift in Sources */,
 				8E2BAC6F90296E202CB6D7B6 /* Settings.swift in Sources */,
 				4565568991609D33FC81FC7C /* ChannelAdmin.swift in Sources */,
 				642F332EB6DC121FF928078B /* DebugChecks.swift in Sources */,
@@ -586,7 +598,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ../watch/Info.plist;
@@ -620,7 +632,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -737,7 +749,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ../watch/Info.plist;
@@ -828,7 +840,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -882,7 +894,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;
@@ -909,7 +921,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceActivity/Info.plist;

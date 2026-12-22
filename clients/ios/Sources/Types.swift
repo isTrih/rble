@@ -20,7 +20,20 @@ struct ServerTheme: Decodable, Equatable {
     var motion: ThemeMotion?
 }
 
+struct PublicCard: Decodable, Identifiable {
+    struct Location: Decodable { let label: String }
+    let id: Int64
+    let nickname: String
+    let level: Int64
+    let away: Bool?
+    let location: Location?
+    let avatarAssetId: Int64?
+    let equipment: Equipment?
+    let clientVersion: String?
+}
+
 struct Account: Decodable, Identifiable {
+    var away: Bool? = nil
     let id: Int64
     let avatarAssetId: Int64?
     let equipment: Equipment?
@@ -114,8 +127,10 @@ struct Portrait: Decodable {
 
 struct Place: Decodable {
     let peerId: Int64?
+    var peerAway: Bool? = nil
     let portrait: Portrait?
     struct Occupant: Decodable, Identifiable {
+        var away: Bool? = nil
         let id: Int64
         let nickname: String
         let portrait: Portrait?
@@ -444,6 +459,7 @@ struct MessageMatch: Decodable {
 // kinds are forward-compatible. Any malformed known event fails the entire read.
 enum NativeEvent: Decodable {
     case ready(String, Bool), busy(Bool), account(Account), signedOut
+    case memberCard(UInt32, PublicCard?)
     case appearance(ServerTheme)
     case connectionCheck(ConnectionReport), soundCheck(UInt32, SoundProgress)
     case quality(VoiceQuality)
@@ -463,7 +479,7 @@ enum NativeEvent: Decodable {
     case connectivity(Bool), notice(String, Bool), passwordReset(String), unknown
 
     enum Key: String, CodingKey {
-        case path, enabled, action, theme, target, origin, result, reading, follow
+        case card, path, enabled, action, theme, target, origin, result, reading, follow
         case type, active, host, resumable, user, items, userId, cursor, more, equipped, phase, room, state, options
         case directory, channel, destination, snapshot, sessions, success, nonce, online, message, request, event
     }
@@ -477,6 +493,7 @@ enum NativeEvent: Decodable {
         case "busy": try .busy(value(.active))
         case "password_reset": try .passwordReset(value(.message))
         case "account": try .account(value(.user))
+        case "member_card": try .memberCard(value(.request), c.decodeIfPresent(PublicCard.self, forKey: .card))
         case "profile_result": try .profileResult(ProfileResult(from: decoder))
         case "appearance": try .appearance(value(.theme))
         case "signed_out": .signedOut

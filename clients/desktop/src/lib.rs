@@ -11,6 +11,7 @@ mod diagnostics;
 pub use checks::CheckLine;
 pub use community::{Choice, Place, excerpts};
 pub use diagnostics::{DebugAction, Memory, memory};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod emoji;
 #[cfg(target_vendor = "apple")]
 mod ffi;
@@ -112,6 +113,13 @@ pub enum Command {
         password: String,
     },
     Logout,
+    Away {
+        away: bool,
+    },
+    MemberCard {
+        request: u32,
+        member: i64,
+    },
     Profile {
         #[serde(default)]
         request: u32,
@@ -229,6 +237,10 @@ pub enum Command {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    MemberCard {
+        request: u32,
+        card: Option<Box<MemberCard>>,
+    },
     ProfileResult {
         request: u32,
         success: bool,
@@ -526,12 +538,13 @@ impl Desktop {
         config: Configuration,
         send: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Self> {
-        Self::start_with_cache(config, None, send)
+        Self::start_with_cache(config, None, 0, send)
     }
 
-    fn start_with_cache(
+    pub fn start_with_cache(
         config: Configuration,
         media_directory: Option<PathBuf>,
+        build: u32,
         send: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Self> {
         let media_root = if config.loopback_ca.is_some() {
@@ -583,6 +596,7 @@ impl Desktop {
                         session::Workers {
                             voice: voice_rt.handle(),
                             trace: samples,
+                            build,
                             media_root,
                         },
                     ))

@@ -58,57 +58,6 @@ struct Notice: View {
     }
 }
 
-enum Glyphs {
-    private static let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.totalCostLimit = 4 * 1024 * 1024
-        return c
-    }()
-
-    static func clear() {
-        cache.removeAllObjects()
-        ThemeArtwork.clear()
-        rble_discard_images()
-    }
-
-    static func image(_ text: String) -> UIImage? {
-        let key = text as NSString
-        if let image = cache.object(forKey: key) { return image }
-        let side = 64
-        var data = Data(count: side * side * 4)
-        let bytes = Array(text.utf8)
-        let rendered = data.withUnsafeMutableBytes { buffer -> Bool in
-            guard let address = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
-            return rble_emoji(bytes, bytes.count, side, address, buffer.count)
-        }
-        guard rendered, let provider = CGDataProvider(data: data as CFData),
-              let frame = CGImage(width: side, height: side, bitsPerComponent: 8,
-                                  bitsPerPixel: 32, bytesPerRow: side * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
-        let result = UIImage(cgImage: frame, scale: 3, orientation: .up).withRenderingMode(.alwaysOriginal)
-        cache.setObject(result, forKey: key, cost: data.count)
-        return result
-    }
-
-    static func label(_ value: String) -> Text {
-        var result = Text("")
-        var pending = ""
-        for ch in value {
-            if ch.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }),
-               let image = image(String(ch)) {
-                // Inline image attachments sit on the baseline by default.
-                // Centre the visible artwork with the adjacent letterforms.
-                let glyph = Text(Image(uiImage: image)).baselineOffset(-image.size.height * 0.20)
-                result = Text("\(result)\(pending)\(glyph)")
-                pending = ""
-            } else { pending.append(ch) }
-        }
-        return Text("\(result)\(pending)")
-    }
-}
-
 struct Nameplate: View {
     let equipment: Equipment?
     var body: some View {
@@ -145,15 +94,14 @@ struct Avatar: View {
     var equipment: Equipment?
     var recipient: Int64?
     var onOpen: (() -> Void)?
+    @State private var showingCard = false
     @Environment(Model.self) private var model
 
     var body: some View {
         if let recipient, recipient > 0, recipient != model.account?.id {
-            Button {
-                onOpen?()
-                model.recipients.start(recipient)
-            } label: { image.contentShape(Circle()) }
-            .buttonStyle(.plain).accessibilityLabel("与\(name)私聊")
+            Button { showingCard = true } label: { image.contentShape(Circle()) }
+                .buttonStyle(.plain).accessibilityLabel("查看\(name)的资料")
+                .sheet(isPresented: $showingCard) { MemberCardSheet(id: recipient, onOpen: onOpen) }
         } else { image }
     }
 
@@ -216,11 +164,8 @@ struct About: View {
                     }
                 }
                 Section("致谢") {
-                    if let url = URL(string: "https://github.com/microsoft/fluentui-emoji") {
-                        Link("Fluent Emoji · MIT", destination: url)
-                    }
-                    if let url = URL(string: "https://openmoji.org/") {
-                        Link("OpenMoji · CC BY-SA 4.0", destination: url)
+                    if let url = URL(string: "https://toss.im/tossface/copyright") {
+                        Link("Toss Face · Toss Team", destination: url)
                     }
                     Text("IP 地址位置数据由纯真 CZ88 提供支持").font(.footnote)
                     NavigationLink("开源许可") { Licenses() }
@@ -246,5 +191,114 @@ private struct Licenses: View {
                 return try? String(contentsOf: url, encoding: .utf8)
             }.joined(separator: "\n\n")
         }
+    }
+}
+
+struct AwayTag: View {
+    var body: some View {
+        Text("暂离").font(.caption2.bold()).fixedSize()
+            .foregroundStyle(Color(red: 0.51, green: 0.26, blue: 0))
+            .padding(.vertical, 3).padding(.horizontal, 6)
+            .background(Color(red: 1, green: 0.93, blue: 0.74), in: .capsule)
+    }
+}
+
+struct AwayButton: View {
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        let away = model.account?.away == true
+        Button { model.toggleAway() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: away ? "checkmark.circle.fill" : "moon.fill")
+                Text(away ? "我回来了" : "暂离").fixedSize()
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(away ? Color.white : Color(red: 0.51, green: 0.26, blue: 0))
+            .padding(.horizontal, 11).frame(minHeight: 31)
+            .background(away ? Color.leaf : Color(red: 1, green: 0.93, blue: 0.74), in: .capsule)
+        }
+        .buttonStyle(.plain).disabled(model.changingStatus)
+    }
+}
+
+struct MemberCardSheet: View {
+    @Environment(Model.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let id: Int64
+    var onOpen: (() -> Void)?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let card = model.memberCard, card.id == id {
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            profile(card)
+                            if card.id != model.account?.id {
+                                Button {
+                                    dismiss()
+                                    onOpen?()
+                                    model.recipients.start(id)
+                                } label: {
+                                    Label("私聊", systemImage: "bubble.left.and.bubble.right.fill")
+                                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.recipients.pending != nil)
+                            }
+                        }.padding()
+                    }
+                } else if model.loadingCard {
+                    ProgressView("正在获取资料")
+                } else {
+                    ContentUnavailableView {
+                        Label("暂时无法查看该成员", systemImage: "person.crop.circle.badge.questionmark")
+                    } actions: {
+                        Button("重试") { model.fetchCard(id) }
+                    }
+                }
+            }
+            .navigationTitle("成员资料").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .presentationDetents([.height(370), .large])
+        .presentationDragIndicator(.visible)
+        .onAppear { model.fetchCard(id) }
+        .emojiText()
+    }
+
+    private func profile(_ card: PublicCard) -> some View {
+        let art = card.equipment?.profileBackground?.first
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 15) {
+                Avatar(name: card.nickname, size: 62, asset: card.avatarAssetId, equipment: card.equipment)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Glyphs.label(card.nickname).font(.title3.bold()).lineLimit(1)
+                        if card.away == true { AwayTag() }
+                    }
+                    Text("Lv.\(card.level)").font(.subheadline)
+                }
+            }
+            Nameplate(equipment: card.equipment)
+            if let version = card.clientVersion {
+                HStack(spacing: 7) {
+                    DeviceMark(version: version)
+                    Text(verbatim: version).monospacedDigit()
+                }
+            }
+            if let location = card.location { Glyphs.label(location.label) }
+        }
+        .font(.subheadline).padding(20)
+        .frame(maxWidth: .infinity, minHeight: 172, alignment: .leading)
+        .foregroundStyle(Color.titleInk(art?.color) ?? .primary)
+        .background {
+            DecorationReader(key: art?.art) { skin in
+                if let skin { ArtworkView(art: skin.base, cover: true) }
+                else { Color.softIris }
+            }
+        }
+        .clipShape(.rect(cornerRadius: 21))
     }
 }

@@ -15,6 +15,7 @@ struct RbleWatchApp: App {
                 }
             }
             .environment(store)
+            .emojiText()
             .sheet(isPresented: Binding(get: { store.call.showingControls && store.call.room != nil },
                                         set: { store.call.showingControls = $0 })) {
                 if let room = store.call.room {
@@ -88,11 +89,18 @@ private struct Inbox: View {
     @State private var filter = ""
     @State private var unreadOnly = false
     @State private var confirm = false
+    @State private var selectedMember: WatchMember?
+    @State private var direct: Room?
     let profile: WatchProfile
 
     var body: some View {
         NavigationStack {
             List {
+                Button {
+                    Task { await store.toggleAway() }
+                } label: {
+                    Label(profile.away == true ? "我回来了" : "暂离", systemImage: profile.away == true ? "checkmark.circle.fill" : "moon.fill")
+                }.tint(profile.away == true ? .green : .orange).disabled(store.changingStatus)
                 if let room = store.call.room {
                     Button { store.call.showingControls = true } label: {
                         Label(room.title, systemImage: "waveform.circle.fill").foregroundStyle(.mint)
@@ -109,8 +117,12 @@ private struct Inbox: View {
                     }
                     if entries.count > 5 || !filter.isEmpty { TextField("查找会话", text: $filter).autocorrectionDisabled() }
                     if rooms.isEmpty { Text(!filter.isEmpty ? "没有匹配的会话" : unreadOnly ? "没有未读消息" : "暂无可见频道").font(.footnote) }
-                    ForEach(rooms, id: \.instance) { room in
+                    ForEach(Array(rooms.enumerated()), id: \.element.instance) { index, room in
                         let preview = directory.preview(room)
+                        let section = directory.section(room)
+                        if index == 0 || section != directory.section(rooms[index - 1]) {
+                            Text(section).font(.caption.bold()).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                        }
                         NavigationLink { Conversation(room: room) } label: {
                             HStack(spacing: 7) {
                                 ZStack {
@@ -118,13 +130,18 @@ private struct Inbox: View {
                                     if room.mode == "direct" {
                                         WatchAvatar(name: room.title, face: preview?.portrait?.key,
                                                     frame: preview?.portrait?.equipment?.frame, side: 30)
+                                            .contentShape(Circle())
+                                            .highPriorityGesture(TapGesture().onEnded {
+                                                if let id = preview?.peerId { selectedMember = WatchMember(id: id) }
+                                            })
                                     } else if room.avatar.isEmpty { Image(systemName: room.symbol).foregroundStyle(.white) }
                                     else { Text(room.avatar) }
                                 }.frame(width: 30, height: 30)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(room.title).font(.headline).lineLimit(1)
+                                    Glyphs.label(room.title).font(.headline).lineLimit(1)
                                     if let preview {
                                         HStack(spacing: 4) {
+                                            if preview.peerAway == true { Text("暂离").fontWeight(.bold).foregroundStyle(.yellow) }
                                             if !preview.members.isEmpty {
                                                 Label("\(preview.members.count)", systemImage: "waveform").foregroundStyle(.mint)
                                             }
@@ -148,6 +165,8 @@ private struct Inbox: View {
                     Button("退出登录", role: .destructive) { confirm = true }
                 }
             }
+            .sheet(item: $selectedMember) { member in WatchMemberSheet(member: member) { direct = $0 } }
+            .navigationDestination(item: $direct) { Conversation(room: $0) }
             .navigationTitle(unreadOnly ? "未读" : "会话")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -191,7 +210,7 @@ private struct CallPanel: View {
         let call = store.call
         ScrollView {
             VStack(spacing: 7) {
-                Text(room.title).font(.headline).lineLimit(2).multilineTextAlignment(.center)
+                Glyphs.label(room.title).font(.headline).lineLimit(2).multilineTextAlignment(.center)
                 HStack(spacing: 6) {
                     if let started = call.started {
                         Image(systemName: "waveform").foregroundStyle(.mint)
@@ -515,15 +534,11 @@ private struct Conversation: View {
     @State private var latestVisible = false
     @State private var showMembers = false
     @State private var direct: Room?
-    @State private var opening = false
+    @State private var selectedMember: WatchMember?
 
     private func open(_ id: Int64) {
-        guard !opening, preview?.peerId != id, store.profile?.id != id else { return }
-        opening = true
-        Task {
-            direct = await store.direct(id)
-            opening = false
-        }
+        guard id > 0, store.profile?.id != id else { return }
+        selectedMember = WatchMember(id: id)
     }
     @State private var unread = 0
     @State private var readThrough: Int64 = 0
@@ -602,9 +617,12 @@ private struct Conversation: View {
                                                 frame: member.portrait?.equipment?.frame, side: 26)
                                         .frame(width: 32, height: 34).contentShape(Rectangle())
                                 }.buttonStyle(.plain).disabled(member.id == store.profile?.id)
-                                    .accessibilityLabel("与\(member.nickname)私聊")
+                                    .accessibilityLabel("查看\(member.nickname)的资料")
                                 DeviceMark(member.platform)
-                                Text(verbatim: member.nickname).lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Glyphs.label(member.nickname).lineLimit(1)
+                                    if member.away == true { Text("暂离").font(.caption2.bold()).foregroundStyle(.yellow) }
+                                }
                                 if member.managedMute != nil, member.id != store.profile?.id {
                                     MuteParticipant(room: room, member: member)
                                     NavigationLink { ParticipantActions(room: room, member: member) } label: {
@@ -625,8 +643,8 @@ private struct Conversation: View {
                     ForEach(page.topics) { entry in
                         NavigationLink { Conversation(room: room, topic: entry) } label: {
                             VStack(alignment: .leading) {
-                                Text(entry.title).font(.headline)
-                                Text(entry.summary).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                                Glyphs.label(entry.title).font(.headline)
+                                Glyphs.label(entry.summary).font(.caption).lineLimit(2).foregroundStyle(.secondary)
                                 Text("\(entry.replies) 条回复").font(.caption2).foregroundStyle(.mint)
                             }
                         }
@@ -649,7 +667,7 @@ private struct Conversation: View {
                     if rows.isEmpty && page.topics.isEmpty { Text(forum ? "还没有话题" : "还没有消息").font(.footnote) }
                 }
                 if canSpeak {
-                    TextField(topic == nil ? "发消息" : "回复", text: $draft)
+                    TextField(topic == nil ? "发消息" : "回复", text: $draft).emojiText()
                         .onSubmit { Task { await send(draft) } }.disabled(sending)
                     if !draft.isEmpty {
                         Button("发送") { Task { await send(draft) } }.disabled(sending).tint(.indigo)
@@ -696,6 +714,9 @@ private struct Conversation: View {
                 }
             }
             .navigationDestination(item: $direct) { Conversation(room: $0) }
+            .sheet(item: $selectedMember) { member in
+                WatchMemberSheet(member: member) { if $0.instance != room.instance { direct = $0 } }
+            }
             .navigationTitle(topic?.title ?? room.title)
             .task(id: phase) {
                 guard phase == .active else { return }

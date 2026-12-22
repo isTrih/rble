@@ -9,7 +9,7 @@ const build=readFileSync(join(here,"build-number.txt"),"utf8").trim();
 if(!/^\d+\.\d+\.\d+$/.test(version)||!/^\d+$/.test(build)) throw Error("Invalid version");
 const folder=process.argv[2]?resolve(process.argv[2]):resolve(here,"../../build/slint/windows-x64");
 const product=join(folder,"Rble");
-const files=["Rble.exe",...["LICENSE","OpenMoji-License.txt","OpenMoji-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Notices/"+f)];
+const files=["Rble.exe",...["LICENSE","TossFace-License.txt","TossFace-Credits.md","Lucide-License.txt","Third-Party.txt"].map(f=>"Notices/"+f)];
 const loader=join(product,webViewLoader);
 const dynamic=existsSync(loader);
 if(dynamic) files.push(webViewLoader);

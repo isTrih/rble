@@ -21,8 +21,14 @@ const DEFAULT: &str = "nowar";
 const DB_ERROR: &str = "无法保存本机偏好，请检查磁盘空间。";
 const LOAD_ERROR: &str = "字体不可用，请选择其他字体。";
 
+fn default_transparency() -> i32 {
+    35
+}
+
 #[derive(Serialize, Deserialize)]
 struct Layout {
+    #[serde(default = "default_transparency")]
+    transparency: i32,
     dock: i32,
     channels: i32,
     people: i32,
@@ -31,6 +37,7 @@ struct Layout {
 }
 impl Layout {
     fn apply(self, ui: &State) {
+        ui.set_overlay_transparency(self.transparency.clamp(0, 85));
         ui.set_dock_width(self.dock.clamp(60, 208));
         ui.set_channels_width(self.channels.clamp(230, 424));
         ui.set_people_width(self.people.clamp(238, 426));
@@ -39,6 +46,7 @@ impl Layout {
     }
     fn save(ui: &State, file: &Path) -> Result<()> {
         let layout = Self {
+            transparency: ui.get_overlay_transparency(),
             dock: ui.get_dock_width(),
             channels: ui.get_channels_width(),
             people: ui.get_people_width(),
@@ -402,6 +410,26 @@ fn action(kind: &str, value: &str) {
 }
 
 pub fn install(app: &MainWindow, login: &LoginWindow, overlay: &VoiceWindow, directory: &Path) {
+    // Text, styled text and editable fields all shape against this collection.
+    // Keep the platform emoji faces at the end for newer Unicode sequences.
+    {
+        let mut fonts = shared_collection();
+        let source = fontique::Blob::new(Arc::new(rble_desktop::emoji::FONT));
+        if let Some((id, _)) = fonts.register_fonts(source, None).first() {
+            for family in [
+                fontique::GenericFamily::Emoji,
+                fontique::GenericFamily::SansSerif,
+            ] {
+                let existing: Vec<_> = fonts.generic_families(family).filter(|v| v != id).collect();
+                let chain = if family == fontique::GenericFamily::Emoji {
+                    std::iter::once(*id).chain(existing).collect::<Vec<_>>()
+                } else {
+                    existing.into_iter().chain(std::iter::once(*id)).collect()
+                };
+                fonts.set_generic_families(family, chain.into_iter());
+            }
+        }
+    }
     let ui = app.global::<State>();
     let mut book = Book {
         app: app.as_weak(),
@@ -437,6 +465,18 @@ pub fn install(app: &MainWindow, login: &LoginWindow, overlay: &VoiceWindow, dir
     }
     book.display(&ui);
     BOOK.with_borrow_mut(|slot| *slot = Some(book));
+    overlay.set_idle_opacity(100 - ui.get_overlay_transparency());
+    ui.on_adjust_transparency(|v| {
+        with_book(|book, ui| {
+            let v = v.clamp(0, 85);
+            ui.set_overlay_transparency(v);
+            if let Some(panel) = book.overlay.upgrade() {
+                panel.set_idle_opacity(100 - v);
+                #[cfg(windows)]
+                crate::presentation::apply_panel_alpha(&panel);
+            }
+        })
+    });
     ui.on_save_layout(|| {
         with_book(|book, ui| {
             if let Err(e) = Layout::save(ui, &book.file) {

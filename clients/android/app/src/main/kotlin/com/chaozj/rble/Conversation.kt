@@ -1,10 +1,6 @@
 package com.chaozj.rble
 
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.LruCache
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -12,13 +8,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.unit.em
-import android.icu.lang.UCharacter
-import android.icu.lang.UProperty
-import android.icu.text.BreakIterator
 import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.text.KeyboardActions
@@ -66,46 +55,10 @@ internal fun safeLink(value: String) = value.length <= 2048 && value.none { it.i
     uri.scheme in listOf("https", "http") && uri.userInfo == null && !uri.host.isNullOrEmpty()
 }.getOrDefault(false)
 
-private object GlyphCache : LruCache<String, Bitmap>(2 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
-    override fun create(key: String) = Native.emoji(key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-}
-
 @Composable
 internal fun ChannelGlyph(text: String) {
-    val image = remember(text) { GlyphCache[text]?.asImageBitmap() }
-    if (image == null) Text(text, fontFamily = LocalEmojiFont.current, fontSize = 22.sp)
-    else Image(image, text, Modifier.size(26.dp))
-}
-
-private fun AnnotatedString.Builder.appendEmoji(
-    text: String, font: FontFamily, icons: MutableMap<String, InlineTextContent>,
-) {
-    val iterator = BreakIterator.getCharacterInstance()
-    iterator.setText(text)
-    var start = iterator.first()
-    while (true) {
-        val end = iterator.next()
-        if (end == BreakIterator.DONE) break
-        val cp = text.codePointAt(start)
-        val emoji = UCharacter.hasBinaryProperty(cp, UProperty.EMOJI_PRESENTATION) ||
-            UCharacter.hasBinaryProperty(cp, UProperty.EXTENDED_PICTOGRAPHIC) ||
-            (end - start > 1 && text[start + 1] == '\uFE0F')
-        if (!emoji) append(text, start, end) else {
-            val cluster = text.substring(start, end)
-            if (cluster !in icons && icons.size < 48) {
-                GlyphCache[cluster]?.let { bitmap ->
-                    val picture = bitmap.asImageBitmap()
-                    icons[cluster] = InlineTextContent(Placeholder(1.18.em, 1.18.em, PlaceholderVerticalAlign.TextCenter)) {
-                        Image(picture, contentDescription = null, Modifier.fillMaxSize())
-                    }
-                }
-            }
-            if (cluster in icons) appendInlineContent(cluster, cluster)
-            else withStyle(SpanStyle(fontFamily = font)) { append(text, start, end) }
-        }
-        start = end
-    }
+    val face = LocalEmojiFont.current
+    Text(remember(text, face) { buildAnnotatedString { appendEmoji(AnnotatedString(text), face) } }, fontSize = 22.sp)
 }
 
 @Composable
@@ -114,8 +67,7 @@ private fun RichText(message: Message, skin: Decoration?) {
     val palette = colors
     val context = LocalContext.current
     var pending by remember(message) { mutableStateOf<String?>(null) }
-    val (rich, icons) = remember(message, font, palette, skin?.ink, skin?.link) {
-        val inline = mutableMapOf<String, InlineTextContent>()
+    val rich = remember(message, font, palette, skin?.ink, skin?.link) {
         buildAnnotatedString {
             for (run in message.runs) {
                 val style = SpanStyle(
@@ -132,13 +84,13 @@ private fun RichText(message: Message, skin: Decoration?) {
                         TextLinkStyles(SpanStyle(color = skin?.link ?: Color(0xff005fac),
                             fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline)),
                         LinkInteractionListener { pending = run.url })) {
-                        appendEmoji(run.player?.label ?: run.text, font, inline)
-                    } else appendEmoji(run.text, font, inline)
+                        appendEmoji(AnnotatedString(run.player?.label ?: run.text), font)
+                    } else appendEmoji(AnnotatedString(run.text), font)
                 }
             }
-        } to inline
+        }
     }
-    if (rich.isNotEmpty()) Text(rich, inlineContent = icons, lineHeight = 24.sp, softWrap = true)
+    if (rich.isNotEmpty()) Text(rich, lineHeight = 24.sp, softWrap = true)
     message.runs.forEach { run -> run.player?.let { video -> key(video.src) { InlinePlayer(video) } } }
     pending?.let { target ->
         AlertDialog(
@@ -161,7 +113,7 @@ private fun RichText(message: Message, skin: Decoration?) {
         Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row {
-                    if (card.icon.isNotEmpty()) Text(card.icon + " ", fontFamily = font)
+                    if (card.icon.isNotEmpty()) ChannelGlyph(card.icon)
                     Text(card.title, fontWeight = FontWeight.SemiBold)
                 }
                 card.fields.forEach { (label, value) -> Small(label); Text(value) }
@@ -174,7 +126,7 @@ private fun RichText(message: Message, skin: Decoration?) {
 }
 
 @Composable
-internal fun DeviceMark(platform: String?) {
+internal fun DeviceMark(platform: String?, tint: Color = colors.onSurfaceVariant) {
     val (icon, name) = when (platform) {
         "windows" -> R.drawable.ic_device_windows to "Windows"
         "macos" -> R.drawable.ic_device_macos to "Mac"
@@ -183,7 +135,7 @@ internal fun DeviceMark(platform: String?) {
         "watchos" -> R.drawable.ic_device_watchos to "Apple Watch"
         else -> return
     }
-    Glyph(icon, name, 16, colors.onSurfaceVariant)
+    Glyph(icon, name, 16, tint)
 }
 
 @Composable
@@ -510,6 +462,7 @@ private fun ConversationHeader(
             Column(Modifier.weight(1f)) {
                 Text(if (pins) "频道置顶 · ${page.pins.size}" else page.topic?.title ?: lane?.name.orEmpty(),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                if (!pins && lane?.peerAway == true) AwayTag()
                 if (!pins && lane != null && !lane.direct) {
                     val count = if (active) state.room.people.size else lane.people.size
                     Text(when {

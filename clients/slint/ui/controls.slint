@@ -5,11 +5,12 @@ import { LineEdit } from "inputs.slint";
 
 export component DeviceMark inherits Rectangle {
     in property <string> platform;
+    in property <color> ink:#637895;
     width:16px;
     accessible-role:image;
     accessible-label:root.platform=="macos"?"Mac":root.platform=="ios"?"iOS":root.platform=="android"?"Android":root.platform=="watchos"?"Apple Watch":"Windows";
     Image {
-        width:16px;height:16px;image-fit:contain;colorize:#637895;
+        width:16px;height:16px;image-fit:contain;colorize:root.ink;
         source:root.platform=="macos"?@image-url("../../assets/DeviceMarks.xcassets/device-macos.imageset/macos.svg"):
             root.platform=="android"?@image-url("../../assets/DeviceMarks.xcassets/device-android.imageset/android.svg"):
             root.platform=="ios"?@image-url("../../assets/DeviceMarks.xcassets/device-ios.imageset/ios.svg"):
@@ -325,8 +326,8 @@ export component Avatar inherits Rectangle {
     }
     if !root.mine && root.target!="" && root.target!="0": TouchArea {
         mouse-cursor:pointer;
-        accessible-role:button;accessible-label:"发起私聊";
-        accessible-action-default=>{State.contact("member/"+root.target);}
-        clicked=>{State.contact("member/"+root.target);}
+        accessible-role:button;accessible-label:"查看成员资料";
+        accessible-action-default=>{State.contact("card/"+root.target);}
+        clicked=>{State.contact("card/"+root.target);}
     }
 }

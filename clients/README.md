@@ -200,4 +200,4 @@ Record original frame retention, combined PLC/FEC, device underruns and P50/P95/
 
 ## Notices
 
-Preserve [upstream licensing](../LICENSE), platform package notices and [Fluent Emoji credits](assets/fluent/README.md) and [OpenMoji credits](assets/openmoji/README.md). 3D glyphs are decoded individually with a bounded cache. The unmodified OpenMoji font provides a Unicode fallback. No global font installation is required. Desktop icons include [Lucide](assets/lucide/LICENSE.txt).
+Preserve [upstream licensing](../LICENSE), platform notices and [Toss Face attribution and terms](assets/tossface/README.md). Native text and the editor retain Unicode, with the original color font bundled locally. Unsupported sequences fall back to the platform. Desktop icons include [Lucide](assets/lucide/LICENSE.txt).

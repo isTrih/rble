@@ -16,6 +16,22 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
     private(set) var resetRevision = 0
     var resumable = false
     var account: Account?
+    private(set) var changingStatus = false
+    @ObservationIgnored private var cardRequest: UInt32 = 0
+    private(set) var memberCard: PublicCard?
+    private(set) var loadingCard = false
+
+    func toggleAway() {
+        guard let account, !changingStatus else { return }
+        changingStatus = send("away", ["away": account.away != true])
+    }
+
+    func fetchCard(_ id: Int64) {
+        guard account != nil, id > 0 else { return }
+        cardRequest &+= 1
+        memberCard = nil
+        loadingCard = send("member_card", ["request": cardRequest, "member": id])
+    }
     var theme = ServerTheme()
     var online = false
     var phase = "offline"
@@ -166,8 +182,9 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                     appropriateFor: nil, create: true)
                 .appending(path: "Rble", directoryHint: .isDirectory)
+            let build = UInt32(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
             let running = store.path.withCString { directory in
-                cache.path.withCString { rble_start_with_cache(directory, $0, receiveEvent) }
+                cache.path.withCString { rble_start_with_cache(directory, $0, build, receiveEvent) }
             }
             if !running {
                 error("语音内核启动失败。")
@@ -772,7 +789,12 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .appearance(let value):
             if account != nil && theme != value { theme = value }
         case .profileResult(let result): profileResult = result
+        case .memberCard(let id, let card):
+            guard id == cardRequest, account != nil else { return }
+            memberCard = card
+            loadingCard = false
         case .account(let user):
+            changingStatus = false
             if account == nil { MentionAlerts.enable() }
             if let old = account, old.permissions != user.permissions || old.roles != user.roles || old.id != user.id {
                 admin.reset()
@@ -787,6 +809,10 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
         case .files(let event): library.receive(event)
         case .media(let event): files.receive(event)
         case .signedOut:
+            changingStatus = false
+            cardRequest &+= 1
+            memberCard = nil
+            loadingCard = false
             pendingMention = nil
             MentionAlerts.clear()
             profileResult = nil
@@ -829,7 +855,7 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
             clearHistory()
             stopHardware()
             clearMessage()
-            rble_discard_images()
+            ThemeArtwork.clear()
         case .debug(let action, let enabled, let path):
             debugEnabled = enabled
             if action == "clear" { debugExport = nil }
@@ -952,7 +978,9 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
                 MentionAlerts.post(MentionLink(scope: MentionLink.scope(host, account.id),
                                                destination: destination, message: message), inCall: inCall)
             }
-        case .notice(let text, let isError): failed = isError; message = text
+        case .notice(let text, let isError):
+            if isError { changingStatus = false }
+            failed = isError; message = text
         case .unknown: break
         }
     }

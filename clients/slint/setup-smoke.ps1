@@ -16,7 +16,7 @@ if (-not (Test-Path $env:MAKENSIS)) {
 $stage = Join-Path $env:RUNNER_TEMP 'Rble installer test'
 New-Item -ItemType Directory "$stage\Rble\Notices" | Out-Null
 Copy-Item 'target\debug\rble.exe' "$stage\Rble\Rble.exe"
-foreach ($file in @('LICENSE','Lucide-License.txt','OpenMoji-Credits.md','OpenMoji-License.txt','Third-Party.txt')) {
+foreach ($file in @('LICENSE','Lucide-License.txt','TossFace-Credits.md','TossFace-License.txt','Third-Party.txt')) {
     Set-Content "$stage\Rble\Notices\$file" 'CI fixture'
 }
 bun --no-env-file windows-installer.ts $stage

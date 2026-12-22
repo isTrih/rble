@@ -1,4 +1,4 @@
-import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { ComboBox, ListView, ScrollView, Slider } from "std-widgets.slint";
 import { CheckBox, LineEdit } from "inputs.slint";
 import { Colors, Caption, Action, Rich, Hint, Tool } from "controls.slint";
 import { State } from "state.slint";
@@ -138,6 +138,18 @@ export component AudioSettings inherits ScrollView {
             CheckBox {text:"入场提示音";checked<=>State.join-sound;toggled=>{State.audio();}}
             Rectangle {width:24px;}
             CheckBox {text:"语音悬浮窗";checked:State.overlay;toggled=>{State.float-window(self.checked);}}
+        }
+        HorizontalLayout {
+            height:34px;spacing:10px;
+            Caption {text:"悬浮窗透明度";color:Colors.ink;}
+            Slider {
+                minimum:0;maximum:85;step:5;value:State.overlay-transparency;horizontal-stretch:1;
+                accessible-label:"悬浮窗透明度";
+                changed(v)=>{State.adjust-transparency(round(v));}
+                released(v)=>{State.adjust-transparency(round(v));State.save-layout();}
+            }
+            Caption {text:State.overlay-transparency+"%";width:36px;color:Colors.iris;}
+            Hint {help:"数值越高越透明。鼠标移入或操作悬浮窗时恢复清晰。";}
         }
     }
 }

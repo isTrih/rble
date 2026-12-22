@@ -179,6 +179,7 @@ final class SwitcherPreview {
             .overlay(alignment: .top) { NoticeLayer() }
             .environment(model)
             .tint(model.theme.activeColor)
+            .emojiText()
             .fontDesign(model.theme.design)
             .preferredColorScheme(.light)
             .task(id: iconTarget) { await syncIcon() }
@@ -200,7 +201,7 @@ final class SwitcherPreview {
                 if state == .background {
                     model.send("lifecycle", ["state": "hidden"])
                     model.enterBackground()
-                    Glyphs.clear()
+                    ThemeArtwork.clear()
                 }
                 if state == .active {
                     if model.account != nil { model.send("lifecycle", ["state": "shown"]) }
@@ -250,7 +251,7 @@ final class SwitcherPreview {
                 model.interruption(began: false, shouldResume: true)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                Glyphs.clear()
+                ThemeArtwork.clear()
             }
         }
     }

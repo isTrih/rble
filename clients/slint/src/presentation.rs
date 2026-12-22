@@ -56,10 +56,10 @@ pub fn show_overlay(panel: &crate::VoiceWindow) -> Result<(), slint::PlatformErr
             _ => (),
         }
         let active = focused.get() || hovered.get();
-        #[cfg(windows)]
-        window.with_winit_window(|w| native::alpha(w, active));
         if let Some(panel) = weak.upgrade() {
-            panel.set_foreground(cfg!(windows) || active);
+            panel.set_foreground(active);
+            #[cfg(windows)]
+            apply_panel_alpha(&panel);
         }
         EventResult::Propagate
     });
@@ -68,13 +68,25 @@ pub fn show_overlay(panel: &crate::VoiceWindow) -> Result<(), slint::PlatformErr
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn apply_panel_alpha(panel: &crate::VoiceWindow) {
+    let opacity = if panel.get_foreground() {
+        255
+    } else {
+        (panel.get_idle_opacity() * 255 / 100) as u8
+    };
+    panel
+        .window()
+        .with_winit_window(|w| native::alpha(w, opacity));
+}
+
 pub fn size_overlay(panel: &crate::VoiceWindow) {
     let window = panel.window();
     // Winit's logical size can use the physical display scale even when
     // Slint's layout scale was explicitly overridden (e.g. 125% on Retina).
     let scale = window.scale_factor();
     let target = slint::PhysicalSize::new(
-        (352. * scale).round() as u32,
+        (panel.get_content_width() * scale).round() as u32,
         (panel.get_content_height() * scale).round() as u32,
     );
     if window.is_visible() && window.size() != target {
@@ -139,12 +151,22 @@ impl Shape {
                     scale: w.scale_factor(),
                     maximized: w.is_maximized(),
                 });
-                if self.0.replace(key) != key {
+                let previous = self.0.replace(key);
+                if previous.is_none_or(|k| k.window != w.id() || k.scale != w.scale_factor()) {
+                    native::icons(w);
+                }
+                if previous != key {
                     native::shape(w);
                 }
             });
         }
     }
+}
+
+#[cfg(windows)]
+pub fn brand(window: &Window, image: Option<&slint::Image>) {
+    native::set_brand(image);
+    window.with_winit_window(native::icons);
 }
 
 pub fn secondary_surface(window: &Window) {

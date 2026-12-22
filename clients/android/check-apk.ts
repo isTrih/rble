@@ -26,13 +26,13 @@ if (!badging.includes("package: name='" + id + "'") ||
     badging.match(/^native-code: (.+)$/m)?.[1]?.trim() !== "'arm64-v8a'") throw Error("Unexpected package attributes");
 const names = run(["unzip", "-Z1", apk]).toString().trim().split("\n");
 if (names.some(n => /(^|\/)(\.env|[^/]+\.(?:pem|key|jks|keystore|sqlite))$/i.test(n)) ||
-    !names.includes("assets/OpenMoji.ttf") || !names.includes("assets/Third-Party.txt")) throw Error("Review APK resources");
+    !names.includes("assets/TossFaceFontWeb.otf") || !names.includes("assets/Third-Party.txt")) throw Error("Review APK resources");
 if (!debug) {
   const contents = run(["unzip", "-p", apk, "lib/arm64-v8a/librble_desktop.so", "classes*.dex", "assets/Third-Party.txt"]);
   for (const marker of ["loopback.pem", "qa-invite", "BEGIN PRIVATE KEY", "/Users/", "RBLE_MEDIA_TEST_ROOT"]) {
     if (contents.includes(marker)) throw Error("Review release inputs");
   }
-  for (const marker of ["Java_com_chaozj_rble_Native_start", "Java_com_chaozj_rble_Native_send", "Java_com_chaozj_rble_Native_fetchUpdate", "OpenMoji", "libopus"]) {
+  for (const marker of ["Java_com_chaozj_rble_Native_start", "Java_com_chaozj_rble_Native_send", "Java_com_chaozj_rble_Native_fetchUpdate", "libopus"]) {
     if (!contents.includes(marker)) throw Error("Required release assets missing");
   }
 }

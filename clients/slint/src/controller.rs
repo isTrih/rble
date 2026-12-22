@@ -87,6 +87,7 @@ pub struct Controller {
     admin_serial: u32,
     inbox: community::Inbox,
     editor: editor::Editor,
+    card_request: u32,
     delivery: delivery::Delivery,
     library: library::Library,
     joined_at: Option<(u32, String)>,
@@ -152,6 +153,7 @@ impl Controller {
             admin_serial: 0,
             inbox: Default::default(),
             editor: Default::default(),
+            card_request: 0,
             delivery: Default::default(),
             library: Default::default(),
             joined_at: None,
@@ -528,6 +530,14 @@ impl Controller {
         }
         let ui = self.window.global::<State>();
         match action {
+            "away" if self.account_id > 0 && !ui.get_away_busy() => {
+                ui.set_away_busy(self.desktop.dispatch(Command::Away {
+                    away: !ui.get_away(),
+                }));
+                if !ui.get_away_busy() {
+                    self.update_error("暂时无法更新状态，请重试。");
+                }
+            }
             "maximize" => {
                 let window = self.window.window();
                 window.set_maximized(!window.is_maximized());
@@ -728,7 +738,37 @@ impl Controller {
                     }
                 }
             }
+            Update::MemberCard { request, card } => {
+                if request == self.card_request && ui.get_card_open() {
+                    ui.set_card_loading(false);
+                    if let Some(card) = card {
+                        let version = card.client_version.unwrap_or_default();
+                        let platform = match version.split_once('-').map(|v| v.0) {
+                            Some("win") => "windows",
+                            Some("mac") => "macos",
+                            Some("watch") => "watchos",
+                            Some(p @ ("android" | "ios")) => p,
+                            _ => "",
+                        };
+                        ui.set_card(crate::Member {
+                            name: card.nickname.as_str().into(),
+                            letter: rble_desktop::emoji::initial(&card.nickname).into(),
+                            level: format!("Lv.{}", card.level).into(),
+                            away: card.away,
+                            picture: crate::media::avatar(card.avatar_asset_id),
+                            labels: view::labels(&card.equipment),
+                            location: card.location.map(|v| v.label.into()).unwrap_or_default(),
+                            platform: platform.into(),
+                            mine: card.id == self.account_id,
+                            ..Default::default()
+                        });
+                        ui.set_card_version(version.into());
+                    }
+                }
+            }
             Update::Account { user } => {
+                ui.set_away_busy(false);
+                ui.set_away(user.away);
                 let opening = self.account_id == 0;
                 if opening {
                     crate::mentions::start();
@@ -836,7 +876,13 @@ impl Controller {
                 ui.set_members(ModelRc::default());
                 ui.set_lanes(ModelRc::default());
                 ui.set_inbox_query("".into());
-                ui.set_inbox_filter(2);
+                ui.set_inbox_filter(0);
+                ui.set_away(false);
+                ui.set_away_busy(false);
+                ui.set_card_open(false);
+                ui.set_card_id("".into());
+                ui.set_card_version("".into());
+                ui.set_card(Default::default());
                 ui.set_unread_channels(0);
                 ui.set_unread_direct(0);
                 ui.set_voice_people(ModelRc::default());
@@ -1205,6 +1251,7 @@ impl Controller {
                 ui.set_message(message.into());
             }
             Update::Failure { message } => {
+                ui.set_away_busy(false);
                 ui.set_applying(false);
                 let ui = self.active_ui();
                 ui.set_error(true);

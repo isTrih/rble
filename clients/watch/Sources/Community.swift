@@ -82,7 +82,19 @@ private final class SameServer: NSObject, URLSessionTaskDelegate {
     }
 }
 
+struct WatchCard: Decodable, Identifiable, Sendable {
+    struct Location: Decodable, Sendable { let label: String }
+    let id, level: Int64
+    let nickname: String
+    let away: Bool?
+    let avatarAssetId: Int64?
+    let equipment: WatchEquipment?
+    let clientVersion: String?
+    let location: Location?
+}
+
 struct WatchProfile: Decodable, Sendable {
+    let away: Bool?
     let id: Int64
     let nickname, username: String
 }
@@ -128,6 +140,7 @@ struct WatchDestinations: Decodable, Sendable {
 
 struct RoomPreview: Decodable, Sendable {
     let peerId: Int64?
+    let peerAway: Bool?
     let portrait: WatchPortrait?
     struct Member: Decodable, Identifiable, Sendable {
         let id: Int64
@@ -135,6 +148,7 @@ struct RoomPreview: Decodable, Sendable {
         let platform: String?
         let portrait: WatchPortrait?
         let managedMute: Bool?
+        let away: Bool?
     }
     let canJoin, canBrowse: Bool
     let announcement, latest: String
@@ -147,7 +161,7 @@ struct RoomPreview: Decodable, Sendable {
 struct Community: Decodable, Sendable {
     struct Direct: Decodable, Sendable { let room: Room; let preview: RoomPreview }
     struct Layout: Decodable, Sendable {
-        struct Section: Decodable, Sendable { let channels: [String] }
+        struct Section: Decodable, Sendable { let title: String?; let channels: [String] }
         let sections: [Section]
     }
     let channels: [Room]
@@ -159,12 +173,12 @@ struct Community: Decodable, Sendable {
         var seen = Set<String>()
         let directory = Dictionary(channels.map { ($0.instance, $0) }, uniquingKeysWith: { first, _ in first })
         let ordered = layout.sections.flatMap(\.channels).compactMap { directory[$0] }
-        let pairs = direct ?? []
-        let activity = previews.mapValues { $0.latestId ?? 0 }.merging(
-            pairs.map { ($0.room.instance, $0.preview.latestId ?? 0) }, uniquingKeysWith: max)
-        return (ordered + channels + pairs.map(\.room))
-            .filter { seen.insert($0.instance).inserted }
-            .sorted { activity[$0.instance, default: 0] > activity[$1.instance, default: 0] }
+        let pairs = (direct ?? []).sorted { ($0.preview.latestId ?? 0) > ($1.preview.latestId ?? 0) }
+        return (ordered + channels + pairs.map(\.room)).filter { seen.insert($0.instance).inserted }
+    }
+    func section(_ room: Room) -> String {
+        if room.mode == "direct" { return "私聊" }
+        return layout.sections.first { $0.channels.contains(room.instance) }?.title ?? "频道"
     }
     func preview(_ room: Room) -> RoomPreview? {
         previews[room.instance] ?? direct?.first(where: { $0.room.instance == room.instance })?.preview
@@ -309,7 +323,10 @@ struct WatchAPI: Sendable {
 
     func authenticate(device: String, login: (String, String, String)? = nil,
                       renewal: String? = nil, active: String? = nil) async throws -> AccountSession {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        if let build = UInt32(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""), build > 0 {
+            version += "+\(build)"
+        }
         var body: [String: Any] = ["device": ["device_id": device, "platform": "watchos",
                                             "app_version": version, "icon_pack_version": 0] as [String: Any]]
         var route = "session/resume"
@@ -345,7 +362,7 @@ struct WatchAPI: Sendable {
         let objectKey: String
         let edge: Int
         switch key {
-        case .portrait(let id):
+        case .portrait(let id), .background(let id):
             struct Portrait: Decodable {
                 struct Asset: Decodable { let staticKey: String }
                 let id, revision: Int64
@@ -358,7 +375,7 @@ struct WatchAPI: Sendable {
             objectKey = record.asset.staticKey
             file = record.staticFile
             try file.validate(key: objectKey, kind: "primary", maxMiB: 4)
-            edge = 48
+            if case .background = key { edge = 340 } else { edge = 48 }
         case .photo(let id):
             struct Media: Decodable {
                 struct Object: Decodable { let kind, key: String; let metadata: WatchImageFile }
@@ -422,6 +439,20 @@ struct WatchAPI: Sendable {
     }
     func directory(_ token: String) async throws -> Community {
         try await request("community?inbox=true", token: token)
+    }
+    func changeStatus(_ token: String, away: Bool) async throws -> WatchProfile {
+        struct Response: Decodable { let user: WatchProfile }
+        let result: Response = try await request("me", method: "PATCH", token: token,
+            body: JSONSerialization.data(withJSONObject: ["away": away]))
+        guard result.user.away == away else { throw WatchFailure.invalid }
+        return result.user
+    }
+    func card(_ token: String, member: Int64) async throws -> WatchCard {
+        struct Response: Decodable { let members: [WatchCard] }
+        let result: Response = try await request("members/cards", method: "POST", token: token,
+            body: JSONSerialization.data(withJSONObject: ["ids": [member]]))
+        guard let card = result.members.first, card.id == member else { throw WatchFailure.stale }
+        return card
     }
     func direct(_ token: String, member: Int64) async throws -> Community.Direct {
         guard member > 0 else { throw WatchFailure.invalid }

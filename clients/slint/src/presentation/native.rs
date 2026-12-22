@@ -37,7 +37,7 @@ pub(super) fn panel(w: &Window) {
 }
 
 #[cfg(windows)]
-pub(super) fn alpha(w: &Window, foreground: bool) {
+pub(super) fn alpha(w: &Window, opacity: u8) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongW,
         WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
@@ -59,8 +59,43 @@ pub(super) fn alpha(w: &Window, foreground: bool) {
         if style != target {
             SetWindowLongW(hwnd, GWL_EXSTYLE, target as i32);
         }
-        SetLayeredWindowAttributes(hwnd, 0, if foreground { 255 } else { 209 }, LWA_ALPHA);
+        SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA);
     }
+}
+
+// Windows uses ICON_SMALL in the thumbnail strip and ICON_BIG for the
+// taskbar and Alt+Tab. Winit owns the two HICON lifetimes for this HWND.
+#[cfg(windows)]
+use slint::winit_030::winit::window::Icon;
+#[cfg(windows)]
+thread_local! { static BRAND: std::cell::RefCell<Option<Icon>> = const { std::cell::RefCell::new(None) }; }
+
+#[cfg(windows)]
+pub(super) fn set_brand(image: Option<&slint::Image>) {
+    let icon = image
+        .and_then(slint::Image::to_rgba8)
+        .and_then(|b| Icon::from_rgba(b.as_bytes().to_vec(), b.width(), b.height()).ok());
+    BRAND.set(icon);
+}
+
+#[cfg(windows)]
+pub(super) fn icons(w: &Window) {
+    use slint::winit_030::winit::{
+        dpi::PhysicalSize,
+        platform::windows::{IconExtWindows, WindowExtWindows},
+    };
+    let resource = |logical: f64| {
+        let side = (logical * w.scale_factor()).round() as u32;
+        Icon::from_resource(1, Some(PhysicalSize::new(side, side))).ok()
+    };
+    BRAND.with_borrow(|brand| {
+        if let Some(small) = brand.clone().or_else(|| resource(16.)) {
+            w.set_window_icon(Some(small));
+        }
+        if let Some(large) = brand.clone().or_else(|| resource(32.)) {
+            w.set_taskbar_icon(Some(large));
+        }
+    });
 }
 
 #[cfg(windows)]

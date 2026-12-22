@@ -59,10 +59,11 @@ const loads=report.split("\n").filter(s=>s.trimStart().startsWith("LOAD "));
 if(!loads.length|| loads.some(line=>!(Number(line.trim().split(/\s+/).at(-1))>=16384))
    || !["start","send"].every(method=>report.includes("Java_com_chaozj_rble_Native_"+method)))
   throw Error("Check 16 KiB ELF alignment and JNI entry points");
-const emoji=join(root,"clients/assets/openmoji");
-copyFileSync(join(emoji,"OpenMoji.ttf"),join(assets,"OpenMoji.ttf"));
+const emoji=join(root,"clients/assets/tossface");
+rmSync(join(assets,"OpenMoji.ttf"),{force:true});
+copyFileSync(join(emoji,"TossFaceFontWeb.otf"),join(assets,"TossFaceFontWeb.otf"));
 const credits=join(assets,"Third-Party.txt");
 if(release) notices(join(root,"clients/desktop"),target,credits);
 else copyFileSync(join(root,"LICENSE"),credits);
-for (const file of [join(root,"clients/assets/lucide/LICENSE.txt"),join(emoji,"README.md"),join(emoji,"LICENSE.txt"),...(release?[join(root,"LICENSE")]:[])])
+for (const file of [join(root,"clients/assets/lucide/LICENSE.txt"),join(emoji,"README.md"),...(release?[join(root,"LICENSE")]:[join(emoji,"LICENSE.txt")])])
   appendFileSync(credits,"\n\n"+readFileSync(file,"utf8"));

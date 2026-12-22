@@ -112,6 +112,7 @@ struct MessageEditor: View {
                 }
                 HStack(alignment: .bottom, spacing: 0) {
                     TextField(prompt, text: $state.draft.text, selection: $selection, axis: .vertical)
+                        .emojiText()
                         .focused($focused).lineLimit(post ? 6...18 : 1...5)
                         .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, post ? 14 : 2)
                     if !post {
