@@ -89,13 +89,13 @@ internal data class TableRoom(
 ) {
     val watch get() = state == "playing" || state == "full"
     val status get() = when (state) {
-        "waiting" -> "\u7B49\u4EBA\u4E2D"
-        "playing" -> "\u8FDB\u884C\u4E2D"
-        "full" -> "\u5DF2\u6EE1\u5458"
-        "missing" -> "\u5DF2\u7ED3\u675F\u6216\u672A\u516C\u5F00"
-        else -> "\u6682\u65F6\u65E0\u6CD5\u8FDE\u63A5"
+        "waiting" -> "等人中"
+        "playing" -> "进行中"
+        "full" -> "已满员"
+        "missing" -> "已结束或未公开"
+        else -> "暂时无法连接"
     }
-    val action get() = if (watch) "\u89C2\u6218" else if (state == "waiting") "\u52A0\u5165\u623F\u95F4" else "\u6253\u5F00\u539F\u94FE\u63A5"
+    val action get() = if (watch) "观战" else if (state == "waiting") "加入房间" else "打开原链接"
 }
 
 // Keep lobby updates out of the call state and persisted messages.

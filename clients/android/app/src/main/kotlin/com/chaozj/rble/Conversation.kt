@@ -143,7 +143,7 @@ private fun TableCard(code: String, open: (String) -> Unit) {
         .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("DEND \u684C\u6E38\u5385", modifier = Modifier.weight(1f), fontSize = 12.sp,
+            Text("DEND 桌游厅", modifier = Modifier.weight(1f), fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold, color = accent, maxLines = 1)
             Surface(onClick = { copyText(context, code) }, color = Color.White.copy(alpha = 0.85f),
                 shape = RoundedCornerShape(8.dp)) {
@@ -164,12 +164,12 @@ private fun TableCard(code: String, open: (String) -> Unit) {
                 drawCircle(Color.White, radius = 3.dp.toPx())
             }
             Column(Modifier.weight(1f)) {
-                Text(room?.game ?: "\u684C\u6E38\u9080\u8BF7", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                Text(room?.game ?: "桌游邀请", fontSize = 17.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xff222741))
                 val subtitle = when {
-                    room == null -> "\u6B63\u5728\u67E5\u8BE2"
+                    room == null -> "正在查询"
                     room.seats.isEmpty() -> room.status
-                    else -> "\u623F\u4E3B  " + room.host.ifEmpty { "\u672A\u63D0\u4F9B" }
+                    else -> "房主  " + room.host.ifEmpty { "未提供" }
                 }
                 val face = LocalEmojiFont.current
                 Text(remember(subtitle, face) { buildAnnotatedString { appendEmoji(AnnotatedString(subtitle), face) } },
@@ -180,7 +180,7 @@ private fun TableCard(code: String, open: (String) -> Unit) {
             if (room != null && room.seats.isNotEmpty()) {
                 Glyph(R.drawable.ic_users, size = 16, color = accent)
                 Spacer(Modifier.width(5.dp))
-                Text(room.seats + " \u00B7 " + room.status, Modifier.weight(1f), fontSize = 13.sp,
+                Text(room.seats + " · " + room.status, Modifier.weight(1f), fontSize = 13.sp,
                     fontWeight = FontWeight.Medium, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else Spacer(Modifier.weight(1f))
             Button(onClick = { room?.target?.takeIf(::safeLink)?.let(open) },
@@ -188,7 +188,7 @@ private fun TableCard(code: String, open: (String) -> Unit) {
                 contentPadding = PaddingValues(horizontal = 13.dp), shape = RoundedCornerShape(11.dp)) {
                 Glyph(if (watch) R.drawable.ic_eye else R.drawable.ic_arrow_up_right, size = 16)
                 Spacer(Modifier.width(5.dp))
-                Text(room?.action ?: "\u67E5\u8BE2\u4E2D", maxLines = 1)
+                Text(room?.action ?: "查询中", maxLines = 1)
             }
         }
     }
