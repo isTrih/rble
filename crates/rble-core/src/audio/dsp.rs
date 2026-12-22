@@ -1,6 +1,9 @@
 //! WebRTC AEC3 and noise suppression on the voice worker, in native 10 ms
 //! frames. Render references come from the samples the output callback played.
-use super::mixer::{FRAME, RATE, TICK};
+use super::{
+    hum::Hum,
+    mixer::{FRAME, RATE, TICK},
+};
 use crate::{Error, Result};
 use sonora::{
     AudioProcessing, Config, StreamConfig,
@@ -15,6 +18,7 @@ use sonora_common_audio::cascaded_biquad_filter::{BiQuadCoefficients, CascadedBi
 /// One in-place cascade per direction, independent of the number of speakers.
 /// The existing DC blocker remains in the microphone when this is switched off.
 pub(super) struct LowCut {
+    hum: Hum,
     filter: CascadedBiQuadFilter,
     active: bool,
 }
@@ -31,17 +35,23 @@ impl LowCut {
             }
         });
         Self {
+            hum: Hum::new(),
             filter: CascadedBiQuadFilter::new(&sections),
             active: false,
         }
     }
     pub(super) fn reset(&mut self) {
         if self.active {
+            self.hum.reset();
             self.filter.reset();
             self.active = false;
         }
     }
-    pub(super) fn apply(&mut self, frame: &mut [f32; TICK], enabled: bool) {
+    pub(super) fn apply(&mut self, frame: &mut [f32; TICK], enabled: bool, denoised: bool) {
+        // The capture suppressor already removed hum before splitting bands.
+        if enabled && !denoised {
+            self.hum.process(frame);
+        }
         if enabled == self.active {
             if enabled {
                 self.filter.process_in_place(frame);
@@ -59,10 +69,11 @@ impl LowCut {
             let wet = if enabled { t } else { 1. - t };
             *v = (original + wet * (*v - original)).clamp(-1., 1.);
         }
-        if !enabled {
-            self.filter.reset();
+        if enabled {
+            self.active = true;
+        } else {
+            self.reset();
         }
-        self.active = enabled;
     }
 }
 
@@ -70,7 +81,7 @@ impl LowCut {
 /// echo reference, one 10 ms block for each capture block.
 pub struct Processor {
     echo: Option<Echo>,
-    noise: Option<(ThreeBandFilterBank, NoiseSuppressor)>,
+    noise: Option<(Hum, ThreeBandFilterBank, NoiseSuppressor)>,
 }
 // AEC3 adds roughly 9 ms of signal delay even with a digitally silent
 // reference. Keep its allocation warm, but bypass it for one-way speech.
@@ -153,6 +164,7 @@ impl Processor {
         });
         let noise = denoise.then(|| {
             (
+                Hum::new(),
                 ThreeBandFilterBank::new(),
                 NoiseSuppressor::new_with_bands(Default::default(), NUM_BANDS),
             )
@@ -174,7 +186,10 @@ impl Processor {
         if let Some(echo) = &mut self.echo {
             echo.process(frame, reference())?;
         }
-        if let Some((bank, noise)) = &mut self.noise {
+        if let Some((hum, bank, noise)) = &mut self.noise {
+            // Keep the echo reference intact. Track the buzz before WebRTC
+            // can change its relative phase and amplitude across bands.
+            hum.process(frame);
             // The lower level WebRTC NS API works in signed PCM16 units.
             const SCALE: f32 = 32768.;
             let mut bands = [[0.; SPLIT_BAND_SIZE]; NUM_BANDS];

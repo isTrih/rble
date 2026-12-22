@@ -3,6 +3,7 @@
 mod catch_up;
 mod devices;
 mod dsp;
+mod hum;
 pub mod mixer;
 mod port;
 mod samples;
@@ -565,6 +566,7 @@ impl Worker {
                 self.meter.output_stalls.fetch_add(1, Ordering::Relaxed);
                 // Drop queued old words before draining new socket arrivals.
                 self.sender.receive_drops(mixer.discard_backlog());
+                listen_cut.reset();
                 if let Some(playback) = &mut output.stream {
                     playback.reset_filters();
                 }
@@ -648,7 +650,7 @@ impl Worker {
                         break;
                     }
                     let mut block = mixer.mix();
-                    listen_cut.apply(&mut block, tuning.listen_low_cut);
+                    listen_cut.apply(&mut block, tuning.listen_low_cut, false);
                     last_mix = Some(now);
                     self.meter.record(mixer.totals());
                     if playback.send(revision, &block).is_err() {
@@ -697,7 +699,7 @@ impl Worker {
                         if self.gate.revision() != revision {
                             break;
                         }
-                        mic_cut.apply(&mut frame, tuning.low_cut);
+                        mic_cut.apply(&mut frame, tuning.low_cut, opts.noise_suppression);
                         if let Some(payload) = mic.encode(&mut frame, opts.push_to_talk)?
                             && self.gate.revision() == revision
                         {

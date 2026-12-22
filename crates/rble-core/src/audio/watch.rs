@@ -1,5 +1,6 @@
 //! Clocked watchOS audio using the same Opus encoder and receive mixer as phones.
 use super::{
+    hum::Hum,
     mixer::{Microphone, Mixer, RATE, TICK},
     samples::{MAX_AGE_MS, Reader, Sample, fresh},
 };
@@ -266,6 +267,7 @@ impl Worker {
         let admission = tokio::time::sleep(Duration::from_secs(8));
         tokio::pin!(admission);
         let mut mic = Microphone::with_bandwidth(sender.max_bandwidth())?;
+        let mut hum = Hum::new();
         let mut mixer = Mixer::default();
         let mut seq = 0;
         let mut reader = None;
@@ -317,6 +319,7 @@ impl Worker {
                     device.record.store(false, Ordering::Release);
                     sender.invalidate_capture();
                     capture_epoch = sender.capture_epoch();
+                    hum.reset();
                     if mic.stop() && joined {
                         sender.send_captured(capture_epoch, roster.visit, seq, vec![], true, 0)?;
                         seq += 1;
@@ -365,6 +368,7 @@ impl Worker {
                         let Some(mut frame) = input.read(epoch)? else {
                             break;
                         };
+                        hum.process(&mut frame);
                         if let Some(payload) = mic.encode(&mut frame, false)?
                             && epoch == device.epoch.load(Ordering::Acquire)
                         {

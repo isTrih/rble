@@ -119,18 +119,18 @@ export component AudioSettings inherits ScrollView {
         GroupLabel {text:"声音处理";}
         HorizontalLayout {height:30px;spacing:6px;alignment:start;
             CheckBox {text:"背景降噪";checked<=>State.denoise;toggled=>{State.audio();}}
-            Hint {help:"减少风扇、空调等持续底噪。";}
+            Hint {help:"减少风扇、空调声，自动识别 50 Hz 电流嗡声及其谐波。";}
             Rectangle {width:22px;}
             CheckBox {text:"消除回声";checked<=>State.echo;toggled=>{State.audio();}}
             Hint {help:"用本机播放的音频减少回传给其他人的声音。";}
         }
         HorizontalLayout {height:30px;spacing:6px;alignment:start;
             CheckBox {text:"麦克风低频过滤";checked<=>State.low-cut;toggled=>{State.tune();}}
-            Hint {help:"说话时有低沉的嗡鸣或桌面震动声，可以在发声的设备上打开。会减弱 105 Hz 以下的声音。";}
+            Hint {help:"减弱 105 Hz 以下的振动声，同时抑制电流嗡声。和背景降噪一起开时只去一次嗡声。";}
         }
         HorizontalLayout {height:30px;spacing:6px;alignment:start;
             CheckBox {text:"收听时过滤低频";checked<=>State.listen-low-cut;toggled=>{State.tune();}}
-            Hint {help:"仅影响自己听到的通话。低沉人声也可能稍微变薄。";}
+            Hint {help:"过滤对方传来的低频振动和电流嗡声。只影响自己听到的声音。";}
         }
         Divider {}
         GroupLabel {text:"通话偏好";}
