@@ -27,8 +27,9 @@ export component MainWindow inherits Window {
     init=>{Palette.color-scheme=ColorScheme.light;}
     // A borderless NSWindow can minimize without a resize or occlusion event.
     changed minimized => { if State.apple && self.minimized {State.action("minimize");} }
-    private property <bool> players:State.players-enabled;
-    changed players=>{if self.players {State.arrange-players();}else{State.clear-players();}}
+    // Also release suspended players when signing out, minimizing or entering game mode.
+    private property <int> players:State.players-enabled?2:State.players-retained?1:0;
+    changed players=>{if State.players-enabled {State.arrange-players();}else{State.clear-players();}}
     // One notification per state change, including the final album index.
     // No timer and no copying of the decoded pixel buffer.
     out property <ViewerData> current-media:State.viewer-data;

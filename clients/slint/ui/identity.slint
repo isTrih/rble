@@ -30,7 +30,7 @@ export component TitlePlate inherits Rectangle {
     name:=Rich {
         visible:!root.image-only;
         x:3px;width:max(0px,parent.width - 4px);value:root.image-only?"":root.caption;
-        size:12px;weight:620;ink:root.ink;
+        size:max(12px,13phx);weight:620;ink:root.ink;
     }
 }
 
@@ -96,7 +96,7 @@ export component Identity inherits Rectangle {
                 source:@image-url("../../assets/lucide/at-sign.svg");
             }
             nick:=Rich {
-                x:parent.active?19px:0px;value:root.name;size:13px;weight:640;
+                x:parent.active?19px:0px;value:root.name;size:max(13px,14phx);weight:640;
                 ink:parent.active?Colors.iris:root.ink;
                 width:min(self.content-width,max(0px,root.available - root.budget));
             }

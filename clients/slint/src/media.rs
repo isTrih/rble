@@ -19,6 +19,7 @@ use std::{cell::RefCell, collections::HashSet, path::PathBuf};
 
 pub mod ornaments;
 pub mod photos;
+pub(crate) mod thumbnail;
 
 // A binding observes only its own cache entry. Replacement and LRU eviction
 // invalidate just the tiles sharing that key, even across several windows.
@@ -59,6 +60,7 @@ pub(super) fn publish(target: Preview, image: Image) {
 }
 
 pub(super) fn clear_previews() {
+    thumbnail::clear();
     ICONS.with_borrow_mut(TexturePool::clear);
     SURFACES.with_borrow_mut(TexturePool::clear);
 }

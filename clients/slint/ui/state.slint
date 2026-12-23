@@ -578,6 +578,7 @@ export global State {
     in-out property <int> login-mode;
     pure callback pieces(string) -> [Piece];
     pure callback profile-detail(string, [Member]) -> string;
+    pure callback thumbnail(image, int, int, bool) -> image;
     pure callback picture(string) -> image;
     callback fetch(string);
     callback choose(string);
@@ -587,9 +588,11 @@ export global State {
     in-out property <bool> has-players;
     in-out property <bool> player-unavailable;
     in-out property <int> player-sample;
-    out property <bool> players-enabled:has-players && painting && !playing && !viewer && can-find &&
+    out property <bool> players-retained:signed-in && painting && !playing;
+    out property <bool> players-enabled:players-retained && has-players && !viewer && can-find &&
         !picker && !account-menu && !card-open && !update-open;
     callback arrange-players();
+    pure callback player-slow(string,string,int) -> bool;
     callback clear-players();
     callback retry-player(string,string);
     callback player-frame(string,string,length,length,length,length,length,length);

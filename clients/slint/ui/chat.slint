@@ -197,7 +197,13 @@ component VideoSlot inherits Rectangle {
     in property <length> view-top;
     in property <length> view-bottom;
     in property <length> span;
-    width:span;height:max(1px,span * 9 / 16);
+    private property <length> video-height:max(1px,span * 9 / 16);
+    private property <bool> slow:State.players-enabled && State.player-slow(root.key,root.source,root.sample);
+    width:span;height:video-height + (slow?30px:0px);
+    if root.slow: Action {
+        y:root.video-height;height:30px;width:root.span;
+        label:"视频加载较慢，重新加载";clicked=>{State.retry-player(root.key,root.source);State.arrange-players();}
+    }
     // This must cover every pixel exposed between native compositor updates.
     background:#1c1f2a;
     accessible-role:image;accessible-label:"哔哩哔哩视频";
@@ -220,8 +226,8 @@ component VideoSlot inherits Rectangle {
     changed view-top=>{State.arrange-players();}
     changed view-bottom=>{State.arrange-players();}
     changed sample=>{
-        if State.players-enabled && self.top<self.view-bottom && self.top + self.height>self.view-top {
-            State.player-frame(self.key,self.source,self.left,self.top,self.width,self.height,self.view-top,self.view-bottom);
+        if State.players-enabled && self.top<self.view-bottom && self.top + self.video-height>self.view-top {
+            State.player-frame(self.key,self.source,self.left,self.top,self.width,self.video-height,self.view-top,self.view-bottom);
         }
     }
 }

@@ -65,6 +65,7 @@ fn launch_link(link: slint::SharedString) {
 fn bind_login(app: &LoginWindow) {
     let state = app.global::<State>();
     state.set_apple(cfg!(target_os = "macos"));
+    state.on_thumbnail(crate::media::thumbnail::sample);
     state.on_pieces(view::pieces);
     app.global::<Tester>()
         .on_action(|action| with_app(|app| app.check(&action)));
@@ -107,6 +108,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     media::photos::install(app);
     let ui = app.global::<State>();
     ui.set_apple(cfg!(target_os = "macos"));
+    ui.on_thumbnail(crate::media::thumbnail::sample);
     ui.on_pieces(view::pieces);
     ui.on_profile_detail(view::profile_detail);
     ui.on_table_info(|code, tables| {
@@ -191,6 +193,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     let floating = overlay.global::<State>();
     controller::management::bind_calls(&ui, false);
     controller::management::bind_calls(&floating, true);
+    floating.on_thumbnail(crate::media::thumbnail::sample);
     floating.on_pieces(view::pieces);
     floating.on_skin(media::ornaments::get);
     floating.on_load_skin(media::ornaments::request);

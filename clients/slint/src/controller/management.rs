@@ -95,6 +95,7 @@ fn bind(window: &AdminWindow) {
     crate::presentation::secondary_surface(window.window());
     let ui = window.global::<State>();
     ui.set_apple(cfg!(target_os = "macos"));
+    ui.on_thumbnail(crate::media::thumbnail::sample);
     ui.on_pieces(view::pieces);
     ui.on_title_paint(|hex| view::title_paint(&hex));
     super::catalog::bind_editor(&ui);

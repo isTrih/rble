@@ -19,11 +19,21 @@ export component ArtLayer inherits Rectangle {
     clip:!overflow;
     private property <image> frame: moving && step<art.frames.length ? art.frames[step] : art.still;
     if root.frame.width>0 && root.art.cuts.width==0: Image {
-        width:root.width*(root.natural?1:root.art.zoom);height:root.height*(root.natural?1:root.art.zoom);
-        x:root.natural?0px:(root.width - self.width)/2 + root.width*root.art.dx;
-        y:root.natural?0px:(root.height - self.height)/2 + root.height*root.art.dy;
-        source:root.frame;
-        image-fit:root.contain?ImageFit.contain:root.cover?ImageFit.cover:ImageFit.fill;
+        private property <float> zoom:root.natural?1:root.art.zoom;
+        private property <length> span:root.width*self.zoom;
+        private property <length> extent:root.height*self.zoom;
+        private property <float> ratio:root.frame.width / max(1,root.frame.height);
+        private property <length> draw-w:root.contain?min(self.span,self.extent*self.ratio):self.span;
+        private property <length> draw-h:root.contain?min(self.extent,self.span/max(0.0001,self.ratio)):self.extent;
+        private property <length> left:(root.width - self.draw-w)/2 + (root.natural?0px:root.width*root.art.dx);
+        private property <length> top:(root.height - self.draw-h)/2 + (root.natural?0px:root.height*root.art.dy);
+        width:max(1phx,round(self.draw-w / 1phx)*1phx);
+        height:max(1phx,round(self.draw-h / 1phx)*1phx);
+        x:root.snap(self.left / 1px,root.absolute-position.x);
+        y:root.snap(self.top / 1px,root.absolute-position.y);
+        source:State.apple?root.frame:State.thumbnail(root.frame,round(self.width / 1phx),round(self.height / 1phx),root.cover);
+        image-fit:root.cover?ImageFit.cover:ImageFit.fill;
+        image-rendering:smooth;
         opacity:root.art.alpha;
     }
     // Each slice samples the same texture and frame. Do not crop or tint a

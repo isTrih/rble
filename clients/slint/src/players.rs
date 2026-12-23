@@ -15,7 +15,7 @@ mod native {
     use slint::{Timer, TimerMode, winit_030::WinitWindowAccessor};
     use std::{
         cell::{Cell, RefCell},
-        collections::{HashMap, HashSet},
+        collections::{HashMap, VecDeque},
         rc::Rc,
         time::Duration,
     };
@@ -103,6 +103,7 @@ mod native {
         area: Area,
         check: Timer,
         hidden: bool,
+        slow: bool,
         #[cfg(feature = "preview")]
         serial: u64,
     }
@@ -120,6 +121,9 @@ mod native {
                     .with_incognito(true)
                     .with_clipboard(false)
                     .with_autoplay(false)
+                    .with_initialization_script(
+                        "document.addEventListener('play', e => { if (document.hidden) e.target.pause() }, true)",
+                    )
                     .with_hotkeys_zoom(false)
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                     .with_navigation_handler(move |url| url == allowed)
@@ -133,6 +137,7 @@ mod native {
                 area,
                 check: Timer::default(),
                 hidden: false,
+                slow: false,
                 #[cfg(feature = "preview")]
                 serial: {
                     static CREATED: std::sync::atomic::AtomicU64 =
@@ -243,28 +248,25 @@ mod native {
             }
             Some(())
         }
-        fn position(&mut self, area: Area) {
+        fn position(&mut self, area: Area) -> Option<()> {
             if self.area == area && !self.hidden {
-                return;
+                return Some(());
             }
-            if self.place(area).is_none() {
-                self.conceal();
-                return;
-            }
+            self.place(area)?;
             self.area = area;
-            if self.hidden && self.view.set_visible(true).is_ok() {
+            if self.hidden {
+                self.view.set_visible(true).ok()?;
                 self.hidden = false;
             }
+            Some(())
         }
-        fn conceal(&mut self) {
-            if self.hidden {
-                return;
-            }
+        fn conceal(&mut self) -> Option<()> {
             self.hidden = true;
-            let _ = self
-                .view
-                .evaluate_script("document.querySelectorAll('video,audio').forEach(v=>v.pause())");
-            let _ = self.view.set_visible(false);
+            self.slow = false;
+            self.view
+                .evaluate_script("document.querySelectorAll('video,audio').forEach(v=>v.pause())")
+                .ok()?;
+            self.view.set_visible(false).ok()?;
             #[cfg(target_os = "macos")]
             {
                 use wry::WebViewExtMacOS;
@@ -277,6 +279,7 @@ mod native {
                     rble_hide_player(objc2::rc::Retained::as_ptr(&view).cast());
                 }
             }
+            Some(())
         }
     }
     #[cfg(target_os = "macos")]
@@ -295,98 +298,116 @@ mod native {
     }
 
     type Key = (slint::SharedString, slint::SharedString);
+    const KEEP_FOR: Duration = Duration::from_secs(90);
+    const MAX_PARKED: usize = 2;
     #[derive(Default)]
     struct Host {
         queued: Cell<bool>,
         generation: Cell<u64>,
         requested: RefCell<HashMap<Key, Area>>,
         active: RefCell<HashMap<Key, Option<Frame>>>,
-        missing: RefCell<HashSet<Key>>,
+        parked: RefCell<VecDeque<(Key, Frame)>>,
         dirty: Cell<bool>,
         measure: Timer,
         commit: Timer,
-        retire: Timer,
     }
 
     impl Host {
-        fn clear(&self) {
+        fn suspend(self: &Rc<Self>, app: &MainWindow) {
             self.generation.set(self.generation.get().wrapping_add(1));
             self.queued.set(false);
             self.dirty.set(false);
-            self.missing.borrow_mut().clear();
             self.measure.stop();
             self.commit.stop();
-            self.retire.stop();
             self.requested.borrow_mut().clear();
-            self.active.borrow_mut().clear();
+            if app.window().is_visible() && app.global::<State>().get_players_retained() {
+                self.park_except(&HashMap::new());
+            } else {
+                self.active.borrow_mut().clear();
+                self.parked.borrow_mut().clear();
+            }
+        }
+
+        // Only two recently hidden children survive. Their own one-shot timers
+        // replace the navigation check, so a prior check cannot evict a parked child.
+        fn park_except(self: &Rc<Self>, wanted: &HashMap<Key, Area>) {
+            let mut parked = self.parked.borrow_mut();
+            for (key, frame) in self
+                .active
+                .borrow_mut()
+                .extract_if(|key, _| !wanted.contains_key(key))
+            {
+                let Some(mut frame) = frame else { continue };
+                if frame.conceal().is_none() {
+                    continue;
+                }
+                let weak = Rc::downgrade(self);
+                let expiring = key.clone();
+                frame.check.start(TimerMode::SingleShot, KEEP_FOR, move || {
+                    if let Some(host) = weak.upgrade() {
+                        host.parked.borrow_mut().retain(|(k, _)| *k != expiring);
+                    }
+                });
+                parked.push_back((key, frame));
+                // A returning child might still be in the queue until the
+                // placement pass below. Never evict it in favour of a new one.
+                if parked.len() > MAX_PARKED
+                    && let Some(i) = parked.iter().position(|(k, _)| !wanted.contains_key(k))
+                {
+                    parked.remove(i);
+                }
+            }
+        }
+
+        fn take_parked(&self, key: &Key) -> Option<Frame> {
+            let mut parked = self.parked.borrow_mut();
+            let i = parked.iter().position(|(k, _)| k == key)?;
+            let (_, frame) = parked.remove(i)?;
+            frame.check.stop();
+            Some(frame)
         }
         fn layout(self: &Rc<Self>, app: &MainWindow) {
             if !app.window().is_visible() || !app.global::<State>().get_players_enabled() {
-                self.clear();
+                self.suspend(app);
                 return;
             }
             let wanted = self.requested.take();
             let generation = self.generation.get();
-            // Hide immediately. A short, bounded grace period preserves the
-            // same child across virtual-row recycling and direction changes.
-            let mut missing = HashSet::new();
-            for (key, frame) in self.active.borrow_mut().iter_mut() {
-                if !wanted.contains_key(key) {
-                    if let Some(frame) = frame {
-                        frame.conceal();
-                    }
-                    missing.insert(key.clone());
-                }
-            }
-            if !missing.is_empty() && !self.retire.running() {
-                let weak = Rc::downgrade(self);
-                self.retire.start(
-                    TimerMode::SingleShot,
-                    Duration::from_millis(260),
-                    move || {
-                        if let Some(host) = weak.upgrade() {
-                            let expired = host.missing.take();
-                            host.active
-                                .borrow_mut()
-                                .retain(|key, _| !expired.contains(key));
-                        }
-                    },
-                );
-            }
-            self.missing.replace(missing);
+            self.park_except(&wanted);
             for (key, area) in wanted {
                 // Creating a native WebView2 controller can pump window messages.
                 // Do not hold a RefCell borrow or a Slint controller across it.
                 if let Some(frame) = self.active.borrow_mut().get_mut(&key) {
-                    if let Some(frame) = frame {
-                        frame.position(area);
+                    if let Some(child) = frame
+                        && child.position(area).is_none()
+                    {
+                        *frame = None;
                     }
                     continue;
                 }
-                let frame = Frame::create(app, &key.1, area);
+                let frame = self
+                    .take_parked(&key)
+                    .and_then(|mut frame| frame.position(area).map(|()| frame))
+                    .or_else(|| Frame::create(app, &key.1, area));
                 if self.generation.get() != generation {
                     return;
                 }
                 if let Some(created) = &frame {
-                    self.verify(app, key.clone(), created);
+                    self.verify(app, key.clone(), created, false);
                 }
                 self.active.borrow_mut().insert(key, frame);
             }
-            app.global::<State>().set_player_unavailable(
-                self.active
-                    .borrow()
-                    .iter()
-                    .any(|(key, value)| value.is_none() && !self.missing.borrow().contains(key)),
-            );
+            app.global::<State>()
+                .set_player_unavailable(self.active.borrow().values().any(Option::is_none));
             self.queued.set(false);
             if self.dirty.replace(false) {
                 app.global::<State>().invoke_arrange_players();
             }
         }
 
-        // One bounded check after navigation. No idle tick, page bridge,
-        // access to messages, or offscreen player activity.
-        fn verify(self: &Rc<Self>, app: &MainWindow, key: Key, frame: &Frame) {
+        // Slow networks and lazy players may show only a poster at first.
+        // Require two failed checks while continuously visible before offering retry.
+        fn verify(self: &Rc<Self>, app: &MainWindow, key: Key, frame: &Frame, retry: bool) {
             use std::sync::{
                 Arc,
                 atomic::{AtomicBool, Ordering},
@@ -395,7 +416,7 @@ mod native {
             let window = app.as_weak();
             frame
                 .check
-                .start(TimerMode::SingleShot, Duration::from_secs(15), move || {
+                .start(TimerMode::SingleShot, Duration::from_secs(if retry { 40 } else { 20 }), move || {
                     let Some(host) = weak.upgrade() else { return };
                     let ok = Arc::new(AtomicBool::new(false));
                     let reply = ok.clone();
@@ -408,8 +429,9 @@ mod native {
                         // both a video element and a player object.
                         r"(() => {
                             const v = document.querySelector('video');
-                            return !!window.player && !!v && document.body.offsetHeight > 0 &&
-                                (!v.paused || v.duration > 0 || /\b(?!00:00)\d{2,}:\d\d\b/.test(document.body.innerText));
+                            if (v && !v.error && (!v.paused || v.readyState > 0 || v.duration > 0 || v.poster)) return true;
+                            return !!(v || window.player) && !v?.error &&
+                                /\b(?!00:00)\d{2,}:\d\d\b/.test(document.body.innerText);
                         })()",
                         move |value| {
                             reply.store(value == "true" || value == "1", Ordering::Relaxed)
@@ -420,13 +442,21 @@ mod native {
                     // its message cancels the stale result too.
                     frame
                         .check
-                        .start(TimerMode::SingleShot, Duration::from_secs(3), move || {
+                        .start(TimerMode::SingleShot, Duration::from_secs(5), move || {
                             if ok.load(Ordering::Relaxed) {
                                 return;
                             }
                             if let (Some(host), Some(app)) = (weak.upgrade(), window.upgrade()) {
-                                host.active.borrow_mut().insert(key.clone(), None);
-                                app.global::<State>().set_player_unavailable(true);
+                                if retry {
+                                    // Page scripts and their responses can be throttled. Never
+                                    // destroy the video on a timer, even after both checks miss.
+                                    if let Some(Some(frame)) = host.active.borrow_mut().get_mut(&key) {
+                                        frame.slow = true;
+                                    }
+                                    app.global::<State>().invoke_arrange_players();
+                                } else if let Some(Some(frame)) = host.active.borrow().get(&key) {
+                                    host.verify(&app, key.clone(), frame, true);
+                                }
                             }
                         });
                 });
@@ -521,26 +551,45 @@ mod native {
                 let app = window.unwrap();
                 let ui = app.global::<State>();
                 ui.set_viewer(true);
+                let serial = baseline.get().unwrap().0;
                 Timer::single_shot(Duration::from_millis(300), move || {
-                    assert!(host.active.borrow().is_empty(), "child survived preview");
+                    assert!(host.active.borrow().is_empty(), "child covers preview");
+                    assert_eq!(host.parked.borrow().front().unwrap().1.serial, serial);
                     let app = window.unwrap();
                     let ui = app.global::<State>();
                     ui.set_viewer(false);
                     Timer::single_shot(Duration::from_millis(900), move || {
                         assert_eq!(host.active.borrow().len(), 1, "player did not return");
+                        assert_eq!(
+                            host.active
+                                .borrow()
+                                .values()
+                                .next()
+                                .unwrap()
+                                .as_ref()
+                                .unwrap()
+                                .serial,
+                            serial
+                        );
+                        assert!(host.parked.borrow().is_empty());
                         let app = window.unwrap();
                         let ui = app.global::<State>();
                         ui.set_posts(Default::default());
                         ui.set_has_players(false);
-                        Timer::single_shot(Duration::from_millis(250), move || {
+                        Timer::single_shot(Duration::from_millis(500), move || {
                             assert!(
                                 host.active.borrow().is_empty(),
-                                "child survived channel change"
+                                "visible child survived channel change"
                             );
-                            println!(
-                                "PASS native inline player URL, bounds, modal suspension and channel cleanup"
-                            );
-                            let _ = slint::quit_event_loop();
+                            assert_eq!(host.parked.borrow().front().unwrap().1.serial, serial);
+                            window.unwrap().global::<State>().set_game(true);
+                            Timer::single_shot(Duration::from_millis(250), move || {
+                                assert!(host.parked.borrow().is_empty());
+                                println!(
+                                    "PASS native inline player URL, bounds, modal reuse, channel parking and game cleanup"
+                                );
+                                let _ = slint::quit_event_loop();
+                            });
                         });
                     });
                 });
@@ -565,7 +614,21 @@ mod native {
             probe(app.as_weak(), host.clone());
         }
         let frames = host.clone();
-        ui.on_clear_players(move || frames.clear());
+        let window = app.as_weak();
+        ui.on_clear_players(move || {
+            if let Some(app) = window.upgrade() {
+                frames.suspend(&app);
+            }
+        });
+        let frames = host.clone();
+        ui.on_player_slow(move |id, src, _sample| {
+            frames
+                .active
+                .borrow()
+                .get(&(id, src))
+                .and_then(Option::as_ref)
+                .is_some_and(|f| f.slow)
+        });
         let frames = host.clone();
         ui.on_retry_player(move |id, src| {
             frames.active.borrow_mut().remove(&(id, src));
@@ -574,7 +637,6 @@ mod native {
         ui.on_player_frame(move |id, src, x, y, w, h, top, bottom| {
             if let Some(area) = Area::clipped(x, y, w, h, top, bottom) {
                 let key = (id, src);
-                frames.missing.borrow_mut().remove(&key);
                 frames.requested.borrow_mut().insert(key, area);
             }
         });
@@ -596,7 +658,7 @@ mod native {
                     host.dirty.set(false);
                     let ui = app.global::<State>();
                     if !ui.get_players_enabled() {
-                        host.clear();
+                        host.suspend(&app);
                         return;
                     }
                     host.requested.borrow_mut().clear();

@@ -17,7 +17,7 @@ use std::{
     },
 };
 
-type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+pub(super) type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 const MIB: usize = 1024 * 1024;
 
 struct Cache {
@@ -48,6 +48,7 @@ fn key(value: &str) -> Option<DecorationKey> {
     })
 }
 pub fn clear(ui: &State) {
+    super::thumbnail::clear();
     CACHE.with_borrow_mut(|c| {
         c.pending.clear();
         c.skins.clear();
@@ -334,8 +335,13 @@ impl Prepared {
     }
 }
 enum Job {
+    Resize(u64, Pixels, [u32; 2]),
     Cached(u64, DecorationKey, Box<Decoration>),
     Draft(String, Box<rble_desktop::ImportedCosmetic>),
+}
+
+pub(super) fn resize(id: u64, pixels: Pixels, size: [u32; 2]) -> bool {
+    worker().is_some_and(|tx| tx.try_send(Job::Resize(id, pixels, size)).is_ok())
 }
 
 pub(crate) fn preview(request: String, draft: Box<rble_desktop::ImportedCosmetic>) -> bool {
@@ -361,6 +367,10 @@ fn worker() -> Option<&'static SyncSender<Job>> {
             .spawn(move || {
                 for job in rx {
                     let (epoch, key, data) = match job {
+                        Job::Resize(id, pixels, size) => {
+                            super::thumbnail::process(id, pixels, size);
+                            continue;
+                        }
                         Job::Draft(request, draft) => {
                             read_preview(request, *draft);
                             continue;

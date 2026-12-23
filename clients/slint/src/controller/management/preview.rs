@@ -30,6 +30,7 @@ pub(crate) fn preview(window: &AdminWindow, page: i32, scenario: &str) {
     };
     manager.access.configure(window);
     let ui = window.global::<State>();
+    ui.on_thumbnail(crate::media::thumbnail::sample);
     ui.on_pieces(view::pieces);
     ui.on_title_paint(|hex| view::title_paint(&hex));
     super::super::catalog::bind_editor(&ui);

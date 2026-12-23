@@ -10,7 +10,9 @@ export component DeviceMark inherits Rectangle {
     accessible-role:image;
     accessible-label:root.platform=="macos"?"Mac":root.platform=="ios"?"iOS":root.platform=="android"?"Android":root.platform=="watchos"?"Apple Watch":"Windows";
     Image {
-        width:16px;height:16px;image-fit:contain;colorize:root.ink;
+        width:round(16px / 1phx)*1phx;height:self.width;image-fit:contain;colorize:root.ink;
+        x:round(root.absolute-position.x / 1phx)*1phx - root.absolute-position.x;
+        y:round((root.absolute-position.y + (root.height - self.height)/2) / 1phx)*1phx - root.absolute-position.y;
         source:root.platform=="macos"?@image-url("../../assets/DeviceMarks.xcassets/device-macos.imageset/macos.svg"):
             root.platform=="android"?@image-url("../../assets/DeviceMarks.xcassets/device-android.imageset/android.svg"):
             root.platform=="ios"?@image-url("../../assets/DeviceMarks.xcassets/device-ios.imageset/ios.svg"):
@@ -37,6 +39,7 @@ export component Rich inherits Rectangle {
     in property <string> value;
     in property <length> size: 14px;
     in property <int> weight: 400;
+    private property <length> pixel-size:State.apple?root.size:max(1phx,round(root.size / 1phx)*1phx);
     in property <color> ink: Colors.ink;
     in property <bool> centered;
     min-width: 0px;
@@ -59,16 +62,16 @@ export component Rich inherits Rectangle {
             height: root.height;
             Image {
                 visible: run.emoji;
-                source: run.picture;
-                width: parent.width;
-                height: min(root.height,root.size * 1.18);
+                private property <int> edge:round(min(root.height,root.size * 1.18) / 1phx);
+                source:State.apple?run.picture:State.thumbnail(run.picture,self.edge,self.edge,false);
+                width:self.edge*1phx;height:self.width;
                 image-fit: contain;
             }
             words := Text {
                 visible: !run.emoji;
                 x:0px; y:0px; width:parent.width + 2px; height:root.height;
                 text: run.text;
-                font-size: root.size;
+                font-size: root.pixel-size;
                 font-weight: root.weight;
                 color: root.ink;
                 vertical-alignment: center;
@@ -76,7 +79,7 @@ export component Rich inherits Rectangle {
         }
     }
     if root.shortened: Text {
-        text: root.value; font-size: root.size; font-weight: root.weight;
+        text: root.value; font-size: root.pixel-size; font-weight: root.weight;
         width: parent.width; height: parent.height; color: root.ink;
         vertical-alignment: center;
         horizontal-alignment: root.centered ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
@@ -299,7 +302,9 @@ export component Term inherits Text {
 export component Preview inherits Image {
     in property <string> key;
     private property <string> wanted: State.media-ready ? root.key : "";
-    source: State.picture(root.wanted);
+    in property <bool> icon;
+    private property <image> original:State.picture(root.wanted);
+    source:root.icon && !State.apple ? State.thumbnail(root.original,round(root.width / 1phx),round(root.height / 1phx),true) : root.original;
     init => { if self.wanted!="" { State.fetch(self.wanted); } }
     changed wanted => { if self.wanted!="" { State.fetch(self.wanted); } }
 }
@@ -309,6 +314,7 @@ export component ChannelImage inherits Rectangle {
     out property <bool> ready:thumb.source.width>0;
     width:side;height:side;clip:true;border-radius:side*0.32;
     thumb:=Preview {
+        icon:true;
         key:root.upload!=""?"channel/"+root.upload:"";
         width:parent.width;height:parent.height;image-fit:cover;
     }

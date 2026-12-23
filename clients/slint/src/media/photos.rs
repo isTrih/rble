@@ -90,6 +90,7 @@ fn sync(app: &MainWindow, slot: &mut Option<PhotoWindow>) -> Result<(), Platform
     ui.set_theme_font(source.get_theme_font());
     ui.set_accent(source.get_accent());
     ui.set_tint(source.get_tint());
+    ui.on_thumbnail(crate::media::thumbnail::sample);
     ui.on_pieces(crate::view::pieces);
     ui.set_media_ready(data.media_ready);
     ui.set_skin_revision(data.skin_revision);
