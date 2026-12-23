@@ -42,13 +42,13 @@ private fun PhotoCard(file: Attachment, modifier: Modifier, framed: Boolean = fa
 }
 
 @Composable
-internal fun PhotoAlbum(photos: List<Attachment>) {
+internal fun PhotoAlbum(photos: List<Attachment>, open: (Attachment) -> Unit) {
     if (photos.size == 2) {
         Row(Modifier.widthIn(max = 290.dp).aspectRatio(2.04f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             photos.forEachIndexed { i, file ->
                 key(file) {
                     PhotoCard(file, Modifier.weight(1f).fillMaxHeight()
-                        .clickable(onClickLabel = "打开图片 ${i + 1} / 2") { MediaFiles.open(file, photos) })
+                        .clickable(onClickLabel = "打开图片 ${i + 1} / 2") { open(file) })
                 }
             }
         }
@@ -61,7 +61,7 @@ internal fun PhotoAlbum(photos: List<Attachment>) {
     // gestures to the conversation and open an original only on a tap.
     Box(Modifier.widthIn(max = 246.dp).aspectRatio(1.22f), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().clickable(onClickLabel = "打开图片 ${index + 1} / $count") {
-            MediaFiles.open(photos[index], photos)
+            open(photos[index])
         }.pointerInput(photos) {
             detectHorizontalDragGestures(
                 onDragStart = { drag = 0f },

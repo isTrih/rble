@@ -8,6 +8,8 @@ import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -22,6 +24,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -35,6 +38,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 internal fun pictureBounds(view: IntSize, image: IntSize, scale: Float, pan: Offset): Rect {
     val factor = minOf(view.width.toFloat() / image.width, view.height.toFloat() / image.height) * scale
@@ -52,7 +56,8 @@ private fun Offset.clamped(view: IntSize, pixels: IntSize, scale: Float): Offset
 }
 
 @Composable
-private fun ZoomPicture(path: String, close: () -> Unit) {
+private fun ZoomPicture(path: String, close: () -> Unit, step: (Int) -> Unit) {
+    val changePhoto by rememberUpdatedState(step)
     val bitmap by produceState<android.graphics.Bitmap?>(null, path) {
         value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }
     }
@@ -62,6 +67,23 @@ private fun ZoomPicture(path: String, close: () -> Unit) {
     val pixels = IntSize(image.width, image.height)
     Image(image.asImageBitmap(), "图片预览", contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize()
+            .pointerInput(path) {
+                // Observe without consuming. Pinch and zoomed panning own their whole gesture.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (scale > 1f) return@awaitEachGesture
+                    while (true) {
+                        val point = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
+                            ?: return@awaitEachGesture
+                        if (point.pressed) continue
+                        val delta = point.position - down.position
+                        if (abs(delta.x) > 42.dp.toPx() && abs(delta.x) > abs(delta.y) * 1.4f) {
+                            changePhoto(if (delta.x < 0f) 1 else -1)
+                        }
+                        break
+                    }
+                }
+            }
             .pointerInput(path) {
                 detectTapGestures(onTap = { point ->
                     if (point !in pictureBounds(size, pixels, scale, pan)) close()
@@ -125,6 +147,30 @@ internal fun MediaViewer(state: CallState) {
     val close = { MediaFiles.close() }
     val path = MediaFiles.localPath
     val video = MediaFiles.video
+    val message = MediaFiles.fromMessage
+    val pins = MediaFiles.fromPins
+    val rows = if (message == null || video) null else if (pins) state.chat?.pins else state.chat?.messages
+    val album = remember(rows) {
+        buildList<Pair<Long, Attachment>> {
+            for (row in rows.orEmpty()) if (row.text != null) {
+                for (file in row.files) if (file.kind == "image" && file.id != null && file.url == null) {
+                    add(row.id to file)
+                }
+            }
+        }
+    }
+    val position = album.indexOfFirst { it.first == message && it.second.id == id }
+    if (message != null && !video && position < 0) {
+        // The selected image has been withdrawn or is no longer visible.
+        LaunchedEffect(id, message) { MediaFiles.close() }
+        return
+    }
+    val canPage = album.size > 1 && position >= 0 && !share && MediaFiles.forwarding == null
+    fun select(index: Int) {
+        if (!canPage) return
+        val (source, file) = album[index]
+        MediaFiles.open(file, source, pins)
+    }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(colors.surface).safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -139,18 +185,18 @@ internal fun MediaViewer(state: CallState) {
                 val progress = MediaFiles.progress
                 when {
                     path != null && video -> key(path) { Clip(path, state.inCall || share) }
-                    path != null -> key(id) { ZoomPicture(path, close) }
+                    path != null -> key(id, message) {
+                        ZoomPicture(path, close) { step ->
+                            if (canPage) select((position + album.size + step) % album.size)
+                        }
+                    }
                     progress != null -> CircularProgressIndicator(progress = { progress })
                     else -> CircularProgressIndicator()
                 }
             }
-            val album = MediaFiles.album
-            val position = album.indexOfFirst { it.id == id }
-            if (position >= 0) {
+            if (position >= 0 && album.size > 1) {
                 PhotoControls(position, album.size, Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp),
-                    enabled = !share && MediaFiles.forwarding == null) { next ->
-                    MediaFiles.open(album[next], album)
-                }
+                    enabled = canPage, select = ::select)
             }
         }
         if (share) AlertDialog(onDismissRequest = { share = false }, title = { Text("转发到") }, text = {

@@ -3,6 +3,7 @@ package com.chaozj.rble
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.luminance
@@ -18,11 +19,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 internal class MemberProfile(data: JSONObject) {
@@ -53,16 +65,20 @@ internal object MemberCards {
         private set
     var loading by mutableStateOf(false)
         private set
+    var anchor by mutableStateOf<Rect?>(null)
+        private set
 
     fun dismiss() {
         selected = null
+        anchor = null
         onOpen = null
         card = null
         loading = false
     }
-    fun show(id: Long, close: (() -> Unit)? = null) {
+    fun show(id: Long, close: (() -> Unit)? = null, source: Rect? = null) {
         if (id <= 0 || Calls.current.account == null) return
         selected = id
+        anchor = source
         onOpen = close
         retry()
     }
@@ -83,6 +99,45 @@ internal object MemberCards {
         dismiss()
         close?.invoke()
         Recipients.direct(id)
+    }
+}
+
+@Composable
+internal fun Modifier.memberProfile(id: Long, name: String, enabled: Boolean = true, close: (() -> Unit)? = null): Modifier {
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    return onGloballyPositioned { coordinates = it }.clickable(enabled, onClickLabel = "查看${name}的资料") {
+        val source = coordinates?.takeIf { it.isAttached }?.let { node ->
+            node.positionOnScreen().takeIf { it.isSpecified }?.let {
+                Rect(it, Size(node.size.width.toFloat(), node.size.height.toFloat()))
+            }
+        }
+        MemberCards.show(id, close, source)
+    }
+}
+
+// Avatars may live in a sheet with a different window origin. Convert from
+// screen coordinates during placement, after measuring the entire frame.
+private fun Modifier.nearMember(anchor: Rect?) = layout { measurable, constraints ->
+    val child = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val w = constraints.maxWidth
+    val h = constraints.maxHeight
+    layout(w, h) {
+        val origin = coordinates?.positionOnScreen()?.takeIf { it.isSpecified } ?: Offset.Zero
+        val source = anchor?.translate(-origin)
+        val gap = 6.dp.roundToPx()
+        val x = when {
+            source == null -> (w - child.width) / 2
+            source.right + gap + child.width <= w -> source.right.roundToInt() + gap
+            source.left - gap >= child.width -> source.left.roundToInt() - child.width - gap
+            else -> (source.center.x - child.width / 2f).roundToInt()
+        }
+        val y = when {
+            source == null -> (h - child.height) / 2
+            x >= source.right || x + child.width <= source.left -> (source.center.y - child.height / 2f).roundToInt()
+            h - source.bottom >= source.top -> source.bottom.roundToInt() + gap
+            else -> source.top.roundToInt() - child.height - gap
+        }
+        child.place(x.coerceIn(0, w - child.width), y.coerceIn(0, h - child.height))
     }
 }
 
@@ -214,46 +269,56 @@ private fun ProfileBody(card: MemberProfile, more: () -> Unit) {
 internal fun MemberDialog() {
     val id = MemberCards.selected ?: return
     var all by remember(id) { mutableStateOf(false) }
-    Dialog(onDismissRequest = { if (all) all = false else MemberCards.dismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val back = { if (all) all = false else MemberCards.dismiss() }
+    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         BackHandler(enabled = all) { all = false }
         val card = MemberCards.card
         val frame = decoration(card?.worn?.profile)
-        val outset = frame?.frameOutset ?: 0
-        Box(Modifier.padding(10.dp).widthIn(max = (316 + 2 * outset).dp)) {
-            Surface(Modifier.padding(outset.dp).fillMaxWidth(), color = colors.surface, shape = RoundedCornerShape(19.dp)) {
-                Box {
-                    when {
-                        card != null && all -> AllBadges(card.worn.badges) { all = false }
-                        card != null -> ProfileBody(card) { all = true }
-                        MemberCards.loading -> Box(Modifier.fillMaxWidth().height(154.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(28.dp))
+        val outsets = frame?.frameOutsets ?: FrameOutsets.None
+        Box(Modifier.fillMaxSize()) {
+            Spacer(Modifier.matchParentSize().pointerInput(all) { detectTapGestures { back() } })
+            Box(Modifier.safeDrawingPadding().padding(10.dp).nearMember(MemberCards.anchor)
+                .widthIn(max = (316 + outsets.left + outsets.right).dp)) {
+                Surface(Modifier.framePadding(outsets).fillMaxWidth(), color = colors.surface, shape = RoundedCornerShape(19.dp)) {
+                    Box {
+                        when {
+                            card != null && all -> AllBadges(card.worn.badges) { all = false }
+                            card != null -> ProfileBody(card) { all = true }
+                            MemberCards.loading -> Box(Modifier.fillMaxWidth().height(154.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(28.dp))
+                            }
+                            else -> Column(Modifier.padding(22.dp)) {
+                                Text("暂时无法查看该成员")
+                                TextButton(onClick = MemberCards::retry) { Text("重试") }
+                            }
                         }
-                        else -> Column(Modifier.padding(22.dp)) {
-                            Text("暂时无法查看该成员")
-                            TextButton(onClick = MemberCards::retry) { Text("重试") }
+                        IconButton(onClick = MemberCards::dismiss, modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)) {
+                            Box(Modifier.size(31.dp).background(Color.White.copy(alpha = .94f), CircleShape),
+                                contentAlignment = Alignment.Center) { Glyph(R.drawable.ic_x, "关闭", 18, colors.onSurface) }
                         }
-                    }
-                    IconButton(onClick = MemberCards::dismiss, modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)) {
-                        Box(Modifier.size(31.dp).background(Color.White.copy(alpha = .94f), CircleShape),
-                            contentAlignment = Alignment.Center) { Glyph(R.drawable.ic_x, "关闭", 18, colors.onSurface) }
                     }
                 }
+                ProfileFrame(frame)
             }
-            if (frame != null) Art(frame.base, Modifier.matchParentSize(), insets = frame.insets, bubbleScale = 0f,
-                regions = frame.regions, frameOutset = outset)
         }
     }
 }
 
 @Composable
+private fun BoxScope.ProfileFrame(frame: Decoration?) {
+    if (frame == null) return
+    // The unclipped rim floats above both the cover and the scrolling body.
+    Art(frame.base, Modifier.matchParentSize().zIndex(1f), insets = frame.insets, bubbleScale = 0f,
+        regions = frame.regions, frameOutsets = frame.frameOutsets)
+}
+
+@Composable
 internal fun ProfileSurface(worn: Worn, content: @Composable () -> Unit) {
     val frame = decoration(worn.profile)
-    val outset = frame?.frameOutset ?: 0
+    val outsets = frame?.frameOutsets ?: FrameOutsets.None
     Box(Modifier.fillMaxWidth()) {
-        Surface(Modifier.fillMaxWidth().padding(outset.dp), shape = RoundedCornerShape(18.dp),
+        Surface(Modifier.fillMaxWidth().framePadding(outsets), shape = RoundedCornerShape(18.dp),
             color = colors.surfaceContainerLow, content = content)
-        if (frame != null) Art(frame.base, Modifier.matchParentSize(), insets = frame.insets, bubbleScale = 0f,
-            regions = frame.regions, frameOutset = outset)
+        ProfileFrame(frame)
     }
 }

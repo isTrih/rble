@@ -108,6 +108,10 @@ internal fun EditAsset(hub: AdminHub) {
     val needsImage = kind != "title" || titleMode != "text"
     val pictureOnly = kind == "title" && titleMode == "image"
     val options = remember(style) { style.asObject() }
+    val frame = remember(options) { FrameOutsets.read(options) }
+    fun changeFrame(next: FrameOutsets) {
+        style.asObject()?.let { style = next.put(it).toString(2) }
+    }
     val title = options?.text("text").orEmpty()
     val color = options?.text("text_color").orEmpty().ifBlank { options?.text("color").orEmpty() }
     val background = options?.text("background_color").orEmpty()
@@ -168,6 +172,7 @@ internal fun EditAsset(hub: AdminHub) {
     }
     fun payload(): JSONObject? {
         val metadata = style.asObject() ?: return null
+        if (kind == "profile_background") frame.put(metadata)
         if (pictureOnly) listOf("text", "text_color", "color", "background_color", "gradient").forEach(metadata::remove)
         val body = obj("name" to name, "kind" to kind, "active" to active, "description" to description,
             "sort_order" to (order.toIntOrNull() ?: return null), "style" to metadata)
@@ -223,12 +228,14 @@ internal fun EditAsset(hub: AdminHub) {
                     TextButton(onClick = MediaFiles::cancel) { Text("取消上传") }
                 } else {
                     OutlinedButton(enabled = !MediaFiles.busy && !hub.busy, onClick = {
-                        picker.launch(arrayOf("image/webp", "image/jpeg", "image/png"))
+                        // DocumentsProvider may classify .awebp as generic binary.
+                        // The Rust importer validates the actual image bytes.
+                        picker.launch(arrayOf("*/*"))
                     }) { Text(if (base.isBlank()) "选择图片" else "更换图片") }
                 }
                 if (base.isNotBlank()) Small("$width × $height · " + if (animation.isEmpty()) format.uppercase() else "动效")
             }
-            if (base.isBlank()) Small("选取后直传素材，动态 WebP 自动生成静态首帧。")
+            if (base.isBlank()) Small("支持 PNG、JPEG、WebP 和 .awebp，动图自动生成静态首帧。")
             val w = width.toIntOrNull() ?: 0
             val h = height.toIntOrNull() ?: 0
             if (path != null && w in 1..8192 && h in 1..8192 && kind == "title") {
@@ -242,17 +249,12 @@ internal fun EditAsset(hub: AdminHub) {
                     style = next.toString(2)
                 }
                 val cuts = edges?.fitGuides(w, h) ?: List(4) { minOf(w, h) / 8 }
-                val outset = options?.optInt("frame_outset", 16)?.coerceIn(0, 48) ?: 16
                 SliceEditor(path, w, h, cuts, ink = color.titleInk(), opacity = opacity, frame = true,
                     regions = regions, changeRegions = ::setRegions) { updateCuts(it, w, h) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("外伸 $outset dp", Modifier.weight(1f))
-                    for (step in listOf(-4, 4)) TextButton(onClick = {
-                        style.asObject()?.let { style = it.put("frame_outset", (outset + step).coerceIn(0, 48)).toString(2) }
-                    }, enabled = outset + step in 0..48 || outset in 1..47) { Text(if (step < 0) "−" else "＋") }
-                }
-                Box(Modifier.fillMaxWidth()) {
-                    Surface(Modifier.padding(outset.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)) {
+                Small("边框外扩 · 拖动预览边缘，或用 ± 微调 1 dp")
+                FrameControls(frame, ::changeFrame)
+                Box(Modifier.widthIn(max = (316 + frame.left + frame.right).dp).fillMaxWidth()) {
+                    Surface(Modifier.framePadding(frame), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)) {
                         Column {
                             ProfileBanner(Calls.current.account?.cover)
                             Text(Calls.current.account?.nickname.orEmpty(), Modifier.padding(16.dp),
@@ -261,8 +263,13 @@ internal fun EditAsset(hub: AdminHub) {
                         }
                     }
                     ThemeArtwork(path, Modifier.matchParentSize(), cover = false, alpha = opacity, insets = cuts,
-                        sourceWidth = w, sourceHeight = h, bubbleScale = 0f, regions = regions, frameOutset = outset)
+                        sourceWidth = w, sourceHeight = h, bubbleScale = 0f, regions = regions, frameOutsets = frame)
+                    FrameHandles(frame, ::changeFrame)
                 }
+            }
+            if (kind == "profile_background" && (path == null || w !in 1..8192 || h !in 1..8192)) {
+                Small("边框外扩 · dp")
+                FrameControls(frame, ::changeFrame)
             }
             if (kind == "chat_bubble" && path != null && edges != null && w in 1..8192 && h in 1..8192) {
                 val padding = options?.optJSONArray("padding")?.takeIf { it.length() == 4 }?.let { a ->

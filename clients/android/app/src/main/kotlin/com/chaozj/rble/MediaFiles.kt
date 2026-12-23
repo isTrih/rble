@@ -132,7 +132,9 @@ internal object MediaFiles {
     fun cachedDecoration(key: DecorationKey) = artwork[key]
     private val ornaments = mutableMapOf<DecorationKey, CompletableDeferred<Decoration?>>()
     private val previews = mutableMapOf<PictureKey, CompletableDeferred<String?>>()
-    var album by mutableStateOf<List<Attachment>>(emptyList())
+    var fromMessage by mutableStateOf<Long?>(null)
+        private set
+    var fromPins by mutableStateOf(false)
         private set
     var opening by mutableStateOf<Long?>(null)
         private set
@@ -154,6 +156,8 @@ internal object MediaFiles {
         private set
     var picture by mutableStateOf<PictureUse?>(null)
         private set
+    var crop by mutableStateOf<AvatarCrop?>(null)
+        private set
     val avatar get() = picture != null
     private var iconUploaded: ((Long) -> Unit)? = null
     private var imported: ((JSONObject) -> Unit)? = null
@@ -173,6 +177,7 @@ internal object MediaFiles {
         request = null
         busy = false
         picture = null
+        crop = null
         iconUploaded = null
         importingArt = false
         imported = null
@@ -264,12 +269,15 @@ internal object MediaFiles {
         val uri = uris.first()
         val resolver = appContext.contentResolver
         val movie = runCatching { resolver.getType(uri)?.startsWith("video/") == true }.getOrDefault(false)
-        select(face, movie, use = use, instance = instance, uploaded = uploaded) { resolver.openInputStream(uri) }
+        val square = use == PictureUse.Avatar || use == PictureUse.Channel
+        select(face, movie, use = use, instance = instance, uploaded = uploaded, cropAvatar = square) {
+            resolver.openInputStream(uri)
+        }
         if (busy) remaining = uris.drop(1)
     }
     fun select(face: Boolean, movie: Boolean, cosmetic: ((JSONObject) -> Unit)? = null,
         use: PictureUse? = if (face) PictureUse.Avatar else null, instance: String? = null,
-        uploaded: ((Long) -> Unit)? = null, read: () -> InputStream?) {
+        uploaded: ((Long) -> Unit)? = null, cropAvatar: Boolean = false, read: () -> InputStream?) {
         val current = Calls.current
         val page = current.chat
         fun authorized() = when (use) {
@@ -294,7 +302,7 @@ internal object MediaFiles {
                 val transfer = withContext(Dispatchers.IO) {
                     check(dir.mkdirs())
                     requireNotNull(read()).use {
-                        if (cosmetic == null) prepareMedia(appContext, dir, it, movie)
+                        if (cosmetic == null) prepareMedia(appContext, dir, it, movie, if (cropAvatar) ::chooseCrop else null)
                         else obj("path" to copyPicked(it, File(dir, "art.image"), 32).absolutePath)
                     }
                 }
@@ -312,7 +320,7 @@ internal object MediaFiles {
                 throw e
             } catch (_: Exception) {
                 if (nonce == request) Calls.notice(if (cosmetic == null) "无法处理文件。请选择照片或 256 MiB 以内的 MP4 视频。"
-                    else "请选择 32 MiB 以内的 PNG、JPEG 或 WebP。")
+                    else "请选择 32 MiB 以内的 PNG、JPEG、WebP 或 .awebp。")
             } finally {
                 if (!handedOff) {
                     if (request == nonce) finish()
@@ -321,6 +329,12 @@ internal object MediaFiles {
             }
         }
     }
+    private suspend fun chooseCrop(pending: AvatarCrop) = withContext(Dispatchers.Main.immediate) {
+        crop = pending
+        try { pending.result.await() }
+        finally { if (crop === pending) crop = null }
+    }
+
     suspend fun decoration(key: DecorationKey): Decoration? {
         if (!Calls.current.media) return null
         artwork[key]?.let { return it }
@@ -338,7 +352,7 @@ internal object MediaFiles {
         }
         return withTimeoutOrNull(30000) { reply.await() }
     }
-    fun open(part: Attachment, photos: List<Attachment> = emptyList()) {
+    fun open(part: Attachment, message: Long? = null, pinned: Boolean = false) {
         if (forwarding != null) return
         if (part.url != null) {
             if (safeLink(part.url)) runCatching {
@@ -346,9 +360,16 @@ internal object MediaFiles {
                     .addCategory(android.content.Intent.CATEGORY_BROWSABLE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
             }.onFailure { Calls.notice("无法打开链接") }
         } else if (part.id != null) {
+            // A reused upload can occur in two consecutive messages.
+            if (opening == part.id && !video && !part.video) {
+                fromMessage = message
+                fromPins = pinned
+                return
+            }
             close()
             if (action(obj("kind" to "open", "upload_id" to part.id))) {
-                album = photos
+                fromMessage = message
+                fromPins = pinned
                 opening = part.id
                 video = part.video
             }
@@ -358,7 +379,8 @@ internal object MediaFiles {
     fun close(notify: Boolean = true) {
         if (notify) opening?.let { action(obj("kind" to "close", "upload_id" to it)) }
         opening = null
-        album = emptyList()
+        fromMessage = null
+        fromPins = false
         localPath = null
         progress = null
         forwarding = null

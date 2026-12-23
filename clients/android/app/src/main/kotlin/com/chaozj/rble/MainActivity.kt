@@ -11,7 +11,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.foundation.clickable
 import android.view.View
 import android.view.WindowManager
 import androidx.core.content.edit
@@ -174,7 +173,7 @@ internal fun Monogram(name: String, talking: Boolean = false, size: Int = 40, as
                       recipient: Long? = null, close: (() -> Unit)? = null, away: Boolean = false, compact: Boolean = false) {
     val initial = if (name.isEmpty()) "R" else name.substring(0, name.offsetByCodePoints(0, 1))
     val hit = if (recipient != null && recipient > 0 && MemberCards.selected != recipient) {
-        Modifier.clickable(onClickLabel = "查看${name}的资料") { MemberCards.show(recipient, close) }
+        Modifier.memberProfile(recipient, name, close = close)
     } else Modifier
     Box(Modifier.size(size.dp).then(hit).background(if (talking) colors.tertiary else colors.primaryContainer, CircleShape),
         contentAlignment = Alignment.Center) {
@@ -312,6 +311,7 @@ private fun Rble(picture: CallPicture) {
                     else key(account.id) {
                         MemberDialog()
                         MediaViewer(state)
+                        MediaFiles.crop?.let { pending -> key(pending) { AvatarCropDialog(pending) } }
                         var manage by remember(account.manages) { mutableStateOf(false) }
                         if (account.manages && manage) Management(state, account) {
                             manage = false

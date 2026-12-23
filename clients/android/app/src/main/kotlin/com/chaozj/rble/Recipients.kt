@@ -1,6 +1,5 @@
 package com.chaozj.rble
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -79,7 +78,7 @@ internal fun NewConversation(initial: String, dismiss: () -> Unit) {
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(Recipients.items, key = { it.token }) { item ->
                     val member = item.member ?: return@items
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !Recipients.pending) { MemberCards.show(member) }
+                    Row(Modifier.fillMaxWidth().memberProfile(member, item.name, enabled = !Recipients.pending)
                         .padding(vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Monogram(item.name, size = 34, asset = item.portrait?.avatar, worn = item.portrait?.worn ?: Worn())

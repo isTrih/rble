@@ -1,7 +1,10 @@
 package com.chaozj.rble
 
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.Rect
 import android.util.LruCache
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.draw.drawWithCache
@@ -12,6 +15,8 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
@@ -22,41 +27,79 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+private fun ThemeMotion.matches(image: ImageBitmap) =
+    columns in 1..2048 && width in 1..2048 && height in 1..2048 && delays.size in 2..36 &&
+        image.width == columns * width && image.height == ((delays.size + columns - 1) / columns) * height
+
+// Only fully opaque legacy covers need a cutout. Inspect every actual tile,
+// ignoring empty atlas slots. Most transparent frames exit in the first strip.
+// Called on the serialized decoder, never from composition or a draw callback.
+private fun Bitmap.opaqueFrames(motion: ThemeMotion?): BooleanArray {
+    val count = motion?.delays?.size ?: 1
+    if (!hasAlpha()) return BooleanArray(count) { true }
+    val w = motion?.width ?: width
+    val h = motion?.height ?: height
+    val columns = motion?.columns ?: 1
+    val rows = minOf(h, 16384 / w)
+    val pixels = IntArray(w * rows)
+    return BooleanArray(count) { index ->
+        val x = index % columns * w
+        val y = index / columns * h
+        for (row in 0 until h step rows) {
+            val n = minOf(rows, h - row)
+            getPixels(pixels, 0, w, x, y + row, w, n)
+            for (i in 0 until w * n) if ((pixels[i] ushr 24) != 255) return@BooleanArray false
+        }
+        true
+    }
+}
+
 // One decoder for verified, bounded PNGs. A long thread of matching
 // decorations shares each sprite sheet and never allocates per-frame bitmaps.
 internal object ArtBitmaps {
+    class Entry(val image: ImageBitmap, val opaque: BooleanArray? = null, val sheet: ThemeMotion? = null)
     private val decoder = Dispatchers.IO.limitedParallelism(1)
-    private val images = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    private val images = object : LruCache<String, Entry>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Entry) = value.image.width * value.image.height * 4
     }
     @Volatile private var epoch = 0
     fun clear() {
         epoch++
         images.evictAll()
     }
-    fun cached(path: String) = images[path]
-    suspend fun get(path: String): ImageBitmap? {
+    fun cached(path: String, profile: Boolean, motion: ThemeMotion?) = images[path]?.takeIf {
+        !profile || (it.opaque != null && it.sheet == motion)
+    }
+    private fun decode(path: String): ImageBitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, options)
+        if (options.outWidth !in 1..2048 || options.outHeight !in 1..2048) return null
+        return BitmapFactory.decodeFile(path)?.asImageBitmap()
+    }
+    suspend fun get(path: String, profile: Boolean, motion: ThemeMotion?): Entry? {
         val current = epoch
         return withContext(decoder) {
             if (current != epoch) return@withContext null
-            images[path]?.let { return@withContext it }
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, options)
-            if (options.outWidth !in 1..2048 || options.outHeight !in 1..2048) return@withContext null
-            val bitmap = BitmapFactory.decodeFile(path)?.asImageBitmap() ?: return@withContext null
-            if (current == epoch) images.put(path, bitmap)
-            bitmap
+            cached(path, profile, motion)?.let { return@withContext it }
+            val image = images[path]?.image ?: decode(path) ?: return@withContext null
+            if (motion != null && !motion.matches(image)) return@withContext null
+            val entry = if (profile) Entry(image, image.asAndroidBitmap().opaqueFrames(motion), motion) else Entry(image)
+            if (current != epoch) return@withContext null
+            images.put(path, entry)
+            entry
         }
     }
 }
 
 @Composable
-private fun localImage(path: String?): ImageBitmap? {
+private fun localImage(path: String?, profile: Boolean, motion: ThemeMotion? = null): ArtBitmaps.Entry? {
     if (path == null) return null
-    val image by produceState(ArtBitmaps.cached(path), path) {
-        if (value == null) value = ArtBitmaps.get(path)
+    return key(path, profile, motion) {
+        val entry by produceState(ArtBitmaps.cached(path, profile, motion)) {
+            if (value == null) value = ArtBitmaps.get(path, profile, motion)
+        }
+        entry
     }
-    return image
 }
 
 // Every source must retain at least a one-pixel stretchable center.
@@ -71,18 +114,16 @@ internal fun sliceAxis(start: Int, end: Int, scale: Float, length: Int): IntArra
 internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMotion? = null, alpha: Float = 1f,
     looping: Boolean = true, cover: Boolean = true, insets: List<Int> = emptyList(),
     sourceWidth: Int = 1, sourceHeight: Int = 1, contain: Boolean = false, bubbleScale: Float = 1f,
-    regions: FixedRegions? = null, frameOutset: Int = 0) {
+    regions: FixedRegions? = null, frameOutsets: FrameOutsets = FrameOutsets.None) {
     val active by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (active < Lifecycle.State.STARTED) return
-    val still = key(path) { localImage(path) }
+    val profile = bubbleScale == 0f && insets.size == 4
+    val still = localImage(path, profile)
     val motion = animation?.takeIf {
         active == Lifecycle.State.RESUMED && ValueAnimator.areAnimatorsEnabled() &&
             it.delays.size in 2..36 && it.columns > 0 && it.width > 0 && it.height > 0
     }
-    val sheet = key(motion?.path) { localImage(motion?.path) }?.takeIf {
-        motion != null && it.width == motion.columns * motion.width &&
-            it.height == ((motion.delays.size + motion.columns - 1) / motion.columns) * motion.height
-    }
+    val sheet = localImage(motion?.path, profile, motion)?.takeIf { motion?.matches(it.image) == true }
     val frame = remember(motion) { mutableIntStateOf(0) }
     if (sheet != null && motion != null) {
         LaunchedEffect(motion, looping) {
@@ -92,7 +133,8 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
             }
         }
     }
-    val picture = sheet ?: still ?: return
+    val loaded = sheet ?: still ?: return
+    val picture = loaded.image
     val sprite = if (sheet != null) motion else null
     val w = sprite?.width ?: picture.width
     val h = sprite?.height ?: picture.height
@@ -104,49 +146,57 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
         if (width < 1 || height < 1) return@drawWithCache onDrawBehind {}
         fun origin(): IntOffset = if (sprite != null) IntOffset(frame.intValue % sprite.columns * w,
             frame.intValue / sprite.columns * h) else IntOffset.Zero
-        if (regions != null && insets.size == 4) {
-            val plan = regions.layout(insets, sourceWidth, sourceHeight, bubbleScale,
-                size.width / density, size.height / density, w, h)
-            val rects = IntArray(plan.size)
-            for (i in 2 until plan.size) {
-                rects[i] = (plan[i] * if ((i - 2) % 8 < 4) 1f else density).roundToInt()
-            }
-            // Old solid profile art must not paint over the name and actions.
-            val border = if (bubbleScale == 0f && android.graphics.Color.alpha(
-                picture.asAndroidBitmap().getPixel(w / 2, h / 2)) > 100) (frameOutset + 6) * density else 0f
-            onDrawBehind {
-                val offset = origin()
-                fun patches() {
-                    for (i in 2 until rects.size step 8) {
-                        val src = IntSize(rects[i+2] - rects[i], rects[i+3] - rects[i+1])
-                        val dst = IntSize(rects[i+6] - rects[i+4], rects[i+7] - rects[i+5])
-                        if (src.width > 0 && src.height > 0 && dst.width > 0 && dst.height > 0) {
-                            drawImage(picture, srcOffset = offset + IntOffset(rects[i], rects[i+1]), srcSize = src,
-                                dstOffset = IntOffset(rects[i+4], rects[i+5]), dstSize = dst, alpha = alpha)
-                        }
+        if (insets.size == 4 && sourceWidth > 0 && sourceHeight > 0) {
+            val rects = if (regions != null) {
+                val plan = regions.layout(insets, sourceWidth, sourceHeight, bubbleScale,
+                    width / density, height / density, w, h)
+                slicePixels(plan, width, height, density)
+            } else {
+                val (top, right, bottom, left) = insets
+                val x = sliceAxis(left, right, w.toFloat() / sourceWidth, w)
+                val y = sliceAxis(top, bottom, h.toFloat() / sourceHeight, h)
+                val dx = destinationAxis(left, right, x, density * bubbleScale, width)
+                val dy = destinationAxis(top, bottom, y, density * bubbleScale, height)
+                IntArray(9 * 8).also { data ->
+                    for (row in 0..2) for (col in 0..2) {
+                        val i = (row * 3 + col) * 8
+                        data[i] = x[col]; data[i+1] = y[row]
+                        data[i+2] = x[col+1]; data[i+3] = y[row+1]
+                        data[i+4] = dx[col]; data[i+5] = dy[row]
+                        data[i+6] = dx[col+1]; data[i+7] = dy[row+1]
                     }
                 }
-                if (border > 0f) clipRect(border, border, size.width - border, size.height - border,
-                    clipOp = ClipOp.Difference) { patches() }
-                else patches()
             }
-        } else if (insets.size == 4 && sourceWidth > 0 && sourceHeight > 0) {
-            val (top, right, bottom, left) = insets
-            val x = sliceAxis(left, right, w.toFloat() / sourceWidth, w)
-            val y = sliceAxis(top, bottom, h.toFloat() / sourceHeight, h)
-            val scale = density * bubbleScale
-            val dx = destinationAxis(left, right, x, scale, width)
-            val dy = destinationAxis(top, bottom, y, scale, height)
+            // Draw shared integer bounds with square edges. Antialiasing each
+            // patch separately exposes the background along translucent joins.
+            val bitmap = picture.asAndroidBitmap()
+            val opacity = (alpha.coerceIn(0f, 1f) * 255).roundToInt()
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                isAntiAlias = false
+                setAlpha(opacity)
+            }
+            val source = Rect()
+            val target = Rect()
+            fun border(value: Int) = ((value + 6) * density).roundToInt().toFloat()
             onDrawBehind {
                 val offset = origin()
-                for (col in 0..2) for (row in 0..2) {
-                    val src = IntSize(x[col + 1] - x[col], y[row + 1] - y[row])
-                    val dst = IntSize(dx[col + 1] - dx[col], dy[row + 1] - dy[row])
-                    if (src.width > 0 && src.height > 0 && dst.width > 0 && dst.height > 0) {
-                        drawImage(picture, srcOffset = offset + IntOffset(x[col], y[row]), srcSize = src,
-                            dstOffset = IntOffset(dx[col], dy[row]), dstSize = dst, alpha = alpha)
+                fun patches() = drawIntoCanvas { canvas ->
+                    for (i in rects.indices step 8) {
+                        source.set(offset.x + rects[i], offset.y + rects[i+1],
+                            offset.x + rects[i+2], offset.y + rects[i+3])
+                        target.set(rects[i+4], rects[i+5], rects[i+6], rects[i+7])
+                        if (source.isEmpty || target.isEmpty) continue
+                        // One-pixel stretch strips cannot borrow adjacent texels.
+                        paint.isFilterBitmap = source.width() > 1 && source.height() > 1
+                        canvas.nativeCanvas.drawBitmap(bitmap, source, target, paint)
                     }
                 }
+                // Preserve the opening in older solid (nontransparent) frames.
+                if (profile && loaded.opaque?.get(if (sprite == null) 0 else frame.intValue) == true) {
+                    clipRect(border(frameOutsets.left), border(frameOutsets.top),
+                        size.width - border(frameOutsets.right), size.height - border(frameOutsets.bottom),
+                        clipOp = ClipOp.Difference) { patches() }
+                } else patches()
             }
         } else {
             val scale = if (contain) minOf(size.width / w, size.height / h) else maxOf(size.width / w, size.height / h)
@@ -161,6 +211,23 @@ internal fun ThemeArtwork(path: String, modifier: Modifier, animation: ThemeMoti
             }
         }
     })
+}
+
+// Rust returns the minimum width/height followed by source pixels and shared
+// destination edges in dp. A small preview can be below that minimum. Fit
+// the full plan into the available rectangle before snapping its endpoints.
+private fun slicePixels(plan: FloatArray, width: Int, height: Int, density: Float): IntArray {
+    if (plan.size < 10) return IntArray(0)
+    val x = width / maxOf(plan[0], width / density)
+    val y = height / maxOf(plan[1], height / density)
+    return IntArray(plan.size - 2) { i ->
+        val value = plan[i + 2]
+        when (i % 8) {
+            4, 6 -> (value * x).roundToInt().coerceIn(0, width)
+            5, 7 -> (value * y).roundToInt().coerceIn(0, height)
+            else -> value.roundToInt()
+        }
+    }
 }
 
 // A cap rounded away by the decoder cannot cover a strip of the destination.

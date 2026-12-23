@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import androidx.compose.ui.unit.IntRect
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -56,7 +57,8 @@ internal suspend fun copyPicked(input: InputStream, raw: File, maximumMiB: Int):
     return raw
 }
 
-internal suspend fun prepareMedia(context: Context, dir: File, input: InputStream, movie: Boolean): JSONObject {
+internal suspend fun prepareMedia(context: Context, dir: File, input: InputStream, movie: Boolean,
+    crop: (suspend (AvatarCrop) -> IntRect)? = null): JSONObject {
     val raw = copyPicked(input, File(dir, if (movie) "input.mp4" else "input.image"), if (movie) 256 else 64)
     if (movie) return prepareMovie(context, raw, dir)
     val image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(raw)) { decoder, info, _ ->
@@ -67,11 +69,19 @@ internal suspend fun prepareMedia(context: Context, dir: File, input: InputStrea
         decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }
+    val photo = if (crop == null) image else {
+        val area = crop(AvatarCrop(image))
+        currentCoroutineContext().ensureActive()
+        Bitmap.createBitmap(image, area.left, area.top, area.width, area.height)
+    }
     val path = File(dir, "photo")
     try {
         // Rust produces the single lossy WebP. This private copy preserves alpha.
-        path.outputStream().use { require(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-    } finally { image.recycle() }
+        path.outputStream().use { require(photo.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    } finally {
+        // A preview may still be referenced by the Android render thread.
+        if (crop == null || photo !== image) photo.recycle()
+    }
     return obj("path" to path.absolutePath)
 }
 

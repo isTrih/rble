@@ -359,11 +359,12 @@ private fun Post(item: Message, user: Long, page: Chat, reply: (Message) -> Unit
                             }
                             RichText(item, style)
                             val group = photos.size >= 3 || photos.size == 2 && item.files.size == 2
+                            val open: (Attachment) -> Unit = { MediaFiles.open(it, item.id, pinnedView) }
                             item.files.forEach { file ->
                                 if (group && file in photos) {
-                                    if (file == photos.first()) PhotoAlbum(photos)
+                                    if (file == photos.first()) PhotoAlbum(photos, open)
                                 } else key(file) {
-                                    AttachmentTile(file, thumbnailOnly = photo, size = item.imageSizes[file.id])
+                                    AttachmentTile(file, thumbnailOnly = photo, size = item.imageSizes[file.id], open = open)
                                 }
                             }
                         } else Small(if (floor != null) "本楼内容已撤回" else "消息已撤回")

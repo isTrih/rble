@@ -74,10 +74,11 @@ internal fun LocalPicture(key: PictureKey, modifier: Modifier, fill: Boolean = f
 }
 
 @Composable
-internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false, size: PhotoSize? = null) {
+internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false, size: PhotoSize? = null,
+    open: (Attachment) -> Unit) {
     val key = file.picture
     if (key == null) {
-        TextButton(onClick = { MediaFiles.open(file) }) {
+        TextButton(onClick = { open(file) }) {
             Glyph(R.drawable.ic_link_2, size = 17)
             Text(if (file.video) " 外部视频" else " 外部图片")
         }
@@ -85,7 +86,7 @@ internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false, si
         val layout = size ?: PhotoSize.fallback
         Box(Modifier.widthIn(max = layout.displayWidth.dp).aspectRatio(layout.aspect)
             .clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerLow)
-            .clickable(onClickLabel = "打开图片") { MediaFiles.open(file) }, contentAlignment = Alignment.Center) {
+            .clickable(onClickLabel = "打开图片") { open(file) }, contentAlignment = Alignment.Center) {
             val image = previewBitmap(key)
             if (image == null) Glyph(R.drawable.ic_image, "图片", 26, colors.primary)
             else Image(image.asImageBitmap(), "图片", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -93,7 +94,7 @@ internal fun AttachmentTile(file: Attachment, thumbnailOnly: Boolean = false, si
     } else {
         Box(Modifier.fillMaxWidth().height(154.dp).clip(RoundedCornerShape(12.dp))
             .background(colors.surfaceContainerLow).clickable(onClickLabel = if (file.video) "打开视频" else "打开图片") {
-                MediaFiles.open(file)
+                open(file)
             }, contentAlignment = Alignment.Center) {
             Glyph(if (file.video) R.drawable.ic_film else R.drawable.ic_image, size = 26, color = colors.primary)
             LocalPicture(key, Modifier.fillMaxSize())

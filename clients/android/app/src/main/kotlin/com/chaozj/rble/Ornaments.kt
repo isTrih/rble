@@ -124,7 +124,7 @@ private fun JSONObject.artwork() = Artwork(text("path"), getInt("width"), getInt
 internal data class Decoration(
     val base: Artwork, val layers: List<Artwork>, val corner: Artwork?, val canAnimate: Boolean,
     val insets: List<Int>, val padding: List<Int>, val ink: Color?, val link: Color?, val gradient: List<Color>, val bubbleScale: Float = 1f,
-    val regions: FixedRegions? = null, val frameOutset: Int = 0,
+    val regions: FixedRegions? = null, val frameOutsets: FrameOutsets = FrameOutsets.None,
 )
 private fun rgb(n: Long) = Color(n.toInt() or 0xff000000.toInt())
 internal fun JSONObject.decoration() = Decoration(
@@ -133,7 +133,7 @@ internal fun JSONObject.decoration() = Decoration(
     number("text_color")?.let(::rgb), number("link_color")?.let(::rgb), ids("gradient").map(::rgb),
     optDouble("bubble_scale", 1.0).toFloat().coerceIn(.0001f, 16f),
     FixedRegions.read(optJSONObject("fixed_regions")) ?: if (text("kind") == "profile_background") FixedRegions() else null,
-    optInt("frame_outset", 0).coerceIn(0, 48),
+    if (text("kind") == "profile_background") FrameOutsets.read(this) else FrameOutsets.None,
 )
 
 internal val LocalAnimations = compositionLocalOf { false }
@@ -157,14 +157,14 @@ internal fun decoration(ref: DecorationKey?): Decoration? {
 @Composable
 internal fun Art(art: Artwork, modifier: Modifier, alpha: Float = 1f, cover: Boolean = false,
     insets: List<Int> = emptyList(), contain: Boolean = false, bubbleScale: Float = 1f,
-    regions: FixedRegions? = null, frameOutset: Int = 0) {
+    regions: FixedRegions? = null, frameOutsets: FrameOutsets = FrameOutsets.None) {
     ThemeArtwork(art.path, if (insets.size == 4) modifier else modifier.graphicsLayer {
         scaleX = art.scale
         scaleY = art.scale
         translationX = art.dx * size.width
         translationY = art.dy * size.height
     }, art.motion.takeIf { LocalAnimations.current }, alpha * art.opacity, art.looping, cover,
-        insets, art.width, art.height, contain, bubbleScale, regions, frameOutset)
+        insets, art.width, art.height, contain, bubbleScale, regions, frameOutsets)
 }
 
 @Composable
