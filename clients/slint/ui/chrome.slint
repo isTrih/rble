@@ -49,16 +49,25 @@ export component WindowFrame inherits Rectangle {
     in-out property <bool> zoomed;
     in-out property <bool> iconic;
     callback dismiss;
-    // DWM supplies the outer mask on Windows 11. Keep an opaque base behind
-    // clipped children so the DX12 surface never exposes black corner pixels.
-    border-radius:root.zoomed?0px:State.apple?18px:8px;
-    background:white;clip:true;
     private property <length> rim:root.integrated && !root.zoomed?6px:0px;
-    Rectangle {
+    // The inset content already has its own clip. Paint the outer curve once.
+    // Leave the white fill just inside the Windows mask so that even a binary
+    // Win10 region cuts through the soft edge, not through solid white.
+    border-radius:root.zoomed?0px:State.apple?18px:root.integrated?8px + 2phx:8px;
+    border-width:root.rim>0px && !State.apple?1phx:0px;
+    border-color:#d0d9e7;
+    background:white;clip:!root.integrated;
+    content:=Rectangle {
         x:root.rim;y:root.integrated?root.rim:34px;
         width:parent.width - 2*root.rim;height:parent.height - self.y - root.rim;
         border-radius:root.rim>0px?(State.apple?13px:7px):0px;
+        background:root.integrated?Colors.directory:transparent;
         clip:root.rim>0px;@children
+    }
+    // Draw over all panes, including white panels and custom backgrounds.
+    if root.rim>0px: Rectangle {
+        x:content.x;y:content.y;width:content.width;height:content.height;
+        border-radius:content.border-radius;border-width:1phx;border-color:#3c548c38;
     }
     WindowMoveArea {
         enabled:!root.integrated;
@@ -105,5 +114,5 @@ export component WindowFrame inherits Rectangle {
         }
     }
     HintLayer {}
-    if !root.zoomed: Rectangle {border-radius:root.border-radius;border-width:1px;border-color:root.integrated?white:#54659629;}
+    if !root.integrated && !root.zoomed: Rectangle {border-radius:root.border-radius;border-width:1px;border-color:#54659629;}
 }

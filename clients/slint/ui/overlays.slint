@@ -1,3 +1,4 @@
+import { PlayerPanel } from "state.slint";
 import { AboutSlint } from "std-widgets.slint";
 import { State } from "state.slint";
 import { Action, Caption, Colors, Rich, Tool } from "controls.slint";
@@ -5,7 +6,8 @@ import { Action, Caption, Colors, Rich, Tool } from "controls.slint";
 export component About inherits Rectangle {
     background:#15193859;
     TouchArea { clicked=>{State.about=false;} }
-    Rectangle {
+    PlayerPanel {
+        showing:State.about;shade:#15193859;
         width:min(400px,parent.width - 30px);height:500px;background:white;border-radius:20px;
         TouchArea {}
         VerticalLayout {
@@ -42,7 +44,8 @@ export component UpdateDialog inherits Rectangle {
     keys:=FocusScope {
         init=>{self.focus();}
         capture-key-pressed(e)=>{if e.text==Key.Escape {State.defer-update();return accept;}return reject;}
-        Rectangle {
+        PlayerPanel {
+            showing:State.show-update-dialog;shade:#14204761;
             width:min(388px,parent.width - 28px);height:249px;border-radius:22px;
             background:white;clip:true;
             accessible-role:region;accessible-label:"Rble 更新";
@@ -92,7 +95,8 @@ export component UpdateDialog inherits Rectangle {
 export component Confirm inherits Rectangle {
     background:#15193860;
     TouchArea {}
-    Rectangle {
+    PlayerPanel {
+        showing:State.confirm-logout || State.removing!="" || State.discard!="";shade:#15193860;
         width:414px; height:164px;
         background:white; border-radius:18px;
         VerticalLayout {

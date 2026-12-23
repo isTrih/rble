@@ -1,3 +1,4 @@
+import { PlayerPanel } from "state.slint";
 import { VoiceSignal, AwayTag, CallButton } from "call.slint";
 import { TipBubble } from "hints.slint";
 import { Rail, MenuRow } from "sidebar.slint";
@@ -37,7 +38,8 @@ component ConversationMark inherits Rectangle {
     }
 }
 
-component AccountMenu inherits Rectangle {
+component AccountMenu inherits PlayerPanel {
+    showing:State.account-menu;shade:#0d1e3014;
     background:white;border-radius:19px;border-width:1px;border-color:#dfe5f2;
     drop-shadow-color:#13284a26;drop-shadow-blur:24px;drop-shadow-offset-y:6px;
     height:content.preferred-height;width:298px;

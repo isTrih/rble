@@ -1,3 +1,4 @@
+import { PlayerPanel } from "state.slint";
 import { ScrollView } from "std-widgets.slint";
 import { AwayTag } from "call.slint";
 import { TipBubble } from "hints.slint";
@@ -255,6 +256,7 @@ export component ProfileAnchor inherits Rectangle {
 }
 
 component ProfileTip inherits Rectangle {
+    in property <bool> showing;
     in property <Labels> labels;
     in property <string> name;
     in property <string> picture;
@@ -267,7 +269,8 @@ component ProfileTip inherits Rectangle {
     private property <length> rim:labels.profile!=""?max(16px,source.skin.frame-outset*1px):0px;
     width:260px + self.rim*2;height:content.preferred-height + self.rim*2;
     source:=SkinSource {key:root.labels.profile;}
-    Rectangle {
+    PlayerPanel {
+        showing:root.showing;modal:false;outset:root.rim;
         x:root.rim;y:root.rim;width:root.width - 2*root.rim;height:content.preferred-height;
         background:white;border-radius:15px;drop-shadow-blur:17px;drop-shadow-offset-y:4px;drop-shadow-color:#12243a22;
         FrameLayer {skin:source.skin;}
@@ -301,11 +304,13 @@ export component ProfileLayer inherits Rectangle {
     private property <bool> shown;
     private property <int> channel:State.browsing;
     changed channel=>{HoverProfile.active=false;}
+    changed shown=>{if !root.shown && State.players-enabled {State.arrange-players();}}
     changed generation=>{root.shown=false;delay.restart();}
     changed active=>{if !root.active {root.shown=false;delay.stop();}else{delay.restart();}}
     delay:=Timer {running:false;interval:240ms;triggered=>{self.stop();root.shown=root.active;}}
     Timer {running:root.shown;interval:8s;triggered=>{root.shown=false;}}
     if root.shown && root.active: ProfileTip {
+        showing:root.shown && root.active;
         private property <length> after:HoverProfile.right - root.absolute-position.x + 12px;
         private property <length> before:HoverProfile.left - root.absolute-position.x - self.width - 12px;
         x:clamp(self.after + self.width + 12px<=root.width?self.after:self.before,12px,root.width - self.width - 12px);
@@ -429,7 +434,8 @@ export component MemberCard inherits Rectangle {
         init=>{self.focus();}
         capture-key-pressed(e)=>{if e.text==Key.Escape {if State.card-badges {State.card-badges=false;}else{State.card-open=false;}return accept;}return reject;}
         frame:=SkinSource {key:State.card.labels.profile;}
-        panel:=Rectangle {
+        panel:=PlayerPanel {
+            showing:State.card-open;shade:#111f380c;outset:self.rim;
             private property <bool> dark:State.card.labels.profile!="" && State.card.labels.profile-light-ink;
             private property <length> rim:State.card.labels.profile!=""?max(16px,frame.skin.frame-outset*1px):0px;
             private property <length> margin:self.rim + 14px;

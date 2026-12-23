@@ -1,3 +1,4 @@
+import { PlayerPanel } from "state.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { LineEdit } from "inputs.slint";
 import { State, ListRow, EditRange } from "state.slint";
@@ -25,7 +26,8 @@ export component RecipientRow inherits Rectangle {
 export component NewChat inherits Rectangle {
     background:#0b123550;
     TouchArea {clicked=>{State.contact("close");}}
-    Rectangle {
+    PlayerPanel {
+        showing:State.new-chat;shade:#0b123550;
         background:white;border-radius:18px;width:410px;height:min(470px,parent.height - 80px);
         TouchArea {}
         VerticalLayout {

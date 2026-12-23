@@ -21,7 +21,8 @@ export component MainWindow inherits Window {
     title:"Rble";
     icon:State.brand;
     min-width:964px; min-height:626px; preferred-width:1160px; preferred-height:744px;
-    background:State.apple?transparent:white;no-frame:true;resize-border-width:6px;
+    // The DX12 swapchain is opaque. Blend the outer curve into a cool keyline.
+    background:State.apple?transparent:#aebcd0;no-frame:true;resize-border-width:6px;
     default-font-size:14px;
     default-font-family:State.theme-font;
     init=>{Palette.color-scheme=ColorScheme.light;}
@@ -30,6 +31,10 @@ export component MainWindow inherits Window {
     // Also release suspended players when signing out, minimizing or entering game mode.
     private property <int> players:State.players-enabled?2:State.players-retained?1:0;
     changed players=>{if State.players-enabled {State.arrange-players();}else{State.clear-players();}}
+    private property <bool> cropping:Crop.active;
+    changed cropping=>{if !root.cropping && State.players-enabled {State.arrange-players();}}
+    private property <length> player-pixel:1phx;
+    changed player-pixel=>{if State.players-enabled {State.arrange-players();}}
     // One notification per state change, including the final album index.
     // No timer and no copying of the decoded pixel buffer.
     out property <ViewerData> current-media:State.viewer-data;
@@ -78,7 +83,7 @@ export component MainWindow inherits Window {
         if State.inline-viewer: MediaViewer {data:State.viewer-data;}
         if State.about: About {}
         if State.confirm-logout || State.removing!="" || State.discard!="": Confirm {}
-        if State.update-open && !State.card-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="": UpdateDialog {}
+        if State.show-update-dialog: UpdateDialog {}
         if Crop.active: AvatarEditor {}
     }
 }

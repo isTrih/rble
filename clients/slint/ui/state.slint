@@ -163,6 +163,33 @@ export struct ViewerData {
     index: int, count: int, choosing: bool, forwarding: bool, destinations: [ListRow],
     error: string
 }
+// Native WebViews are above Slint. Sample the same rounded geometry as the
+// visual panel, in window coordinates, alongside the visible video rows.
+export component PlayerPanel inherits Rectangle {
+    // Conditional children can receive a final sample before Slint drops
+    // them. Only the panel still requested by its owner may cut a hole.
+    in property <bool> showing;
+    in property <color> shade:transparent;
+    in property <bool> modal:true;
+    in property <length> outset;
+    private property <int> sample:State.player-sample;
+    private property <length> left:self.absolute-position.x - self.outset;
+    private property <length> top:self.absolute-position.y - self.outset;
+    private property <length> wide:self.width + 2*self.outset;
+    private property <length> tall:self.height + 2*self.outset;
+    function moved(){if State.players-enabled {State.arrange-players();}}
+    init=>{root.moved();}
+    changed left=>{root.moved();}
+    changed top=>{root.moved();}
+    changed wide=>{root.moved();}
+    changed tall=>{root.moved();}
+    changed sample=>{
+        if root.showing && State.players-enabled {
+            State.player-panel(root.left,root.top,root.wide,root.tall,root.border-radius,root.shade,root.modal);
+        }
+    }
+}
+
 export global State {
     in-out property <bool> apple;
     // Account details are projected from rble-core. No session token is exposed.
@@ -564,8 +591,9 @@ export global State {
     in-out property <int> reading-offset;
     in-out property <string> return-key;
     in-out property <string> highlight-key;
-    out property <bool> can-find: call-name=="" && signed-in && panel==0 && loaded && may-browse && !voice-only &&
-        !show-topics && (!forum || topic.key!="") && !inline-viewer && !new-chat && !about && !confirm-logout &&
+    private property <bool> chat-visible:signed-in && panel==0 && loaded && may-browse && !voice-only &&
+        !show-topics && (!forum || topic.key!="");
+    out property <bool> can-find: chat-visible && call-name=="" && !inline-viewer && !new-chat && !about && !confirm-logout &&
         discard=="" && removing=="";
     in-out property <bool> finding;
     in-out property <string> find-text;
@@ -589,8 +617,24 @@ export global State {
     in-out property <bool> player-unavailable;
     in-out property <int> player-sample;
     out property <bool> players-retained:signed-in && painting && !playing;
-    out property <bool> players-enabled:players-retained && has-players && !viewer && can-find &&
-        !picker && !account-menu && !card-open && !update-open;
+    // A modal covers parts of the conversation, but the conversation is still mounted.
+    out property <bool> players-enabled:players-retained && has-players && chat-visible;
+    out property <bool> show-update-dialog:update-open && !card-open && !playing && !viewer &&
+        !new-chat && !about && !confirm-logout && removing=="" && discard=="";
+    callback player-panel(length,length,length,length,length,color,bool);
+    // The newly mounted panel reports its bounds. On dismissal sample again
+    // without that panel, including when another panel is still open.
+    changed account-menu=>{if !account-menu && players-enabled {arrange-players();}}
+    changed card-open=>{if !card-open && players-enabled {arrange-players();}}
+    changed picker=>{if !picker && players-enabled {arrange-players();}}
+    changed call-name=>{if call-name=="" && players-enabled {arrange-players();}}
+    changed inline-viewer=>{if players-enabled {arrange-players();}}
+    changed new-chat=>{if !new-chat && players-enabled {arrange-players();}}
+    changed about=>{if !about && players-enabled {arrange-players();}}
+    changed confirm-logout=>{if !confirm-logout && players-enabled {arrange-players();}}
+    changed discard=>{if discard=="" && players-enabled {arrange-players();}}
+    changed removing=>{if removing=="" && players-enabled {arrange-players();}}
+    changed show-update-dialog=>{if !show-update-dialog && players-enabled {arrange-players();}}
     callback arrange-players();
     pure callback player-slow(string,string,int) -> bool;
     callback clear-players();

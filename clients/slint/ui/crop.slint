@@ -1,3 +1,4 @@
+import { PlayerPanel } from "state.slint";
 import { Slider } from "std-widgets.slint";
 import { Action, Caption, Colors, Tool } from "controls.slint";
 
@@ -35,7 +36,8 @@ export component AvatarEditor inherits FocusScope {
         return reject;
     }
     Rectangle {background:#16223d66;TouchArea {scroll-event(e)=>{return accept;}}}
-    Rectangle {
+    PlayerPanel {
+        showing:Crop.active;shade:#16223d66;
         width:376px;height:462px;border-radius:20px;background:white;
         VerticalLayout {
             padding:22px;spacing:12px;

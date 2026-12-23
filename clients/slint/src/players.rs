@@ -98,9 +98,32 @@ mod native {
         }
     }
 
+    // Window coordinates, in logical pixels. Keep the full panel bounds so
+    // even a few pixels of overlap follow the correct part of a rounded edge.
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq)]
+    struct Cut {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        radius: i32,
+    }
+    #[derive(Default, Clone, PartialEq)]
+    struct Panels {
+        cuts: Vec<Cut>,
+        shade: slint::Color,
+        modal: bool,
+        // The logical area can stay identical when moving between monitors.
+        #[cfg(windows)]
+        scale: f32,
+    }
+
     struct Frame {
         view: WebView,
         area: Area,
+        panels: Panels,
+        navigated: Rc<Cell<bool>>,
         check: Timer,
         hidden: bool,
         slow: bool,
@@ -108,8 +131,11 @@ mod native {
         serial: u64,
     }
     impl Frame {
-        fn create(app: &MainWindow, src: &str, area: Area) -> Option<Self> {
+        fn create(app: &MainWindow, src: &str, area: Area, panels: &Panels) -> Option<Self> {
             let allowed = player_url(src)?;
+            let navigated = Rc::new(Cell::new(false));
+            let ready = navigated.clone();
+            let window = app.as_weak();
             let view = app.window().with_winit_window(|parent| {
                 WebViewBuilder::new()
                     .with_url(allowed.clone())
@@ -121,6 +147,14 @@ mod native {
                     .with_incognito(true)
                     .with_clipboard(false)
                     .with_autoplay(false)
+                    .with_on_page_load_handler(move |event, _| {
+                        if matches!(event, wry::PageLoadEvent::Finished) {
+                            ready.set(true);
+                            if let Some(app) = window.upgrade() {
+                                app.global::<State>().invoke_arrange_players();
+                            }
+                        }
+                    })
                     .with_initialization_script(
                         "document.addEventListener('play', e => { if (document.hidden) e.target.pause() }, true)",
                     )
@@ -132,11 +166,13 @@ mod native {
                     .build_as_child(parent)
                     .ok()
             })??;
-            let frame = Self {
+            let mut frame = Self {
                 view,
                 area,
+                panels: Panels::default(),
+                navigated,
                 check: Timer::default(),
-                hidden: false,
+                hidden: true,
                 slow: false,
                 #[cfg(feature = "preview")]
                 serial: {
@@ -145,12 +181,11 @@ mod native {
                     CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 },
             };
-            frame.place(area)?;
-            frame.view.set_visible(true).ok()?;
+            frame.position(area, panels)?;
             Some(frame)
         }
         #[cfg(target_os = "macos")]
-        fn place(&self, a: Area) -> Option<()> {
+        fn place(&self, a: Area, panels: &Panels) -> Option<()> {
             use wry::WebViewExtMacOS;
             unsafe extern "C" {
                 fn rble_place_player(
@@ -161,6 +196,9 @@ mod native {
                     height: i32,
                     cut: i32,
                     visible: i32,
+                    cuts: *const Cut,
+                    count: usize,
+                    modal: bool,
                 );
             }
             let view = self.view.webview();
@@ -174,19 +212,23 @@ mod native {
                     a.height as i32,
                     a.cut,
                     a.visible as i32,
+                    panels.cuts.as_ptr(),
+                    panels.cuts.len(),
+                    panels.modal,
                 );
             }
             Some(())
         }
         #[cfg(windows)]
-        fn place(&self, a: Area) -> Option<()> {
+        fn place(&self, a: Area, panels: &Panels) -> Option<()> {
             use windows_sys::Win32::{
                 Graphics::Gdi::{
-                    CreateRectRgn, DeleteObject, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_NOERASE,
-                    RedrawWindow, SetWindowRgn,
+                    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RDW_ALLCHILDREN,
+                    RDW_INVALIDATE, RDW_NOERASE, RGN_DIFF, RedrawWindow, SetWindowRgn,
                 },
                 UI::{
                     HiDpi::GetDpiForWindow,
+                    Input::KeyboardAndMouse::EnableWindow,
                     WindowsAndMessaging::{
                         SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SetWindowPos,
                     },
@@ -223,6 +265,33 @@ mod native {
                 if region.is_null() {
                     return None;
                 }
+                let (x, y) = (px(a.left), px(a.top - a.cut));
+                for cut in &panels.cuts {
+                    let d = px(2 * cut.radius);
+                    let mask = CreateRoundRectRgn(
+                        px(cut.left) - x,
+                        px(cut.top) - y,
+                        px(cut.right) - x + 1,
+                        px(cut.bottom) - y + 1,
+                        d,
+                        d,
+                    );
+                    if mask.is_null() {
+                        DeleteObject(region);
+                        return None;
+                    }
+                    let result = CombineRgn(region, region, mask, RGN_DIFF);
+                    DeleteObject(mask);
+                    if result == 0 {
+                        DeleteObject(region);
+                        return None;
+                    }
+                }
+                // A disabled child passes pointer events to its parent, so
+                // clicking outside a menu dismisses it instead of playing video.
+                if panels.modal != self.panels.modal {
+                    EnableWindow(hwnd, i32::from(!panels.modal));
+                }
                 if SetWindowRgn(hwnd, region, 0) == 0 {
                     DeleteObject(region);
                     return None;
@@ -230,8 +299,8 @@ mod native {
                 if SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
-                    px(a.left),
-                    px(a.top - a.cut),
+                    x,
+                    y,
                     w,
                     h,
                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS | SWP_NOREDRAW,
@@ -248,12 +317,33 @@ mod native {
             }
             Some(())
         }
-        fn position(&mut self, area: Area) -> Option<()> {
-            if self.area == area && !self.hidden {
+        fn position(&mut self, area: Area, panels: &Panels) -> Option<()> {
+            // Tint only on changes, including navigation finishing under a
+            // menu. Hit testing and occlusion are enforced natively.
+            let shade = panels.shade;
+            let loaded = self.navigated.replace(false);
+            if shade != self.panels.shade || (loaded && shade.alpha() != 0) {
+                let script = if shade.alpha() == 0 {
+                    "document.getElementById('rble-shade')?.remove()".to_owned()
+                } else {
+                    let rgba = shade.as_argb_encoded().rotate_left(8);
+                    format!(
+                        r#"(() => {{
+                        const layer = document.getElementById('rble-shade') || document.createElement('div');
+                        layer.id = 'rble-shade';
+                        layer.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:#{rgba:08x}';
+                        document.documentElement.appendChild(layer);
+                    }})()"#
+                    )
+                };
+                let _ = self.view.evaluate_script(&script);
+            }
+            if self.area == area && !self.hidden && &self.panels == panels {
                 return Some(());
             }
-            self.place(area)?;
+            self.place(area, panels)?;
             self.area = area;
+            self.panels.clone_from(panels);
             if self.hidden {
                 self.view.set_visible(true).ok()?;
                 self.hidden = false;
@@ -305,6 +395,7 @@ mod native {
         queued: Cell<bool>,
         generation: Cell<u64>,
         requested: RefCell<HashMap<Key, Area>>,
+        panels: RefCell<Panels>,
         active: RefCell<HashMap<Key, Option<Frame>>>,
         parked: RefCell<VecDeque<(Key, Frame)>>,
         dirty: Cell<bool>,
@@ -320,6 +411,7 @@ mod native {
             self.measure.stop();
             self.commit.stop();
             self.requested.borrow_mut().clear();
+            self.panels.take();
             if app.window().is_visible() && app.global::<State>().get_players_retained() {
                 self.park_except(&HashMap::new());
             } else {
@@ -372,23 +464,40 @@ mod native {
                 return;
             }
             let wanted = self.requested.take();
+            let panels = self.panels.take();
+            #[cfg(windows)]
+            let panels = Panels {
+                scale: app.window().scale_factor(),
+                ..panels
+            };
+            // Only the in-window full video viewer completely replaces chat.
+            // An independent photo window doesn't cover native chat controls.
+            let movie = app.global::<State>().get_inline_viewer();
             let generation = self.generation.get();
             self.park_except(&wanted);
             for (key, area) in wanted {
                 // Creating a native WebView2 controller can pump window messages.
                 // Do not hold a RefCell borrow or a Slint controller across it.
                 if let Some(frame) = self.active.borrow_mut().get_mut(&key) {
-                    if let Some(child) = frame
-                        && child.position(area).is_none()
-                    {
-                        *frame = None;
+                    if let Some(child) = frame {
+                        let placed = match (movie, child.hidden) {
+                            (true, false) => child.conceal(),
+                            (true, true) => Some(()),
+                            (false, _) => child.position(area, &panels),
+                        };
+                        if placed.is_none() {
+                            *frame = None;
+                        }
                     }
+                    continue;
+                }
+                if movie {
                     continue;
                 }
                 let frame = self
                     .take_parked(&key)
-                    .and_then(|mut frame| frame.position(area).map(|()| frame))
-                    .or_else(|| Frame::create(app, &key.1, area));
+                    .and_then(|mut frame| frame.position(area, &panels).map(|()| frame))
+                    .or_else(|| Frame::create(app, &key.1, area, &panels));
                 if self.generation.get() != generation {
                     return;
                 }
@@ -550,49 +659,84 @@ mod native {
                 );
                 let app = window.unwrap();
                 let ui = app.global::<State>();
-                ui.set_viewer(true);
+                ui.set_account_menu(true);
                 let serial = baseline.get().unwrap().0;
-                Timer::single_shot(Duration::from_millis(300), move || {
-                    assert!(host.active.borrow().is_empty(), "child covers preview");
-                    assert_eq!(host.parked.borrow().front().unwrap().1.serial, serial);
-                    let app = window.unwrap();
-                    let ui = app.global::<State>();
-                    ui.set_viewer(false);
-                    Timer::single_shot(Duration::from_millis(900), move || {
-                        assert_eq!(host.active.borrow().len(), 1, "player did not return");
-                        assert_eq!(
-                            host.active
-                                .borrow()
-                                .values()
-                                .next()
-                                .unwrap()
-                                .as_ref()
-                                .unwrap()
-                                .serial,
-                            serial
-                        );
-                        assert!(host.parked.borrow().is_empty());
+                for step in 1..=7 {
+                    let (host, window) = (host.clone(), window.clone());
+                    Timer::single_shot(Duration::from_millis(480 * step), move || {
                         let app = window.unwrap();
                         let ui = app.global::<State>();
-                        ui.set_posts(Default::default());
-                        ui.set_has_players(false);
-                        Timer::single_shot(Duration::from_millis(500), move || {
+                        if step <= 5 {
                             assert!(
-                                host.active.borrow().is_empty(),
-                                "visible child survived channel change"
+                                host.parked.borrow().is_empty(),
+                                "modal parked a visible video"
                             );
-                            assert_eq!(host.parked.borrow().front().unwrap().1.serial, serial);
-                            window.unwrap().global::<State>().set_game(true);
-                            Timer::single_shot(Duration::from_millis(250), move || {
+                            let active = host.active.borrow();
+                            assert_eq!(active.len(), 1);
+                            let frame = active.values().next().unwrap().as_ref().unwrap();
+                            assert_eq!(frame.serial, serial, "modal recreated native player");
+                            assert_eq!(frame.hidden, step == 4, "only the movie replaces chat");
+                            assert_eq!(frame.panels.modal, step <= 2, "modal state at step {step}");
+                            assert_eq!(frame.panels.cuts.len(), usize::from(step <= 2));
+                            #[cfg(target_os = "macos")]
+                            {
+                                use wry::WebViewExtMacOS;
+                                unsafe extern "C" {
+                                    fn rble_check_player(
+                                        view: *const std::ffi::c_void,
+                                        hidden: bool,
+                                        modal: bool,
+                                    ) -> bool;
+                                }
+                                let view = frame.view.webview();
+                                // SAFETY: read the live WKWebView on the AppKit thread.
+                                assert!(unsafe {
+                                    rble_check_player(
+                                        objc2::rc::Retained::as_ptr(&view).cast(),
+                                        step == 4,
+                                        step <= 2,
+                                    )
+                                });
+                            }
+                        }
+                        match step {
+                            1 => {
+                                ui.set_account_menu(false);
+                                ui.set_card_x(440.);
+                                ui.set_card_y(370.);
+                                ui.set_card_open(true);
+                            }
+                            2 => {
+                                ui.set_card_open(false);
+                                ui.set_viewer(true);
+                            }
+                            3 => ui.set_video(true),
+                            4 => {
+                                ui.set_viewer(false);
+                                ui.set_video(false);
+                            }
+                            5 => {
+                                println!(
+                                    "PASS live account menu, member card, photo and full video reuse"
+                                );
+                                ui.set_posts(Default::default());
+                                ui.set_has_players(false);
+                            }
+                            6 => {
+                                assert!(host.active.borrow().is_empty());
+                                assert_eq!(host.parked.borrow().front().unwrap().1.serial, serial);
+                                ui.set_game(true);
+                            }
+                            _ => {
                                 assert!(host.parked.borrow().is_empty());
                                 println!(
-                                    "PASS native inline player URL, bounds, modal reuse, channel parking and game cleanup"
+                                    "PASS native inline player URL, bounds, channel parking and game cleanup"
                                 );
                                 let _ = slint::quit_event_loop();
-                            });
-                        });
+                            }
+                        }
                     });
-                });
+                }
             });
         });
     }
@@ -634,6 +778,21 @@ mod native {
             frames.active.borrow_mut().remove(&(id, src));
         });
         let frames = host.clone();
+        ui.on_player_panel(move |x, y, w, h, radius, shade, modal| {
+            let mut panels = frames.panels.borrow_mut();
+            panels.modal |= modal;
+            if shade.alpha() > panels.shade.alpha() {
+                panels.shade = shade;
+            }
+            panels.cuts.push(Cut {
+                left: x.floor() as i32,
+                top: y.floor() as i32,
+                right: (x + w).ceil() as i32,
+                bottom: (y + h).ceil() as i32,
+                radius: radius.round() as i32,
+            });
+        });
+        let frames = host.clone();
         ui.on_player_frame(move |id, src, x, y, w, h, top, bottom| {
             if let Some(area) = Area::clipped(x, y, w, h, top, bottom) {
                 let key = (id, src);
@@ -662,6 +821,7 @@ mod native {
                         return;
                     }
                     host.requested.borrow_mut().clear();
+                    host.panels.take();
                     ui.set_player_sample(ui.get_player_sample().wrapping_add(1));
                     let shared = shared.clone();
                     let window = window.clone();

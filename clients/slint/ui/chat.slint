@@ -1,3 +1,4 @@
+import { PlayerPanel } from "state.slint";
 import { Editor } from "editor.slint";
 import { PhotoAlbum } from "album.slint";
 import { Identity, ProfileAnchor } from "identity.slint";
@@ -434,7 +435,8 @@ component Message inherits Rectangle {
     }
 }
 
-component EmojiPicker inherits Rectangle {
+component EmojiPicker inherits PlayerPanel {
+    showing:State.picker;
     height: 227px; width: 350px; border-radius:14px; background:white;
     border-width:1px;border-color:#d9deee;
     drop-shadow-blur:18px;drop-shadow-color:#20284b22;

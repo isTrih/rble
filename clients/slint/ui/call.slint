@@ -1,3 +1,4 @@
+import { PlayerPanel } from "state.slint";
 import { ListView } from "std-widgets.slint";
 import { State, Member } from "state.slint";
 import { Rich, Tool, Caption, Action, Colors } from "controls.slint";
@@ -60,7 +61,8 @@ export component CallMenu inherits Rectangle {
     FocusScope {
         init=>{self.focus();}
         capture-key-pressed(e)=>{if e.text==Key.Escape {State.call-menu("close","");return accept;}return reject;}
-        Rectangle {
+        PlayerPanel {
+            showing:State.call-name!="";shade:#16254432;
             width:min(334px,parent.width - 20px);
             height:min(parent.height - 20px,103px + State.call-choices.length*42px);
             background:white;border-radius:18px;
