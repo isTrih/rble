@@ -800,6 +800,8 @@ async fn independent_frame_and_bubble_regions_validate_and_round_trip() {
     for (kind, key, value) in [
         ("badge", "fixed_regions", fixed.clone()),
         ("chat_bubble", "frame_outset", json!(8)),
+        ("chat_bubble", "frame_outsets", json!([1, 2, 3, 4])),
+        ("avatar_frame", "frame_links", json!([false, false])),
         ("profile_background", "frame_outset", json!(49)),
     ] {
         let mut body = item(kind);
@@ -813,7 +815,50 @@ async fn independent_frame_and_bubble_regions_validate_and_round_trip() {
         assert_eq!(item["style"]["fixed_regions"], fixed);
         if item["kind"] == "profile_background" {
             assert_eq!(item["style"]["frame_outset"], 24);
+            assert_eq!(item["style"]["frame_outsets"], json!([24, 24, 24, 24]));
+            assert_eq!(item["style"]["frame_links"], json!([false, false]));
         }
+    }
+}
+
+#[tokio::test]
+async fn profile_frame_outsets_round_trip_and_reject_inconsistent_links() {
+    let f = Fixture::new();
+    let admin = f.admin().await;
+    let a = token(&admin);
+    let mut body = item("profile_background");
+    let created = f.post("admin/cosmetics", a, body.clone(), 200).await;
+    let path = format!("admin/cosmetics/{}", created["id"]);
+    let catalog = f.get("cosmetics", a, 200).await;
+    assert_eq!(
+        catalog["items"][0]["style"]["frame_outsets"],
+        json!([16, 16, 16, 16])
+    );
+    for (edges, links) in [
+        ([0, 8, 12, 48], [false, false]),
+        ([0, 7, 12, 7], [true, false]),
+        ([8, 6, 8, 5], [false, true]),
+        ([6, 0, 6, 0], [true, true]),
+    ] {
+        body["style"] = json!({"frame_outset":1, "frame_outsets":edges, "frame_links":links});
+        f.call("PUT", &path, a, body.clone(), 200).await;
+        let catalog = f.get("cosmetics", a, 200).await;
+        let style = &catalog["items"][0]["style"];
+        assert_eq!(style["frame_outsets"], json!(edges));
+        assert_eq!(style["frame_links"], json!(links));
+        assert_eq!(style["frame_outset"], edges.into_iter().max().unwrap());
+    }
+    for bad in [
+        json!({"frame_outsets":[1,2,3,49]}),
+        json!({"frame_outsets":[1,-1,3,4]}),
+        json!({"frame_outsets":[1,2,3]}),
+        json!({"frame_links":[true]}),
+        json!({"frame_links":[true,0]}),
+        json!({"frame_outsets":[2,3,2,4],"frame_links":[true,false]}),
+        json!({"frame_outsets":[2,3,1,3],"frame_links":[false,true]}),
+    ] {
+        body["style"] = bad;
+        f.call("PUT", &path, a, body.clone(), 400).await;
     }
 }
 

@@ -1,4 +1,4 @@
-import {bubbleEditor,readRegions} from "./bubble.js"
+import {bubbleEditor,readFrame,readRegions} from "./bubble.js"
 import {
   api, badge, box, button, confirm, date, edit, el, expand, field, group, hint, input,
   jsonField, list, modal, number, object, run, select, t, table, toast,
@@ -15,7 +15,7 @@ const staticFormats=names(["webp","avif","png","jpeg"])
 const animatedFormats=[["",t("无动效","None")],...names(["rive","dotlottie","animated_webp","animated_avif","hevc_alpha","webm_alpha"])]
 const compact=value=>Object.fromEntries(Object.entries(value??{}).filter(([,v])=>v!=null&&(!Array.isArray(v)||v.length)))
 function styleFields(kind,original) {
-  const {insets,padding,text_color,link_color,text,fixed_regions,frame_outset,...more}=compact(original)
+  const {insets,padding,text_color,link_color,text,fixed_regions,frame_outset,frame_outsets,frame_links,...more}=compact(original)
   const controls=[]
   if(kind==="title") {
     controls.push(el("fieldset",{class:"grid","data-title-text":true},
@@ -27,7 +27,7 @@ function styleFields(kind,original) {
   }
   if(kind==="profile_background") {
     controls.push(field(t("资料卡昵称颜色","Profile name color"),input("text_color",text_color??more.color??"#273451",{required:true,maxlength:9})))
-    controls.push(bubbleEditor({insets,fixed_regions,frame_outset},!original,true))
+    controls.push(bubbleEditor({insets,fixed_regions,frame_outset,frame_outsets,frame_links},!original,true))
     delete more.color
   }
   if(kind==="chat_bubble") {
@@ -55,7 +55,7 @@ function descriptor(v,kind) {
   if (kind==="profile_background"||kind==="chat_bubble") Object.assign(style,readRegions(v))
   if (kind==="profile_background") {
     style.text_color=v.text_color.trim()
-    style.frame_outset=+v.frame_outset
+    Object.assign(style,readFrame(v))
   }
   if (kind==="chat_bubble") {
     const edges=prefix=>[0,1,2,3].map(i=>+v[prefix+i])

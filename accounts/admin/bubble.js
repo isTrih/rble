@@ -4,6 +4,42 @@ import {box,button,el,field,input,number,t} from "./ui.js"
 
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,Math.round(v)))
 const indices=[0,1,2,3]
+// Sides are TRBL, each pair starts with the master used when enabling a link.
+const pairs=[[3,1],[0,2]]
+export function readFrame(v) {
+  const frame_outsets=indices.map(i=>+v["outset"+i])
+  const frame_links=pairs.map((_,i)=>v["linkSides"+i]==="yes")
+  return {frame_outsets,frame_links,frame_outset:Math.max(...frame_outsets)}
+}
+function frameControls(style,names) {
+  const sides=indices.map(i=>number("outset"+i,style.frame_outsets?.[i]??style.frame_outset??16,0,48))
+  const links=pairs.map((_,i)=>input("linkSides"+i,"yes",{type:"checkbox",checked:style.frame_links?.[i]}))
+  const sketch=el("canvas",{class:"frame-sketch",width:400,height:272,role:"img",
+    "aria-label":t("资料卡和边框位置示意","Profile card and frame placement")})
+  function draw() {
+    const [top,right,bottom,left]=sides.map(n=>clamp(+n.value,0,48))
+    const ctx=sketch.getContext("2d")
+    ctx.clearRect(0,0,400,272)
+    ctx.fillStyle="#fff";ctx.fillRect(68,64,264,144)
+    ctx.fillStyle="#d7dff8";ctx.fillRect(68,64,264,52)
+    ctx.fillStyle="#4658c7";ctx.font="21px sans-serif";ctx.textAlign="center"
+    ctx.fillText(t("资料卡","Profile card"),200,168)
+    ctx.lineWidth=4;ctx.strokeStyle="#4f54d2"
+    ctx.strokeRect(68-left,64-top,264+left+right,144+top+bottom)
+  }
+  pairs.forEach(([first,second],i)=>{
+    const sync=(a,b)=>{if(links[i].checked) sides[b].value=sides[a].value;draw()}
+    links[i].oninput=sides[first].oninput=()=>sync(first,second)
+    sides[second].oninput=()=>sync(second,first)
+  })
+  draw()
+  return el("fieldset",{},el("legend",{},t("边框向外延伸","Frame outsets")),
+    box("grid",box("stack",
+      box("grid",names.map((name,i)=>field(name,sides[i]))),
+      box("group",el("label",{class:"choice"},links[0],t("左右联动","Link left and right")),
+        el("label",{class:"choice"},links[1],t("上下联动","Link top and bottom")))),sketch))
+}
+
 export function readRegions(v) {
   const insets=indices.map(i=>+v["inset"+i])
   const [t1,r,b,l]=insets
@@ -57,7 +93,7 @@ export function bubbleEditor(style,fresh,frame=false) {
     "aria-label":t("拖动切线或橙色端点调整固定区域。","Drag guides or orange handles to adjust fixed areas.")})
   const file=el("input",{type:"file",accept:"image/png,image/webp,image/jpeg,image/avif"})
   const status=el("small",{role:"status"})
-  const view=box("stack",frame?field(t("边框向外延伸","Frame outset"),number("frame_outset",style.frame_outset??16,0,48)):box("grid",ink,link),field(t("本地校对图（不上传）","Local preview only"),file),status,canvas,
+  const view=box("stack",frame?frameControls(style,names):box("grid",ink,link),field(t("本地校对图（不上传）","Local preview only"),file),status,canvas,
     !frame&&[el("label",{class:"choice"},use,t("用「字」定位文字","Position text with one glyph")),guide,margins],
     fixedBox,edges(t("切线距边缘（像素）","Guide insets (px)"),cuts))
   const ctx=canvas.getContext("2d")
@@ -81,8 +117,10 @@ export function bubbleEditor(style,fresh,frame=false) {
     margins.hidden=use.checked
     guide.hidden=guide.disabled=!use.checked
     ctx.clearRect(0,0,900,400)
-    ctx.fillStyle="#fff";ctx.fillRect(l,top,w*s,h*s)
+    // Keep a single transparent bitmap beneath the guides. No per-slice
+    // compositing or opaque matte to introduce pale seams at fractional zoom.
     if(art) ctx.drawImage(art,l,top,w*s,h*s)
+    else {ctx.fillStyle="#fff";ctx.fillRect(l,top,w*s,h*s)}
     ctx.strokeStyle="#4f54d2";ctx.lineWidth=3
     const [a,b,c,d]=cuts.map(v=>+v.value)
     for(const edge of [a,h-c]) ctx.strokeRect(l,top+edge*s,w*s,0)

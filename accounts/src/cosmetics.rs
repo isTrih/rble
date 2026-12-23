@@ -187,6 +187,10 @@ struct Style {
     fixed_regions: Option<FixedRegions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     frame_outset: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_outsets: Option<[u16; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_links: Option<[bool; 2]>,
     padding: Option<[u16; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text_box: Option<BubbleTextBox>,
@@ -195,6 +199,13 @@ struct Style {
     scale: Option<f32>,
     offset: Option<[f32; 2]>,
 }
+impl Style {
+    fn outsets(&self) -> [u16; 4] {
+        self.frame_outsets
+            .unwrap_or([self.frame_outset.unwrap_or(16); 4])
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cosmetic {
@@ -245,8 +256,19 @@ impl Cosmetic {
         if self.kind != "chat_bubble" {
             check(s.padding.is_none() && s.text_box.is_none() && s.corner.is_none())?;
         }
-        if let Some(distance) = s.frame_outset {
-            check(self.kind == "profile_background" && distance <= 48)?;
+        if self.kind == "profile_background" {
+            let [top, right, bottom, left] = s.outsets();
+            let [horizontal, vertical] = s.frame_links.unwrap_or_default();
+            check(
+                s.frame_outset.is_none_or(|distance| distance <= 48)
+                    && s.outsets().into_iter().all(|distance| distance <= 48)
+                    && (!horizontal || left == right)
+                    && (!vertical || top == bottom),
+            )?;
+        } else {
+            check(
+                s.frame_outset.is_none() && s.frame_outsets.is_none() && s.frame_links.is_none(),
+            )?;
         }
         match self.kind.as_str() {
             "chat_bubble" | "profile_background" => {
@@ -299,6 +321,13 @@ pub fn save(
 ) -> Result<Value> {
     actor.require(P::COSMETICS_MANAGE)?;
     i.validate()?;
+    if i.kind == "profile_background" {
+        // Older clients only know the uniform distance. Reserve the whole frame.
+        let edges = i.style.outsets();
+        i.style.frame_outsets = Some(edges);
+        i.style.frame_outset = edges.into_iter().max();
+        i.style.frame_links.get_or_insert([false; 2]);
+    }
     if let Some(cell) = i.style.text_box {
         let asset = i.asset.as_ref().ok_or(Error::bad("invalid_cosmetic"))?;
         let (padding, _) = cell

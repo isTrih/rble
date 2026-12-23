@@ -11742,7 +11742,7 @@
             ]
           },
           "frame_outset": {
-            "description": "Only profile_background. Extension beyond each side of the profile card, in logical units. Artwork is a non-interactive overlay, separate from the personal cover.",
+            "description": "Only profile_background. Legacy uniform extension in logical units. On save, the server writes the largest of the four resolved frame_outsets here for older readers.",
             "anyOf": [
               {
                 "type": "integer",
@@ -11754,6 +11754,28 @@
                 "type": "null"
               }
             ]
+          },
+          "frame_outsets": {
+            "description": "Only profile_background. Independent extensions beyond the card in logical units, ordered [top,right,bottom,left]. Omission or null uses frame_outset on all sides, defaulting to 16. The artwork overlays the full card without intercepting input and remains separate from the personal cover. Adjacent slices share pixel-aligned boundaries.",
+            "type": ["array", "null"],
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 48
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "examples": [[4, 12, 24, 12]]
+          },
+          "frame_links": {
+            "description": "Only profile_background. Editor links [horizontal,vertical]. Enabling horizontal copies left to right, enabling vertical copies top to bottom. Editing either linked side updates the other. Linked pairs must have equal outsets on submission. Omission or null disables both links.",
+            "type": ["array", "null"],
+            "items": {
+              "type": "boolean"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [false, false]
           }
         },
         "required": [],
@@ -12018,28 +12040,26 @@
           },
           {
             "if": {
-              "required": [
-                "style"
-              ],
               "properties": {
-                "style": {
-                  "required": [
-                    "frame_outset"
-                  ],
-                  "properties": {
-                    "frame_outset": {
-                      "type": "integer"
-                    }
-                  }
+                "kind": {
+                  "const": "profile_background"
                 }
               }
             },
-            "then": {
+            "else": {
               "properties": {
-                "kind": {
-                  "enum": [
-                    "profile_background"
-                  ]
+                "style": {
+                  "properties": {
+                    "frame_outset": {
+                      "type": "null"
+                    },
+                    "frame_outsets": {
+                      "type": "null"
+                    },
+                    "frame_links": {
+                      "type": "null"
+                    }
+                  }
                 }
               }
             }
