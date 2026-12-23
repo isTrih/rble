@@ -55,6 +55,32 @@ impl Renders {
         *active = Some(view);
         Ok(path)
     }
+
+    /// Native editors need a real PNG, while the persistent cache only stores
+    /// the encoded objects in SQLite. Use the confirmed local encodes directly
+    /// so this also works on a deduplication hit or a failed cache insert.
+    pub(super) fn cosmetic(
+        &self,
+        directory: &Path,
+        objects: &[crate::upload::Object],
+        main: &Path,
+        variant: Option<&Path>,
+    ) -> Result<(PathBuf, Option<Motion>)> {
+        let dir = self.path(directory)?;
+        let meta = &objects.first().ok_or(Error::Protocol)?.metadata;
+        let still = dir.join(format!("{}-160.png", meta.sha256));
+        if !cached_picture(&still, None, meta, 160)? {
+            publish(&still, meta, read_bytes(main, meta)?, 160)?;
+        }
+        let animation = objects.get(1).zip(variant).and_then(|(object, path)| {
+            let meta = &object.metadata;
+            let png = dir.join(format!("{}-motion.png", meta.sha256));
+            let times = dir.join(format!("{}-motion.json", meta.sha256));
+            Motion::read(&png, &times)
+                .or_else(|| motion::compile(&png, &times, meta, read_bytes(path, meta).ok()?).ok())
+        });
+        Ok((still, animation))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]

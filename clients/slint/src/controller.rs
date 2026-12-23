@@ -748,9 +748,7 @@ impl Controller {
                         request, cosmetic, ..
                     },
             } if self.catalog.upload.as_deref() == Some(request.as_str()) => {
-                if let Some(window) = &self.admin {
-                    self.catalog.uploaded(&window.global::<State>(), cosmetic);
-                }
+                self.catalog_uploaded(request, cosmetic);
             }
             Update::Media { event } => {
                 if let rble_desktop::MediaEvent::Ready { enabled, .. } = &event {

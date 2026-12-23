@@ -140,19 +140,6 @@ impl Catalog {
             .into(),
         );
     }
-    pub(super) fn uploaded(&mut self, ui: &State<'_>, art: Option<Box<ImportedCosmetic>>) {
-        if let (Some(request), Some(art)) = (&self.upload, art)
-            && ui.get_catalog_edit()
-            && ui.get_can_catalog()
-            && crate::media::ornaments::preview(request.clone(), art)
-        {
-            return;
-        }
-        self.upload = None;
-        ui.set_catalog_uploading(false);
-        ui.set_error(true);
-        ui.set_message("素材处理失败，请检查图片后重试。".into());
-    }
     fn edit(&mut self, ui: &State<'_>, item: Option<Value>) {
         self.close_editor(ui);
         let existing = item.is_some();
@@ -370,6 +357,22 @@ impl Controller {
         }
         self.catalog.render(&ui);
     }
+    pub(super) fn catalog_uploaded(&mut self, request: String, art: Option<Box<ImportedCosmetic>>) {
+        let Some(art) = art else {
+            self.catalog.upload = None;
+            if let Some(window) = &self.admin {
+                window.global::<State>().set_catalog_uploading(false);
+                self.admin_error("素材处理失败，请检查图片后重试。");
+            }
+            return;
+        };
+        // Even a full render queue must not lose a confirmed upload.
+        let asset = art.asset.clone();
+        if art.preview.is_none() || !crate::media::ornaments::preview(request.clone(), art) {
+            self.catalog_preview(&request, asset, None);
+        }
+    }
+
     pub(crate) fn catalog_preview(
         &mut self,
         request: &str,
@@ -386,27 +389,29 @@ impl Controller {
         if !ui.get_catalog_edit() || !ui.get_can_catalog() || ui.get_panel() != 11 {
             return;
         }
-        let Some(layer) = layer else {
-            return self.admin_error("无法读取本机预览，请重新选择图片。");
-        };
         let index = ui.get_catalog_slot();
         let Some(mut style) = json_object(&ui.get_catalog_style()) else {
             return self.admin_error("请先修正样式 JSON");
         };
-        if index == 0 {
+        let base = if index == 0 {
             if matches!(ui.get_catalog_kind(), 4 | 5) {
                 studio::fit_guides(&asset, &mut style, ui.get_catalog_kind() == 5);
                 ui.set_catalog_style(pretty(&style));
             }
             Catalog::picture(&ui, &asset);
-            studio::remember(&ui, &asset, &style, &asset, layer);
+            asset.clone()
         } else {
             if let Err(reason) = edit::insert(&mut style, index, asset.clone()) {
                 return self.admin_error(reason);
             }
-            let base = json_object(&ui.get_catalog_asset()).unwrap_or_default();
             ui.set_catalog_style(pretty(&style));
+            json_object(&ui.get_catalog_asset()).unwrap_or_default()
+        };
+        if let Some(layer) = layer {
             studio::remember(&ui, &base, &style, &asset, layer);
+        } else {
+            ui.set_error(false);
+            ui.set_message("素材已上传，暂时无法预览。可直接保存，无需重新上传。".into());
         }
     }
 

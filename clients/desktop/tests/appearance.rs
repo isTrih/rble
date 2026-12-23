@@ -61,11 +61,17 @@ async fn upload(owner: &Session, dir: &Path, shape: &str) -> Value {
         path
     };
     let imported = owner.upload_cosmetic(path.clone()).await.unwrap();
-    assert!(imported.preview.unwrap().is_file());
+    let artwork = imported.artwork().expect("local draft preview");
+    assert!(artwork.path.is_file());
+    assert_eq!(
+        artwork.motion.as_ref().is_some_and(|m| m.path.is_file()),
+        animated
+    );
     assert_eq!(imported.asset["animated_key"].is_string(), animated);
     if animated {
         let repeated = owner.upload_cosmetic(path).await.unwrap();
         assert_eq!(repeated.asset, imported.asset);
+        assert!(repeated.artwork().unwrap().motion.unwrap().path.is_file());
     }
     imported.asset
 }

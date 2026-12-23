@@ -10,17 +10,13 @@ pub struct ImportedCosmetic {
     pub asset: Value,
     pub preview: Option<PathBuf>,
     #[serde(skip)]
-    animation: Option<(PathBuf, PathBuf)>,
+    animation: Option<Motion>,
 }
 
 impl ImportedCosmetic {
-    /// Run on the artwork worker. Only read cache entries produced by the
-    /// validated upload. An edited object key must never become a local path.
+    /// Only expose files produced from the verified local upload. An edited
+    /// object key must never become a local path.
     pub fn artwork(&self) -> Option<Artwork> {
-        let motion = self
-            .animation
-            .as_ref()
-            .and_then(|(png, times)| Motion::read(png, times));
         Some(Artwork {
             path: self.preview.clone()?,
             width: self.asset["width"].as_u64()?.try_into().ok()?,
@@ -31,7 +27,7 @@ impl ImportedCosmetic {
             opacity: 1.,
             looping: self.asset["render"]["looping"] == true,
             can_animate: self.animation.is_some(),
-            motion,
+            motion: self.animation.clone(),
         })
     }
 }
@@ -112,6 +108,8 @@ impl Session {
         let picture = tokio::task::spawn_blocking(move || prepare_cosmetic(&path))
             .await
             .map_err(|_| invalid())??;
+        let main = picture.main.path.clone();
+        let variant = picture.preview.as_ref().map(|p| p.path.clone());
         let media = self
             .upload_prepared(Purpose::Cosmetic, None, picture.main, picture.preview)
             .await?;
@@ -123,21 +121,22 @@ impl Session {
             asset["animated_format"] = json!("animated_webp");
             asset["render"] = json!({"looping":true, "duration_ms":moving.metadata.duration_ms});
         }
-        let preview = self
-            .upload_cache
-            .as_deref()
-            .map(|folder| folder.join(format!("{}-160.png", base.metadata.sha256)));
-        let animation =
-            self.upload_cache
-                .as_deref()
-                .zip(media.objects.get(1))
-                .map(|(dir, object)| {
-                    let hash = &object.metadata.sha256;
-                    (
-                        dir.join(format!("{hash}-motion.png")),
-                        dir.join(format!("{hash}-motion.json")),
-                    )
-                });
+        let rendered = if let Some(directory) = self.upload_cache.clone() {
+            let renders = self.renders.clone();
+            tokio::task::spawn_blocking(move || {
+                let _keep_files = picture._directory;
+                renders.cosmetic(&directory, &media.objects, &main, variant.as_deref())
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+        } else {
+            None
+        };
+        // A preview failure must not discard an already confirmed asset.
+        let (preview, animation) = rendered
+            .map(|(path, motion)| (Some(path), motion))
+            .unwrap_or_default();
         Ok(ImportedCosmetic {
             asset,
             preview,
@@ -149,7 +148,51 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::upload::Object;
     use webp::{AnimEncoder, AnimFrame, WebPConfig};
+
+    #[tokio::test]
+    async fn confirmed_draft_has_real_session_files_even_when_reused() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("member");
+        let source = temp.path().join("frame.awebp");
+        let config = WebPConfig::new().unwrap();
+        let mut encoder = AnimEncoder::new(200, 100, &config);
+        let red = [255, 0, 0, 192].repeat(200 * 100);
+        let blue = [0, 0, 255, 192].repeat(200 * 100);
+        encoder.add_frame(AnimFrame::from_rgba(&red, 200, 100, 0));
+        encoder.add_frame(AnimFrame::from_rgba(&blue, 200, 100, 200));
+        std::fs::write(&source, encoder.encode().as_ref()).unwrap();
+        let picture = prepare_cosmetic(&source).unwrap();
+        let animated = picture.preview.unwrap();
+        let main = picture.main.path.clone();
+        let variant = animated.path.clone();
+        let mut objects = Vec::new();
+        for (kind, file) in [("primary", picture.main), ("animated", animated)] {
+            objects.push(Object {
+                kind: kind.into(),
+                key: "never-a-local-path".into(),
+                metadata: file.prepare(12 * MIB).await.unwrap().metadata,
+            });
+        }
+        let renders = Renders::default();
+        let (still, motion) = renders
+            .cosmetic(&cache, &objects, &main, Some(&variant))
+            .unwrap();
+        let sheet = motion.unwrap().path;
+        assert!(still.starts_with(cache.join("views")));
+        assert_eq!(image::image_dimensions(&still).unwrap(), (160, 80));
+        assert!(image::open(&sheet).is_ok());
+        std::fs::remove_file(&still).unwrap();
+        let (recreated, _) = renders
+            .cosmetic(&cache, &objects[..1], &main, None)
+            .unwrap();
+        assert_eq!(recreated, still);
+        drop(picture._directory);
+        assert!(image::open(&still).is_ok());
+        drop(renders);
+        assert!(!still.exists() && !sheet.exists());
+    }
 
     #[test]
     fn local_stills_preserve_aspect_and_transparency() {
