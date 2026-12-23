@@ -4,7 +4,16 @@ use super::ornaments::{self, Pixels};
 use slint::{Image, ModelNotify, ModelTracker};
 use std::{cell::RefCell, collections::VecDeque};
 
+// The Windows downsampling cache holds CPU pixel buffers. Grow on demand
+// and keep a separate entry guard for tiny glyphs. GPU pools are unchanged.
+#[cfg(windows)]
+const LIMIT: usize = 100 * 1024 * 1024;
+#[cfg(windows)]
+const MAX_ENTRIES: usize = 2048;
+#[cfg(not(windows))]
 const LIMIT: usize = 8 * 1024 * 1024;
+#[cfg(not(windows))]
+const MAX_ENTRIES: usize = 128;
 
 #[derive(Default)]
 struct Cache {
@@ -85,7 +94,7 @@ pub(crate) fn sample(original: Image, x: i32, y: i32, cover: bool) -> Image {
             return original;
         }
         let bytes = ((src.width * src.height + size[0] * size[1]) * 4) as usize;
-        while cache.bytes + bytes > LIMIT || cache.items.len() >= 128 {
+        while cache.bytes + bytes > LIMIT || cache.items.len() >= MAX_ENTRIES {
             cache.bytes -= cache.items.pop_back().unwrap().bytes;
         }
         let changed = ModelNotify::default();
