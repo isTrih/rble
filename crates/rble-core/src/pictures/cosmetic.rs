@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn animation_creates_a_matching_still_and_caps_the_frame_rate() {
         let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("frame.webp");
+        let input = dir.path().join("frame.awebp");
         let config = WebPConfig::new().unwrap();
         let mut enc = AnimEncoder::new(640, 320, &config);
         let a = [42, 165, 78, 255].repeat(640 * 320);

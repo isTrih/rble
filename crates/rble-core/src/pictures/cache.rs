@@ -328,7 +328,13 @@ fn publish(path: &Path, meta: &FileMeta, raw: impl AsRef<[u8]>, edge: u32) -> Re
     if w == 0 || h == 0 {
         return Err(invalid());
     }
-    let image = fit(image, edge);
+    // Preserve fine edges of small portraits and icons. This runs once
+    // when populating the disk cache, never in a render or audio callback.
+    let image = if edge <= 256 && w.max(h) > edge {
+        image.resize(edge, edge, image::imageops::FilterType::Lanczos3)
+    } else {
+        fit(image, edge)
+    };
     let directory = path.parent().ok_or(Error::Cache)?;
     ensure_account(directory, true)?;
     let mut temp = NamedTempFile::new_in(directory).map_err(|_| Error::Cache)?;

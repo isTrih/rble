@@ -24,9 +24,15 @@ struct Cache {
     epoch: u64,
     pending: HashSet<DecorationKey>,
     skins: TexturePool<DecorationKey, Skin>,
+    portraits: TexturePool<DecorationKey, Skin>,
 }
 thread_local! {
-    static CACHE:RefCell<Cache>=RefCell::new(Cache{epoch:0,pending:HashSet::new(),skins:TexturePool::new(24*MIB)});
+    static CACHE:RefCell<Cache>=RefCell::new(Cache{epoch:0,pending:HashSet::new(),skins:TexturePool::new(18*MIB),portraits:TexturePool::new(6*MIB)});
+}
+impl Cache {
+    fn get(&mut self, k: &DecorationKey) -> Option<&Skin> {
+        self.skins.get(k).or_else(|| self.portraits.get(k))
+    }
 }
 fn key(value: &str) -> Option<DecorationKey> {
     let (a, r) = value.split_once('/')?;
@@ -45,20 +51,21 @@ pub fn clear(ui: &State) {
     CACHE.with_borrow_mut(|c| {
         c.pending.clear();
         c.skins.clear();
+        c.portraits.clear();
         c.epoch = c.epoch.wrapping_add(1);
     });
     ui.set_skin_revision(ui.get_skin_revision().wrapping_add(1));
 }
 pub fn get(value: SharedString, _revision: i32) -> Skin {
     key(&value)
-        .and_then(|k| CACHE.with_borrow_mut(|c| c.skins.get(&k).cloned()))
+        .and_then(|k| CACHE.with_borrow_mut(|c| c.get(&k).cloned()))
         .unwrap_or_default()
 }
 pub fn request(value: SharedString, motion: bool) {
     let Some(mut k) = key(&value) else { return };
     let _ = slint::invoke_from_event_loop(move || {
         CACHE.with_borrow_mut(|c| {
-            if let Some(s) = c.skins.get(&k) {
+            if let Some(s) = c.get(&k) {
                 if !motion || !s.playable || s.loaded_motion {
                     return;
                 }
@@ -113,10 +120,10 @@ impl Surface {
                 *used += size;
             }
         }
-        // Flat legacy backgrounds go under the paper. Transparent frames
-        // float above it and do not inherit its rounded clipping mask.
-        let hollow = (2..=6).all(|y| {
-            (2..=6).all(|x| image.get_pixel(x * image.width() / 8, y * image.height() / 8)[3] < 64)
+        // A star, ribbon or translucent tint in the middle must not sink the
+        // entire frame behind the card. Only protect solid legacy backgrounds.
+        let hollow = (2..=6).any(|y| {
+            (2..=6).any(|x| image.get_pixel(x * image.width() / 8, y * image.height() / 8)[3] < 250)
         });
         Some(Self {
             still,
@@ -209,6 +216,16 @@ pub(crate) fn patches(c: CutLines, w: i32, h: i32, width: f32, height: f32) -> M
     } else {
         9
     });
+    // Thumbnails can be smaller than the grid's minimum. Fit the entire
+    // layout and keep the exact shared endpoints, even at half-pixel ties.
+    let fit = |size: f32, min: u32| {
+        let span = min as f32;
+        // Divide first so the outer edge is exactly 1 * size, including
+        // when an inexact ratio such as 44/162 lands on a half pixel.
+        move |pos: f32| if size < span { pos / span * size } else { pos }
+    };
+    let fit_x = fit(width, grid.minimum[0]);
+    let fit_y = fit(height, grid.minimum[1]);
     grid.draw([width, height], |x, y| {
         let [sx, ex] = grid.pixels(x, 0, w as u32).map(|n| n as i32);
         let [sy, ey] = grid.pixels(y, 1, h as u32).map(|n| n as i32);
@@ -217,10 +234,10 @@ pub(crate) fn patches(c: CutLines, w: i32, h: i32, width: f32, height: f32) -> M
             sy,
             sw: ex - sx,
             sh: ey - sy,
-            x: x[2],
-            y: y[2],
-            w: x[3] - x[2],
-            h: y[3] - y[2],
+            x: fit_x(x[2]),
+            y: fit_y(y[2]),
+            right: fit_x(x[3]),
+            bottom: fit_y(y[3]),
         });
     });
     model(out)
@@ -297,7 +314,13 @@ impl Prepared {
                 .map(|(p, i)| p.layer(i, Default::default()))
                 .unwrap_or_default(),
             playable: d.can_animate,
-            frame_outset: i32::from(d.frame_outset.unwrap_or_default()),
+            frame_outset: i32::from(
+                d.frame_outsets
+                    .and_then(|edges| edges.into_iter().max())
+                    .or(d.frame_outset)
+                    .unwrap_or_default(),
+            ),
+            frame_outsets: model(d.frame_outsets.unwrap_or_default().map(i32::from).to_vec()),
             loaded_motion: motion,
             ink: color(ink),
             link: color(d.link_color.unwrap_or(0x424cb9)),
@@ -351,7 +374,14 @@ fn worker() -> Option<&'static SyncSender<Job>> {
                                 return false;
                             }
                             let Some(ready) = ready else { return false };
-                            c.skins.put(
+                            // Large animated skins can evict one another. Keep the
+                            // static portrait in its own bounded pool across channels.
+                            let pool = if !key.motion && ready.data.kind == "avatar" {
+                                &mut c.portraits
+                            } else {
+                                &mut c.skins
+                            };
+                            pool.put(
                                 DecorationKey {
                                     motion: false,
                                     ..key
@@ -398,20 +428,47 @@ mod tests {
         assert_eq!(large.row_count(), 9);
         let top_left = large.row_data(0).unwrap();
         assert_eq!(
-            (top_left.sw, top_left.sh, top_left.w, top_left.h),
+            (top_left.sw, top_left.sh, top_left.right, top_left.bottom),
             (8, 4, 16., 8.)
         );
         let center = large.row_data(4).unwrap();
         assert_eq!((center.sx, center.sy, center.sw, center.sh), (8, 4, 50, 37));
         assert_eq!(
-            (center.x, center.y, center.w, center.h),
-            (16., 8., 222., 38.)
+            (center.x, center.y, center.right, center.bottom),
+            (16., 8., 238., 46.)
         );
         let small = make(15., 30.);
         let cap = small.row_data(8).unwrap();
-        assert_eq!((cap.w, cap.h, cap.sw, cap.sh), (12., 14., 6, 7));
-        assert_eq!(small.row_data(4).unwrap().w, 2.);
-        assert_eq!(small.iter().map(|p| p.w * p.h).sum::<f32>(), 900.);
+        assert_eq!((cap.right, cap.bottom, cap.sw, cap.sh), (15., 30., 6, 7));
+        assert_eq!(small.row_data(4).unwrap().right, cap.x);
+        assert_eq!(small.row_data(4).unwrap().bottom, cap.y);
+        assert_eq!(
+            small
+                .iter()
+                .map(|p| (p.right - p.x) * (p.bottom - p.y))
+                .sum::<f32>(),
+            450.
+        );
+    }
+
+    #[test]
+    fn thumbnail_keeps_the_outermost_pixel_at_a_fractional_origin() {
+        use slint::Model;
+        let fixed = FixedRegions {
+            corners: [false, false, true, false],
+            edges: [None, Some([111, 733]), None, None],
+        };
+        let grid = grid_cuts([9, 15, 14, 21], [160, 96], None, fixed);
+        let tiles = patches(grid, 160, 96, 44., 44.);
+        for dpi in [1., 1.25, 1.5, 1.75, 2., 3.] {
+            let x = |v: f32| ((v + 17.375) / (1. / dpi)).round() as i32;
+            let y = |v: f32| ((v + 6.5) / (1. / dpi)).round() as i32;
+            let area = tiles
+                .iter()
+                .map(|p| (x(p.right) - x(p.x)) * (y(p.bottom) - y(p.y)))
+                .sum::<i32>();
+            assert_eq!(area, (x(44.) - x(0.)) * (y(44.) - y(0.)));
+        }
     }
 
     #[test]
@@ -426,13 +483,18 @@ mod tests {
             for (i, (a, b)) in one.iter().zip(many.iter()).enumerate() {
                 assert_eq!((a.sx, a.sy, a.sw, a.sh), (b.sx, b.sy, b.sw, b.sh));
                 if i % 3 != 1 {
-                    assert_eq!(a.w, b.w);
+                    assert_eq!(a.right - a.x, b.right - b.x);
                 }
                 if i / 3 != 1 {
-                    assert_eq!(a.h, b.h);
+                    assert_eq!(a.bottom - a.y, b.bottom - b.y);
                 }
             }
-            assert_eq!(many.iter().map(|p| p.w * p.h).sum::<f32>(), w * h);
+            assert_eq!(
+                many.iter()
+                    .map(|p| (p.right - p.x) * (p.bottom - p.y))
+                    .sum::<f32>(),
+                w * h
+            );
         }
     }
     #[test]

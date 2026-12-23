@@ -144,6 +144,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     ui.on_shortcut(|id| with_app(|c| c.change_hotkey(id)));
     ui.on_float_window(|visible| with_app(|c| c.float(visible)));
     ui.on_picture(media::picture);
+    ui.on_gallery(media::photos::sequence);
     ui.on_fetch(media::fetch);
     ui.on_patches(crate::media::ornaments::patches);
     ui.on_skin(media::ornaments::get);
@@ -193,7 +194,7 @@ fn bind(app: &MainWindow, tray: &RbleTray, overlay: &VoiceWindow) {
     floating.on_pieces(view::pieces);
     floating.on_skin(media::ornaments::get);
     floating.on_load_skin(media::ornaments::request);
-    floating.on_contact(|key| with_app(|app| app.contact(&key)));
+    floating.on_contact(|key| with_app(|app| app.floating_contact(&key)));
     overlay.on_action(|name| {
         with_app(|c| match name.as_str() {
             "close" => c.float(false),

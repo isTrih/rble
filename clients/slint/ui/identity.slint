@@ -187,10 +187,13 @@ export component FrameLayer inherits Rectangle {
     in property <Skin> skin;
     in property <bool> foreground;
     in property <bool> frozen;
-    in property <length> outset:skin.frame-outset * 1px;
+    pure function edge(i:int) -> length {
+        return (skin.frame-outsets.length==4 ? skin.frame-outsets[i] : skin.frame-outset) * 1px;
+    }
     if root.skin.base.still.width>0 && root.skin.base.hollow==root.foreground: ArtLayer {
-        x:0px - root.outset;y:0px - root.outset;
-        width:root.width + 2*root.outset;height:root.height + 2*root.outset;
+        x:0px - root.edge(3);y:0px - root.edge(0);
+        width:root.width + root.edge(3) + root.edge(1);
+        height:root.height + root.edge(0) + root.edge(2);
         overflow:true;art:root.skin.base;frozen:root.frozen;
     }
 }
@@ -342,7 +345,7 @@ component CardDetail inherits HorizontalLayout {
     height:26px;spacing:7px;
     Caption {text:root.label;color:root.dark?#bccade:#6b778b;width:62px;font-size:13px;}
     if root.platform!="": DeviceMark {platform:root.platform;ink:root.ink;}
-    Rich {value:root.value;ink:root.ink;size:13.5px;horizontal-stretch:1;}
+    Rich {value:root.value;ink:root.ink;size:14px;horizontal-stretch:1;}
 }
 
 component CardBody inherits VerticalLayout {
@@ -420,7 +423,7 @@ component BadgePage inherits VerticalLayout {
 
 // Only the explicit message action creates or opens a direct conversation.
 export component MemberCard inherits Rectangle {
-    background:#111f382e;
+    background:#111f380c;
     TouchArea {clicked=>{State.card-open=false;}}
     FocusScope {
         init=>{self.focus();}
@@ -429,7 +432,15 @@ export component MemberCard inherits Rectangle {
         panel:=Rectangle {
             private property <bool> dark:State.card.labels.profile!="" && State.card.labels.profile-light-ink;
             private property <length> rim:State.card.labels.profile!=""?max(16px,frame.skin.frame-outset*1px):0px;
-            width:min(316px,parent.width - 2*self.rim - 16px);
+            private property <length> margin:self.rim + 14px;
+            private property <length> anchor:State.card-x - root.absolute-position.x;
+            private property <length> gap:State.card-radius + self.rim + 10px;
+            private property <length> right-edge:parent.width - self.margin - self.width;
+            width:min(316px,parent.width - 2*self.margin);
+            x:round(clamp(self.anchor + self.gap<=self.right-edge?self.anchor + self.gap:self.anchor - self.gap - self.width,
+                self.margin,self.right-edge)/1px)*1px;
+            y:round(clamp(State.card-y - root.absolute-position.y - self.height/2,
+                self.margin,parent.height - self.margin - self.height)/1px)*1px;
             height:State.card.name!=""?min(parent.height - 32px - 2*self.rim,body.preferred-height):240px;
             background:self.dark?#172134:white;border-radius:20px;
             drop-shadow-blur:28px;drop-shadow-offset-y:8px;drop-shadow-color:#14294b35;

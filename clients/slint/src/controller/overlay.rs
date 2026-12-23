@@ -56,6 +56,20 @@ impl Controller {
         crate::presentation::fit_overlay(self.overlay.window());
     }
 
+    pub fn floating_contact(&mut self, key: &str) {
+        let floating = self.overlay.window();
+        let main = self.window.window();
+        let from = self.overlay.global::<State>();
+        let target = self.window.global::<State>();
+        let src = floating.position();
+        let dst = main.position();
+        let scale = floating.scale_factor() / main.scale_factor();
+        target.set_card_x((src.x - dst.x) as f32 / main.scale_factor() + from.get_card_x() * scale);
+        target.set_card_y((src.y - dst.y) as f32 / main.scale_factor() + from.get_card_y() * scale);
+        target.set_card_radius(from.get_card_radius() * scale);
+        self.contact(key);
+    }
+
     pub fn open_voice_chat(&mut self) {
         if let Some(room) = &self.room {
             let id = room.current;

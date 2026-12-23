@@ -235,8 +235,8 @@ component Channel inherits Rectangle {
                 if State.direct && State.peer-id!="": TouchArea {
                     x:0px;width:42px;height:42px;mouse-cursor:pointer;
                     accessible-role:button;accessible-label:"查看成员资料";
-                    accessible-action-default=>{State.contact("card/"+State.peer-id);}
-                    clicked=>{State.contact("card/"+State.peer-id);}
+                    accessible-action-default=>{State.profile(State.peer-id,self.absolute-position.x,self.absolute-position.y,self.width);}
+                    clicked=>{State.profile(State.peer-id,self.absolute-position.x,self.absolute-position.y,self.width);}
                 }
             }
             HorizontalLayout {

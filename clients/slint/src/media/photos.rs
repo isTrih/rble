@@ -1,8 +1,45 @@
 //! A single on-demand image window. The main window owns media requests,
 //! cache leases and chat permissions. The child never owns a session.
-use crate::{MainWindow, PhotoWindow, State};
+use crate::{MainWindow, PhotoSequence, PhotoWindow, Post, State};
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, winit_030::WinitWindowAccessor};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, rc::Rc, time::Duration};
+
+// Snapshot only keys at click time. Reusing the same upload in two messages
+// must not make the second click jump back to its first occurrence.
+pub fn sequence(posts: ModelRc<Post>, post_id: SharedString, key: SharedString) -> PhotoSequence {
+    let mut keys = Vec::new();
+    let mut index = None;
+    for post in posts.iter().filter(|post| !post.removed) {
+        for file in post
+            .files
+            .iter()
+            .filter(|file| !file.video && file.url.is_empty())
+        {
+            let mut append = |photo: SharedString| {
+                if !matches!(super::parse(&photo), Some(super::Preview::Image(_))) {
+                    return;
+                }
+                if post.key == post_id && photo == key && index.is_none() {
+                    index = Some(keys.len() as i32);
+                }
+                keys.push(photo);
+            };
+            if file.photos.row_count() == 0 {
+                append(file.key);
+            } else {
+                file.photos.iter().for_each(append);
+            }
+        }
+    }
+    match index {
+        Some(index) => PhotoSequence {
+            keys: ModelRc::new(VecModel::from(keys)),
+            index,
+        },
+        None => PhotoSequence::default(),
+    }
+}
 
 pub type Gallery = Rc<RefCell<Option<PhotoWindow>>>;
 

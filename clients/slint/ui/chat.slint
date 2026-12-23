@@ -161,6 +161,7 @@ component Card inherits Rectangle {
 
 component AttachmentTile inherits Rectangle {
     in property <Attachment> part;
+    in property <string> post-id;
     private property <bool> remote: part.url!="";
     in property <length> photo-height;
     border-radius:12px;background:photo-height>0px && preview.source.width>0?transparent:Colors.base;clip:true;
@@ -168,7 +169,8 @@ component AttachmentTile inherits Rectangle {
     accessible-label: (remote?"打开外部":"查看")+(part.video?"视频":"图片");
     function open() {
         if root.remote { State.launch(root.part.url); }
-        else { State.file("open",root.part.key); }
+        else if root.part.video { State.file("open",root.part.key); }
+        else { State.open-photo(root.post-id,[root.part.key],0); }
     }
     accessible-action-default=>{root.open();}
     preview:=Preview {key:root.part.key;image-fit:contain;width:parent.width;height:parent.height;}
@@ -373,10 +375,10 @@ component Message inherits Rectangle {
                     height:part.photos.length>=2?min(self.span,part.photos.length==2?310px:260px) *
                         (part.photos.length==2?0.48:0.82):self.photo>0px?self.photo:part.url!=""?36px:154px;
                     if part.photos.length>=2: PhotoAlbum {
-                        keys:part.photos; width:min(parent.span,part.photos.length==2?310px:260px);height:parent.height;
+                        post-id:root.item.key;keys:part.photos; width:min(parent.span,part.photos.length==2?310px:260px);height:parent.height;
                         x:root.outgoing?max(0px,parent.span - self.width):0px;
                     }
-                    if part.photos.length==0: AttachmentTile {part:part;photo-height:parent.photo;height:parent.height;}
+                    if part.photos.length==0: AttachmentTile {post-id:root.item.key;part:part;photo-height:parent.photo;height:parent.height;}
                 }
                 if State.pins-visible: HorizontalLayout {
                     alignment:start;height:30px;

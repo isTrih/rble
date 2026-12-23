@@ -126,17 +126,57 @@ fn workspace(_path: &Path) -> Result<TempDir> {
     Ok(tempfile::tempdir()?)
 }
 
-fn prepare(path: &Path, purpose: Purpose) -> Result<Picture> {
+fn open_picture(path: &Path) -> Result<DynamicImage> {
     let file = File::open(path)?;
     let info = file.metadata()?;
     if !info.is_file() || !(1..=32 * MIB).contains(&info.len()) {
         return Err(invalid());
     }
-    let picture = decode(BufReader::new(file), None)?;
-    prepare_image(picture, workspace(path)?, purpose)
+    decode(BufReader::new(file), None)
 }
 
-fn prepare_image(picture: DynamicImage, dir: TempDir, purpose: Purpose) -> Result<Picture> {
+fn prepare(path: &Path, purpose: Purpose) -> Result<Picture> {
+    prepare_image(open_picture(path)?, workspace(path)?, purpose, None)
+}
+
+/// Keep the oriented source until confirmation. Reopening the selected path
+/// could upload a different image if another application replaced the file.
+pub struct AvatarDraft {
+    source: DynamicImage,
+    square: Option<(u32, u32, u32)>,
+}
+
+impl AvatarDraft {
+    pub fn open(path: &Path) -> Result<Self> {
+        Ok(Self {
+            source: open_picture(path)?,
+            square: None,
+        })
+    }
+
+    pub fn source(&self) -> &DynamicImage {
+        &self.source
+    }
+
+    /// Relative center on the oriented source. Zoom 1 fits the shorter edge.
+    #[must_use]
+    pub fn select(mut self, x: f32, y: f32, zoom: f32) -> Self {
+        let (w, h) = self.source.dimensions();
+        let side = ((w.min(h) as f32 / zoom.clamp(1., 6.)).round() as u32).max(1);
+        let start = |center: f32, length: u32| {
+            ((center * length as f32 - side as f32 / 2.).round() as u32).min(length - side)
+        };
+        self.square = Some((start(x, w), start(y, h), side));
+        self
+    }
+}
+
+fn prepare_image(
+    picture: DynamicImage,
+    dir: TempDir,
+    purpose: Purpose,
+    square: Option<(u32, u32, u32)>,
+) -> Result<Picture> {
     let (main, preview) = if matches!(
         purpose,
         Purpose::Avatar | Purpose::ProfileCover | Purpose::ChannelIcon
@@ -144,16 +184,18 @@ fn prepare_image(picture: DynamicImage, dir: TempDir, purpose: Purpose) -> Resul
         let (w, h) = picture.dimensions();
         // Crop the oriented input in place, before allocating the much smaller
         // output. A 5:2 cover must never go through the square avatar crop.
-        let (cw, ch, edge) = if purpose == Purpose::ProfileCover {
-            (
-                w.min(h.saturating_mul(5) / 2),
-                h.min((w.saturating_mul(2) / 5).max(1)),
-                1280,
-            )
+        let (crop, edge) = if purpose == Purpose::ProfileCover {
+            let cw = w.min(h.saturating_mul(5) / 2);
+            let ch = h.min((w.saturating_mul(2) / 5).max(1));
+            (picture.view((w - cw) / 2, (h - ch) / 2, cw, ch), 1280)
         } else {
-            (w.min(h), w.min(h), 512)
+            let (x, y, side) = square.unwrap_or_else(|| {
+                let side = w.min(h);
+                ((w - side) / 2, (h - side) / 2, side)
+            });
+            (picture.view(x, y, side, side), 512)
         };
-        let crop = picture.view((w - cw) / 2, (h - ch) / 2, cw, ch);
+        let (cw, ch) = crop.dimensions();
         let width = cw.min(edge);
         let height =
             ((u64::from(ch) * u64::from(width) + u64::from(cw / 2)) / u64::from(cw)).max(1) as u32;
@@ -204,11 +246,30 @@ impl PastedPhoto {
             image,
             tempfile::tempdir()?,
             Purpose::Image,
+            None,
         )?))
     }
 }
 
 impl Session {
+    pub async fn upload_cropped_avatar(
+        &self,
+        draft: AvatarDraft,
+        instance: Option<String>,
+    ) -> Result<Media> {
+        let purpose = if instance.is_some() {
+            Purpose::ChannelIcon
+        } else {
+            Purpose::Avatar
+        };
+        let picture = tokio::task::spawn_blocking(move || {
+            prepare_image(draft.source, tempfile::tempdir()?, purpose, draft.square)
+        })
+        .await
+        .map_err(|_| invalid())??;
+        self.upload_still(picture, purpose, instance).await
+    }
+
     /// Picked paths come only from the local file chooser. A fetched message
     /// cannot trigger a read of a device path.
     pub async fn upload_picture(&self, path: PathBuf, channel: Option<String>) -> Result<Media> {
@@ -260,6 +321,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn avatar_preview_and_upload_share_the_same_oriented_pixels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("avatar.png");
+        image::RgbaImage::from_fn(120, 80, |x, y| {
+            image::Rgba([50, 150, 210, if x >= 80 && y < 40 { 255 } else { 0 }])
+        })
+        .save(&path)
+        .unwrap();
+        let draft = AvatarDraft::open(&path).unwrap().select(1., 0., 2.);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(draft.square, Some((80, 0, 40)));
+        let face = prepare_image(draft.source, tmp, Purpose::ChannelIcon, draft.square).unwrap();
+        assert_eq!((face.main.width, face.main.height), (40, 40));
+        let pixels = image::open(face.main.path).unwrap().into_rgba8();
+        assert!(pixels.pixels().all(|p| p[3] == 255));
+    }
+
     #[test]
     fn avatars_center_crop_and_photos_get_a_small_static_webp() {
         let tmp = tempfile::tempdir().unwrap();

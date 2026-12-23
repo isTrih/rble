@@ -112,6 +112,40 @@ pub(super) fn insert(style: &mut Value, index: i32, layer: Value) -> Checked<()>
     Ok(())
 }
 
+fn tune_frame(style: &mut Value, field: &str, value: &str) -> Checked<()> {
+    let (mut sides, mut links) = super::studio::frame(style)?;
+    let (name, raw) = field.split_once('.').ok_or("请选择有效方向")?;
+    let side = raw.parse::<usize>().map_err(|_| "请选择有效方向")?;
+    match name {
+        "frame_links" if side < 2 => {
+            links[side] = !links[side];
+            if links[side] {
+                if side == 0 {
+                    sides[1] = sides[3];
+                } else {
+                    sides[2] = sides[0];
+                }
+            }
+        }
+        "frame_outsets" if side < 4 => {
+            let distance = value
+                .parse::<u16>()
+                .ok()
+                .filter(|&n| n <= 48)
+                .ok_or("请输入 0 到 48")?;
+            sides[side] = distance;
+            if links[usize::from(side % 2 == 0)] {
+                sides[(side + 2) % 4] = distance;
+            }
+        }
+        _ => return Err("请选择有效方向"),
+    }
+    style["frame_outset"] = json!(sides.iter().max());
+    style["frame_outsets"] = json!(sides);
+    style["frame_links"] = json!(links);
+    Ok(())
+}
+
 pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
     let mut style = object(ui)?;
     let index = ui.get_catalog_slot();
@@ -178,14 +212,10 @@ pub(super) fn tune(ui: &State, field: &str, value: &str) -> Checked<()> {
         || (kind == 5 && field == "text_color")
     {
         style[field] = json!(value.trim());
-    } else if kind == 5 && field == "frame_outset" {
-        style[field] = json!(
-            value
-                .parse::<u16>()
-                .ok()
-                .filter(|v| *v <= 48)
-                .ok_or("请输入 0 到 48")?
-        );
+    } else if kind == 5
+        && (field.starts_with("frame_outsets.") || field.starts_with("frame_links."))
+    {
+        tune_frame(&mut style, field, value)?;
     } else if matches!(kind, 4 | 5) && field.starts_with("lock.") {
         let mut fixed = super::studio::locks(&style)?;
         let index = field[5..].parse::<usize>().map_err(|_| "请选择固定区域")?;
@@ -291,6 +321,23 @@ mod tests {
         assert!(
             studio::set_glyph(&json!({"width":12,"height":21}), &mut style, Some(cell)).is_err()
         );
+    }
+
+    #[test]
+    fn frame_edges_upgrade_legacy_styles_and_link_axes_independently() {
+        let mut style = json!({"frame_outset":14});
+        tune_frame(&mut style, "frame_outsets.3", "21").unwrap();
+        assert_eq!(style["frame_outsets"], json!([14, 14, 14, 21]));
+        tune_frame(&mut style, "frame_links.0", "").unwrap();
+        tune_frame(&mut style, "frame_outsets.1", "11").unwrap();
+        tune_frame(&mut style, "frame_links.1", "").unwrap();
+        tune_frame(&mut style, "frame_outsets.2", "5").unwrap();
+        assert_eq!(style["frame_outsets"], json!([5, 11, 5, 11]));
+        tune_frame(&mut style, "frame_links.1", "").unwrap();
+        tune_frame(&mut style, "frame_outsets.0", "38").unwrap();
+        assert_eq!(style["frame_outsets"], json!([38, 11, 5, 11]));
+        assert_eq!(style["frame_outset"], 38);
+        assert!(tune_frame(&mut style, "frame_outsets.2", "49").is_err());
     }
 
     #[test]

@@ -42,10 +42,10 @@ component SampleCard inherits Rectangle {
     private property <Skin> skin:design.skin;
     in property <bool> frozen;
     in property <int> kind:State.catalog-kind;
-    height:root.kind==5?246px + 2*root.skin.frame-outset*1px:144px;border-radius:18px;
+    height:root.kind==5?354px:144px;border-radius:18px;
     background:@linear-gradient(118deg,#d7dfff,#ece9ff 55%,#d6f6f1);
     if root.kind==5: Rectangle {
-        width:min(298px,root.width - 2*root.skin.frame-outset*1px);height:236px;
+        width:min(298px,root.width - 118px);height:236px;
         FrameLayer {skin:root.skin;frozen:root.frozen;}
         Rectangle {
             background:State.title-paint(root.design.ink).surface==#000000?#172134:white;
@@ -58,6 +58,36 @@ component SampleCard inherits Rectangle {
             Caption {x:18px;y:parent.width*0.4 + 65px;height:20px;text:"Lv.12  ·  "+State.build-label;color:root.skin.ink;}
         }
         FrameLayer {skin:root.skin;frozen:root.frozen;foreground:true;}
+        // Keep the paper stationary while dragging, even when a pair is linked.
+        for edge[i] in root.skin.frame-outsets: Rectangle {
+            private property <bool> horizontal:mod(i,2)==0;
+            width:self.horizontal?36px:22px;height:self.horizontal?22px:36px;
+            x:(self.horizontal?parent.width/2:i==1?parent.width + edge*1px:-edge*1px) - self.width/2;
+            y:(!self.horizontal?parent.height/2:i==2?parent.height + edge*1px:-edge*1px) - self.height/2;
+            Rectangle {
+                width:parent.horizontal?30px:8px;height:parent.horizontal?8px:30px;
+                background:drag.pressed || drag.has-hover?Colors.iris:#7889d4;
+                border-color:white;border-width:2px;border-radius:4px;
+            }
+            drag:=TouchArea {
+                enabled:!State.catalog-busy && !State.catalog-uploading;
+                mouse-cursor:parent.horizontal?MouseCursor.ns-resize:MouseCursor.ew-resize;
+                private property <length> start;
+                private property <int> initial;
+                pure function point()->length {
+                    return parent.horizontal?self.absolute-position.y + self.mouse-y:self.absolute-position.x + self.mouse-x;
+                }
+                pointer-event(e)=>{
+                    if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                        self.start=self.point();self.initial=edge;
+                    }
+                }
+                moved=>{if self.pressed {
+                    let value=clamp(round(self.initial + (self.point() - self.start)/1px*(i==0 || i==3?-1:1)),0,48);
+                    if value!=edge {State.catalog-action("tune:frame_outsets."+i,value+"");}
+                }}
+            }
+        }
     }
     if root.kind!=5: Rectangle {
         x:22px;width:72px;height:72px;border-radius:36px;

@@ -42,6 +42,8 @@ pub struct Decoration {
     pub insets: Option<[u16; 4]>,
     pub fixed_regions: Option<FixedRegions>,
     pub frame_outset: Option<u16>,
+    /// Top, right, bottom, left in logical points, independent of slice insets.
+    pub frame_outsets: Option<[u16; 4]>,
     pub padding: Option<[u16; 4]>,
     /// Logical units per original pixel for the fixed nine-slice edges.
     pub bubble_scale: f32,
@@ -81,6 +83,7 @@ struct Style {
     insets: Option<[u16; 4]>,
     fixed_regions: Option<FixedRegions>,
     frame_outset: Option<u16>,
+    frame_outsets: Option<[u16; 4]>,
     padding: Option<[u16; 4]>,
     text_box: Option<BubbleTextBox>,
     color: Option<String>,
@@ -124,6 +127,9 @@ impl Style {
         if self
             .frame_outset
             .is_some_and(|v| kind != "profile_background" || v > 48)
+            || self
+                .frame_outsets
+                .is_some_and(|edges| kind != "profile_background" || edges.iter().any(|&v| v > 48))
             || (!matches!(kind, "chat_bubble" | "profile_background")
                 && (self.insets.is_some() || self.fixed_regions.is_some()))
         {
@@ -342,6 +348,11 @@ impl PreviewStore {
             insets,
             fixed_regions: style.fixed_regions,
             frame_outset: profile.then_some(style.frame_outset.unwrap_or(16)),
+            frame_outsets: profile.then(|| {
+                style
+                    .frame_outsets
+                    .unwrap_or([style.frame_outset.unwrap_or(16); 4])
+            }),
             padding: style.padding.map(|_| padding),
             bubble_scale,
             text_color: style.text_color.or(style.color).as_deref().and_then(color),

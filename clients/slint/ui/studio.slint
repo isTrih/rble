@@ -269,7 +269,21 @@ export component AssetForm inherits VerticalLayout {
                     RegionSwitches {design:root.design;enabled:root.ready && root.design.w>0;}
                     Margins {label:"切线距边缘";field:"insets";values:root.design.insets;enabled:root.ready && root.design.w>0;
                         help:"拖动原图上的两条横线和两条竖线确定四角范围。四个角和四条边都可以单独开关。";}
-                    if State.catalog-kind==5: Tuner {label:"向外延伸";field:"frame_outset";unit:" px";current:root.design.skin.frame-outset;high:48;enabled:root.ready;}
+                    if State.catalog-kind==5: VerticalLayout {
+                        spacing:5px;
+                        Margins {label:"边框向外延伸";field:"frame_outsets";values:root.design.skin.frame-outsets;enabled:root.ready;
+                            help:"拖动预览四边或输入 0 至 48。开启联动时，以左边或上边为准，之后两边同步。";}
+                        HorizontalLayout {
+                            spacing:20px;alignment:start;
+                            for name[i] in ["左右联动","上下联动"]: CheckBox {
+                                text:name;enabled:root.ready;
+                                private property <bool> linked:root.design.frame-links[i];
+                                checked:linked;
+                                changed linked=>{self.checked=self.linked;}
+                                toggled=>{State.catalog-action("tune:frame_links."+i,"");}
+                            }
+                        }
+                    }
                 }
                 if State.catalog-kind==5: Swatches {enabled:root.ready;label:"昵称颜色";field:"text_color";code:root.design.ink;}
                 if State.catalog-kind==4: VerticalLayout {

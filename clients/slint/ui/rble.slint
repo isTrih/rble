@@ -3,6 +3,8 @@ import { CallMenu } from "call.slint";
 import { WindowFrame } from "chrome.slint";
 import { NewChat } from "editor.slint";
 import { MediaViewer } from "viewer.slint";
+import { AvatarEditor, Crop } from "crop.slint";
+export { Crop } from "crop.slint";
 import { Lounge } from "lounge.slint";
 import { Palette } from "std-widgets.slint";
 import { About, Confirm, UpdateDialog } from "overlays.slint";
@@ -13,7 +15,7 @@ export { PhotoWindow } from "viewer.slint";
 export { VoiceWindow } from "voice.slint";
 export { AdminWindow } from "management.slint";
 export { Console, PermissionRow, AdminSection } from "access.slint";
-export { FontEntry, EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, WornTitle, Post, Attachment, CutLines, Patch, ArtworkLayer, Skin, ViewerData, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
+export { FontEntry, EditRange, Piece, Lane, Discussion, Connection, Member, ListRow, WardrobeRow, Labels, WornTitle, Post, PhotoSequence, Attachment, CutLines, Patch, ArtworkLayer, Skin, ViewerData, StudioArt, StudioInput, StudioDesign, State } from "state.slint";
 
 export component MainWindow inherits Window {
     title:"Rble";
@@ -76,5 +78,6 @@ export component MainWindow inherits Window {
         if State.about: About {}
         if State.confirm-logout || State.removing!="" || State.discard!="": Confirm {}
         if State.update-open && !State.card-open && !State.playing && !State.viewer && !State.new-chat && !State.about && !State.confirm-logout && State.removing=="" && State.discard=="": UpdateDialog {}
+        if Crop.active: AvatarEditor {}
     }
 }

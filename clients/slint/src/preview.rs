@@ -597,7 +597,8 @@ fn capture_when_ready(
                     ..Default::default()
                 });
                 ui.set_card_id("3".into());
-                ui.set_card_version("win-0.2.0(19)".into());
+                ui.set_card_version("win-0.2.0(22)".into());
+                ui.invoke_profile("3".into(), 116., 297., 28.);
                 ui.set_card_open(true);
                 snapshot(&app, &directory.join("windows-member-card.png"))?;
                 let other = ui.get_card();
@@ -611,7 +612,9 @@ fn capture_when_ready(
                     labels: crate::view::labels(&sample_equipment(1)),
                     ..Default::default()
                 });
+                ui.invoke_profile("self".into(), 1100., 672., 36.);
                 snapshot(&app, &directory.join("windows-own-card.png"))?;
+                ui.invoke_profile("3".into(), 116., 297., 28.);
                 ui.set_card(other);
                 let mut sample = ui.get_card();
                 sample.labels.profile = "45/1".into();
@@ -2269,7 +2272,8 @@ fn sample_badges(ui: &State) -> Result<(), Box<dyn std::error::Error>> {
             _ => return Default::default(),
         };
         crate::Skin {
-            frame_outset: 16,
+            frame_outset: 24,
+            frame_outsets: ModelRc::new(VecModel::from(vec![24, 16, 12, 16])),
             base: crate::ArtworkLayer {
                 hollow: key == "45/1",
                 cuts: if key == "45/1" {

@@ -35,7 +35,17 @@ impl Drop for Surface {
 }
 
 thread_local! {
-    static SURFACES:RefCell<TexturePool<Preview, Surface>>=RefCell::new(TexturePool::new(16*1024*1024));
+    static SURFACES:RefCell<TexturePool<Preview, Surface>>=RefCell::new(TexturePool::new(13*1024*1024));
+    static ICONS:RefCell<TexturePool<Preview, Surface>>=RefCell::new(TexturePool::new(3*1024*1024));
+}
+
+fn surfaces(
+    target: Preview,
+) -> &'static std::thread::LocalKey<RefCell<TexturePool<Preview, Surface>>> {
+    match target {
+        Preview::Avatar(_) | Preview::ChannelIcon(_) => &ICONS,
+        _ => &SURFACES,
+    }
 }
 
 pub(super) fn publish(target: Preview, image: Image) {
@@ -45,10 +55,11 @@ pub(super) fn publish(target: Preview, image: Image) {
         image,
         changed: ModelNotify::default(),
     };
-    SURFACES.with_borrow_mut(|pool| pool.put(target, cost, surface));
+    surfaces(target).with_borrow_mut(|pool| pool.put(target, cost, surface));
 }
 
 pub(super) fn clear_previews() {
+    ICONS.with_borrow_mut(TexturePool::clear);
     SURFACES.with_borrow_mut(TexturePool::clear);
 }
 
@@ -135,7 +146,7 @@ pub fn picture(key: SharedString) -> Image {
     let Some(target) = parse(&key) else {
         return Image::default();
     };
-    SURFACES.with_borrow_mut(|pool| {
+    surfaces(target).with_borrow_mut(|pool| {
         // Bound not-yet-loaded entries with the same 4096-key LRU.
         if pool.get(&target).is_none() {
             pool.put(target, 1, Surface::default());
@@ -161,7 +172,8 @@ pub fn choose(kind: SharedString) {
         let Some(context) = context else { return };
         let dialog = rfd::FileDialog::new();
         let selected = match kind.as_str() {
-            "image" | "avatar" | "cover" | "channel-icon" | "cosmetic" => {
+            "cosmetic" => dialog.add_filter("装扮图片", &["jpg", "jpeg", "png", "webp", "awebp"]),
+            "image" | "avatar" | "cover" | "channel-icon" => {
                 dialog.add_filter("图片", &["jpg", "jpeg", "png", "webp"])
             }
             "video" => dialog.add_filter("视频", &["mp4", "mov", "m4v", "webm", "mkv"]),
@@ -235,7 +247,7 @@ pub struct Files {
 }
 impl Files {
     pub fn preview(&mut self, desktop: &Desktop, target: Preview) {
-        if SURFACES.with_borrow_mut(|pool| {
+        if surfaces(target).with_borrow_mut(|pool| {
             pool.get(&target)
                 .is_some_and(|entry| entry.image.size().width > 0)
         }) {
@@ -245,12 +257,18 @@ impl Files {
             self.waiting.remove(&target);
         }
     }
-    pub fn suspend(&mut self, desktop: &Desktop, ui: &State) {
+    pub fn change_page(&mut self, desktop: &Desktop, ui: &State) {
         self.close(desktop, ui);
         if self.pasting {
             self.cancel(desktop, ui);
         }
         self.generation = self.generation.wrapping_add(1);
+        self.waiting
+            .retain(|p| matches!(p, Preview::Avatar(_) | Preview::ChannelIcon(_)));
+        SURFACES.with_borrow_mut(TexturePool::clear);
+    }
+    pub fn suspend(&mut self, desktop: &Desktop, ui: &State) {
+        self.change_page(desktop, ui);
         self.waiting.clear();
         clear_previews();
     }
@@ -518,6 +536,24 @@ impl Files {
             }
         };
         self.enqueue(desktop, ui, action, request, personal);
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn start_avatar(
+        &mut self,
+        desktop: &Desktop,
+        ui: &State,
+        draft: Box<rble_desktop::AvatarDraft>,
+    ) {
+        if self.pasting || self.pending.is_some() || !ui.get_can_avatar() {
+            return;
+        }
+        let request = chat::nonce();
+        let action = MediaAction::Crop {
+            request: request.clone(),
+            instance: None,
+            draft,
+        };
+        self.enqueue(desktop, ui, action, request, true);
     }
     #[cfg(any(target_os = "macos", windows))]
     pub fn start_paste(

@@ -229,8 +229,11 @@ impl Trace {
                 MediaAction::Attach { video: true, .. } => "upload_video",
                 MediaAction::Attach { .. } => "upload_image",
                 MediaAction::Paste { .. } => "paste_image",
-                MediaAction::Avatar { .. } => "avatar",
-                MediaAction::ChannelIcon { .. } => "channel_icon",
+                MediaAction::Avatar { .. } | MediaAction::Crop { instance: None, .. } => "avatar",
+                MediaAction::ChannelIcon { .. }
+                | MediaAction::Crop {
+                    instance: Some(_), ..
+                } => "channel_icon",
                 MediaAction::Cover { .. } => "profile_cover",
                 MediaAction::Cosmetic { .. } => "upload_cosmetic",
                 MediaAction::Cancel { .. } => "cancel_upload",

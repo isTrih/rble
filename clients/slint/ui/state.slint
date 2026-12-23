@@ -13,7 +13,7 @@ export struct Discussion {
 export struct CutLines { width: int, height: int, scale: float, min-w: int, min-h: int, fixed: [int], frame: bool, top: int, right: int, bottom: int, left: int }
 export struct Patch {
     sx: int, sy: int, sw: int, sh: int,
-    x: float, y: float, w: float, h: float,
+    x: float, y: float, right: float, bottom: float,
 }
 export struct ArtworkLayer {
     cuts: CutLines, hollow: bool,
@@ -22,7 +22,7 @@ export struct ArtworkLayer {
 }
 export struct Skin {
     base: ArtworkLayer, layers: [ArtworkLayer], corner: ArtworkLayer,
-    playable: bool, loaded-motion: bool, frame-outset: int,
+    playable: bool, loaded-motion: bool, frame-outset: int, frame-outsets: [int],
     top: int, right: int, bottom: int, left: int,
     ink: color, link: color, fade-from: color, fade-to: color,
 }
@@ -37,7 +37,7 @@ export struct StudioDesign {
     skin: Skin, raw: ArtworkLayer, w: int, h: int,
     glyph-x: int, glyph-y: int, glyph-size: int, calibrated: bool,
     opacity: int, scale: int, dx: int, dy: int, looping: bool, animated: bool,
-    layers: int, corner: bool, insets: [int], padding: [int], fixed: [int], lock-count: int,
+    layers: int, corner: bool, insets: [int], padding: [int], frame-links: [bool], fixed: [int], lock-count: int,
     ink: string, link: string, issue: string,
 }
 export struct TitlePaint { ink: color, surface: color }
@@ -49,6 +49,7 @@ export struct Labels {
     badges: [string],
     all-badges: string,
 }
+export struct PhotoSequence { keys: [string], index: int }
 export struct Attachment {
     photos: [string],
     aspect: float,
@@ -354,6 +355,14 @@ export global State {
     in-out property <image> full-image;
     in-out property <[string]> album;
     in-out property <int> photo-index;
+    callback gallery([Post], string, string) -> PhotoSequence;
+    public function open-photo(post-id:string, keys:[string], index:int) {
+        if index>=0 && index<keys.length {
+            let sequence=gallery(pins-visible?pins:posts,post-id,keys[index]);
+            if sequence.keys.length>0 { view-photo(sequence.keys,sequence.index); }
+            else { view-photo(keys,index); }
+        }
+    }
     public function view-photo(keys:[string], index:int) {
         if !forwarding && !choosing && index>=0 && index<keys.length {
             file("open",keys[index]);
@@ -373,6 +382,16 @@ export global State {
     in-out property <bool> at-bottom: true;
     callback search(string);
     callback contact(string);
+    // Hold window coordinates independent of recycled rows.
+    in-out property <length> card-x;
+    in-out property <length> card-y;
+    in-out property <length> card-radius;
+    public function profile(id:string, x:length, y:length, side:length) {
+        card-x=x + side/2;
+        card-y=y + side/2;
+        card-radius=side/2;
+        contact("card/"+id);
+    }
     in-out property <bool> away;
     in-out property <bool> away-busy;
     in-out property <bool> card-open;

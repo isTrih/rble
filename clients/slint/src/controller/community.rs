@@ -156,11 +156,30 @@ fn activity(timestamp: i64, now: OffsetDateTime) -> SharedString {
     }
 }
 
-fn preview_member(m: &chat::Occupant, account: i64) -> Member {
+// The directory decides which members are visible. The voice roster can
+// fill missing portrait data without issuing another profile request.
+type Portraits<'a> = std::collections::HashMap<i64, &'a rble_desktop::Peer>;
+
+fn preview_member(m: &chat::Occupant, account: i64, peers: &Portraits<'_>) -> Member {
+    let peer = peers.get(&m.id);
+    let picture = m
+        .portrait
+        .as_ref()
+        .and_then(|v| v.avatar_asset_id)
+        .or_else(|| peer.and_then(|p| p.avatar_asset_id));
+    let mut labels = view::portrait(m.portrait.as_ref());
+    if m.portrait.is_none()
+        && let Some(p) = peer
+    {
+        let fallback = view::labels(&p.equipment);
+        labels.avatar = fallback.avatar;
+        labels.frame = fallback.frame;
+    }
     Member {
         away: m.away,
         name: m.nickname.as_str().into(),
-        labels: view::portrait(m.portrait.as_ref()),
+        picture: crate::media::avatar(picture),
+        labels,
         can_moderate: m.managed_mute.is_some(),
         managed_mute: m.managed_mute.unwrap_or_default(),
         platform: view::platform(m.platform.as_deref()),
@@ -173,7 +192,14 @@ fn preview_member(m: &chat::Occupant, account: i64) -> Member {
     }
 }
 
-fn lane(p: &Place, draft: bool, now: OffsetDateTime, account: i64, folded: bool) -> Lane {
+fn lane(
+    p: &Place,
+    draft: bool,
+    now: OffsetDateTime,
+    account: i64,
+    folded: bool,
+    peers: &Portraits<'_>,
+) -> Lane {
     let view = &p.preview;
     let hint = if !view.can_browse {
         "仅限频道内成员".into()
@@ -219,7 +245,7 @@ fn lane(p: &Place, draft: bool, now: OffsetDateTime, account: i64, folded: bool)
                 view.members
                     .iter()
                     .take(8)
-                    .map(|m| preview_member(m, account))
+                    .map(|m| preview_member(m, account, peers))
                     .collect::<Vec<_>>(),
             ))
         } else {
@@ -304,6 +330,14 @@ impl Controller {
         self.inbox.places.iter().find(|p| matches(p, d))
     }
 
+    fn portraits(&self) -> Portraits<'_> {
+        self.room
+            .iter()
+            .flat_map(|room| room.members.iter())
+            .filter_map(|peer| Some((i64::from(peer.member.user_id?), peer)))
+            .collect()
+    }
+
     pub(super) fn render_people(&self) {
         if !self.visible {
             return;
@@ -322,11 +356,12 @@ impl Controller {
             ui.set_members(ModelRc::default());
             return;
         };
+        let portraits = self.portraits();
         let peers = p
             .preview
             .members
             .iter()
-            .map(|m| preview_member(m, self.account_id))
+            .map(|m| preview_member(m, self.account_id, &portraits))
             .collect::<Vec<_>>();
         ui.set_members(view::update_rows(ui.get_members(), peers));
     }
@@ -377,6 +412,7 @@ impl Controller {
             &ui.get_inbox_query(),
         );
         let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+        let portraits = self.portraits();
         ui.set_lanes(view::update_rows(
             ui.get_lanes(),
             rows.into_iter()
@@ -387,6 +423,7 @@ impl Controller {
                         now,
                         self.account_id,
                         self.inbox.folded.contains(&p.instance),
+                        &portraits,
                     )
                 })
                 .collect::<Vec<_>>(),

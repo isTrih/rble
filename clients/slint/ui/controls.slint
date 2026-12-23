@@ -353,7 +353,7 @@ export component Avatar inherits Rectangle {
         enabled:root.target!="" && root.target!="0";
         mouse-cursor:pointer;
         accessible-role:button;accessible-label:"查看成员资料";
-        accessible-action-default=>{State.contact("card/"+root.target);}
-        clicked=>{State.contact("card/"+root.target);}
+        accessible-action-default=>{State.profile(root.target,root.absolute-position.x,root.absolute-position.y,root.side);}
+        clicked=>{State.profile(root.target,root.absolute-position.x,root.absolute-position.y,root.side);}
     }
 }

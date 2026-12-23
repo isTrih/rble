@@ -28,9 +28,18 @@ export component ArtLayer inherits Rectangle {
     }
     // Each slice samples the same texture and frame. Do not crop or tint a
     // bubble with its parent rectangle, or stretch the four corner motifs.
+    // Snap both sides to the same physical boundary. Rounding an origin and
+    // its size separately can expose a pixel at fractional monitor scales.
+    private property <length> pixel:1phx;
+    pure function snap(pos:float, offset:length) -> length {
+        return round((offset + pos * 1px) / pixel) * pixel - offset;
+    }
     if root.art.cuts.width>0: Rectangle {
         for patch in State.patches(root.art.cuts,root.frame.width,root.frame.height,root.width / 1px,root.height / 1px): Image {
-            x:patch.x*1px;y:patch.y*1px;width:patch.w*1px;height:patch.h*1px;
+            x:root.snap(patch.x,root.absolute-position.x);
+            y:root.snap(patch.y,root.absolute-position.y);
+            width:root.snap(patch.right,root.absolute-position.x) - self.x;
+            height:root.snap(patch.bottom,root.absolute-position.y) - self.y;
             source:root.frame;image-fit:fill;opacity:root.art.alpha;
             source-clip-x:patch.sx;source-clip-y:patch.sy;
             source-clip-width:patch.sw;source-clip-height:patch.sh;

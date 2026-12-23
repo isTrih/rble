@@ -1,0 +1,86 @@
+import { Slider } from "std-widgets.slint";
+import { Action, Caption, Colors, Tool } from "controls.slint";
+
+export global Crop {
+    in-out property <bool> active;
+    in-out property <image> picture;
+    in-out property <float> aspect:1;
+    callback cancel();
+    callback confirm(float, float, float);
+}
+
+export component AvatarEditor inherits FocusScope {
+    in property <bool> channel;
+    private property <bool> ready:Crop.picture.width>0;
+    private property <float> zoom:1;
+    private property <float> center-x:0.5;
+    private property <float> center-y:0.5;
+    private property <length> wide:frame.width * max(1,Crop.aspect) * zoom;
+    private property <length> tall:frame.height * max(1,1 / Crop.aspect) * zoom;
+    private property <float> margin-x:frame.width / (2 * wide);
+    private property <float> margin-y:frame.height / (2 * tall);
+    function move-to(x:float, y:float) {
+        center-x=clamp(x,margin-x,1 - margin-x);
+        center-y=clamp(y,margin-y,1 - margin-y);
+    }
+    function scale(value:float) {
+        zoom=clamp(value,1,6);
+    }
+    changed zoom=>{root.move-to(center-x,center-y);}
+    init=>{self.focus();}
+    capture-key-pressed(e)=>{
+        if e.text==Key.Escape {Crop.cancel();return accept;}
+        if root.ready && e.text=="+" {root.scale(zoom + 0.1);return accept;}
+        if root.ready && e.text=="-" {root.scale(zoom - 0.1);return accept;}
+        return reject;
+    }
+    Rectangle {background:#16223d66;TouchArea {scroll-event(e)=>{return accept;}}}
+    Rectangle {
+        width:376px;height:462px;border-radius:20px;background:white;
+        VerticalLayout {
+            padding:22px;spacing:12px;
+            HorizontalLayout {height:36px;
+                Caption {text:root.channel?"裁切频道头像":"裁切头像";color:Colors.ink;font-size:18px;font-weight:680;horizontal-stretch:1;}
+                Action {label:"重置";light:true;enabled:root.ready;clicked=>{root.zoom=1;root.move-to(0.5,0.5);}}
+            }
+            Rectangle {
+                background:Colors.base;border-radius:14px;
+                // The committed file stays square. Match the two existing display masks.
+                frame:=Rectangle {
+                    width:256px;height:256px;clip:true;
+                    border-radius:self.width * (root.channel?0.32:0.5);
+                    background:white;
+                    if root.ready: Image {
+                        width:root.wide;height:root.tall;source:Crop.picture;image-fit:fill;
+                        x:frame.width / 2 - root.center-x * self.width;
+                        y:frame.height / 2 - root.center-y * self.height;
+                    }
+                    if !root.ready: Caption {text:"正在读取图片…";horizontal-alignment:center;}
+                }
+                TouchArea {
+                    enabled:root.ready;
+                    mouse-cursor:self.pressed?MouseCursor.grabbing:MouseCursor.grab;
+                    private property <float> origin-x;
+                    private property <float> origin-y;
+                    pointer-event(e)=>{if e.kind==PointerEventKind.down {self.origin-x=root.center-x;self.origin-y=root.center-y;}}
+                    moved=>{if self.pressed {
+                        root.move-to(self.origin-x - (self.mouse-x - self.pressed-x) / root.wide,
+                            self.origin-y - (self.mouse-y - self.pressed-y) / root.tall);
+                    }}
+                    scroll-event(e)=>{root.scale(root.zoom + clamp(e.delta-y / 240px,-0.25,0.25));return accept;}
+                }
+            }
+            HorizontalLayout {height:34px;spacing:7px;
+                Tool {label:"缩小";icon:@image-url("../../assets/lucide/zoom-out.svg");enabled:root.ready && root.zoom>1;clicked=>{root.scale(root.zoom - 0.25);}}
+                Slider {minimum:1;maximum:6;step:0.01;value<=>root.zoom;enabled:root.ready;horizontal-stretch:1;accessible-label:"头像缩放";}
+                Tool {label:"放大";icon:@image-url("../../assets/lucide/zoom-in.svg");enabled:root.ready && root.zoom<6;clicked=>{root.scale(root.zoom + 0.25);}}
+                Caption {width:45px;text:round(root.zoom*100)+"%";horizontal-alignment:right;}
+            }
+            HorizontalLayout {height:36px;spacing:8px;
+                Caption {text:"拖动图片调整位置";horizontal-stretch:1;}
+                Action {label:"取消";clicked=>{Crop.cancel();}}
+                Action {label:"确认上传";primary:true;enabled:root.ready;clicked=>{Crop.confirm(root.center-x,root.center-y,root.zoom);}}
+            }
+        }
+    }
+}

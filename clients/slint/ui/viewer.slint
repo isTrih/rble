@@ -104,7 +104,7 @@ export component MediaViewer inherits FocusScope {
     }
     HorizontalLayout {
         y:parent.height - 58px;height:58px;padding:11px;spacing:6px;
-        if !root.data.video: Rectangle {width:110px;
+        if !root.data.video: Rectangle {width:148px;
             if root.count>1: HorizontalLayout {
                 alignment:start;spacing:2px;
                 Tool {label:"上一张";icon:@image-url("../../assets/lucide/chevron-left.svg");enabled:!root.data.forwarding;clicked=>{root.turn(-1);}}
@@ -122,7 +122,7 @@ export component MediaViewer inherits FocusScope {
             Tool {label:"放大";icon:@image-url("../../assets/lucide/zoom-in.svg");enabled:root.zoom<6;clicked=>{root.scale(root.zoom*1.25);}}
         }
         Rectangle {horizontal-stretch:1;}
-        if !root.data.video: Rectangle {width:110px;
+        if !root.data.video: Rectangle {width:148px;
             Tool {x:parent.width - self.width;label:"转发";icon:@image-url("../../assets/lucide/forward.svg");
                 enabled:root.data.viewing && !root.data.forwarding;clicked=>{State.file("choose","");}}
         }

@@ -24,8 +24,8 @@ pub use rble_core::admin::{
     plugin_file,
 };
 pub use rble_core::pictures::{
-    Artwork, BubbleTextBox, Decoration, DecorationKey, FixedRegions, ImportedCosmetic, Motion,
-    PastedPhoto, Preview, SliceGrid, bubble_layout, frame_insets,
+    Artwork, AvatarDraft, BubbleTextBox, Decoration, DecorationKey, FixedRegions, ImportedCosmetic,
+    Motion, PastedPhoto, Preview, SliceGrid, bubble_layout, frame_insets,
 };
 #[cfg(not(target_os = "ios"))]
 pub use rble_core::updates;

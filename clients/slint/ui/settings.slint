@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { PreferencesNav, AudioSettings, DisplaySettings, Diagnostics } from "preferences.slint";
 import { Colors, Caption, Action, Field, H1, Rich, Tool, Avatar, Splitter } from "controls.slint";
-import { Identity, ProfileAnchor, ProfileBanner } from "identity.slint";
-import { Ornament, BubbleCorner } from "ornaments.slint";
+import { Identity, ProfileAnchor, ProfileBanner, FrameLayer } from "identity.slint";
+import { Ornament, BubbleCorner, SkinSource } from "ornaments.slint";
 import { State, ListRow } from "state.slint";
 
 component Profile inherits VerticalLayout {
@@ -83,21 +83,23 @@ component Item inherits Rectangle {
 }
 
 component FittingRoom inherits Rectangle {
-    height:130px;border-radius:18px;clip:true;background:Colors.chat;
+    frame:=SkinSource {key:State.outfit.profile;}
+    private property <length> margin:max(15px,frame.skin.frame-outset * 1px + 4px);
+    height:100px + 2 * root.margin;border-radius:18px;clip:true;background:Colors.chat;
     if State.outfit.backdrop!="": Ornament {key:State.outfit.backdrop;cover:true;opacity:0.13;}
     HorizontalLayout {
-        padding:15px;spacing:16px;
+        padding:root.margin;padding-right:15px;spacing:root.margin + 6px;
         Rectangle {
-            width:272px;background:@linear-gradient(128deg,#dbe1ff,#eeeafd,#dcf4ef);
-            clip:true;border-radius:15px;
-            if State.outfit.profile!="": Ornament {key:State.outfit.profile;}
-            Rectangle {width:parent.width - 18px;height:parent.height - 18px;clip:true;border-radius:9px;
+            width:254px;
+            FrameLayer {skin:frame.skin;}
+            Rectangle {clip:true;border-radius:12px;
                 background:State.outfit.profile-light-ink?#172134:white;
                 ProfileBanner {banner:State.cover;x:0px;width:71px;}}
-            Avatar {target:"self";x:13px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;
+            Avatar {target:"self";x:6px;side:59px;letter:State.initial;mine:true;picture:State.avatar;worn:State.outfit;
                 ProfileAnchor {active:parent.hovered;banner:State.cover;labels:State.outfit;letter:State.initial;picture:State.avatar;name:State.nickname;detail:"@"+State.username+"  "+State.level;}
             }
             Identity {x:87px;width:parent.width - 94px;name:State.nickname;labels:State.outfit;ink:State.outfit.profile!=""?State.outfit.profile-ink:#364964;}
+            FrameLayer {skin:frame.skin;foreground:true;}
         }
         Rectangle {
             horizontal-stretch:1;

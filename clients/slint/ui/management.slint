@@ -7,6 +7,7 @@ import { ReleaseAdmin } from "releases.slint";
 import { ExtensionsAdmin } from "extensions.slint";
 import { ConfigAdmin } from "config.slint";
 import { ChannelAdmin } from "admin.slint";
+import { AvatarEditor, Crop } from "crop.slint";
 import { Confirm } from "overlays.slint";
 import { Console, AccessPage, AdminSection } from "access.slint";
 
@@ -112,5 +113,6 @@ export component AdminWindow inherits Window {
                 }
             }
         }
+        if Crop.active: AvatarEditor {channel:true;}
     }
 }

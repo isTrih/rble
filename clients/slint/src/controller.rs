@@ -65,6 +65,8 @@ mod catalog;
 pub(crate) use catalog::tune_preview;
 mod cloud;
 mod community;
+#[cfg(any(target_os = "macos", windows))]
+mod crop;
 mod delivery;
 mod editor;
 mod extensions;
@@ -109,6 +111,8 @@ pub struct Controller {
     directory: Option<Box<chat::Directory>>,
     channel: Option<Box<chat::Channel>>,
     icon_upload: Option<(String, String)>,
+    #[cfg(any(target_os = "macos", windows))]
+    crop: Option<crop::Selection>,
     tray: RbleTray,
     account_id: i64,
     audio: Options,
@@ -165,6 +169,8 @@ impl Controller {
             directory: None,
             channel: None,
             icon_upload: None,
+            #[cfg(any(target_os = "macos", windows))]
+            crop: None,
             tray: tray.clone_strong(),
             account_id: 0,
             audio: Options::listen_only(),
@@ -279,6 +285,8 @@ impl Controller {
         if self.account_id == 0 {
             return;
         }
+        #[cfg(any(target_os = "macos", windows))]
+        self.cancel_crop();
         self.suspend_admin();
         self.close_find();
         if self.visible {
@@ -429,6 +437,10 @@ impl Controller {
         });
     }
     fn clear_admin(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        if self.crop.as_ref().is_some_and(|c| c.channel()) {
+            self.cancel_crop();
+        }
         self.directory = None;
         self.channel = None;
         if let Some((request, _)) = self.icon_upload.take() {
@@ -473,6 +485,10 @@ impl Controller {
         if panel == 6 || panel >= 8 {
             self.open_admin(panel);
             return;
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if panel != 1 && self.crop.as_ref().is_some_and(|c| !c.channel()) {
+            self.cancel_crop();
         }
         self.press(false);
         if panel != 0 {
@@ -884,6 +900,7 @@ impl Controller {
                 ui.set_peer_portrait(Default::default());
                 ui.set_current(-1);
                 self.clear_chat();
+                crate::media::clear_previews();
                 self.clear_admin();
                 ui.set_hotkey_ready(false);
                 ui.set_about(false);
@@ -1462,26 +1479,8 @@ impl Controller {
             if kind == "cosmetic" {
                 return self.upload_art(path);
             }
-            if kind == "channel-icon" {
-                let (Some(c), Some(window)) = (&self.channel, &self.admin) else {
-                    return;
-                };
-                let request = chat::nonce();
-                let instance = c.instance.clone();
-                let action = rble_desktop::MediaAction::ChannelIcon {
-                    request: request.clone(),
-                    instance: instance.clone(),
-                    path,
-                };
-                if self.desktop.dispatch(Command::Media {
-                    action: Box::new(action),
-                }) {
-                    self.icon_upload = Some((request, instance));
-                    window.global::<State>().set_channel_icon_busy(true);
-                } else {
-                    self.admin_error("当前有其他上传任务，请稍后重试。");
-                }
-                return;
+            if matches!(kind, "avatar" | "channel-icon") {
+                return self.begin_crop(kind == "channel-icon", context, path);
             }
             self.files.start(
                 &self.desktop,
@@ -1528,7 +1527,7 @@ impl Controller {
         self.inbox.reading = None;
         self.files.reset(&self.desktop, &ui);
         self.editor.dismiss(&ui);
-        self.files.suspend(&self.desktop, &ui);
+        self.files.change_page(&self.desktop, &ui);
         self.snapshot = None;
         self.editor.aliases = Default::default();
         self.reply = None;

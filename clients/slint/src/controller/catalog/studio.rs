@@ -156,6 +156,33 @@ pub(super) fn fit_guides(asset: &Value, style: &mut Value, profile: bool) {
     let _ = set_glyph(asset, style, cell);
 }
 
+pub(super) fn frame(style: &Value) -> Result<([u16; 4], [bool; 2]), &'static str> {
+    let legacy = match &style["frame_outset"] {
+        Value::Null => 16,
+        v => v
+            .as_u64()
+            .filter(|&n| n <= 48)
+            .ok_or("边框外伸范围为 0 到 48 像素")? as u16,
+    };
+    let sides = if style["frame_outsets"].is_null() {
+        [legacy; 4]
+    } else {
+        edges(&style["frame_outsets"])
+            .filter(|s| s.iter().all(|&n| n <= 48))
+            .ok_or("请按上、右、下、左填写 0 至 48 的外伸距离")?
+    };
+    let links: [bool; 2] = if style["frame_links"].is_null() {
+        [false; 2]
+    } else {
+        serde_json::from_value(style["frame_links"].clone())
+            .map_err(|_| "请检查左右、上下联动设置")?
+    };
+    if (links[0] && sides[1] != sides[3]) || (links[1] && sides[0] != sides[2]) {
+        return Err("联动的两边应使用相同的外伸距离");
+    }
+    Ok((sides, links))
+}
+
 pub(super) fn validate(asset: &Value, style: &Value, kind: i32) -> Result<(), &'static str> {
     if !asset.is_null()
         && (key(asset).is_empty()
@@ -179,11 +206,8 @@ pub(super) fn validate(asset: &Value, style: &Value, kind: i32) -> Result<(), &'
         if !locks(style)?.fits(size, caps) {
             return Err("开启的边要有厚度，固定段两端各留至少 1 像素可拉伸区域");
         }
-        if kind == 5
-            && !style["frame_outset"].is_null()
-            && !style["frame_outset"].as_u64().is_some_and(|n| n <= 48)
-        {
-            return Err("边框外伸范围为 0 到 48 像素");
+        if kind == 5 {
+            frame(style)?;
         }
     }
     if kind == 4 {
@@ -299,6 +323,7 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
     let playable = base.frames.row_count() > 1
         || corner.frames.row_count() > 1
         || extra.iter().any(|l| l.frames.row_count() > 1);
+    let (outsets, links) = frame(&style).unwrap_or(([16; 4], [false; 2]));
     let skin = Skin {
         base,
         corner,
@@ -313,7 +338,8 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
         fade_to: shade(colors.and_then(|c| c.last())),
         playable,
         loaded_motion: playable,
-        frame_outset: style["frame_outset"].as_u64().unwrap_or(16).min(48) as i32,
+        frame_outset: i32::from(outsets.into_iter().max().unwrap_or(16)),
+        frame_outsets: list(outsets.map(i32::from).to_vec()),
     };
     let render = &focus["render"];
     let mut raw = raw(&input, focus);
@@ -340,6 +366,7 @@ pub(super) fn design(input: StudioInput) -> StudioDesign {
         dx: render["offset_x"].as_f64().unwrap_or_default().round() as i32,
         dy: render["offset_y"].as_f64().unwrap_or_default().round() as i32,
         insets: list(guides.map(i32::from).to_vec()),
+        frame_links: list(links.to_vec()),
         fixed: region_values(fixed),
         lock_count: (fixed.corners.iter().filter(|v| **v).count()
             + fixed.edges.iter().flatten().count()) as i32,

@@ -51,6 +51,12 @@ pub enum MediaAction {
         request: String,
         path: Option<PathBuf>,
     },
+    #[serde(skip)]
+    Crop {
+        request: String,
+        instance: Option<String>,
+        draft: Box<super::AvatarDraft>,
+    },
     Cosmetic {
         request: String,
         path: PathBuf,
@@ -160,6 +166,7 @@ pub(super) fn refused(action: MediaAction, emit: &Emit) {
         | MediaAction::ChannelIcon { request, .. }
         | MediaAction::Cover { request, .. }
         | MediaAction::Avatar { request, .. }
+        | MediaAction::Crop { request, .. }
         | MediaAction::Cosmetic { request, .. } => {
             done(emit, request, None);
             emit(Update::Failure {
@@ -176,6 +183,9 @@ enum Read {
     Art(DecorationKey),
 }
 impl Read {
+    fn page_only(&self) -> bool {
+        matches!(self, Self::Picture(Preview::Image(_) | Preview::Video(_)))
+    }
     fn missing(self) -> MediaEvent {
         match self {
             Self::Picture(target) => MediaEvent::Preview { target, path: None },
@@ -203,6 +213,18 @@ enum Output {
 }
 async fn transfer(session: &Session, action: MediaAction) -> Result<Output> {
     match action {
+        MediaAction::Crop {
+            instance, draft, ..
+        } => {
+            let media = session.upload_cropped_avatar(*draft, instance).await?;
+            if media.purpose == Purpose::ChannelIcon {
+                Ok(Output::ChannelIcon(media.id))
+            } else {
+                Ok(Output::Profile(Box::new(
+                    session.select_avatar(Some(media.id)).await?,
+                )))
+            }
+        }
         MediaAction::Cosmetic { path, .. } => Ok(Output::Cosmetic(Box::new(
             session.upload_cosmetic(path).await?,
         ))),
@@ -314,9 +336,10 @@ pub(super) async fn run(
                 break;
             };
             let (store, session) = (store.clone(), session.clone());
-            let jobs = match target {
-                Read::Picture(_) => &mut previews,
-                Read::Art(_) => &mut ornaments,
+            let jobs = if target.page_only() {
+                &mut previews
+            } else {
+                &mut ornaments
             };
             jobs.spawn(async move { (target, target.fetch(&store, &session).await) });
         }
@@ -328,7 +351,7 @@ pub(super) async fn run(
                 channel=active.clone();
                 // The voice roster and profile stay visible across text
                 // channels. Only the attachment reads belong to this page.
-                waiting.retain(|r| matches!(r, Read::Art(_)));
+                waiting.retain(|r| !r.page_only());
                 if pending.as_ref().is_some_and(|(_,room)|room.is_some() && *room!=active) {
                     work=JoinSet::new();
                     if let Some((request,_))=pending.take(){done(emit,request,None)}
@@ -339,12 +362,12 @@ pub(super) async fn run(
                     send(emit,MediaEvent::Open{upload_id,path:None,video:false,cached:false});
                 }
                 previews=JoinSet::new();
-                requested.retain(|target| match target {
-                    Read::Art(_) => true,
-                    Read::Picture(_) => {
+                requested.retain(|target| {
+                    if target.page_only() {
                         send(emit,target.missing());
-                        false
+                        return false;
                     }
+                    true
                 });
             }
             Some(result)=work.join_next(), if !work.is_empty()=>{
@@ -434,7 +457,7 @@ pub(super) async fn run(
                                 }
                                 (request,active)
                             },
-                            MediaAction::ChannelIcon{request,..}|MediaAction::Avatar{request,..}|MediaAction::Cover{request,..}|MediaAction::Cosmetic{request,..}=>(request,None),
+                            MediaAction::ChannelIcon{request,..}|MediaAction::Avatar{request,..}|MediaAction::Crop{request,..}|MediaAction::Cover{request,..}|MediaAction::Cosmetic{request,..}=>(request,None),
                             _=>unreachable!(),
                         };
                         if pending.is_some() || request.is_empty() || request.len()>64 ||
