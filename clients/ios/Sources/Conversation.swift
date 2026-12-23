@@ -458,6 +458,7 @@ struct MessageRow: View {
     let post: Post
     let access: Timeline.Access
     var grouped = false
+    var fromPins = false
     var dismiss: (() -> Void)?
     @State private var withdrawing = false
     @State private var newThread = false
@@ -565,9 +566,11 @@ struct MessageRow: View {
                         ForEach(files, id: \.self) { file in
                             if (photos.count >= 3 || photos.count == 2 && files.count == 2),
                                file.target?.kind == "image" {
-                                if file == photos.first { PhotoAlbum(photos: photos).id(photos) }
+                                if file == photos.first {
+                                    PhotoAlbum(post: post.id, photos: photos, fromPins: fromPins).id(photos)
+                                }
                             } else {
-                                MessageAttachment(file: file, thumbnailOnly: photo,
+                                MessageAttachment(post: post.id, file: file, fromPins: fromPins, thumbnailOnly: photo,
                                     size: content.imageSizes?.first { $0.uploadId == file.uploadId }) { launch($0) }
                             }
                         }

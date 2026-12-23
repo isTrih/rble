@@ -186,7 +186,7 @@ private struct ChannelScreen: View {
                     LazyVStack(spacing: 20) {
                         if let page = model.timeline {
                             ForEach(page.pins) { post in
-                                MessageRow(post: post, access: page.access, dismiss: { pins = false })
+                                MessageRow(post: post, access: page.access, fromPins: true, dismiss: { pins = false })
                                 Button("查看原消息", systemImage: "arrow.turn.down.right") {
                                     if model.messageAction(["kind": "locate", "id": post.id]) { pins = false }
                                 }.buttonStyle(.borderless)

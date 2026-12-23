@@ -4,27 +4,51 @@ import SwiftUI
 struct MediaViewer: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
+    let post: Int64
     let file: Attachment
-    var album: [Attachment] = []
+    let fromPins: Bool
     @State private var destinations = false
-    private var current: Attachment {
-        album.first { $0.uploadId == model.files.opening } ?? file
+    @State private var selected: Photo?
+
+    // The same uploaded image may occur in several different messages.
+    private struct Photo: Equatable {
+        let post: Int64
+        let file: Attachment
+    }
+
+    private var album: [Photo] {
+        guard !file.video, let page = model.timeline else { return [] }
+        let posts = fromPins ? page.pins : page.messages
+        return posts.flatMap { message in
+            (message.content?.attachments ?? []).compactMap { attachment in
+                attachment.target?.kind == "image" ? Photo(post: message.id, file: attachment) : nil
+            }
+        }
     }
 
     private func move(_ step: Int) {
-        guard model.files.forwarding == nil, let position = album.firstIndex(of: current),
-              let id = album[(position + step + album.count) % album.count].uploadId else { return }
-        model.files.open(id)
+        guard model.files.forwarding == nil, !destinations else { return }
+        let photos = album
+        guard photos.count > 1, let position = photos.firstIndex(of: selected ?? Photo(post: post, file: file)) else { return }
+        let next = photos[(position + step + photos.count) % photos.count]
+        guard let id = next.file.uploadId else { return }
+        selected = next
+        if model.files.opening != id { model.files.open(id) }
     }
 
     var body: some View {
+        let photos = album
+        let current = selected ?? Photo(post: post, file: file)
+        let position = photos.firstIndex(of: current)
+        let valid = model.files.opening != nil && model.files.opening == current.file.uploadId &&
+            (file.video || position != nil)
         ZStack {
             Color.black.ignoresSafeArea()
-            if let item = model.files.opened, item.id == current.uploadId {
+            if valid, let item = model.files.opened, item.id == current.file.uploadId {
                 if item.video {
                     Movie(url: item.url, inCall: model.inCall)
                 } else {
-                    ZoomPicture(url: item.url) { dismiss() }.id(item.id)
+                    ZoomPicture(url: item.url, move: move) { dismiss() }.id(item.id)
                 }
             } else {
                 VStack(spacing: 16) {
@@ -47,17 +71,17 @@ struct MediaViewer: View {
             }.padding(.horizontal).tint(.white).foregroundStyle(.white).background(.black)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let position = album.firstIndex(of: current) {
+            if photos.count > 1, let position {
                 HStack(spacing: 16) {
                     PhotoStep(previous: true) { move(-1) }
-                    Text("\(position + 1) / \(album.count)").monospacedDigit()
+                    Text("\(position + 1) / \(photos.count)").monospacedDigit()
                     PhotoStep { move(1) }
                 }.labelStyle(.iconOnly).tint(.white).foregroundStyle(.white).background(.black)
                     .disabled(model.files.forwarding != nil || destinations)
             }
         }
-        .onChange(of: model.files.opening, initial: true) { _, id in
-            if id == nil || id != current.uploadId { destinations = false; dismiss() }
+        .onChange(of: valid, initial: true) { _, valid in
+            if !valid { destinations = false; dismiss() }
         }
         .sheet(isPresented: $destinations) {
             ForwardDestinations().withNotices()
@@ -130,21 +154,29 @@ private struct Movie: UIViewControllerRepresentable {
 
 private struct ZoomPicture: UIViewRepresentable {
     let url: URL
+    let move: (Int) -> Void
     let close: () -> Void
     final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         let image = UIImageView()
         let close: () -> Void
+        var move: ((Int) -> Void)?
         init(close: @escaping () -> Void) { self.close = close }
 
         // Convert the touch into the image view's space so zoom, panning and
         // rotation cannot turn a tap on the picture into a dismissal.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gesture is UISwipeGestureRecognizer, let scroll = gesture.view as? UIScrollView {
+                return scroll.zoomScale <= scroll.minimumZoomScale && !scroll.isZooming
+            }
             guard let tap = gesture as? UITapGestureRecognizer, let size = image.image?.size else { return false }
             let picture = AVMakeRect(aspectRatio: size, insideRect: image.bounds)
             let inside = picture.contains(touch.location(in: image))
             return tap.numberOfTapsRequired == 1 ? !inside : inside
         }
         @objc func closeOutside() { close() }
+        @objc func swipe(_ gesture: UISwipeGestureRecognizer) {
+            move?(gesture.direction == .left ? 1 : -1)
+        }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { image }
         @objc func toggle(_ tap: UITapGestureRecognizer) {
             guard let scroll = tap.view as? UIScrollView else { return }
@@ -188,7 +220,13 @@ private struct ZoomPicture: UIViewRepresentable {
         let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.closeOutside))
         singleTap.delegate = context.coordinator
         view.addGestureRecognizer(singleTap)
+        for direction: UISwipeGestureRecognizer.Direction in [.left, .right] {
+            let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
+            swipe.direction = direction
+            swipe.delegate = context.coordinator
+            view.addGestureRecognizer(swipe)
+        }
         return view
     }
-    func updateUIView(_ view: UIScrollView, context: Context) {}
+    func updateUIView(_ view: UIScrollView, context: Context) { context.coordinator.move = move }
 }

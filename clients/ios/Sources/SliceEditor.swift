@@ -148,11 +148,40 @@ struct SliceEditor: View {
         }.frame(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
     }
 
+    private func editOutsets(_ edit: (inout FrameOutsets) -> Void) {
+        guard var fields = Entry.parse(style) else { return }
+        var frame = FrameOutsets(style: fields)
+        edit(&frame)
+        frame.write(to: &fields)
+        style = Entry(raw: ["style": fields]).json("style")
+    }
+
     private func framePreview(_ fields: Fields?, _ cuts: [Int]) -> some View {
-        let amount = min(48, max(0, fields?["frame_outset"] as? Int ?? 16))
-        return VStack {
-            Stepper("外伸 \(amount) 点", value: Binding(get: { amount }, set: { update("frame_outset", $0) }), in: 0...48)
-                .font(.subheadline)
+        let frame = FrameOutsets(style: fields)
+        let labels = ["上", "右", "下", "左"]
+        return VStack(spacing: 10) {
+            HStack {
+                Text("边框外扩").font(.subheadline.bold())
+                Spacer()
+                ForEach(0..<2, id: \.self) { axis in
+                    Toggle(axis == 0 ? "左右联动" : "上下联动", isOn: Binding(
+                        get: { frame.links[axis] },
+                        set: { enabled in editOutsets { $0.setLink(axis, enabled: enabled) } }
+                    )).toggleStyle(.button).font(.caption.weight(.medium))
+                }
+            }
+            ForEach([0, 2, 3, 1], id: \.self) { side in
+                let amount = Binding(get: { frame.sides[side] }, set: { value in
+                    editOutsets { $0.setSide(side, value: value) }
+                })
+                HStack {
+                    Text(labels[side])
+                    Slider(value: Binding(get: { Double(amount.wrappedValue) }, set: { amount.wrappedValue = Int($0) }),
+                           in: 0...48, step: 1).accessibilityLabel(labels[side] + "边外扩")
+                    Text("\(frame.sides[side]) pt").monospacedDigit().frame(minWidth: 38)
+                    Stepper(labels[side] + "边外扩", value: amount, in: 0...48).labelsHidden()
+                }.font(.caption)
+            }
             VStack(alignment: .leading, spacing: 10) {
                 ProfileBanner(id: nil)
                 Text("云雀").font(.headline)
@@ -164,8 +193,8 @@ struct SliceEditor: View {
                 .background(.white).clipShape(.rect(cornerRadius: 16))
                 .overlay {
                     ThemeArtwork(path: path, cover: false, insets: cuts, sourceWidth: width, sourceHeight: height,
-                                 bubbleScale: 0, regions: regions).opacity(opacity).padding(-CGFloat(amount))
-                }.padding(CGFloat(amount) + 4)
+                                 bubbleScale: 0, regions: regions).opacity(opacity).padding(frame.overlay)
+                }.padding(frame.clearance)
         }
     }
 

@@ -96,14 +96,11 @@ struct Avatar: View {
     var onOpen: (() -> Void)?
     var away = false
     var compact = false
-    @State private var showingCard = false
-    @Environment(Model.self) private var model
 
     var body: some View {
         if let recipient, recipient > 0 {
-            Button { showingCard = true } label: { image.contentShape(Circle()) }
-                .buttonStyle(.plain).accessibilityLabel("查看\(name)的资料")
-                .sheet(isPresented: $showingCard) { MemberCardSheet(id: recipient, onOpen: onOpen) }
+            MemberCardButton(id: recipient, onOpen: onOpen) { image.contentShape(Circle()) }
+                .accessibilityLabel("查看\(name)的资料")
         } else { image }
     }
 
@@ -292,7 +289,24 @@ struct BadgeStrip: View {
     }
 }
 
-struct MemberCardSheet: View {
+struct MemberCardButton<Label: View>: View {
+    let id: Int64
+    var onOpen: (() -> Void)?
+    @ViewBuilder let label: () -> Label
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented = true } label: { label() }
+            .buttonStyle(.plain)
+            .popover(isPresented: $presented, attachmentAnchor: .rect(.bounds)) {
+                MemberCard(id: id, onOpen: onOpen)
+                    .frame(idealWidth: 348, maxWidth: 370, idealHeight: 478, maxHeight: 500)
+                    .presentationCompactAdaptation(.popover)
+            }
+    }
+}
+
+private struct MemberCard: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
     let id: Int64
@@ -304,7 +318,7 @@ struct MemberCardSheet: View {
                 if let card = model.memberCard, card.id == id {
                     ScrollView {
                         DecorationReader(key: card.equipment?.profileBackground?.first?.art) { skin in
-                            let outset = min(48, CGFloat(skin?.frameOutset ?? 0))
+                            let outsets = FrameOutsets(skin?.frameOutsets, legacy: skin == nil ? 0 : skin?.frameOutset)
                             profile(card)
                                 .background(.white)
                                 .clipShape(.rect(cornerRadius: 21))
@@ -313,11 +327,11 @@ struct MemberCardSheet: View {
                                     if let skin {
                                         ArtworkView(art: skin.base, allowOverflow: true, insets: skin.insets,
                                                     bubbleScale: 0, regions: skin.fixedRegions ?? FixedRegions())
-                                            .padding(-outset).allowsHitTesting(false)
+                                            .padding(outsets.overlay).allowsHitTesting(false)
                                     }
                                 }
                                 .frame(maxWidth: 332)
-                                .padding(max(12, outset + 4))
+                                .padding(outsets.clearance)
                         }
                     }.scrollBounceBehavior(.basedOnSize).background(Color(uiColor: .systemGroupedBackground))
                 } else if model.loadingCard {
@@ -333,8 +347,6 @@ struct MemberCardSheet: View {
             .navigationTitle("成员资料").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
-        .presentationDetents([.height(486), .large])
-        .presentationDragIndicator(.visible)
         .onAppear { model.fetchCard(id) }
         .emojiText()
     }

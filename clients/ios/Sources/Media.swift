@@ -104,21 +104,27 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         return try PickedMedia(url, movie: false)
     }
 
-    @concurrent func prepare() async throws -> ClipEncoder.Prepared {
+    @concurrent func photo() async throws -> CGImage {
         try Task.checkCancellation()
-        if !movie {
-            let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 2560, kCGImageSourceCreateThumbnailWithTransform: true]
-            guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            let output = directory.appending(path: "photo.png")
-            try Task.checkCancellation()
-            try ClipEncoder.write(image, to: output)
-            return ClipEncoder.Prepared(path: output.path)
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2560, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true]
+        guard !movie, let src = CGImageSourceCreateWithURL(source as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            throw CocoaError(.fileReadCorruptFile)
         }
-        return try await ClipEncoder.prepare(source, in: directory)
+        return image
+    }
+
+    @concurrent func prepare(cropped: CGImage? = nil) async throws -> ClipEncoder.Prepared {
+        try Task.checkCancellation()
+        if movie { return try await ClipEncoder.prepare(source, in: directory) }
+        let image: CGImage
+        if let cropped { image = cropped } else { image = try await photo() }
+        let output = directory.appending(path: "photo.png")
+        try Task.checkCancellation()
+        try ClipEncoder.write(image, to: output)
+        return ClipEncoder.Prepared(path: output.path)
     }
 }
 
@@ -309,7 +315,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
                 if !action(["kind": "cosmetic", "request": id, "path": file.source.path]) { finish() }
             } catch {
                 guard request == id else { return }
-                if !Task.isCancelled { model.error("请选择 32 MiB 以内的 PNG、JPEG 或 WebP。") }
+                if !Task.isCancelled { model.error("请选择 32 MiB 以内的 PNG、JPEG、WebP 或 AWebP。") }
                 finish()
             }
         }
@@ -356,7 +362,8 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         }
     }
 
-    func pick(avatar: Bool, cover: Bool = false, instance: String? = nil, receive: ((Int64) -> Void)? = nil,
+    func pick(avatar: Bool, cover: Bool = false, cropped: CGImage? = nil,
+              instance: String? = nil, receive: ((Int64) -> Void)? = nil,
               load: @escaping @MainActor () async throws -> PickedMedia?) {
         guard enabled, !busy, canPick(avatar, instance) else { return }
         receivedIcon = receive
@@ -370,7 +377,7 @@ nonisolated final class PickedMedia: Transferable, Sendable {
         preparation = Task {
             do {
                 guard let file = try await load(), !(avatar && file.movie) else { throw CocoaError(.fileReadCorruptFile) }
-                let result = try await file.prepare()
+                let result = try await file.prepare(cropped: cropped)
                 guard request == id, !Task.isCancelled else { return }
                 let kind = instance != nil ? "channel_icon" : cover ? "cover" : avatar ? "avatar" : "attach"
                 var command: [String: Any] = ["kind": kind, "request": id, "path": result.path]
@@ -410,6 +417,14 @@ struct MediaPicker: View {
     @State private var selection = [PhotosPickerItem]()
     @State private var draft: UUID?
     @State private var user: Int64?
+    @State private var crop: AvatarSelection?
+
+    private struct AvatarSelection: Identifiable {
+        let id = UUID()
+        let item: PhotosPickerItem
+        let user: Int64
+        let instance: String?
+    }
     var body: some View {
         let label = instance != nil ? "选择频道图片" : cover ? "更换封面" : avatar ? "更换头像" : "照片或视频"
         Button(label, systemImage: avatar && !cover && instance == nil ? "person.crop.circle" : "photo.on.rectangle") {
@@ -422,11 +437,122 @@ struct MediaPicker: View {
                       maxSelectionCount: avatar ? 1 : max(1, 4 - model.draft.attachments.count),
                       selectionBehavior: avatar ? .default : .ordered,
                       matching: avatar ? .images : .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: selection) { _, chosen in
-            guard !chosen.isEmpty else { return }
+        .onChange(of: showing ? [] : selection) { _, chosen in
+            guard let first = chosen.first else { return }
             selection = []
-            guard user == model.account?.id, avatar || draft == model.draft.id else { return }
-            model.files.pick(chosen, avatar: avatar, cover: cover, instance: instance, receive: receive)
+            guard let user, user == model.account?.id, avatar || draft == model.draft.id else { return }
+            if avatar && !cover {
+                crop = AvatarSelection(item: first, user: user, instance: instance)
+            } else {
+                model.files.pick(chosen, avatar: avatar, cover: cover, instance: instance, receive: receive)
+            }
+        }
+        .fullScreenCover(item: $crop) { choice in
+            AvatarCropper(item: choice.item, channel: choice.instance != nil) { file, image in
+                guard choice.user == model.account?.id, choice.instance == instance else { return }
+                model.files.pick(avatar: true, cropped: image, instance: instance, receive: receive) { file }
+            }
+        }
+    }
+}
+
+/// The preview and export use the same square in the EXIF-corrected image.
+private struct AvatarCropper: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: PhotosPickerItem
+    let channel: Bool
+    let confirm: (PickedMedia, CGImage) -> Void
+    @State private var source: (file: PickedMedia, image: CGImage)?
+    @State private var failed = false
+    @State private var zoom: CGFloat = 1
+    @State private var center: CGPoint?
+    @GestureState private var translation = CGSize.zero
+    @GestureState private var magnification: CGFloat = 1
+
+    private func square(_ image: CGImage, zoom: CGFloat, shift: CGSize = .zero, side: CGFloat = 1) -> CGRect {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let span = max(1, (min(w, h) / min(6, max(1, zoom))).rounded())
+        let scale = span / max(side, 1)
+        let x = (center?.x ?? w / 2) - shift.width * scale - span / 2
+        let y = (center?.y ?? h / 2) - shift.height * scale - span / 2
+        return CGRect(x: max(0, min(w - span, x.rounded())), y: max(0, min(h - span, y.rounded())),
+                      width: span, height: span)
+    }
+
+    private func preview(_ image: CGImage, side: CGFloat) -> some View {
+        let rect = square(image, zoom: zoom * magnification, shift: translation, side: side)
+        let scale = side / rect.width
+        return Image(decorative: image, scale: 1).resizable()
+            .frame(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+            .offset(x: -rect.minX * scale, y: -rect.minY * scale)
+            .frame(width: side, height: side, alignment: .topLeading)
+            .clipped()
+            .overlay {
+                Path { path in
+                    let bounds = CGRect(x: 0, y: 0, width: side, height: side)
+                    path.addRect(bounds)
+                    path.addEllipse(in: bounds)
+                }.fill(.black.opacity(0.5), style: FillStyle(eoFill: true))
+                Circle().strokeBorder(.white, lineWidth: 1.5)
+            }
+            .contentShape(.rect)
+            .gesture(DragGesture().updating($translation) { value, delta, _ in delta = value.translation }
+                .onEnded { value in
+                    let result = square(image, zoom: zoom, shift: value.translation, side: side)
+                    center = CGPoint(x: result.midX, y: result.midY)
+                })
+            .simultaneousGesture(MagnifyGesture().updating($magnification) { value, factor, _ in
+                factor = value.magnification
+            }.onEnded { zoom = min(6, max(1, zoom * $0.magnification)) })
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let source {
+                    VStack(spacing: 14) {
+                        GeometryReader { box in
+                            preview(source.image, side: min(420, box.size.width, box.size.height))
+                                .position(x: box.size.width / 2, y: box.size.height / 2)
+                        }
+                        HStack {
+                            Image(systemName: "minus.magnifyingglass")
+                            Slider(value: $zoom, in: 1...6).accessibilityLabel("头像缩放")
+                            Image(systemName: "plus.magnifyingglass")
+                            Button("重置") { center = nil; zoom = 1 }
+                        }.frame(maxWidth: 420)
+                    }.padding()
+                    .onChange(of: zoom) { _, value in
+                        let rect = square(source.image, zoom: value)
+                        center = CGPoint(x: rect.midX, y: rect.midY)
+                    }
+                } else if failed {
+                    ContentUnavailableView("无法读取图片", systemImage: "photo.badge.exclamationmark",
+                                           description: Text("请选择 64 MiB 以内的照片。"))
+                } else { ProgressView("正在读取图片") }
+            }
+            .navigationTitle(channel ? "裁切频道头像" : "裁切头像")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("使用") {
+                        guard let source, let image = source.image.cropping(to: square(source.image, zoom: zoom))
+                        else { failed = true; self.source = nil; return }
+                        dismiss()
+                        confirm(source.file, image)
+                    }.disabled(source == nil)
+                }
+            }
+        }
+        .task {
+            do {
+                guard let file = try await item.loadTransferable(type: PickedMedia.self) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let photo = try await file.photo()
+                if !Task.isCancelled { source = (file, photo) }
+            } catch { if !Task.isCancelled { failed = true } }
         }
     }
 }
@@ -482,7 +608,9 @@ struct PhotoStep: View {
 struct PhotoAlbum: View {
     @Environment(Model.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let post: Int64
     let photos: [Attachment]
+    let fromPins: Bool
     @State private var index = 0
     @State private var requested = false
     @GestureState private var drag: CGFloat = 0
@@ -585,17 +713,17 @@ struct PhotoAlbum: View {
                     }
             } else { stack }
         }
-        .fullScreenCover(isPresented: $requested, onDismiss: {
-            if photos.contains(where: { $0.uploadId == model.files.opening }) { model.files.close() }
-        }) {
-            MediaViewer(file: photos[index], album: photos).withNotices()
+        .fullScreenCover(isPresented: $requested, onDismiss: model.files.close) {
+            MediaViewer(post: post, file: photos[index], fromPins: fromPins).withNotices()
         }
     }
 }
 
 struct MessageAttachment: View {
     @Environment(Model.self) private var model
+    let post: Int64
     let file: Attachment
+    let fromPins: Bool
     var thumbnailOnly = false
     var size: PhotoSize?
     var open: (URL) -> Void
@@ -625,10 +753,8 @@ struct MessageAttachment: View {
             }
         }.buttonStyle(.plain)
         .accessibilityLabel(file.video ? "打开视频" : "打开图片")
-        .fullScreenCover(isPresented: $requested, onDismiss: {
-            if model.files.opening == file.uploadId { model.files.close() }
-        }) {
-            MediaViewer(file: file).withNotices()
+        .fullScreenCover(isPresented: $requested, onDismiss: model.files.close) {
+            MediaViewer(post: post, file: file, fromPins: fromPins).withNotices()
         }
     }
 }

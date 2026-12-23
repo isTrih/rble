@@ -227,6 +227,7 @@ private struct AssetEditor: View {
                 style.removeValue(forKey: key)
             }
         }
+        if kind == "profile_background" { FrameOutsets(style: style).write(to: &style) }
         var body: Fields = ["kind": kind, "name": name, "description": details, "active": active,
                             "sort_order": sort, "style": style]
         guard needsImage else { return body }
@@ -322,7 +323,7 @@ private struct AssetEditor: View {
                             Button("上传帮助", systemImage: "questionmark.circle") { help = true }
                                 .labelStyle(.iconOnly).buttonStyle(.borderless)
                                 .popover(isPresented: $help) {
-                                    Text("可选择 PNG、JPEG 或 WebP。动态 WebP 会自动生成静态首帧。选取后将直传素材，保存装扮后才上架。")
+                                    Text("可选择 PNG、JPEG、WebP 或 AWebP。动态 WebP 会自动生成静态首帧。选取后将直传素材，保存装扮后才上架。")
                                         .padding().presentationCompactAdaptation(.popover)
                                 }
                         }
@@ -380,7 +381,7 @@ private struct AssetEditor: View {
         .navigationTitle(original == nil ? "新建装扮" : "编辑装扮")
         .onAppear { if !loaded { load(); loaded = true } }
         .onDisappear { if model.files.importingArt { model.files.cancel() } }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.png, .jpeg, .webP]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.png, .jpeg, .webP, UTType(filenameExtension: "awebp") ?? .data]) { result in
             guard case .success(let url) = result, chooserUser == model.account?.id else { return }
             model.files.importArt(url, apply: imported)
         }

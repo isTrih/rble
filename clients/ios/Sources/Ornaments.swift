@@ -70,34 +70,63 @@ private struct SliceImage: View {
     let image: CGImage
     let plan: [Float]
     let frame: Bool
-    @Environment(\.displayScale) private var displayScale
 
-    /// A legacy opaque cover must never paint over the member's name/actions.
-    private var opaqueCenter: Bool {
-        guard frame, let test = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                          space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-        test.draw(image, in: CGRect(x: -1, y: -1, width: 3, height: 3))
-        return (test.data?.assumingMemoryBound(to: UInt8.self)[3] ?? 0) > 100
+    /// Only legacy solid covers need a cutout. A translucent frame may
+    /// include opaque artwork at its center, so inspect the whole alpha map.
+    private var opaqueCover: Bool {
+        guard frame else { return false }
+        if [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) { return true }
+        let side = 32
+        guard let test = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                   space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = test.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        test.interpolationQuality = .high
+        test.setBlendMode(.copy)
+        test.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return stride(from: 3, to: side * side * 4, by: 4).allSatisfy { pixels[$0] == 255 }
     }
 
     var body: some View {
-        let opaque = opaqueCenter
-        let scale = displayScale
+        let opaque = opaqueCover
         Canvas { context, size in
+            guard plan.count >= 10 else { return }
             if opaque {
                 let bounds = CGRect(origin: .zero, size: size)
                 var mask = Path(bounds)
                 mask.addRoundedRect(in: bounds.insetBy(dx: 10, dy: 10), cornerSize: CGSize(width: 18, height: 18))
                 context.clip(to: mask, style: FillStyle(eoFill: true))
             }
-            func point(_ i: Int) -> CGFloat { (CGFloat(plan[i]) * scale).rounded() / scale }
-            for i in stride(from: 2, to: plan.count, by: 8) {
-                let crop = CGRect(x: CGFloat(plan[i]), y: CGFloat(plan[i+1]),
-                                  width: CGFloat(plan[i+2] - plan[i]), height: CGFloat(plan[i+3] - plan[i+1]))
-                let target = CGRect(x: point(i+4), y: point(i+5), width: point(i+6) - point(i+4), height: point(i+7) - point(i+5))
-                if !target.isEmpty, let tile = image.cropping(to: crop) {
-                    context.draw(Image(decorative: tile, scale: 1), in: target)
+            context.withCGContext { cg in
+                // Use the actual device transform, including a fractional layer
+                // origin. Adjacent patches share snapped end points, never widths.
+                let sx = min(1, size.width / max(1, CGFloat(plan[0])))
+                let sy = min(1, size.height / max(1, CGFloat(plan[1])))
+                func point(_ i: Int) -> CGPoint {
+                    let p = CGPoint(x: CGFloat(plan[i]) * sx, y: CGFloat(plan[i+1]) * sy)
+                    let pixel = cg.convertToDeviceSpace(p)
+                    return cg.convertToUserSpace(CGPoint(x: pixel.x.rounded(), y: pixel.y.rounded()))
+                }
+                let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+                cg.setShouldAntialias(false)
+                cg.interpolationQuality = .medium
+                for i in stride(from: 2, to: plan.count, by: 8) {
+                    let crop = CGRect(x: CGFloat(plan[i]), y: CGFloat(plan[i+1]),
+                                      width: CGFloat(plan[i+2] - plan[i]), height: CGFloat(plan[i+3] - plan[i+1]))
+                    let start = point(i+4), end = point(i+6)
+                    let target = CGRect(origin: start, size: CGSize(width: end.x - start.x, height: end.y - start.y))
+                    // A one-pixel sampling gutter prevents transparent edge bleed.
+                    // Only the non-overlapping target owns the output alpha.
+                    let source = crop.insetBy(dx: -1, dy: -1).intersection(bounds)
+                    guard !target.isEmpty, !crop.isEmpty, let tile = image.cropping(to: source) else { continue }
+                    let x = target.width / crop.width, y = target.height / crop.height
+                    cg.saveGState()
+                    cg.clip(to: target)
+                    cg.translateBy(x: start.x + (source.minX - crop.minX) * x,
+                                   y: end.y + (source.maxY - crop.maxY) * y)
+                    cg.scaleBy(x: x, y: -y)
+                    cg.draw(tile, in: CGRect(origin: .zero, size: source.size))
+                    cg.restoreGState()
                 }
             }
         }
@@ -165,16 +194,18 @@ struct ThemeArtwork: View {
                 if cover {
                     paint.resizable().scaledToFill()
                         .frame(width: box.size.width, height: box.size.height).clipped()
-                } else if let insets, let regions {
-                    let plan = regions.layout(insets, width: sourceWidth, height: sourceHeight, unit: bubbleScale,
-                                              target: box.size, image: image)
-                    SliceImage(image: image, plan: plan, frame: bubbleScale == 0)
                 } else if let insets, insets.count == 4 {
-                    let slice = BubbleSlices(edges: insets, source: CGSize(width: sourceWidth, height: sourceHeight),
-                                             pixels: CGSize(width: image.width, height: image.height), unit: bubbleScale)
-                    Image(decorative: image, scale: slice.scale)
-                        .resizable(capInsets: slice.caps, resizingMode: .stretch)
-                        .frame(width: box.size.width, height: box.size.height)
+                    let plan = (regions ?? FixedRegions()).layout(insets, width: sourceWidth, height: sourceHeight,
+                                                                  unit: bubbleScale, target: box.size, image: image)
+                    if plan.count >= 10 {
+                        SliceImage(image: image, plan: plan, frame: bubbleScale == 0)
+                    } else if bubbleScale > 0 {
+                        let slice = BubbleSlices(edges: insets, source: CGSize(width: sourceWidth, height: sourceHeight),
+                                                 pixels: CGSize(width: image.width, height: image.height), unit: bubbleScale)
+                        Image(decorative: image, scale: slice.scale)
+                            .resizable(capInsets: slice.caps, resizingMode: .stretch)
+                            .frame(width: box.size.width, height: box.size.height)
+                    }
                 } else {
                     paint.resizable().frame(width: box.size.width, height: box.size.height)
                 }
@@ -222,6 +253,50 @@ struct Artwork: Decodable {
     let motion: ThemeMotion?
 }
 
+/// Card outsets are layout points, independent of the source-pixel cuts.
+struct FrameOutsets {
+    private(set) var sides: [Int]
+    private(set) var links: [Bool]
+
+    init(_ values: [Int]?, legacy: Int?, links: [Bool]? = nil) {
+        let fallback = Array(repeating: legacy ?? 16, count: 4)
+        sides = (values.flatMap { $0.count == 4 ? $0 : nil } ?? fallback).map { min(48, max(0, $0)) }
+        self.links = links.flatMap { $0.count == 2 ? $0 : nil } ?? [false, false]
+        if self.links[0] { sides[1] = sides[3] }
+        if self.links[1] { sides[2] = sides[0] }
+    }
+
+    init(style: Fields?) {
+        self.init(style?["frame_outsets"] as? [Int], legacy: style?["frame_outset"] as? Int,
+                  links: style?["frame_links"] as? [Bool])
+    }
+
+    mutating func setLink(_ axis: Int, enabled: Bool) {
+        links[axis] = enabled
+        let source = axis == 0 ? 3 : 0
+        if enabled { sides[(source + 2) % 4] = sides[source] }
+    }
+
+    mutating func setSide(_ side: Int, value: Int) {
+        sides[side] = min(48, max(0, value))
+        if links[side.isMultiple(of: 2) ? 1 : 0] { sides[(side + 2) % 4] = sides[side] }
+    }
+
+    func write(to fields: inout Fields) {
+        fields["frame_outsets"] = sides
+        fields["frame_outset"] = sides.max()
+        fields["frame_links"] = links
+    }
+
+    var overlay: EdgeInsets { insets { -$0 } }
+    var clearance: EdgeInsets { insets { max(12, $0 + 4) } }
+
+    private func insets(_ apply: (CGFloat) -> CGFloat) -> EdgeInsets {
+        let v = sides.map { apply(CGFloat($0)) }
+        return EdgeInsets(top: v[0], leading: v[3], bottom: v[2], trailing: v[1])
+    }
+}
+
 struct Decoration: Decodable {
     let kind: String
     let base: Artwork
@@ -231,6 +306,7 @@ struct Decoration: Decodable {
     let insets, padding: [Int]?
     let fixedRegions: FixedRegions?
     let frameOutset: Int?
+    let frameOutsets: [Int]?
     let bubbleScale: CGFloat?
     let textColor, linkColor: UInt32?
     let gradient: [UInt32]
