@@ -201,6 +201,7 @@ final class SwitcherPreview {
                 if state == .background {
                     model.send("lifecycle", ["state": "hidden"])
                     model.enterBackground()
+                    model.players.clear()
                     ThemeArtwork.clear()
                 }
                 if state == .active {
@@ -252,6 +253,7 @@ final class SwitcherPreview {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 ThemeArtwork.clear()
+                model.players.clear()
             }
         }
     }

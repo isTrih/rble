@@ -561,7 +561,7 @@ struct MessageRow: View {
                             TableCard(code: code, open: launch, copy: copyLink).id(code)
                         }
                         ForEach(content.runs.compactMap(\.player), id: \.src) { video in
-                            InlinePlayer(video: video)
+                            InlinePlayer(video: video, message: post.id)
                         }
                         ForEach(files, id: \.self) { file in
                             if (photos.count >= 3 || photos.count == 2 && files.count == 2),

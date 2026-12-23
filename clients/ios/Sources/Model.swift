@@ -11,11 +11,16 @@ nonisolated private func receiveEvent(_ bytes: UnsafePointer<UInt8>, _ count: In
 
 @Observable final class Model {
     static let shared = Model()
-    var host = "chat.trih.top"
+    var host = "chat.trih.top" {
+        didSet { if oldValue != host { players = InlinePlayers() } }
+    }
     var busy = false
     private(set) var resetRevision = 0
     var resumable = false
-    var account: Account?
+    private(set) var players = InlinePlayers()
+    var account: Account? {
+        didSet { if oldValue?.id != account?.id { players = InlinePlayers() } }
+    }
     private(set) var changingStatus = false
     @ObservationIgnored private var cardRequest: UInt32 = 0
     private(set) var memberCard: PublicCard?
