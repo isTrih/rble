@@ -301,7 +301,7 @@ private fun Rble(picture: CallPicture) {
     }
     val typography = remember(theme.font, toss) { toss.typography(theme.font) }
     MaterialTheme(colorScheme = palette, typography = typography) {
-        CompositionLocalProvider(LocalEmojiFont provides toss.emoji, LocalMemberQuality provides theme.memberQuality, LocalMediaReady provides state.media, LocalAnimations provides theme.animations) {
+        CompositionLocalProvider(rememberInlinePlayers(state.host, account?.id), LocalEmojiFont provides toss.emoji, LocalMemberQuality provides theme.memberQuality, LocalMediaReady provides state.media, LocalAnimations provides theme.animations) {
             Scaffold(
                 containerColor = colors.background,
                 contentWindowInsets = WindowInsets.safeDrawing,

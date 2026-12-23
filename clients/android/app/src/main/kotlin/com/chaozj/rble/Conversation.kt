@@ -233,7 +233,7 @@ private fun RichText(message: Message, skin: Decoration?) {
     }
     if (!message.tableOnly && rich.isNotEmpty()) Text(rich, lineHeight = 24.sp, softWrap = true)
     message.tableCode?.let { TableCard(it, ::open) }
-    message.runs.forEach { run -> run.player?.let { video -> key(video.src) { InlinePlayer(video) } } }
+    message.runs.forEach { run -> run.player?.let { video -> key(video.src) { InlinePlayer(video, message.id) } } }
     message.card?.let { card ->
         val uri = LocalUriHandler.current
         Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainer) {

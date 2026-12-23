@@ -2,7 +2,11 @@ package com.chaozj.rble
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.view.ViewGroup.LayoutParams
 import android.webkit.*
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,11 +22,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 
@@ -47,7 +53,7 @@ internal data class VideoLink private constructor(val src: String, val label: St
     }
 }
 
-private enum class Status { Loading, Ready, Failed }
+private enum class Status { Loading, Ready, Slow, Failed }
 
 private class PlayerChrome : WebChromeClient() {
     var status by mutableStateOf(Status.Loading)
@@ -57,7 +63,7 @@ private class PlayerChrome : WebChromeClient() {
     private var leave: CustomViewCallback? = null
 
     override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-        if (full != null) { callback.onCustomViewHidden(); return }
+        if (released || full != null) { callback.onCustomViewHidden(); return }
         full = view
         leave = callback
     }
@@ -75,12 +81,12 @@ private class PlayerChrome : WebChromeClient() {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun player(context: Context, video: VideoLink, chrome: PlayerChrome): View {
+private fun player(context: Context, video: VideoLink, chrome: PlayerChrome): WebView? {
     // Some self-hosted clients disable the system provider. The source link
     // above this frame remains available even if WebView cannot be created.
     val view = try { WebView(context) } catch (_: RuntimeException) {
         chrome.status = Status.Failed
-        return View(context)
+        return null
     }
     return view.apply {
         // A wrap-content WebView collapses 100%-height players to zero in AndroidView.
@@ -115,13 +121,12 @@ private fun player(context: Context, video: VideoLink, chrome: PlayerChrome): Vi
                 chrome.rendererGone = true
                 chrome.status = Status.Failed
                 chrome.onHideCustomView()
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.destroy()
                 return true
             }
             override fun onPageFinished(view: WebView, url: String) {
-                if (!video.allows(url) || chrome.status != Status.Loading) return
-                view.evaluateJavascript("!!window.player && document.body.offsetHeight > 0") {
-                    if (!chrome.released && it == "true" && chrome.status == Status.Loading) chrome.status = Status.Ready
-                }
+                if (video.allows(url)) chrome.check(view)
             }
         }
         setDownloadListener { _, _, _, _, _ -> }
@@ -130,68 +135,142 @@ private fun player(context: Context, video: VideoLink, chrome: PlayerChrome): Vi
     }
 }
 
-@Composable
-internal fun InlinePlayer(video: VideoLink) {
-    var attempt by remember(video.src) { mutableIntStateOf(0) }
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    var visible by remember(video.src) { mutableStateOf(false) }
-    var retained by remember(video.src) { mutableStateOf(false) }
-    LaunchedEffect(visible) {
-        if (!visible && retained) delay(260)
-        retained = visible
+private fun PlayerChrome.check(view: WebView) {
+    if (released || status == Status.Failed || status == Status.Ready) return
+    view.evaluateJavascript("!!(document.querySelector('video') || (window.player && document.body && document.body.offsetHeight > 0))") {
+        if (!released && status != Status.Failed && it == "true") status = Status.Ready
     }
-    val chrome = remember(video.src, attempt) { PlayerChrome() }
+}
+
+private class Page(context: Context, video: VideoLink) {
+    val chrome = PlayerChrome()
+    val view = player(context, video, chrome)
+
+    fun detach() {
+        chrome.released = true
+        chrome.onHideCustomView()
+        if (view == null || chrome.rendererGone) return
+        view.evaluateJavascript("document.querySelectorAll('video,audio').forEach(v=>v.pause())", null)
+        view.onPause()
+        (view.parent as? ViewGroup)?.removeView(view)
+    }
+
+    fun destroy() {
+        if (view == null || chrome.rendererGone) return
+        view.stopLoading()
+        view.webChromeClient = null
+        view.destroy()
+    }
+}
+
+// This cache belongs to one signed-in activity. LazyColumn can dispose an
+// entire row immediately, so a delay inside the row cannot protect playback.
+private class PlayerPool {
+    private val idle = linkedMapOf<Pair<Long, String>, Page>()
+    private val handler = Handler(Looper.getMainLooper())
+    var started = false
+
+    fun take(id: Pair<Long, String>): Page? {
+        val page = idle.remove(id) ?: return null
+        handler.removeCallbacksAndMessages(page)
+        if (page.chrome.status == Status.Failed) {
+            page.destroy()
+            return null
+        }
+        page.chrome.released = false
+        page.view?.onResume()
+        return page
+    }
+
+    fun park(id: Pair<Long, String>, page: Page) {
+        if (!started || page.chrome.status == Status.Failed) return page.destroy()
+        discard(id)
+        if (idle.size == 2) discard(idle.keys.first())
+        idle[id] = page
+        handler.postDelayed({ discard(id) }, page, 90_000)
+    }
+
+    private fun discard(id: Pair<Long, String>) {
+        val page = idle.remove(id) ?: return
+        handler.removeCallbacksAndMessages(page)
+        page.destroy()
+    }
+
+    fun stop() {
+        started = false
+        handler.removeCallbacksAndMessages(null)
+        idle.values.forEach(Page::destroy)
+        idle.clear()
+    }
+}
+
+private val LocalPlayers = staticCompositionLocalOf<PlayerPool?> { null }
+
+@Composable
+internal fun rememberInlinePlayers(host: String, account: Long?): ProvidedValue<*> {
+    val pool = remember(host, account, LocalContext.current) { PlayerPool() }
+    LifecycleStartEffect(pool) {
+        pool.started = true
+        onStopOrDispose { pool.stop() }
+    }
+    return LocalPlayers provides pool
+}
+
+@Composable
+internal fun InlinePlayer(video: VideoLink, message: Long = 0) {
+    val pool = LocalPlayers.current
+    val context = LocalContext.current
+    val id = remember(message, video.src) { message to video.src }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    var visible by remember(id) { mutableStateOf(false) }
+    var attempt by remember(id) { mutableIntStateOf(0) }
+    var current by remember(pool, id, attempt) { mutableStateOf<Page?>(null) }
+
     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
         .background(Color(0xff191a22)).onVisibilityChanged(minFractionVisible = 0.01f) { visible = it },
         contentAlignment = Alignment.Center) {
-        if ((visible || retained || chrome.full != null) && lifecycle.isAtLeast(Lifecycle.State.STARTED)) {
-            if (chrome.status == Status.Failed) {
-                TextButton(onClick = { attempt++ }) { Text("加载失败，重试", color = Color.White) }
-            } else key(chrome) {
-                LaunchedEffect(chrome.status) {
-                    if (chrome.status == Status.Loading) {
-                        delay(18_000)
-                        if (chrome.status == Status.Loading) chrome.status = Status.Failed
+        if ((visible || current?.chrome?.full != null) && lifecycle.isAtLeast(Lifecycle.State.STARTED)) {
+            DisposableEffect(pool, id, attempt) {
+                val page = pool?.take(id) ?: Page(context, video)
+                current = page
+                onDispose {
+                    current = null
+                    page.detach()
+                    pool?.park(id, page) ?: page.destroy()
+                }
+            }
+            val page = current ?: return@Box
+            val chrome = page.chrome
+            val view = page.view
+            if (view != null && chrome.status != Status.Failed) key(page) {
+                // Only the child can be reused. Compose owns the wrapper.
+                AndroidView(factory = { FrameLayout(it).apply { addView(view) } }, modifier = Modifier.fillMaxSize())
+                LaunchedEffect(page) {
+                    for (ms in listOf(0L, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000)) {
+                        delay(ms)
+                        if (chrome.status == Status.Ready || chrome.status == Status.Failed) return@LaunchedEffect
+                        chrome.check(view)
+                    }
+                    if (chrome.status == Status.Loading) chrome.status = Status.Slow
+                }
+            }
+            when (chrome.status) {
+                Status.Loading -> CircularProgressIndicator(color = Color.White)
+                Status.Failed, Status.Slow -> {
+                    val slow = chrome.status == Status.Slow
+                    TextButton(modifier = Modifier.align(if (slow) Alignment.TopCenter else Alignment.Center),
+                        onClick = { chrome.status = Status.Failed; attempt++ }) {
+                        Text(if (slow) "加载较慢，重试" else "加载失败，重试", color = Color.White)
                     }
                 }
-                AndroidView(modifier = Modifier.fillMaxSize(), factory = {
-                    chrome.released = false
-                    player(it, video, chrome)
-                },
-                    update = { view ->
-                        if (view is WebView && !chrome.rendererGone) {
-                            val show = visible || chrome.full != null
-                            if (show && view.visibility != View.VISIBLE) {
-                                view.visibility = View.VISIBLE
-                                view.onResume()
-                            } else if (!show && view.visibility == View.VISIBLE) {
-                                view.evaluateJavascript("document.querySelectorAll('video,audio').forEach(v=>v.pause())", null)
-                                view.onPause()
-                                view.visibility = View.INVISIBLE
-                            }
-                        }
-                    },
-                    onRelease = { view ->
-                        chrome.released = true
-                        chrome.onHideCustomView()
-                        if (view is WebView) {
-                            if (!chrome.rendererGone) {
-                                view.stopLoading()
-                                view.onPause()
-                                view.webChromeClient = null
-                            }
-                            view.destroy()
-                        }
-                        if (chrome.status == Status.Ready) chrome.status = Status.Loading
-                    })
-                if (chrome.status == Status.Loading) CircularProgressIndicator(color = Color.White)
+                Status.Ready -> Unit
             }
-        }
-    }
-    chrome.full?.let { surface ->
-        Dialog(onDismissRequest = { chrome.onHideCustomView() },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize().background(Color.Black))
+            chrome.full?.let { surface ->
+                Dialog(onDismissRequest = { chrome.onHideCustomView() },
+                    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                    AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize().background(Color.Black))
+                }
+            }
         }
     }
 }
